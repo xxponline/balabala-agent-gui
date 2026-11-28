@@ -13,6 +13,7 @@ mod debug;
 mod menu;
 mod project_model;
 mod service_layer;
+mod settings;
 mod solution_config;
 mod property_detail_manager;
 mod shell;

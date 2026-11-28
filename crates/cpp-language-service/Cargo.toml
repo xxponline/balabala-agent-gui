@@ -1,0 +1,35 @@
+[package]
+name = "cpp-language-service"
+version = "0.1.0"
+edition.workspace = true
+description = "C++ 索引薄壳 (change cpp-language-service): 外部 clangd 进程经 LSP 驱动, 公开面只出本 crate 类型 (design D3)"
+
+[dependencies]
+# 总线服务形态 (design D1/D7): 服务 crate 只依赖 service-core 词汇,
+# 不含 service-manager — 骨架侧职责不进服务 crate。
+service-core = { path = "../service-core" }
+# change cpp-language-service design D11: workspace 每服务一文件的配置约定
+# (.balabala.clangd.json 的 path/load/save — 服务是唯一写者)。
+service-config = { path = "../service-config" }
+# design D3/D9: LSP 分帧 (Content-Length) 与 wire JSON 手写 — serde_json
+# 已在 lock (根 crate 依赖), 计划内; lsp-types 不引入 (backend.rs 私有
+# 手解 JSON, spec: Public API exposes backend-neutral types)。
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+# design D1: debug 视图与配置面板实体住本 crate (LuaIndexView/solution_config
+# 先例); 仅 view 用 — 服务核心不碰 GPUI。
+gpui-kit = "0.9.0"
+# browse…: 系统默认目录选择框 (lua view / solution_config 同款 rfd, 已在 lock)。
+rfd = "0.15.0"
+
+[features]
+# change cpp-language-service design D12: 暴露假 clangd 桩写入器给
+# 主 crate 测试 (service_layer / cpp_index) 复用, 避免四处复制 shell。
+test-support = []
+
+[dev-dependencies]
+# 实例态测试驱动 Service::handle 返回的 future (executor-agnostic,
+# lua-language-service 同款)。
+futures = "0.3"
+# view 渲染行测试: 无头窗口 + ElementSnapshot (与 GUI 同款)。
+gpui-kit = { version = "0.9.0", features = ["test-support"] }

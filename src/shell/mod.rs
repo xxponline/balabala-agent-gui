@@ -92,6 +92,168 @@ impl AssetHost for AppAssetHost {
     }
 }
 
+/// `LuaIndexView` 出站窄缝的 GUI 实现 (change lua-language-service-bus
+/// task 3.2; 形态对齐上方 `AppAssetHost` —— 读 `service_layer` 镜像、
+/// 转 ask, 面板只表达语义)。
+///
+/// **cfg 门控**: 宿主 trait (`lua_language_service::LuaHost`) 随 view
+/// 模块是 debug-only——release 无消费方 (section absent in release)。
+#[cfg(debug_assertions)]
+pub struct AppLuaHost {
+    app: WeakEntity<TerminalApp>,
+}
+
+#[cfg(debug_assertions)]
+impl AppLuaHost {
+    pub fn new(app: WeakEntity<TerminalApp>) -> Arc<Self> {
+        Arc::new(Self { app })
+    }
+}
+
+#[cfg(debug_assertions)]
+impl lua_language_service::LuaHost for AppLuaHost {
+    fn snapshot(&self, cx: &App) -> Option<lua_language_service::contract::IndexSnapshot> {
+        self.app
+            .upgrade()?
+            .read(cx)
+            .service_layer
+            .lua_view()
+            .cloned()
+    }
+
+    fn hits(&self, cx: &App) -> Option<(String, Vec<lua_language_service::SymbolHit>)> {
+        self.app
+            .upgrade()?
+            .read(cx)
+            .service_layer
+            .lua_hits()
+            .cloned()
+    }
+
+    fn set_roots(&self, roots: Vec<PathBuf>, cx: &mut App) {
+        // 同步失败已在 submit 内点名 notice (spec: naming the operation);
+        // 受理回执由 pump 配对。
+        let _ = self
+            .app
+            .update(cx, |app, _| app.service_layer.submit_lua_set_roots(roots));
+    }
+
+    fn search(&self, query: String, cx: &mut App) {
+        // search 失败静默 (spec: no error is shown)。
+        let _ = self.app.update(cx, |app, _| {
+            let _ = app.service_layer.submit_lua_search(query);
+        });
+    }
+}
+
+/// change cpp-language-service 4.2: cpp-index section 的宿主窄缝实现。
+/// **cfg 门控**: 宿主 trait (`cpp_language_service::CppHost`) 随 view
+/// 模块 debug-only——release 无消费方 (section absent in release)。
+#[cfg(debug_assertions)]
+pub struct AppCppHost {
+    app: WeakEntity<TerminalApp>,
+}
+
+#[cfg(debug_assertions)]
+impl AppCppHost {
+    pub fn new(app: WeakEntity<TerminalApp>) -> Arc<Self> {
+        Arc::new(Self { app })
+    }
+}
+
+#[cfg(debug_assertions)]
+impl cpp_language_service::CppHost for AppCppHost {
+    fn snapshot(&self, cx: &App) -> Option<cpp_language_service::contract::IndexSnapshot> {
+        self.app
+            .upgrade()?
+            .read(cx)
+            .service_layer
+            .cpp_view()
+            .cloned()
+    }
+
+    fn hits(&self, cx: &App) -> Option<(String, Vec<cpp_language_service::SymbolHit>)> {
+        self.app
+            .upgrade()?
+            .read(cx)
+            .service_layer
+            .cpp_hits()
+            .cloned()
+    }
+
+    fn set_roots(&self, roots: Vec<PathBuf>, cx: &mut App) {
+        // workspace 随 ask 携带 (design D10 — 服务据此读配置); 同步失败
+        // 已在 submit 内点名 notice (spec: naming the operation)。
+        let ws = self
+            .app
+            .upgrade()
+            .and_then(|a| a.read(cx).workspace.as_ref().map(|w| w.path.clone()));
+        let _ = self
+            .app
+            .update(cx, |app, _| app.service_layer.submit_cpp_set_roots(roots, ws));
+    }
+
+    fn search(&self, query: String, cx: &mut App) {
+        // search 同步失败静默 (lua 同款 — 服务常驻, 实际不发生)。
+        let _ = self.app.update(cx, |app, _| {
+            let _ = app.service_layer.submit_cpp_search(query);
+        });
+    }
+}
+
+/// change cpp-language-service 5.1: clangd 配置面板的宿主窄缝实现。
+/// **release 级** (无 cfg 门控) — 面板经 service-config 注册表从
+/// View > Settings… 开签, release 也要能建 (service-config design D3)。
+pub struct AppClangdHost {
+    app: WeakEntity<TerminalApp>,
+}
+
+impl AppClangdHost {
+    pub fn new(app: WeakEntity<TerminalApp>) -> Arc<Self> {
+        Arc::new(Self { app })
+    }
+}
+
+impl cpp_language_service::ClangdConfigHost for AppClangdHost {
+    fn snapshot(&self, cx: &App) -> Option<cpp_language_service::contract::IndexSnapshot> {
+        self.app
+            .upgrade()?
+            .read(cx)
+            .service_layer
+            .cpp_view()
+            .cloned()
+    }
+
+    fn bind(&self, cx: &mut App) {
+        // 开面板绑定 (design D10): watch 带当前 workspace — 服务重载
+        // `.balabala.clangd.json` 并即推 (面板预填源); 无 workspace →
+        // ws=None (服务不绑不推配置, 面板显 unresolved)。
+        let ws = self
+            .app
+            .upgrade()
+            .and_then(|a| a.read(cx).workspace.as_ref().map(|w| w.path.clone()));
+        let _ = self.app.update(cx, |app, _| {
+            let _ = app.service_layer.submit_cpp_watch(ws);
+        });
+    }
+
+    fn set_clangd_path(&self, clangd_dir: PathBuf, cx: &mut App) {
+        // 提交 ask (面板零写路径): 校验/落盘全在服务, 拒绝 → notice
+        // 点名 (spec: failure naming the operation); 无 workspace →
+        // 空 ws 由服务拒绝并点名。
+        let ws = self
+            .app
+            .upgrade()
+            .and_then(|a| a.read(cx).workspace.as_ref().map(|w| w.path.clone()))
+            .unwrap_or_default();
+        let _ = self.app.update(cx, |app, _| {
+            let _ = app
+                .service_layer
+                .submit_cpp_set_clangd_path(ws, clangd_dir);
+        });
+    }
+}
+
 impl TerminalBus for AppTerminalBus {
     fn send_key(&self, cx: &mut App, key: crossterm::event::KeyEvent) {
         self.app

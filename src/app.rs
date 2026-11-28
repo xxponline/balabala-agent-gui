@@ -144,6 +144,10 @@ pub struct TerminalApp {
     /// 无此字段 — design D5 零成本)。
     #[cfg(debug_assertions)]
     pub(crate) debug_tabs: HashMap<String, PanelId>,
+    /// 配置面板的 dedup 表 (service-config design D4): key = 面板 id
+    /// (**独立于**文件路径身份), 签关闭时经 `config_tab_removed` 摘除。
+    /// **release 常驻** (Settings… 机制非 debug 专属, design D3)。
+    pub(crate) settings_tabs: HashMap<String, PanelId>,
 }
 
 /// 按**平台主修饰键**绑一个键位 (task 4.1/4.2, spec: Copy selection with
@@ -289,6 +293,7 @@ impl TerminalApp {
             sol_config_error: None,
             #[cfg(debug_assertions)]
             debug_tabs: HashMap::new(),
+            settings_tabs: HashMap::new(),
             dock_area,
             menu_bar: None, // 装配尾部由 menu::install 填入 (design D1)
             copy_enabled: false, // 装配期必无选区 (任务 3.2: 首帧即灰显)
@@ -307,6 +312,27 @@ impl TerminalApp {
         // → 调用点同 cfg (debug_tabs 字段同款)。
         #[cfg(debug_assertions)]
         crate::debug::register_builtin();
+        // 内置配置面板装配期注册 (service-config 2.2, design D3): 注册表
+        // 先填充, 菜单后构建一次 — 与 debug 同序; **release 也走** (机制
+        // 非 debug 专属)。生产零内置面板 (design D6), 探针仅 cfg(test)。
+        crate::settings::register_builtin();
+        // change cpp-language-service 5.2: 首个真实注册者 — clangd 配置
+        // 面板进 service-config 注册表 (release 级, design D1/D8) →
+        // View > Settings… 可开; 注册在菜单构建前 (design D11 同序)。
+        crate::settings::register(crate::settings::ConfigPanel {
+            id: "cpp.clangd",
+            title: "C++ (clangd)",
+            factory: |_, cx| {
+                let app = cx.weak_entity();
+                cx.new(|cx| {
+                    cpp_language_service::ClangdConfigView::new(
+                        cx,
+                        crate::shell::AppClangdHost::new(app),
+                    )
+                })
+                .into()
+            },
+        });
         // 应用菜单栏 (add-debug-console 6.1/6.3, specs/app-menu-bar): 装配
         // 完成后构建一次 (design D11) + 接 Debug 菜单项 action 分发 (6.3)。
         // bind_keys 在前 — macOS 建菜单项时读 keymap 出快捷键提示 (⌘C)。

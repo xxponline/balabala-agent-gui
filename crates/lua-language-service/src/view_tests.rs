@@ -1,46 +1,85 @@
-//! LuaIndexView 渲染契约 (task 3.1): 注入 fixtures → 状态/命中/诊断行渲染。
+//! LuaIndexView 渲染契约 (task 3.1): 经窄缝 `LuaHost` 的 fake 实现驱动,
+//! 断言行文渲染与 seam 用法 (首帧提交 / 注入 ask / 快照新鲜度重发 /
+//! 回执按回显 query 过滤)。
 //!
-//! 视图**自持** (不依赖 TerminalApp) — 测试直接以 view 为窗口根, 比
-//! panel_tests 的整机启动轻。状态是进程级单例 → 与 service 测试共用
-//! `TEST_LOCK`。断言行文与渲染同源 (status_row/hit_row/diag_row)。
+//! **不使用 `TEST_LOCK`**: 数据全在 fake host 内 (design D8), 与 service
+//! 测试并行互不干扰。断言行文与渲染同源 (status_row/hit_row/diag_row)。
 //!
 //! 显式导入, 不用 glob — 防 `gpui_kit::*` 把 `#[test]` 解析到
 //! `gpui_kit::test` (panel_tests 同款教训)。
 
 use std::path::PathBuf;
-use std::sync::MutexGuard;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
-    AnyWindowHandle, AppContext, Bounds, Entity, Point, TestAppContext, WindowBounds,
+    AnyWindowHandle, App, AppContext, Bounds, Entity, Point, TestAppContext, WindowBounds,
     WindowOptions, px, size,
 };
 
-use super::LuaIndexView;
-use crate::service::{TEST_LOCK, index_status, set_roots, wait_settled};
-use crate::types::IndexPhase;
+use super::{LuaHost, LuaIndexView};
+use crate::contract::IndexSnapshot;
+use crate::types::{
+    DiagnosticSeverity, IndexPhase, IndexStatus, LuaDiagnostic, SymbolHit, SymbolKind,
+};
 
-fn guard() -> MutexGuard<'static, ()> {
-    TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner())
+/// 毒锁恢复 (与 service 面同纪律)。
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-/// 写 fixture 目录 (pid 隔离) — service_tests 同款本地副本。
-fn write_fixture(tag: &str, files: &[(&str, &str)]) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("lua-view-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    for (rel, content) in files {
-        let path = dir.join(rel);
-        std::fs::create_dir_all(path.parent().expect("fixture parent")).expect("mkdir fixture");
-        std::fs::write(&path, content).expect("write fixture");
+/// 测试用宿主: 内存镜像 + 记录 submit (design D8)。
+#[derive(Default)]
+struct FakeHost {
+    snapshot: Mutex<Option<IndexSnapshot>>,
+    hits: Mutex<Option<(String, Vec<SymbolHit>)>>,
+    searches: Mutex<Vec<String>>,
+    roots: Mutex<Vec<Vec<PathBuf>>>,
+}
+
+impl FakeHost {
+    fn set_snapshot(&self, snap: IndexSnapshot) {
+        *lock(&self.snapshot) = Some(snap);
     }
-    dir
+
+    fn set_hits(&self, query: &str, hits: Vec<SymbolHit>) {
+        *lock(&self.hits) = Some((query.to_string(), hits));
+    }
+
+    fn searches(&self) -> Vec<String> {
+        lock(&self.searches).clone()
+    }
+
+    fn roots(&self) -> Vec<Vec<PathBuf>> {
+        lock(&self.roots).clone()
+    }
 }
 
-/// 以 view 为根开窗 (无需 TerminalApp — 视图自持)。
-fn open_view(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<LuaIndexView>) {
+impl LuaHost for FakeHost {
+    fn snapshot(&self, _cx: &App) -> Option<IndexSnapshot> {
+        lock(&self.snapshot).clone()
+    }
+
+    fn hits(&self, _cx: &App) -> Option<(String, Vec<SymbolHit>)> {
+        lock(&self.hits).clone()
+    }
+
+    fn set_roots(&self, roots: Vec<PathBuf>, _cx: &mut App) {
+        lock(&self.roots).push(roots);
+    }
+
+    fn search(&self, query: String, _cx: &mut App) {
+        lock(&self.searches).push(query);
+    }
+}
+
+/// 以 view 为根开窗 (无需 TerminalApp — 视图自持窄缝)。
+fn open_view(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<LuaIndexView>, Arc<FakeHost>) {
     cx.update(gpui_kit::init);
-    cx.update(|cx| {
+    let host = Arc::new(FakeHost::default());
+    let for_view: Arc<dyn LuaHost> = host.clone();
+    let (handle, view) = cx.update(|cx| {
         gpui_kit::open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds {
@@ -50,10 +89,11 @@ fn open_view(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<LuaIndexView>)
                 ..Default::default()
             },
             cx,
-            |_window, cx| cx.new(|cx| LuaIndexView::new(cx)),
+            |_window, cx| cx.new(|cx| LuaIndexView::new(cx, Arc::clone(&for_view))),
         )
         .expect("open view window")
-    })
+    });
+    (handle, view, host)
 }
 
 /// 渲染一帧并取全部文本 (term_rate render_texts 同款)。
@@ -96,22 +136,20 @@ enum InputSlot {
     Query,
 }
 
+/// 点 inject 按钮 (走 view 缝)。
+fn click_inject(handle: AnyWindowHandle, view: &Entity<LuaIndexView>, cx: &mut TestAppContext) {
+    cx.update_window(handle, |_, _window, cx| {
+        view.update(cx, |view, cx| view.inject(cx));
+    })
+    .expect("inject");
+}
+
 #[gpui_kit::test]
 fn renders_status_hits_and_diagnostics(cx: &mut TestAppContext) {
-    let _g = guard();
-    set_roots(Vec::new()); // 基线复位 (进程级单例)
+    let (handle, view, host) = open_view(cx);
 
-    let dir = write_fixture(
-        "rows",
-        &[
-            ("src/net/client.lua", "function on_ready()\nend\n"),
-            ("broken.lua", "local x = (\n"),
-        ],
-    );
-
-    let (handle, view) = open_view(cx);
-
-    // ---- 阶段 A: 空态 (spec scenario: Search before injection shows nothing) ----
+    // ---- 阶段 A: 空态 (镜像未推过 → 空态; spec: Search before injection
+    // shows nothing) ----
     let texts = render_texts(handle, cx);
     for expect in [
         "files=0",
@@ -139,45 +177,82 @@ fn renders_status_hits_and_diagnostics(cx: &mut TestAppContext) {
         !texts.iter().any(|t| t.contains(" fn ")),
         "空态不得有命中行: {texts:?}"
     );
-
-    // ---- 阶段 B: 经注入控制 (输入 + inject 缝) 注入 ----
-    set_input(handle, &view, InputSlot::Root, dir.to_str().expect("utf8"), cx);
-    cx.update_window(handle, |_, _window, cx| {
-        view.update(cx, |view, cx| view.inject(cx));
-    })
-    .expect("inject");
-
-    // inject 同步半边: 状态即刻离开 Empty (spec: submission replaces)。
-    let st = index_status();
-    assert_ne!(
-        st.phase,
-        IndexPhase::Empty,
-        "inject 后状态须立即离开 Empty: {st:?}"
+    // 首帧即提交空查询 — "注入即见" 的前提 (空 query = 列全部符号)。
+    assert_eq!(
+        host.searches(),
+        vec![String::new()],
+        "首帧提交空查询 (spec: live search)"
     );
 
-    let st = wait_settled();
-    assert_eq!(st.phase, IndexPhase::Idle, "索引落定: {st:?}");
-    assert_eq!(st.file_count, 2, "两文件计入");
+    // ---- 阶段 B: 注入控制 → ask 经窄缝发出 ----
+    set_input(handle, &view, InputSlot::Root, "/ws/demo", cx);
+    click_inject(handle, &view, cx);
+    assert_eq!(
+        host.roots(),
+        vec![vec![PathBuf::from("/ws/demo")]],
+        "inject 经窄缝发注入 ask"
+    );
 
-    // tick → notify → 重绘 (1s 周期, term_rate 同款推进)。
+    // 空输入 = 清空 (spec: 空注入清空 workspace)。
+    set_input(handle, &view, InputSlot::Root, "  ", cx);
+    click_inject(handle, &view, cx);
+    assert_eq!(
+        host.roots().last(),
+        Some(&Vec::new()),
+        "空输入 = 清空 ask"
+    );
+
+    // ---- 阶段 C: 推送落镜像 → 行文 (spec: file count / elapsed / phase
+    // + hits + diagnostics; 诊断行 `severity file:line:col message`) ----
+    host.set_snapshot(IndexSnapshot {
+        status: IndexStatus {
+            roots: vec![PathBuf::from("/ws/demo")],
+            file_count: 2,
+            elapsed_ms: Some(12),
+            phase: IndexPhase::Idle,
+            error: None,
+        },
+        diagnostics: Arc::from(vec![LuaDiagnostic {
+            file: PathBuf::from("/ws/demo/broken.lua"),
+            line: 1,
+            col: 9,
+            severity: DiagnosticSeverity::Error,
+            message: "unexpected symbol".into(),
+        }]),
+    });
+    host.set_hits(
+        "",
+        vec![SymbolHit {
+            name: "on_ready".into(),
+            kind: SymbolKind::Function,
+            file: PathBuf::from("/ws/demo/src/net/client.lua"),
+            line: 1,
+            col: 10,
+        }],
+    );
+
+    // 快照新鲜度变化 → 重发当前查询 (对齐旧"每 render 重查"语义)。
+    let before = host.searches().len();
     cx.executor().advance_clock(Duration::from_secs(1));
     cx.run_until_parked();
-
-    // ---- 阶段 C: 注入后行文 (spec: file count / elapsed / phase + hits + diagnostics) ----
     let texts = render_texts(handle, cx);
+    assert!(
+        host.searches().len() > before,
+        "快照变化须重发当前查询 (freshness 判据)"
+    );
     for expect in [
         "files=2",
         "phase=Idle",
-        "roots=", // 注入根在场
-        "hits=",
-        "diagnostics=",
+        "roots=/ws/demo",
+        "hits=1",
+        "diagnostics=1",
     ] {
         assert!(
             texts.iter().any(|t| t.contains(expect)),
             "注入后行须含 {expect:?}\n实际 texts={texts:?}"
         );
     }
-    // 命中行: 空查询列出全部符号 (注入即见) — `name kind file:line:col`
+    // 命中行: `name kind file:line:col`
     assert!(
         texts.iter().any(|t| t.starts_with("on_ready fn ")
             && t.contains("client.lua:1:10")),
@@ -189,22 +264,42 @@ fn renders_status_hits_and_diagnostics(cx: &mut TestAppContext) {
         "诊断行 `error <file>…`\n实际 texts={texts:?}"
     );
 
-    // ---- 阶段 D: live search — 输入 query 即过滤 (spec: as the user types) ----
+    // ---- 阶段 D: live search — 输入 query 即提交 (spec: as the user
+    // types); 回执按回显 query 过滤, 陈旧回执显空 ----
     set_input(handle, &view, InputSlot::Query, "on_ready", cx);
+    assert_eq!(
+        host.searches().last().map(String::as_str),
+        Some("on_ready"),
+        "输入即提交 (无显式 submit)"
+    );
+    // 回执回显 = 当前 query → 命中显示。
+    host.set_hits(
+        "on_ready",
+        vec![SymbolHit {
+            name: "on_ready".into(),
+            kind: SymbolKind::Function,
+            file: PathBuf::from("/ws/demo/src/net/client.lua"),
+            line: 1,
+            col: 10,
+        }],
+    );
     let texts = render_texts(handle, cx);
     assert!(
         texts.iter().any(|t| t.starts_with("on_ready fn ")),
         "query 命中须在场: {texts:?}"
     );
-    // 反向: 不匹配的 query → 无命中行
+
+    // 反向: 不匹配的 query → 镜像仍是旧回执 → 显空
+    // (spec: 陈旧回执不覆盖当前查询 / no error is shown)。
     set_input(handle, &view, InputSlot::Query, "zzz_no_such_symbol", cx);
+    assert_eq!(
+        host.searches().last().map(String::as_str),
+        Some("zzz_no_such_symbol"),
+        "变化即重发"
+    );
     let texts = render_texts(handle, cx);
     assert!(
         !texts.iter().any(|t| t.contains(" fn ")),
-        "不匹配 query 须无命中行: {texts:?}"
+        "陈旧/不匹配回执须显空: {texts:?}"
     );
-
-    // 收尾复位 (不污染同进程其它测试)。
-    set_roots(Vec::new());
-    let _ = std::fs::remove_dir_all(&dir);
 }

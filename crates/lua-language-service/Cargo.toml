@@ -21,9 +21,16 @@ tokio-util = "0.7"
 # 仅 view 用 — 服务核心不碰 GPUI。view 只画 div/输入, 不做高亮
 # (着色走主 crate 的 syntect viewer, 与索引无关 — design D7)。
 gpui-kit = "0.9.0"
+# change lua-language-service-bus design D1: 总线服务形态 — 依赖边对齐
+# asset-service（服务 crate 只依赖 service-core 词汇, 不含 service-manager
+# —— 骨架侧职责不进服务 crate, D11）。
+service-core = { path = "../service-core" }
 # browse…: 系统默认目录选择框 (solution_config 同款 rfd, 已在 lock)。
 rfd = "0.15.0"
 
 [dev-dependencies]
+# 实例态测试驱动 Service::handle 返回的 future (executor-agnostic,
+# change lua-language-service-bus design D8; service-core 同款)。
+futures = "0.3"
 # view 渲染行测试 (task 3.1): 无头窗口 + ElementSnapshot (与 GUI 同款)。
 gpui-kit = { version = "0.9.0", features = ["test-support"] }

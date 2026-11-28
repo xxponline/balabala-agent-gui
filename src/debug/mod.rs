@@ -89,12 +89,35 @@ pub fn register_builtin() {
         title: "threads/pipeline",
         factory: threads_pipeline::factory,
     });
-    // change add-lua-language-service (design D1): view 住 crate, 这里 3 行
-    // 接线 — 无 TerminalApp 依赖, 工厂参数忽略即为 `_`。
+    // change lua-language-service-bus (design D2): view 住 crate, 经窄缝
+    // `LuaHost` 读 service_layer 镜像 — 工厂持 weak app 建宿主实现
+    // (term_rate/threads_pipeline 同款 weak_entity 起手)。
     register(DebugSection {
         id: "lua-index",
         title: "lua-index",
-        factory: |_, cx| cx.new(|cx| lua_language_service::LuaIndexView::new(cx)).into(),
+        factory: |_, cx| {
+            let app = cx.weak_entity();
+            cx.new(|cx| {
+                lua_language_service::LuaIndexView::new(
+                    cx,
+                    crate::shell::AppLuaHost::new(app),
+                )
+            })
+            .into()
+        },
+    });
+    // change cpp-language-service 4.2: cpp-index section — view 住 crate,
+    // 经窄缝 `CppHost` 读 service_layer 镜像 (lua 同款三行 adapter)。
+    register(DebugSection {
+        id: "cpp-index",
+        title: "cpp-index",
+        factory: |_, cx| {
+            let app = cx.weak_entity();
+            cx.new(|cx| {
+                cpp_language_service::CppIndexView::new(cx, crate::shell::AppCppHost::new(app))
+            })
+            .into()
+        },
     });
 }
 
@@ -245,8 +268,28 @@ mod tests {
             "section_by_id 可查 (开签入口消费)"
         );
     }
+
+    /// change cpp-language-service 4.2: 装配期注册含 `cpp-index`
+    /// (spec: The Debug menu SHALL list a cpp-index debug section)。
+    #[test]
+    fn register_builtin_includes_cpp_index() {
+        register_builtin();
+        let sec = sections()
+            .into_iter()
+            .find(|s| s.id == "cpp-index")
+            .expect("register_builtin 须登记 cpp-index (4.2)");
+        assert_eq!(sec.title, "cpp-index", "标题与 spec 的节名一致");
+        assert!(
+            section_by_id("cpp-index").is_some(),
+            "section_by_id 可查 (开签入口消费)"
+        );
+    }
 }
 
 #[cfg(test)]
 #[path = "lua_index_tests.rs"]
 mod lua_index_tests;
+
+#[cfg(test)]
+#[path = "cpp_index_tests.rs"]
+mod cpp_index_tests;

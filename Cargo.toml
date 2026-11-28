@@ -36,6 +36,12 @@ asset-service = { path = "crates/asset-service" }
 # change add-lua-language-service: lua 索引薄壳 (design D1 — crate 持 view,
 # 主 crate 只在 register_builtin 里 3 行接线)。
 lua-language-service = { path = "crates/lua-language-service" }
+# change cpp-language-service task 4.1: C++ 索引薄壳 (design D1 — crate 持
+# debug 视图与配置面板, 主 crate 只在 register_builtin/注册表接线)。
+cpp-language-service = { path = "crates/cpp-language-service" }
+# change cpp-language-service design D11: workspace 每服务一文件的配置约定
+# (抽取自 src/settings/config_file.rs — 服务 crate 无法依赖 binary)。
+service-config = { path = "crates/service-config" }
 
 [dev-dependencies]
 # 仅测试构建启用 (resolver 不会把 dev 特性并入 cargo build)：
@@ -46,6 +52,8 @@ gpui-kit = { version = "0.9.0", features = ["test-support"] }
 tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"] }
 # service_layer 测试: 非 tokio executor await ask future (task 6.1)
 futures = "0.3"
+# change cpp-language-service 4.1/4.2: 测试构建启用假 clangd 桩写入器 (design D12 `test-support` feature — 主 crate 测试复用同一桩)。
+cpp-language-service = { path = "crates/cpp-language-service", features = ["test-support"] }
 # change add-lua-language-service 4.2: gpui-component 高亮器的语法集来源
 # (`two_face::syntax::extra_newlines`) — 断言 Lua 语法在场。已在 lock
 # (gpui-component 传递依赖), 提升为直接 dev-dep, 无新增下载面。

@@ -1,0 +1,9 @@
+[package]
+name = "service-config"
+version = "0.1.0"
+edition.workspace = true
+description = "workspace 每服务一文件的配置约定 (.balabala.<service>.json): path/load/save — 单一写者是服务本身 (service-config change D1/D2)"
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"

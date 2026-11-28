@@ -1,0 +1,98 @@
+//! service-config change: 配置面板的签包装 (design D4)。
+//!
+//! 注册表工厂产出面板视图 Entity, 本 Panel 把它包成中槽签:
+//! `closable=true`, `on_removed` 摘 dedup (可重开), `title()` 直读登记
+//! 标题。与 `src/debug/panel.rs` 的 `DebugSectionPanel` 同构 — 但**不随
+//! `debug_assertions` 门控** (release 也要开签, design D3)。
+//! 视图经 [`AnyView`] 类型擦除持有 — 反应性 (notify → 重绘) 无损。
+
+use gpui_kit::base::dock::{PanelEvent, PanelId};
+use gpui_kit::component::ActiveTheme;
+use gpui_kit::component::dock::{BasePanel, Panel as ComponentPanel};
+use gpui_kit::{
+    AnyView, App, Context, EventEmitter, Focusable, FocusHandle, InteractiveElement,
+    IntoElement, ParentElement, Render, SharedString, Styled, WeakEntity, Window, div,
+};
+
+use crate::app::TerminalApp;
+
+/// 配置面板签: 持类型擦除的面板视图。
+pub struct SettingsPanel {
+    /// 面板视图 (类型擦除的 Entity; 反应图无损)。
+    view: AnyView,
+    /// tab 标题 = 登记的 `title` (`title()` 直读, 测试经此断言)。
+    pub(crate) title: SharedString,
+    /// 弱引用 app: `on_removed` 摘 dedup 表。
+    app: WeakEntity<TerminalApp>,
+    /// 自身面板身份 (= entity_id 派生), 供摘表比对。
+    panel_id: PanelId,
+    /// 面板焦点 handle (签切换交焦目标)。
+    focus: FocusHandle,
+}
+
+impl SettingsPanel {
+    pub fn new(
+        title: &str,
+        view: AnyView,
+        app: WeakEntity<TerminalApp>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self {
+            view,
+            title: title.into(),
+            app,
+            panel_id: PanelId::from(cx.entity_id()),
+            focus: cx.focus_handle(),
+        }
+    }
+}
+
+impl BasePanel for SettingsPanel {
+    fn panel_name(&self) -> &'static str {
+        "settings-panel"
+    }
+    fn closable(&self, _: &App) -> bool {
+        true // specs/app-menu-bar: 配置面板签可关
+    }
+    /// 签被关闭 (或被整体置换) → 摘 dedup, 同面板可重开
+    /// (specs/center-tabs: Closing a tab removes its entry)。
+    fn on_removed(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let app = self.app.clone();
+        let panel_id = self.panel_id;
+        app.update(cx, |app, _| app.config_tab_removed(panel_id)).ok();
+    }
+}
+
+impl ComponentPanel for SettingsPanel {
+    fn title(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div().text_sm().child(self.title.clone())
+    }
+    fn title_bar(&self, _: &App) -> bool {
+        false // 与 viewer 同款: 面板自带 chrome; 多签时 tab bar 画全部签
+    }
+    fn inner_padding(&self, _: &App) -> bool {
+        false // 面板视图自控布局
+    }
+}
+
+impl EventEmitter<PanelEvent> for SettingsPanel {}
+
+impl Focusable for SettingsPanel {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for SettingsPanel {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("settings-panel-pane")
+            // 注册面板焦点 handle 参与焦点链 (md_panel 同款 — 签切换交焦
+            // 后 key dispatch 走它; 面板视图内部焦点自理)
+            .track_focus(&self.focus)
+            .size_full()
+            .bg(cx.theme().background)
+            .child(self.view.clone())
+            .into_any_element()
+    }
+}

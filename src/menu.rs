@@ -44,30 +44,36 @@ pub fn build(copy_enabled: bool, theme_preference: ThemePreference) -> Vec<Menu>
     // View > Theme 三选一 (add-theme-preference 3.1, specs/app-menu-bar:
     // View menu carries theme selection)。子菜单路径 View > Theme,
     // 项序固定 Follow System / Light / Dark, 恰一项勾选。
+    // View > Settings… (service-config 3.1, specs/app-menu-bar: View menu
+    // lists configuration panels)。紧随 Theme — 两个 change 的 View 条目
+    // 不重叠 (design D7 对账)。空注册表 → 零子项 (spec: inert entry)。
     menus.push(
-        Menu::new("View").items([MenuItem::submenu(Menu::new("Theme").items([
-            MenuItem::action(
-                "Follow System",
-                SetThemeMode {
-                    mode: ThemePreference::System,
-                },
-            )
-            .checked(theme_preference == ThemePreference::System),
-            MenuItem::action(
-                "Light",
-                SetThemeMode {
-                    mode: ThemePreference::Light,
-                },
-            )
-            .checked(theme_preference == ThemePreference::Light),
-            MenuItem::action(
-                "Dark",
-                SetThemeMode {
-                    mode: ThemePreference::Dark,
-                },
-            )
-            .checked(theme_preference == ThemePreference::Dark),
-        ]))]),
+        Menu::new("View").items([
+            MenuItem::submenu(Menu::new("Theme").items([
+                MenuItem::action(
+                    "Follow System",
+                    SetThemeMode {
+                        mode: ThemePreference::System,
+                    },
+                )
+                .checked(theme_preference == ThemePreference::System),
+                MenuItem::action(
+                    "Light",
+                    SetThemeMode {
+                        mode: ThemePreference::Light,
+                    },
+                )
+                .checked(theme_preference == ThemePreference::Light),
+                MenuItem::action(
+                    "Dark",
+                    SetThemeMode {
+                        mode: ThemePreference::Dark,
+                    },
+                )
+                .checked(theme_preference == ThemePreference::Dark),
+            ])),
+            settings_submenu(&crate::settings::sections()),
+        ]),
     );
     // Debug 子菜单整块仅 debug 构建产出 (task 6.2, design D5): 数据源
     // `sections()` 与项 action `OpenDebugSection` 都在 `crate::debug` 的
@@ -89,6 +95,24 @@ pub fn build(copy_enabled: bool, theme_preference: ThemePreference) -> Vec<Menu>
         menus.push(Menu::new("Debug").items(items));
     }
     menus
+}
+
+/// View > Settings… 子菜单 (service-config 3.1): 按**注册序**列出面板
+/// 标题, 每项 action 带面板 id → 开签入口。纯函数 — 空表即 spec 的
+/// inert entry (子菜单在场, 零子项, 选择开不出任何签)。
+fn settings_submenu(panels: &[crate::settings::ConfigPanel]) -> MenuItem {
+    let items = panels
+        .iter()
+        .map(|p| {
+            MenuItem::action(
+                p.title,
+                crate::settings::OpenConfigPanel {
+                    id: p.id.to_string(),
+                },
+            )
+        })
+        .collect::<Vec<_>>();
+    MenuItem::submenu(Menu::new("Settings…").items(items))
 }
 
 /// design D3 第一步: 把 `build()` 的当前内容喂进 `GlobalState` —— 窗口内
@@ -186,6 +210,25 @@ pub fn install(
                 let _ = handle.update(cx, |_, window, cx| {
                     let _ = weak.update(cx, |app, cx| {
                         app.set_theme_mode(mode, window, cx);
+                    });
+                });
+            });
+        });
+    }
+    // 配置面板开签 (service-config 3.2): View > Settings… 项点击 →
+    // defer (同上: 菜单派发在窗口 update lease 内) → 开签入口。
+    // **不随 debug 门控** — release 常驻 (design D3)。
+    {
+        let weak = cx.weak_entity();
+        let app: &mut gpui_kit::App = cx;
+        app.on_action::<crate::settings::OpenConfigPanel>(move |action, cx| {
+            let Some(handle) = cx.active_window() else { return };
+            let id = action.id.clone();
+            let weak = weak.clone(); // 监听是 Fn, 每次调用 clone 句柄
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |_, window, cx| {
+                    let _ = weak.update(cx, |app, cx| {
+                        app.open_config_panel(&id, window, cx);
                     });
                 });
             });

@@ -220,6 +220,99 @@ fn installed_menu_carries_theme_checkmark(cx: &mut TestAppContext) {
     );
 }
 
+/// task 3.1 (pure): Settings… 子菜单按**注册序**列面板标题 (spec: listing
+/// the registered configuration panels by title … in registration order)。
+/// 纯函数直测 — 不碰全局注册表 (进程全局 + 并行测试纪律, debug 同款)。
+#[test]
+fn settings_submenu_lists_panels_in_registration_order() {
+    use crate::settings::ConfigPanel;
+
+    fn never(_: &'static str, _: &mut gpui_kit::Context<TerminalApp>) -> gpui_kit::AnyView {
+        unimplemented!("菜单构建不调工厂")
+    }
+    let panels = vec![
+        ConfigPanel {
+            id: "test::cfg-order-a",
+            title: "Cfg Alpha",
+            factory: never,
+        },
+        ConfigPanel {
+            id: "test::cfg-order-b",
+            title: "Cfg Beta",
+            factory: never,
+        },
+    ];
+
+    let menu = gpui_kit::Menu::new("View")
+        .items([super::settings_submenu(&panels)])
+        .owned();
+    let settings = menu
+        .items
+        .iter()
+        .find_map(|item| match item {
+            OwnedMenuItem::Submenu(sub) if sub.name.as_str() == "Settings…" => Some(sub),
+            _ => None,
+        })
+        .expect("Settings… 子菜单在场");
+    let titles: Vec<&str> = settings
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            OwnedMenuItem::Action { name, .. } => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        titles,
+        vec!["Cfg Alpha", "Cfg Beta"],
+        "子菜单标题按注册序"
+    );
+}
+
+/// task 3.1 (pure): 空注册表 → Settings… 在场但零子项 (spec: No registered
+/// panels yields an inert entry — item present, selecting opens nothing)。
+#[test]
+fn settings_submenu_empty_registry_is_inert() {
+    let menu = gpui_kit::Menu::new("View")
+        .items([super::settings_submenu(&[])])
+        .owned();
+    let settings = menu
+        .items
+        .iter()
+        .find_map(|item| match item {
+            OwnedMenuItem::Submenu(sub) if sub.name.as_str() == "Settings…" => Some(sub),
+            _ => None,
+        })
+        .expect("空表时 Settings… 项仍在场");
+    assert!(settings.items.is_empty(), "零子项 = 选择开不出任何签");
+}
+
+/// task 3.1 (integration): 装配后已装菜单的 View 带 Settings… 子菜单,
+/// 且并行 change add-theme-preference 的 Theme 条目同存 (task 3.3 对账:
+/// 两 change 的 View 条目不重叠、合并顺序无关)。
+#[gpui_kit::test]
+fn installed_view_menu_carries_both_theme_and_settings(cx: &mut TestAppContext) {
+    let (_handle, _app) = open_app(cx);
+
+    let menus = cx.update(|cx| cx.get_menus()).expect("菜单已安装");
+    let view = menus
+        .iter()
+        .find(|m| m.name.as_str() == "View")
+        .expect("View 菜单在场");
+    let submenus: Vec<&str> = view
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            OwnedMenuItem::Submenu(sub) => Some(sub.name.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        submenus.contains(&"Theme") && submenus.contains(&"Settings…"),
+        "View 同时含 Theme (add-theme-preference) 与 Settings… (service-config): {submenus:?}"
+    );
+}
+
 /// 3.1: Launcher 期菜单无 View (specs/app-menu-bar: while only the
 /// Launcher is open the menu bar SHALL remain valid without it)。
 #[test]

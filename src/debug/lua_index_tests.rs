@@ -1,16 +1,20 @@
-//! lua-index section 无头契约 (task 3.3): 真实装配链开签 → dedup →
-//! 注入前空命中 → 注入 fixture 后命中/诊断行渲染。
+//! lua-index section 无头契约 (task 3.3/4.2): 真实装配链开签 → dedup →
+//! 注入前空命中 → **注入 ask 经 `service_layer`** → 推送落镜像 →
+//! 命中/诊断行渲染。
 //!
-//! 与 view_tests 的分工: crate 侧测**视图自身** (输入/按钮缝), 本文件测
-//! **主 crate 集成链** (register_builtin → 开签 → 面板 → 渲染服务状态)。
-//! 注入直接走服务 API (`set_roots`) — 输入驱动路径已在 view_tests 覆盖。
+//! 与 view_tests 的分工: crate 侧测**视图自身** (窄缝 fake host), 本文件测
+//! **主 crate 集成链** (register_builtin → 开签 → AppLuaHost → service_layer
+//! → 真服务 → 推送 → 镜像 → 渲染)。等待 = 显式泵到镜像满足条件
+//! (asset_overview_tests 同款纪律; 生产侧由 50ms 泵自愈)。
+//!
+//! **无 `TEST_LOCK`**: 状态随实例、镜像随 app — 每测独立 app/bootstrap
+//! (change lua-language-service-bus design D8, 可与其它测试并行)。
 //!
 //! 显式导入, 不用 glob — 防 `gpui_kit::*` 把 `#[test]` 解析到
 //! `gpui_kit::test` (panel_tests 同款教训)。helper 为 term_rate_tests
 //! 同款本地副本 (codebase 惯例: 样板本地复制不抽公共)。
 
 use std::path::PathBuf;
-use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::dock::PanelHandle;
@@ -22,9 +26,8 @@ use gpui_kit::{
 
 use crate::app::TerminalApp;
 use crate::debug::panel::DebugSectionPanel;
-
-/// 进程级服务单例的串行锁 (本测试是主 crate 内唯一消费者, 预留同款纪律)。
-static TEST_LOCK: Mutex<()> = Mutex::new(());
+use lua_language_service::contract::IndexSnapshot;
+use lua_language_service::IndexPhase;
 
 // ---------- helper (term_rate_tests 同款副本) ----------
 
@@ -97,8 +100,6 @@ fn render_texts(handle: AnyWindowHandle, cx: &mut TestAppContext) -> Vec<String>
     .expect("update window")
 }
 
-// ---------- 3.3 验收 ----------
-
 /// 写 fixture 目录 (pid 隔离) — crate 侧 view_tests 同款本地副本。
 fn write_fixture(tag: &str, files: &[(&str, &str)]) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("lua-sec-{tag}-{}", std::process::id()));
@@ -111,22 +112,26 @@ fn write_fixture(tag: &str, files: &[(&str, &str)]) -> PathBuf {
     dir
 }
 
-/// 轮询服务到分析终点 (服务是真后台线程, 与 gpui executor 无关)。
-fn wait_idle() -> lua_language_service::IndexStatus {
+/// 泵到 lua 镜像满足条件并返回快照 (asset `wait_asset_state` 同款)。
+/// 索引含 init_std_lib 建库, 给 60s 宽界 (与 crate 侧 wait_settled 同)。
+fn wait_lua_snapshot(
+    cx: &mut TestAppContext,
+    app: &Entity<TerminalApp>,
+    pred: impl Fn(&IndexSnapshot) -> bool,
+    what: &str,
+) -> IndexSnapshot {
     let deadline = Instant::now() + Duration::from_secs(60);
     loop {
-        let st = lua_language_service::index_status();
-        match st.phase {
-            lua_language_service::IndexPhase::Idle | lua_language_service::IndexPhase::Failed => {
-                return st;
-            }
-            lua_language_service::IndexPhase::Empty | lua_language_service::IndexPhase::InProgress => {
-                if Instant::now() >= deadline {
-                    panic!("等待 lua 索引落定超时: {st:?}");
-                }
-                std::thread::sleep(Duration::from_millis(2));
+        cx.run_until_parked();
+        app.update(cx, |app, cx| app.poll_sessions(cx));
+        let snap = cx.update(|cx| app.read(cx).service_layer.lua_view().cloned());
+        if let Some(s) = snap {
+            if pred(&s) {
+                return s;
             }
         }
+        assert!(Instant::now() < deadline, "lua 镜像未落定: {what}");
+        std::thread::sleep(Duration::from_millis(4));
     }
 }
 
@@ -134,10 +139,6 @@ fn wait_idle() -> lua_language_service::IndexStatus {
 /// 合并控制负载。注入前空态 / 注入后命中+诊断 / dedup 全在一个测试里。
 #[gpui_kit::test]
 fn lua_index_section_open_dedup_and_render(cx: &mut TestAppContext) {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-    // 进程级单例基线复位 (防同二进制内其它测试残留)。
-    lua_language_service::set_roots(Vec::new());
-
     let dir = write_fixture(
         "sec",
         &[
@@ -146,8 +147,8 @@ fn lua_index_section_open_dedup_and_render(cx: &mut TestAppContext) {
         ],
     );
 
-    // open_app = 真实装配链: TerminalApp::new → register_builtin (lua-index
-    // 登记) → menu::install。
+    // open_app = 真实装配链: TerminalApp::new → ServiceLayer::bootstrap
+    // (含 lua 注册/装载/订阅) → register_builtin (lua-index 登记) → menu。
     let (handle, app) = open_app(cx);
     assert!(
         crate::debug::section_by_id("lua-index").is_some(),
@@ -161,7 +162,8 @@ fn lua_index_section_open_dedup_and_render(cx: &mut TestAppContext) {
     let second = section_entity(cx, &app, "lua-index");
     assert_eq!(first, second, "同 id 二次开签须 dedup 到同一面板");
 
-    // ---- 注入前: 空命中 (spec scenario: Search before injection shows nothing) ----
+    // ---- 注入前: 空命中 (spec scenario: Search before injection shows
+    // nothing; 镜像未推过 → 空态行) ----
     let texts = render_texts(handle, cx);
     for expect in ["hits=0", "phase=Empty", "roots=(none)", "diagnostics=0"] {
         assert!(
@@ -170,21 +172,42 @@ fn lua_index_section_open_dedup_and_render(cx: &mut TestAppContext) {
         );
     }
 
-    // ---- 注入 fixture → 后台索引 → 渲染命中/诊断 ----
-    lua_language_service::set_roots(vec![dir.clone()]);
-    let st = wait_idle();
-    assert_eq!(
-        st.phase,
-        lua_language_service::IndexPhase::Idle,
-        "注入后须落定: {st:?}"
+    // ---- 注入 ask 经 service_layer (spec: submission replaces; 用户操作
+    // 一律 ask) → 服务后台索引 → 推送落镜像 ----
+    app.update(cx, |app, _| {
+        app.service_layer
+            .submit_lua_set_roots(vec![dir.clone()])
+            .expect("注入 ask 已受理 (lua Available)");
+    });
+    let snap = wait_lua_snapshot(cx, &app, |s| s.status.phase == IndexPhase::Idle, "Idle");
+    assert_eq!(snap.status.file_count, 2, "两文件计入: {snap:?}");
+    assert!(snap.status.elapsed_ms.is_some(), "elapsed 落定: {snap:?}");
+    assert!(!snap.diagnostics.is_empty(), "镜像携带诊断 (带内下传)");
+    assert!(
+        snap.diagnostics[0].file.ends_with("broken.lua"),
+        "诊断定位到坏文件: {:?}",
+        snap.diagnostics[0]
     );
-    assert_eq!(st.file_count, 2, "两文件计入");
+    let notices = app.update(cx, |app, _| app.service_layer.take_notices());
+    assert!(notices.is_empty(), "成功路径零噪音: {notices:?}");
 
-    // 1s tick → notify → 重绘 (term_rate 同款时钟推进)。
-    cx.executor().advance_clock(Duration::from_secs(1));
-    cx.run_until_parked();
+    // ---- 1s tick → 视图重发空查询 → 回执落 hits 镜像 → 重渲染 ----
+    let render_deadline = Instant::now() + Duration::from_secs(30);
+    let texts = loop {
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        app.update(cx, |app, cx| app.poll_sessions(cx));
+        let texts = render_texts(handle, cx);
+        if texts.iter().any(|t| t.starts_with("on_ready fn ")) {
+            break texts;
+        }
+        assert!(
+            Instant::now() < render_deadline,
+            "命中行未渲染\n实际 texts={texts:?}"
+        );
+        std::thread::sleep(Duration::from_millis(4));
+    };
 
-    let texts = render_texts(handle, cx);
     for expect in ["files=2", "phase=Idle", "hits=", "diagnostics="] {
         assert!(
             texts.iter().any(|t| t.contains(expect)),
@@ -202,7 +225,5 @@ fn lua_index_section_open_dedup_and_render(cx: &mut TestAppContext) {
         "诊断行 `error <file>…` 须渲染\n实际 texts={texts:?}"
     );
 
-    // 收尾复位 (不污染同进程其它测试)。
-    lua_language_service::set_roots(Vec::new());
     let _ = std::fs::remove_dir_all(&dir);
 }

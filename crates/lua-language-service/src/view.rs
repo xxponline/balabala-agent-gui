@@ -1,32 +1,64 @@
-//! `lua-index` debug section 视图 (design D1: view 住 crate, 主 crate 只接线)。
+//! `lua-index` debug section 视图 (design D1: view 住 crate, 主 crate 只接线;
+//! change lua-language-service-bus design D2: 数据经**窄缝 `LuaHost`**——
+//! 形态对齐 asset `AssetHost` / agent `TerminalBus`, view 不触
+//! `TerminalApp` 类型, 故仍可住在库 crate 里)。
 //!
 //! **构造无 window** (factory 签名 `fn(&str, &mut Context<TerminalApp>)`,
 //! design D1 的三行 adapter) — `InputState::new` 需 window, 故输入实体在
 //! **首帧渲染时惰性创建** (render 拿得到 `&mut Window`), 仅一次。
 //!
-//! **渲染直读服务**: 每次 render 同步读 `index_status/search_symbols/
-//! diagnostics_all` — 1s tick 只负责在后台状态变化时 `notify` 触发重绘,
+//! **渲染读镜像**: 每次 render 经 host 读 `index_changed` 推来的快照与
+//! 搜索回执 — 1s tick 只负责在后台状态变化时 `notify` 触发重绘,
 //! 输入框 observe 变化即 notify (spec: as the user types, 无显式提交)。
-//! 实体亡 → tick Task 随之取消 (关签即停, 同其它 section)。
+//! 提交判据 = 查询变 **或** 快照新鲜度变 (对齐旧"每 render 重查"语义,
+//! 频次受推送 1/s 节流约束)。实体亡 → tick Task 随之取消 (关签即停)。
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::base::TestTextExt;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::{
-    AppContext, AsyncApp, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Subscription, Task, Window, div,
+    App, AppContext, AsyncApp, Context, Entity, InteractiveElement, IntoElement, ParentElement,
+    Render, StatefulInteractiveElement, Styled, Subscription, Task, Window, div,
 };
 
-use crate::service::{diagnostics_all, index_status, search_symbols, set_roots};
-use crate::types::{IndexStatus, LuaDiagnostic, SymbolHit};
+use crate::contract::IndexSnapshot;
+use crate::types::{IndexPhase, IndexStatus, LuaDiagnostic, SymbolHit};
+
+/// 面向 GUI 宿主的**窄缝**（change lua-language-service-bus design D2；
+/// 形态对齐 asset `AssetHost` / agent `TerminalBus`——view 只表达语义,
+/// 不触 `TerminalApp` 类型, 宿主实现由 binary 侧提供）。
+pub trait LuaHost: Send + Sync + 'static {
+    /// 索引快照镜像（服务经 `lua.index_changed` 推来的带内快照;
+    /// `None` = 尚未推过 → 视图按空态显示）。
+    fn snapshot(&self, cx: &App) -> Option<IndexSnapshot>;
+
+    /// 搜索结果镜像:（回显 query, 命中）——视图按当前输入比对新鲜度,
+    /// 不符即显空（spec: 陈旧回执不覆盖当前查询）。
+    fn hits(&self, cx: &App) -> Option<(String, Vec<SymbolHit>)>;
+
+    /// 注入 root 集（ask；空 = 清空）——失败由宿主点名进 notice
+    /// （spec: failure ... naming the operation）。
+    fn set_roots(&self, roots: Vec<PathBuf>, cx: &mut App);
+
+    /// 发起符号搜索 ask（实时搜索 = 每次输入/状态变化一发）。
+    fn search(&self, query: String, cx: &mut App);
+}
 
 /// 命中/诊断行渲染上限 — 调试视图防巨量结果拖垮布局 (超出显示截断行)。
 const ROW_LIMIT: usize = 100;
 
 pub struct LuaIndexView {
+    /// 宿主窄缝（design D2）：镜像读取与 ask 发送全部经它。
+    host: Arc<dyn LuaHost>,
+    /// 上次提交的搜索串（`None` = 尚未提交——首帧即发, 保证"注入即见"）。
+    last_query: Option<String>,
+    /// 上次提交时的快照新鲜度 (roots, file_count, phase)——索引状态变化
+    /// 即重发当前查询（对齐旧"每 render 重查"语义, 频次受 1/s 推送节流）。
+    last_freshness: Option<(Vec<PathBuf>, usize, IndexPhase)>,
     /// root 注入输入 (首帧惰性建, 见文件头)。
     root_input: Option<Entity<InputState>>,
     /// 符号搜索输入 (同上; 变化即 notify → 重绘重搜)。
@@ -40,7 +72,7 @@ pub struct LuaIndexView {
 }
 
 impl LuaIndexView {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    pub fn new(cx: &mut Context<Self>, host: Arc<dyn LuaHost>) -> Self {
         let task = cx.spawn(async move |this, cx: &mut AsyncApp| {
             loop {
                 cx.background_executor()
@@ -53,6 +85,9 @@ impl LuaIndexView {
             }
         });
         Self {
+            host,
+            last_query: None,
+            last_freshness: None,
             root_input: None,
             query_input: None,
             _subs: Vec::new(),
@@ -84,8 +119,8 @@ impl LuaIndexView {
                         input.update(cx, |state, cx| state.set_value(text, window, cx));
                     }
                 });
-                // 选完即注入 — 与 inject 按钮同一 set_roots 入口。
-                set_roots(vec![inject]);
+                // 选完即注入 — 与 inject 按钮同一 set_roots 入口 (经窄缝)。
+                view.host.set_roots(vec![inject], cx);
                 cx.notify();
             })
             .ok();
@@ -114,11 +149,14 @@ impl LuaIndexView {
         };
         let text = input.read(cx).value().to_string();
         let trimmed = text.trim();
-        set_roots(if trimmed.is_empty() {
-            Vec::new()
-        } else {
-            vec![PathBuf::from(trimmed)]
-        });
+        self.host.set_roots(
+            if trimmed.is_empty() {
+                Vec::new()
+            } else {
+                vec![PathBuf::from(trimmed)]
+            },
+            cx,
+        );
         cx.notify(); // 立即反映 InProgress/Empty
     }
 }
@@ -190,15 +228,46 @@ impl Render for LuaIndexView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_inputs(window, cx);
 
-        // 直读服务 (渲染期同步读; 查询读锁, 最坏等一批索引 — D5)。
-        let status = index_status();
+        // 经宿主窄缝读镜像 (design D2; 1s tick 醒来重读, 快照带内)。
+        let snap = self.host.snapshot(cx);
+        let status = snap.as_ref().map(|s| s.status.clone()).unwrap_or(IndexStatus {
+            roots: Vec::new(),
+            file_count: 0,
+            elapsed_ms: None,
+            phase: IndexPhase::Empty,
+            error: None,
+        });
+        let diagnostics = snap
+            .as_ref()
+            .map(|s| Arc::clone(&s.diagnostics))
+            .unwrap_or_default();
         let query = self
             .query_input
             .as_ref()
             .map(|q| q.read(cx).value().to_string())
             .unwrap_or_default();
-        let hits = search_symbols(&query);
-        let diagnostics = diagnostics_all();
+
+        // 提交判据: 查询变 **或** 快照新鲜度变 (对齐旧"每 render 重查",
+        // 上限受推送 1/s 节流)。
+        let freshness = Some((
+            status.roots.clone(),
+            status.file_count,
+            status.phase,
+        ));
+        if self.last_query.as_deref() != Some(query.as_str())
+            || self.last_freshness != freshness
+        {
+            self.last_query = Some(query.clone());
+            self.last_freshness = freshness;
+            self.host.search(query.clone(), cx);
+        }
+        // 回执新鲜度: 回显 query == 当前输入才显示 (陈旧回执显空)。
+        let hits: Vec<SymbolHit> = self
+            .host
+            .hits(cx)
+            .filter(|(q, _)| q == &query)
+            .map(|(_, h)| h)
+            .unwrap_or_default();
 
         let root_input = self
             .root_input

@@ -633,6 +633,7 @@ dependencies = [
  "agent-service",
  "asset-service",
  "contracts",
+ "cpp-language-service",
  "crossterm",
  "directories",
  "futures",
@@ -643,6 +644,7 @@ dependencies = [
  "rfd",
  "serde",
  "serde_json",
+ "service-config",
  "service-manager",
  "solution-service",
  "tokio",
@@ -1409,6 +1411,19 @@ name = "countme"
 version = "3.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7704b5fdd17b18ae31c4c1da5a2e0305a2bf17b5249300a9ee9ed7b72114c636"
+
+[[package]]
+name = "cpp-language-service"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "gpui-kit",
+ "rfd",
+ "serde",
+ "serde_json",
+ "service-config",
+ "service-core",
+]
 
 [[package]]
 name = "cpufeatures"
@@ -4764,8 +4779,10 @@ dependencies = [
  "emmy_lsp_types",
  "emmylua_code_analysis",
  "emmylua_parser",
+ "futures",
  "gpui-kit",
  "rfd",
+ "service-core",
  "tokio-util",
 ]
 
@@ -7753,6 +7770,14 @@ dependencies = [
  "ryu",
  "serde",
  "unsafe-libyaml",
+]
+
+[[package]]
+name = "service-config"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
