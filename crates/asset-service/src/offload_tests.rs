@@ -128,6 +128,7 @@ async fn enumeration_keeps_the_single_worker_free() {
         service: "asset".to_string().into(),
         messaging: msg.clone(),
         runtime_token: Arc::new(NullRuntime),
+        log: Default::default(),
     };
     let mut svc = AssetService::new(ctx);
 
@@ -202,6 +203,7 @@ async fn factory_instance_starts_on_a_real_runtime() {
         service: "asset".to_string().into(),
         messaging: msg,
         runtime_token: Arc::new(NullRuntime),
+        log: Default::default(),
     };
     let mut svc = asset_service_factory(ctx);
     assert!(svc.start().is_ok());

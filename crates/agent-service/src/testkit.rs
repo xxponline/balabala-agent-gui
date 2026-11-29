@@ -127,6 +127,7 @@ pub(crate) fn test_ctx_with(msg: std::sync::Arc<TestMessaging>) -> service_core:
         service: "agent".into(),
         messaging: msg,
         runtime_token: std::sync::Arc::new(NoToken),
+        log: Default::default(),
     }
 }
 

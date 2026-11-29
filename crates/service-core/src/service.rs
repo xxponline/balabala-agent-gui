@@ -78,6 +78,10 @@ pub struct ServiceCtx {
     /// 跨 dylib 时 tokio ambient 上下文是**每份二进制副本各自的 thread-
     /// local**，不 enter 就看不到宿主 runtime）。
     pub runtime_token: Arc<dyn RuntimeToken>,
+    /// 日志 sink 注入（change `add-core-logging` design D2）：loader 为
+    /// DLL 实例填宿主 sink + `plugin:<id>` 标签；内部服务/测试用默认
+    /// （`sink = None`）。
+    pub log: crate::log_sink::LogToken,
 }
 
 /// 每实例服务对象（内部 crate 与 DLL 服务同一契约，D1：仅符号来源不同）。
@@ -209,6 +213,7 @@ mod tests {
             service: "echo".into(),
             messaging: m.clone(),
             runtime_token: Arc::new(NullToken),
+            log: Default::default(),
         };
         (ctx, m)
     }

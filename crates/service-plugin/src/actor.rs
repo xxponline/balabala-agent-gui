@@ -78,6 +78,9 @@ pub fn actor_service<A: Actor>(
     args: A::Args,
     build: impl FnOnce(&ActorRef<A>, &ServiceCtx) -> Box<dyn Ingress> + Send + Sync + 'static,
 ) -> ActorService<A> {
+    // 插件镜像日志接入 (add-core-logging D2): 构造期即装 Forwarder,
+    // 早于 start——factory/构造阶段的日志也能转发 (sink 未注入时 no-op)
+    crate::log_forward::ensure_forwarder(&ctx);
     ActorService {
         ctx,
         args: Some(args),

@@ -11,6 +11,10 @@ crate-type = ["cdylib"]
 service-core = { path = "../service-core" }
 service-plugin = { path = "../service-plugin" }
 contracts = { path = "../contracts" }
+# add-core-logging task 2.3: 自检日志 (经镜像 Forwarder 转发宿主)
+log = "0.4"
+# task 2.4: 插件内 tracing 事件探针 (feature 由 service-plugin 锚点同图统一)
+tracing = "0.1"
 kameo = "0.22.2"
 # ⚠ features 必须与另一侧 (service-manager / service-plugin / example-plugin) 完全一致:
 # tokio 须是 host 与 dylib 的**同一编译单元**, 否则 TypeId 分叉、
@@ -20,3 +24,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"
 [build-dependencies]
 # 构建指纹嵌入 (一行调用, task 3.2)
 service-plugin = { path = "../service-plugin" }
+
+# add-core-logging 3.3: 采纳 workspace print 守门
+[lints]
+workspace = true

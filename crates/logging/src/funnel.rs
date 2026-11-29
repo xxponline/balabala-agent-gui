@@ -1,0 +1,356 @@
+//! 单漏斗（design D3）：宿主 `log` 宏记录与插件转发记录都经此
+//! [`log::Log`] 实现 → 闸3 权威过滤 → ring → JSONL 文件。
+//!
+//! 与 flexi 的分工：本类型自持 `log::Log`（格式、ring、控制台归我们），
+//! flexi 的 [`FileLogWriter`] 提供滚动机制（Age∩Size、时间戳命名、保留
+//! 份数、阻塞直写），其 [`json_format`] 只做 Record→JSON 行的序列化——
+//! 时间戳取共享 `DeferredNow`，与 ring 内条目同源。
+
+use crate::entry::{entry_from, LogEntry};
+use crate::ring::Ring;
+use flexi_logger::writers::{FileLogWriter, LogWriter};
+use flexi_logger::{
+    Age, Cleanup, Criterion, DeferredNow, FileSpec, LogSpecification, Naming, WriteMode,
+};
+use log::{LevelFilter, Metadata, Record};
+use std::cell::RefCell;
+use std::io::Write as _;
+use std::path::PathBuf;
+use std::sync::{Arc, RwLock};
+
+/// 双条件滚动的体积保险丝（design D6：10MB）。
+pub const DEFAULT_MAX_SIZE: u64 = 10 * 1024 * 1024;
+/// 保留份数（design D6：14 ≈ 两周）。
+pub const DEFAULT_KEEP: usize = 14;
+
+thread_local! {
+    /// 当前记录的来源标签（`host` | `plugin:<id>`）。
+    ///
+    /// 只被**宿主镜像**代码触碰：插件 Forwarder 经 sink 参数把 src 传进来，
+    /// 宿主 sink 用 [`with_src`] 作用域设置——跨镜像 TLS 各自独立（D12 同款
+    /// 边界），故 src 绝不依赖插件侧 TLS。
+    static SRC: RefCell<String> = RefCell::new(String::from("host"));
+}
+
+/// 作用域设置 src（宿主 sink 调用插件转发记录时使用），Drop 守卫防泄漏。
+pub(crate) fn with_src<T>(src: &str, f: impl FnOnce() -> T) -> T {
+    struct Guard(String);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            SRC.with(|c| *c.borrow_mut() = std::mem::take(&mut self.0));
+        }
+    }
+    let prev = SRC.with(|c| std::mem::replace(&mut *c.borrow_mut(), src.to_string()));
+    let _guard = Guard(prev);
+    f()
+}
+
+/// 构建选项（生产默认见 [`crate::InitOptions`]；单测直造 Funnel 用）。
+pub struct FunnelOptions {
+    /// `None` = 无文件输出（降级路径，spec: 启动不被日志阻断）。
+    pub dir: Option<PathBuf>,
+    /// 已解析的过滤 spec（闸3）。
+    pub spec: LogSpecification,
+    /// 体积保险丝字节数。
+    pub max_size: u64,
+    /// 保留份数。
+    pub keep: usize,
+    /// debug 控制台镜像（release 无控制台，恒 false）。
+    pub console: bool,
+}
+
+/// 日志漏斗：唯一权威过滤点（D5 闸3）+ 双输出（ring + JSONL 文件）。
+pub struct Funnel {
+    spec: RwLock<LogSpecification>,
+    ring: Arc<Ring>,
+    /// 文件写手（`None` = 降级，仅 ring + 控制台）。
+    pub(crate) file: Option<FileLogWriter>,
+    console: bool,
+}
+
+impl Funnel {
+    /// 构建（不注册全局）。文件路径失败 → `file = None` 降级，不 panic。
+    pub fn build(opts: FunnelOptions, ring: Arc<Ring>) -> Self {
+        let file = opts.dir.and_then(|dir| build_writer(&dir, opts.max_size, opts.keep));
+        Funnel {
+            spec: RwLock::new(opts.spec),
+            ring,
+            file,
+            console: opts.console,
+        }
+    }
+
+    /// 运行时整体替换 spec（viewer 级别控制，design D5：宿主权威、插件同样生效）。
+    pub fn set_spec(&self, spec: LogSpecification) {
+        *self.spec.write().expect("spec poisoned") = spec;
+    }
+
+    /// 运行时按单级过滤（`LogSpecification` 默认级）。
+    pub fn set_level_filter(&self, level: LevelFilter) {
+        self.set_spec(LogSpecification::builder().default(level).build());
+    }
+
+    /// 当前默认级（viewer 显示用）。
+    pub fn level_filter(&self) -> LevelFilter {
+        self.spec
+            .read()
+            .expect("spec poisoned")
+            .level_for_module(None)
+            .unwrap_or(LevelFilter::Off)
+    }
+
+    /// ring 引用（查看器数据源）。
+    pub fn ring(&self) -> &Arc<Ring> {
+        &self.ring
+    }
+}
+
+fn build_writer(dir: &PathBuf, max_size: u64, keep: usize) -> Option<FileLogWriter> {
+    if let Err(e) = std::fs::create_dir_all(dir) {
+        bootstrap_warn(&format!("日志目录创建失败, 降级无文件输出: {e}"));
+        return None;
+    }
+    let file_spec = FileSpec::default()
+        .directory(dir)
+        .basename("balabala-agent-gui")
+        .suppress_timestamp()
+        .suffix("log");
+    // D6: 双条件先到先转 (Age(Day) ∩ Size 保险丝), 时间戳命名, keep 14,
+    // 阻塞直写 (崩溃前最后几行不丢)。
+    match FileLogWriter::builder(file_spec)
+        .rotate(
+            Criterion::AgeOrSize(Age::Day, max_size),
+            Naming::Timestamps,
+            Cleanup::KeepLogFiles(keep),
+        )
+        .write_mode(WriteMode::Direct)
+        .format(json_format)
+        .try_build()
+    {
+        Ok(w) => Some(w),
+        Err(e) => {
+            bootstrap_warn(&format!("日志文件打开失败, 降级无文件输出: {e}"));
+            None
+        }
+    }
+}
+
+/// 启动早期的自举警告：此时日志系统尚未接管，直写 stderr 是唯一通道。
+#[allow(clippy::print_stderr)] // 本 crate 即日志系统; 控制台镜像同理
+pub(crate) fn bootstrap_warn(msg: &str) {
+    let _ = writeln!(std::io::stderr().lock(), "[logging] {msg}");
+}
+
+/// JSONL 序列化（文件路径唯一格式器；ring 条目经同一 [`entry_from`] 同源）。
+pub(crate) fn json_format(
+    w: &mut dyn std::io::Write,
+    now: &mut DeferredNow,
+    record: &Record<'_>,
+) -> std::io::Result<()> {
+    let entry = SRC.with(|c| entry_from(now, record, &c.borrow()));
+    let mut line = serde_json::to_string(&entry).map_err(std::io::Error::other)?;
+    line.push('\n');
+    w.write_all(line.as_bytes())
+}
+
+/// debug 控制台镜像（人读彩色；文件是结构化 JSONL——两种编码同一内容）。
+#[allow(clippy::print_stderr)] // 本 crate 即日志系统: 有意直写 stderr
+fn write_console(entry: &LogEntry) {
+    let color = match entry.level.as_str() {
+        "ERROR" => 31,
+        "WARN" => 33,
+        "INFO" => 32,
+        "DEBUG" => 36,
+        _ => 90,
+    };
+    let time = if entry.ts.len() >= 23 { &entry.ts[11..23] } else { &entry.ts };
+    let loc = match (&entry.file, entry.line) {
+        (Some(f), Some(l)) => format!(" {f}:{l}"),
+        _ => String::new(),
+    };
+    let mut err = std::io::stderr().lock();
+    let _ = writeln!(
+        err,
+        "\x1b[{color}m{:<5}\x1b[0m {time} [{}] ({}) {}{loc}",
+        entry.level, entry.tag, entry.src, entry.msg
+    );
+}
+
+impl log::Log for Funnel {
+    fn enabled(&self, metadata: &Metadata<'_>) -> bool {
+        self.spec
+            .read()
+            .expect("spec poisoned")
+            .enabled(metadata.level(), metadata.target())
+    }
+
+    fn log(&self, record: &Record<'_>) {
+        // 闸3: 唯一权威过滤 (插件记录也走这里 —— 镜像侧不过滤)
+        if !self.enabled(record.metadata()) {
+            return;
+        }
+        let mut now = DeferredNow::new();
+        let entry = SRC.with(|c| entry_from(&mut now, record, &c.borrow()));
+        if self.console {
+            write_console(&entry);
+        }
+        self.ring.push(entry);
+        if let Some(file) = &self.file {
+            // 同一 now/src → format 内重建的 entry 与 ring 条目同源同 ts。
+            // 写失败 best-effort: 日志不得反噬业务路径。
+            let _ = file.write(&mut now, record);
+        }
+    }
+
+    fn flush(&self) {
+        if let Some(file) = &self.file {
+            let _ = file.flush();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use log::Log as _;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("logging-{}-{tag}-{nanos}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        dir
+    }
+
+    // 单表达式内建 Record: format_args! 的临时值活到语句末, 不外泄
+    fn log_msg(funnel: &Funnel, level: log::Level, target: &str, msg: &str) {
+        funnel.log(
+            &Record::builder()
+                .level(level)
+                .target(target)
+                .file(Some("src/x.rs"))
+                .line(Some(42))
+                .args(format_args!("{msg}"))
+                .build(),
+        );
+    }
+
+    fn opts(dir: Option<PathBuf>, spec: &str, max_size: u64, keep: usize) -> FunnelOptions {
+        FunnelOptions {
+            dir,
+            spec: LogSpecification::parse(spec).unwrap(),
+            max_size,
+            keep,
+            console: false,
+        }
+    }
+
+    #[test]
+    fn record_is_readable_immediately_after_emission() {
+        let dir = temp_dir("immediate");
+        let funnel = Funnel::build(opts(Some(dir.clone()), "debug", DEFAULT_MAX_SIZE, 14), Arc::new(Ring::new(8)));
+        log_msg(&funnel, log::Level::Info, "agent_service::shell", "立即可读");
+        funnel.flush();
+        let found = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .any(|e| {
+                std::fs::read_to_string(e.path())
+                    .map(|c| c.contains("立即可读"))
+                    .unwrap_or(false)
+            });
+        assert!(found, "记录写出后立即可读 (spec: A record is readable immediately)");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn jsonl_line_parses_with_required_fields() {
+        let dir = temp_dir("schema");
+        let funnel = Funnel::build(opts(Some(dir.clone()), "debug", DEFAULT_MAX_SIZE, 14), Arc::new(Ring::new(8)));
+        log_msg(&funnel, log::Level::Warn, "example_plugin::foo", "插件消息");
+        funnel.flush();
+        let line = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .flat_map(|e| std::fs::read_to_string(e.path()).unwrap_or_default().lines().map(str::to_string).collect::<Vec<_>>())
+            .find(|l| l.contains("插件消息"))
+            .expect("应有该行");
+        let v: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(v["level"], "WARN");
+        assert_eq!(v["tag"], "example-plugin");
+        assert_eq!(v["target"], "example_plugin::foo");
+        assert_eq!(v["src"], "host");
+        assert!(v["ts"].as_str().unwrap().contains('T'));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rotation_is_bounded_and_triggered_by_size() {
+        let dir = temp_dir("rotate");
+        // 体积保险丝调小: 每条 ~200B, 600B 保险丝 → 几条即转
+        let funnel = Funnel::build(opts(Some(dir.clone()), "debug", 600, 1), Arc::new(Ring::new(64)));
+        for i in 0..30 {
+            log_msg(&funnel, log::Level::Info, "logging", &format!("rotation probe line {i:03} with some padding bytes to grow"));
+        }
+        funnel.flush();
+        let files: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.path().extension().map_or(false, |x| x == "log"))
+            .collect();
+        assert!(files.len() >= 2, "体积触发滚动应产生多个文件, got {}", files.len());
+        // keep=1: 1 归档 + 当前 ≤ 3 (留 slack 防平台命名差异)
+        assert!(files.len() <= 3, "保留有界 (keep=1), got {}", files.len());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unwritable_dir_degrades_without_panic() {
+        // 目标路径被一个文件占住 → create_dir_all 失败 → file=None 降级
+        let base = temp_dir("nowrite");
+        let blocker = base.join("blocker");
+        std::fs::write(&blocker, b"x").unwrap();
+        let funnel = Funnel::build(
+            opts(Some(blocker.join("logs")), "debug", DEFAULT_MAX_SIZE, 14),
+            Arc::new(Ring::new(8)),
+        );
+        assert!(funnel.file.is_none(), "应降级为无文件输出");
+        // 降级下 ring 仍工作 (spec: 启动不被日志阻断)
+        log_msg(&funnel, log::Level::Info, "logging", "降级仍可用");
+        assert_eq!(funnel.ring().snapshot().len(), 1);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn level_filter_gates_records() {
+        let ring = Arc::new(Ring::new(8));
+        let funnel = Funnel::build(opts(None, "info", DEFAULT_MAX_SIZE, 14), ring.clone());
+        log_msg(&funnel, log::Level::Debug, "logging", "debug 被过滤");
+        log_msg(&funnel, log::Level::Info, "logging", "info 放行");
+        let snap = ring.snapshot();
+        assert_eq!(snap.len(), 1);
+        assert_eq!(snap[0].msg, "info 放行");
+        // 运行时调级 (spec: Runtime filter change affects plugin records 的机制面)
+        funnel.set_level_filter(LevelFilter::Debug);
+        log_msg(&funnel, log::Level::Debug, "logging", "调级后放行");
+        assert_eq!(ring.snapshot().len(), 2);
+        assert_eq!(funnel.level_filter(), LevelFilter::Debug);
+    }
+
+    #[test]
+    fn src_scope_leaks_not_between_records() {
+        let ring = Arc::new(Ring::new(8));
+        let funnel = Funnel::build(opts(None, "trace", DEFAULT_MAX_SIZE, 14), ring.clone());
+        log_msg(&funnel, log::Level::Info, "kameo::actor", "host 侧");
+        with_src("plugin:example-plugin", || {
+            log_msg(&funnel, log::Level::Info, "kameo::actor", "插件侧");
+        });
+        log_msg(&funnel, log::Level::Info, "kameo::actor", "又回 host");
+        let snap = ring.snapshot();
+        assert_eq!(snap[0].src, "host");
+        assert_eq!(snap[1].src, "plugin:example-plugin");
+        assert_eq!(snap[2].src, "host");
+        // tag 消歧: 同 target 两实例靠 src 区分 (spec scenario)
+        assert_eq!(snap[0].tag, snap[1].tag);
+    }
+}

@@ -4,6 +4,13 @@
 members = [".", "crates/*"]
 resolver = "3"
 
+# change add-core-logging task 3.3 (spec: Production runtime output goes
+# through the logging system): 原始 stdout/stderr 写入禁入生产路径——
+# 测试与 build.rs 局部豁免 (#[allow] / 文件头)。
+[workspace.lints.clippy]
+print_stdout = "deny"
+print_stderr = "deny"
+
 [workspace.package]
 edition = "2024"
 
@@ -42,6 +49,16 @@ cpp-language-service = { path = "crates/cpp-language-service" }
 # change cpp-language-service design D11: workspace 每服务一文件的配置约定
 # (抽取自 src/settings/config_file.rs — 服务 crate 无法依赖 binary)。
 service-config = { path = "crates/service-config" }
+# change add-core-logging task 1.5: 核心日志组件, main 第一行 init (design D1)
+logging = { path = "crates/logging" }
+# task 3.1: 生产输出迁移的分级宏 facade (init 在 logging)
+log = "0.4"
+# change add-core-logging task 2.4 (design D9): 宿主图 tracing→log 桥锚点。
+# tracing 的 `log` feature 让事件同时发 log 记录 (无 dispatcher 时——本应用
+# 从不装 tracing subscriber, ztracing cfg 关闭) → gpui/kameo 事件汇入单漏斗。
+# ⚠ 与 service-plugin 侧同 feature 互指: `cargo build -p example-plugin` 是
+# 独立 feature 图, 漏锚 = 插件图 tracing 事件静默丢失 (D12 分叉前科)。
+tracing = { version = "0.1", features = ["log"] }
 
 [dev-dependencies]
 # 仅测试构建启用 (resolver 不会把 dev 特性并入 cargo build)：
@@ -68,3 +85,7 @@ libc = "0.2"
 [target.'cfg(windows)'.dependencies]
 # Toolhelp32 快照数本 pid 线程 (features 按 Win32_* 路径所需)
 windows-sys = { version = "0.61", features = ["Win32_System_Diagnostics_ToolHelp", "Win32_Foundation"] }
+
+# add-core-logging 3.3: 采纳 workspace print 守门
+[lints]
+workspace = true

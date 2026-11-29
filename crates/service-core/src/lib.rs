@@ -19,6 +19,7 @@ pub mod contract_id;
 pub mod envelope;
 pub mod error;
 pub mod fingerprint;
+pub mod log_sink;
 pub mod route;
 pub mod service;
 pub mod state;
@@ -26,6 +27,7 @@ pub mod state;
 pub use contract_id::ContractId;
 pub use envelope::{Envelope, Payload};
 pub use error::{DeadLetterReason, RouteError};
+pub use log_sink::{LogRecordArgs, LogSinkFn, LogToken};
 pub use route::{Address, Corr, InstanceId, Route, ServiceName};
 pub use service::{
     CallFuture, DllServiceFactory, Messaging, RuntimeToken, Service, ServiceCtx, ServiceFactory,

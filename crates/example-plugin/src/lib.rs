@@ -78,10 +78,17 @@ impl Ingress for DemoIngress {
 #[unsafe(no_mangle)]
 #[allow(improper_ctypes_definitions)]
 pub unsafe extern "C-unwind" fn service_create(ctx: ServiceCtx) -> Box<dyn Service> {
-    Box::new(actor_service(ctx, (), |actor, ctx| {
+    let service = actor_service(ctx, (), |actor, ctx| {
         Box::new(DemoIngress {
             actor: actor.clone(),
             ctx: ctx.clone(),
         })
-    }))
+    });
+    // 自检日志 (add-core-logging task 2.3): actor_service 已装 Forwarder,
+    // 此记录经镜像 → 宿主单漏斗, src=plugin:example_plugin
+    log::info!(target: "example_plugin", "demo service created");
+    // tracing→log 桥探针 (task 2.4): 插件镜像 tracing 事件 → 本镜像 log
+    // 记录 → Forwarder → 宿主 (kameo 事件同宏同路)
+    tracing::info!(target: "example_plugin", "plugin tracing bridge probe");
+    Box::new(service)
 }

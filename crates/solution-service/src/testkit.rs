@@ -134,6 +134,7 @@ pub(crate) fn test_ctx(id: u64) -> (ServiceCtx, Arc<TestMessaging>) {
         service: "solution".to_string().into(),
         messaging: msg.clone(),
         runtime_token: Arc::new(NullRuntime),
+        log: Default::default(),
     };
     (ctx, msg)
 }

@@ -13,5 +13,7 @@
 
 pub mod actor;
 pub mod build;
+pub mod log_forward;
 
 pub use actor::{actor_service, ActorService, Ingress, IngressFuture, TypedIngress};
+pub use log_forward::ensure_forwarder;

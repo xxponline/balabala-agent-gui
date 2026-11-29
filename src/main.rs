@@ -15,6 +15,8 @@ mod project_model;
 mod service_layer;
 mod settings;
 mod solution_config;
+// 日志查看器 (add-core-logging): 非门控 — release 常驻 (B 方案)
+mod log_viewer;
 mod property_detail_manager;
 mod shell;
 mod solution_overview;
@@ -25,6 +27,11 @@ mod workspace;
 mod launcher;
 
 fn main() {
+    // 核心日志组件第一行接管 (add-core-logging spec: Logging initializes
+    // before any other subsystem): JSONL + ring + 权威过滤就位, 此后一切
+    // 输出经分级宏。失败不阻断启动 (降级无文件)。
+    logging::init();
+
     // Windows GUI 子系统下 (release, 无控制台) crossterm 的 ANSI 支持探测修复:
     // `supports_ansi()` 先试 enable_vt_processing (需有效控制台句柄, GUI 进程必败),
     // 失败则回退看 TERM != "dumb"。Windows 默认不设 TERM → 返回 false →

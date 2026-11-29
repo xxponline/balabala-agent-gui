@@ -107,6 +107,7 @@ pub(crate) fn test_ctx(id: u64) -> (ServiceCtx, Arc<TestMessaging>) {
         service: "cpp".into(),
         messaging: m.clone(),
         runtime_token: Arc::new(NullToken),
+        log: Default::default(),
     };
     (ctx, m)
 }

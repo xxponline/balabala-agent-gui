@@ -73,6 +73,11 @@ pub fn build(copy_enabled: bool, theme_preference: ThemePreference) -> Vec<Menu>
                 .checked(theme_preference == ThemePreference::Dark),
             ])),
             settings_submenu(&crate::settings::sections()),
+            // View > Logs (add-core-logging specs/app-menu-bar delta): 项常驻
+            // release (机制非 debug 专属); 选中 → 开签/聚焦单实例 (dedup 在
+            // open_log_viewer_tab, 固定 id)。Launcher 期无 View 菜单 —
+            // 本函数只在主窗 build, spec "waits for the main window" 隐含满足。
+            MenuItem::action("Logs", crate::log_viewer::OpenLogViewer),
         ]),
     );
     // Debug 子菜单整块仅 debug 构建产出 (task 6.2, design D5): 数据源
@@ -229,6 +234,24 @@ pub fn install(
                 let _ = handle.update(cx, |_, window, cx| {
                     let _ = weak.update(cx, |app, cx| {
                         app.open_config_panel(&id, window, cx);
+                    });
+                });
+            });
+        });
+    }
+    // 日志查看器开签 (add-core-logging 4.4): View > Logs 点击 → defer
+    // (菜单派发在窗口 update lease 内, 同上教训) → 开签入口。
+    // **不随 debug 门控** — release 常驻 (B 方案)。
+    {
+        let weak = cx.weak_entity();
+        let app: &mut gpui_kit::App = cx;
+        app.on_action::<crate::log_viewer::OpenLogViewer>(move |_action, cx| {
+            let Some(handle) = cx.active_window() else { return };
+            let weak = weak.clone(); // 监听是 Fn, 每次调用 clone 句柄
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |_, window, cx| {
+                    let _ = weak.update(cx, |app, cx| {
+                        app.open_log_viewer_tab(window, cx);
                     });
                 });
             });

@@ -1102,3 +1102,33 @@ fn register_then_rebuild_shows_section_in_debug_menu(cx: &mut TestAppContext) {
         "Edit/Copy 项不得变"
     );
 }
+
+/// add-core-logging 4.4 (specs/app-menu-bar delta): View 菜单含 Logs 项 —
+/// 机制非 debug 专属 (release 常驻), 纯构建直测; Launcher 期无 View 菜单
+/// (spec: waits for the main window)。
+#[test]
+fn view_menu_carries_logs_item() {
+    use crate::theme_preference::ThemePreference;
+
+    let menus: Vec<OwnedMenu> = super::build(false, ThemePreference::System)
+        .into_iter()
+        .map(|m| m.owned())
+        .collect();
+    let view = menus
+        .iter()
+        .find(|m| m.name.as_str() == "View")
+        .expect("View 菜单在场");
+    let has_logs = view.items.iter().any(|i| {
+        matches!(i, OwnedMenuItem::Action { name, .. } if name.as_str() == "Logs")
+    });
+    assert!(has_logs, "View 菜单含 Logs 项 (spec: carry a Logs item)");
+
+    let launcher: Vec<OwnedMenu> = crate::menu::build_launcher()
+        .into_iter()
+        .map(|m| m.owned())
+        .collect();
+    assert!(
+        !launcher.iter().any(|m| m.name.as_str() == "View"),
+        "Launcher 期无 View 菜单 (主窗才出现)"
+    );
+}

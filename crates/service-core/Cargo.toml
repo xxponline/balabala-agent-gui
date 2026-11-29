@@ -9,3 +9,7 @@ description = "服务框架词汇表: Route/Envelope/Payload/ServiceState/RouteE
 [dev-dependencies]
 # 验证 Service::handle 返回的 future executor-agnostic (非 tokio await 可用)
 futures = "0.3"
+
+# add-core-logging 3.3: 采纳 workspace print 守门
+[lints]
+workspace = true

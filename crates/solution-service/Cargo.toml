@@ -21,3 +21,7 @@ serde_json = "1.0"
 # service-plugin / example-plugin 完全一致**（同一编译单元；否则 TypeId
 # 分叉 —— 那几处 Cargo.toml 注释已反复强调）。
 tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"] }
+
+# add-core-logging 3.3: 采纳 workspace print 守门
+[lints]
+workspace = true

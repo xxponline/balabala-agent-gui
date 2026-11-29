@@ -200,6 +200,7 @@ mod tests {
             service: "fake".into(),
             messaging: std::sync::Arc::new(Noop),
             runtime_token: std::sync::Arc::new(NullToken),
+            log: Default::default(),
         };
 
         struct NullToken;

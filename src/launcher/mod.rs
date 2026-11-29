@@ -230,7 +230,7 @@ fn seed_history(history_path: &Path, legacy_path: &Path) {
     if crate::workspace::store::seed_legacy(&mut history, legacy_path)
         && let Err(e) = history.save_at(history_path)
     {
-        eprintln!("workspace history save failed: {e}");
+        log::warn!("workspace history save failed: {e}");
     }
 }
 
@@ -267,7 +267,7 @@ fn open_main_window(cx: &mut App, path: PathBuf) {
                         .set_description(&e)
                         .set_level(rfd::MessageLevel::Error)
                         .show();
-                    eprintln!("failed to load workspaces: {e}");
+                    log::warn!("failed to load workspaces: {e}");
                     std::process::exit(1);
                 }
             };

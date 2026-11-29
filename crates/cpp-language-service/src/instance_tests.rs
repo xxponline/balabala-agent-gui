@@ -4,6 +4,8 @@
 //!
 //! **spawn 类测试 `#[cfg(unix)]`**（脚本桩, design D12）；解析/配置类
 //! 跨平台（不 spawn、PATH 经 `path_override` 注入, 不碰进程环境）。
+// add-core-logging 3.3: 测试模块豁免 — smoke 输出是验收信息
+#![allow(clippy::print_stdout)]
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

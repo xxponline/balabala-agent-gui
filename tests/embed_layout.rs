@@ -3,6 +3,10 @@
 //!
 //! 复现验收报告的缺陷：输入框应位于 VT100 网格最下面，而不是第二行。
 
+// add-core-logging 3.3: 测试豁免 — 诊断输出是测试验收的一部分
+#![allow(clippy::print_stdout)]
+
+
 use std::fs;
 use std::io::Write as _;
 use std::num::NonZeroU16;

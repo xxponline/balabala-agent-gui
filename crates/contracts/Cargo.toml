@@ -5,3 +5,7 @@ edition.workspace = true
 description = "全部服务的类型化 Message 定义 (按服务分目录; 零依赖)"
 
 [dependencies]
+
+# add-core-logging 3.3: 采纳 workspace print 守门
+[lints]
+workspace = true

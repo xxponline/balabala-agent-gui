@@ -148,6 +148,10 @@ pub struct TerminalApp {
     /// (**独立于**文件路径身份), 签关闭时经 `config_tab_removed` 摘除。
     /// **release 常驻** (Settings… 机制非 debug 专属, design D3)。
     pub(crate) settings_tabs: HashMap<String, PanelId>,
+    /// 日志查看器签的面板实体（add-core-logging D7 B 方案：关签清理用 ——
+    /// dedup 真值仍以 `open_tabs` 的 `LOG_VIEWER_TAB_KEY` 为准, 此处只存
+    /// Entity 供 `remove_panel`（测试/后续自关）调用）。**release 常驻**。
+    pub(crate) log_viewer_panel: Option<Entity<crate::log_viewer::LogViewerPanel>>,
 }
 
 /// 按**平台主修饰键**绑一个键位 (task 4.1/4.2, spec: Copy selection with
@@ -294,6 +298,7 @@ impl TerminalApp {
             #[cfg(debug_assertions)]
             debug_tabs: HashMap::new(),
             settings_tabs: HashMap::new(),
+            log_viewer_panel: None,
             dock_area,
             menu_bar: None, // 装配尾部由 menu::install 填入 (design D1)
             copy_enabled: false, // 装配期必无选区 (任务 3.2: 首帧即灰显)
@@ -418,7 +423,7 @@ impl TerminalApp {
         self.theme_preference = mode;
         crate::theme_preference::apply_theme_preference(mode, Some(window), cx);
         if let Err(e) = crate::theme_preference::save_at(mode, &self.theme_preference_path) {
-            eprintln!("theme preference save failed: {e}"); // 便利数据: 不红条
+            log::warn!("theme preference save failed: {e}"); // 便利数据: 不红条
         }
         self.push_tui_theme(cx);
         self.rebuild_menus(cx);
@@ -586,7 +591,7 @@ impl TerminalApp {
             .map(|v| v.sessions.len())
             .unwrap_or(0);
         self.grid_resizes += resized;
-        eprintln!(
+        log::debug!(
             "[grid] pane {w:.0}x{h:.0}px -> {cols}x{rows} cells \
              (cell_w {:.2}, line_h {:.2}); resized {resized} session(s)",
             f32::from(cell_w),
@@ -759,7 +764,7 @@ impl TerminalApp {
                 let mut history = History::load_at(&self.history_path);
                 history.push(path.clone());
                 if let Err(e) = history.save_at(&self.history_path) {
-                    eprintln!("workspace history save failed: {e}");
+                    log::warn!("workspace history save failed: {e}");
                 }
                 // Solution/Project 域状态归服务镜像 (5.4: 视图读镜像,
                 // GUI 不持本地副本); 资产注册经装配单点 (handoff 交树)
@@ -808,9 +813,8 @@ impl TerminalApp {
             Ok(_) => self.kick_input_drain(cx), // 快泵: 回执尽快达
             Err(e) => {
                 let msg = format!("{label}失败: {e}");
-                // 冒烟可复制: 失败文案同步落控制台 (仅 debug; release 无控制台)
-                #[cfg(debug_assertions)]
-                println!("[notice] {msg}");
+                // 冒烟可复制: 失败文案同步落日志 (debug 控制台镜像 + 文件)
+                log::info!("[notice] {msg}");
                 self.notice = Some(msg);
             }
         }
@@ -1179,10 +1183,9 @@ impl TerminalApp {
         // shown in the tab, 签保留)。
         // **路由按 action_id, 不按文案** (design D7) — 改 label 不改行为。
         if let Some((action, text)) = self.service_layer.take_notices().pop() {
-            // 冒烟可复制: 通知 (失败点名 / git 完成事件) 同步落控制台
-            // (仅 debug; release 无控制台)。
-            #[cfg(debug_assertions)]
-            println!("[notice] {text}");
+            // 冒烟可复制: 通知 (失败点名 / git 完成事件) 同步落日志
+            // (debug 控制台镜像; release 落文件——旧 eprintln 在 GUI 子系统下丢失)。
+            log::info!("[notice] {text}");
             if self.sol_config_inflight && action.as_deref() == Some(SOL_ACTION_CREATE) {
                 self.sol_config_inflight = false;
                 self.sol_config_error = Some(text.clone());
@@ -1360,6 +1363,8 @@ impl Render for TerminalApp {
 }
 
 #[cfg(test)]
+// add-core-logging 3.3: 测试豁免 — [dbg]/[F4-diag] 诊断输出是断言辅助
+#[allow(clippy::print_stdout, clippy::print_stderr)]
 mod tests {
     //! 自适应网格分发的无头验证 (spec: Adaptive terminal grid sizing /
     //! Grid resize propagation): canvas paint 量出的 bounds 经 defer 分发,

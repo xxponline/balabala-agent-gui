@@ -305,7 +305,7 @@ fn grid_monospace_diagnostic(text_system: &TextSystem, family: &str) -> Option<S
 }
 
 /// 启动等宽校验 (D2, spec: Resolved font verified as monospace): 首次
-/// 度量时执行 [`grid_monospace_diagnostic`], 有偏差 → eprintln! 诊断
+/// 度量时执行 [`grid_monospace_diagnostic`], 有偏差 → warn 日志
 /// (点名字体与发散值); 每字体族只查一次, 只告警不硬失败。
 fn verify_grid_font_monospace(window: &Window, family: &SharedString) {
     {
@@ -316,7 +316,7 @@ fn verify_grid_font_monospace(window: &Window, family: &SharedString) {
         *done = Some(family.clone());
     }
     if let Some(msg) = grid_monospace_diagnostic(window.text_system(), family) {
-        eprintln!("[terminal-grid] {msg}");
+        log::warn!("[terminal-grid] {msg}");
     }
 }
 
@@ -562,6 +562,8 @@ fn selection_overlay(range: CellRange, screen: &Screen, window: &Window) -> Div 
 }
 
 #[cfg(test)]
+// add-core-logging 3.3: 测试豁免 — 度量转储/诊断输出是断言辅助
+#[allow(clippy::print_stdout, clippy::print_stderr)]
 mod tests {
     //! 行宽契约测试 (spec: Terminal output rendering —
     //! "row's rendered width equals logical column count × cell width")。
@@ -2386,7 +2388,7 @@ mod rate_log {
             .take_stats();
         // 报告槽 (design D7): 在静默门**之前**写 — section 可见时 console
         // 常不渲染 (rn=0), 槽仍须每秒刷新 since_feed (spec: refreshed at
-        // least once per second while visible); stderr 静默行为不变。
+        // least once per second while visible); 报告输出静默行为不变。
         let report = Report {
             echo_avg_ms: if en > 0 { es / en } else { 0 },
             echo_max_ms: emax,
@@ -2406,10 +2408,13 @@ mod rate_log {
         if rn == 0 && fn_ == 0 && en == 0 {
             return; // 静默窗口 (纯闲置)
         }
-        eprintln!("{}", format_line(&report));
+        // add-core-logging 3.2 (debug-console delta): 周期报告源 stderr →
+        // 日志系统; debug 级 = 旧可观察行为 (debug 控制台镜像可见, release
+        // STATIC=Info 不产)。读快照不消费/持续输出语义不变。
+        log::debug!("{}", format_line(&report));
     }
 
-    /// stderr 行格式 (单测锁死 — 改这里等于改 stderr 与 section 的共同口径)。
+    /// 报告行格式 (单测锁死 — 改这里等于改日志报告与 section 的共同口径)。
     fn format_line(r: &Report) -> String {
         format!(
             "[term-rate] 输入→帧 avg={}ms max={}ms (n={} miss={}) | 帧→画 avg={}ms max={}ms (n={}) | feed/s={} render/s={} | 帧KB avg {:.1} max {:.1} | since_feed={}ms | render_cost avg {:.1}ms",

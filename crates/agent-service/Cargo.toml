@@ -8,6 +8,8 @@ edition.workspace = true
 # gpui-kit/vt100/crossterm 为 AgentTerminal 渲染层 (4.1 迁入) 预置,
 # pi-shell-rs 为会话所有权 (SessionIo 实现) —— 与 GUI 侧同版本同特性。
 service-core = { path = "../service-core" }
+# add-core-logging task 3.1: 生产输出迁移的分级宏 facade
+log = "0.4"
 gpui-kit = { version = "0.9.0", features = ["syntect"] }
 vt100 = "0.18.1"
 crossterm = "0.29.0"
@@ -20,3 +22,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"
 [dev-dependencies]
 # 终端测试随迁 (task 4.1): 无头窗口 + ElementSnapshot (与 GUI dev-dep 同款)
 gpui-kit = { version = "0.9.0", features = ["test-support"] }
+
+# add-core-logging 3.3: 采纳 workspace print 守门
+[lints]
+workspace = true

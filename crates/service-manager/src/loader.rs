@@ -195,11 +195,21 @@ impl ServiceManager {
     {
         let messaging: Arc<dyn service_core::Messaging> =
             Arc::new(self.handle_for(id));
+        // add-core-logging D2: DLL 实例注入宿主 sink + plugin 标签;
+        // 内部服务在宿主镜像, 直接走全局 logger, 无注入。
+        let log = match origin {
+            crate::catalog::ServiceOrigin::Internal(_) => Default::default(),
+            crate::catalog::ServiceOrigin::Dll(_) => service_core::LogToken {
+                sink: Some(logging::host_log_sink),
+                src: format!("plugin:{service}"),
+            },
+        };
         let ctx = ServiceCtx {
             instance: id,
             service,
             messaging,
             runtime_token: self.runtime_token(),
+            log,
         };
         match origin {
             crate::catalog::ServiceOrigin::Internal(factory) => {
@@ -295,11 +305,20 @@ impl ServiceManager {
             .ok_or_else(|| LoadError::NoSuchService(name.clone()))?;
         // 建新服务对象 (loading 中)
         let messaging: Arc<dyn service_core::Messaging> = Arc::new(self.handle_for(id));
+        // add-core-logging D2: 同 create_service —— DLL 注入, 内部无
+        let log = match &origin {
+            crate::catalog::ServiceOrigin::Internal(_) => Default::default(),
+            crate::catalog::ServiceOrigin::Dll(_) => service_core::LogToken {
+                sink: Some(logging::host_log_sink),
+                src: format!("plugin:{name}"),
+            },
+        };
         let ctx = ServiceCtx {
             instance: id,
             service: name,
             messaging,
             runtime_token: self.runtime_token(),
+            log,
         };
         let created = match &origin {
             crate::catalog::ServiceOrigin::Internal(factory) => {

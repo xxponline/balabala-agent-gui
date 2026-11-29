@@ -115,6 +115,7 @@ version = "0.1.0"
 dependencies = [
  "crossterm",
  "gpui-kit",
+ "log",
  "pi-shell-rs",
  "service-core",
  "tokio",
@@ -639,6 +640,8 @@ dependencies = [
  "futures",
  "gpui-kit",
  "libc",
+ "log",
+ "logging",
  "lua-language-service",
  "pi-shell-rs",
  "rfd",
@@ -648,6 +651,7 @@ dependencies = [
  "service-manager",
  "solution-service",
  "tokio",
+ "tracing",
  "two-face",
  "vt100",
  "windows-sys 0.61.2",
@@ -2096,9 +2100,11 @@ version = "0.1.0"
 dependencies = [
  "contracts",
  "kameo",
+ "log",
  "service-core",
  "service-plugin",
  "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -2210,6 +2216,19 @@ dependencies = [
  "crc32fast",
  "miniz_oxide 0.9.1",
  "zlib-rs",
+]
+
+[[package]]
+name = "flexi_logger"
+version = "0.32.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5e87b74024da93123949cca26cb6e366744234fdd4d7914eb3dfeab0baa82d51"
+dependencies = [
+ "jiff 1.0.3",
+ "log",
+ "nu-ansi-term",
+ "regex",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -4736,6 +4755,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "logging"
+version = "0.1.0"
+dependencies = [
+ "directories",
+ "flexi_logger",
+ "log",
+ "serde",
+ "serde_json",
+ "service-core",
+]
+
+[[package]]
 name = "loop9"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5240,6 +5271,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c3b335231dfd352ffb0f8017f3b6027a4917f7df785ea2143d8af2adc66980ae"
 dependencies = [
  "winapi",
+]
+
+[[package]]
+name = "nu-ansi-term"
+version = "0.50.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
+dependencies = [
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -7795,6 +7835,7 @@ dependencies = [
  "futures",
  "kameo",
  "libloading",
+ "logging",
  "service-core",
  "tokio",
 ]
@@ -7804,8 +7845,10 @@ name = "service-plugin"
 version = "0.1.0"
 dependencies = [
  "kameo",
+ "log",
  "service-core",
  "tokio",
+ "tracing",
 ]
 
 [[package]]

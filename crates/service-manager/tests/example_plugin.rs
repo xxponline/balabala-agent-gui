@@ -407,3 +407,68 @@ fn task_3_3_dll_singleton_second_load_refused_unload_keeps_library() {
     drop(mgr);
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// add-core-logging task 2.3：插件镜像 Forwarder → 宿主单漏斗端到端
+/// （spec logging: Plugin's own record appears in the shared log /
+/// Dependency events inside a plugin are captured 的机制面）。
+#[test]
+fn task_2_3_plugin_log_reaches_host_pipeline() {
+    let nanos = Instant::now().elapsed().as_nanos();
+    let log_dir = std::env::temp_dir().join(format!(
+        "smf-logcap-{}-{nanos:04x}",
+        std::process::id()
+    ));
+    let _ = std::fs::create_dir_all(&log_dir);
+    // 测试进程内 init（全局 logger = 本进程单漏斗）
+    logging::init_with(logging::InitOptions {
+        dir: Some(log_dir.clone()),
+        spec: "trace".into(),
+        max_size: logging::DEFAULT_MAX_SIZE,
+        keep: logging::DEFAULT_KEEP,
+        console: false,
+    });
+
+    let dir = scan_dir_with_artifact("logcap", false);
+    let (_mgr, _id) = spawn_single(&dir); // load → service_create → 自检日志
+
+    let found = wait_until(
+        || {
+            logging::ring().snapshot().iter().any(|e| {
+                e.src == "plugin:example_plugin" && e.msg.contains("demo service created")
+            })
+        },
+        Duration::from_secs(10),
+    );
+    assert!(
+        found,
+        "ring 应含插件转发记录: {:?}",
+        logging::ring().snapshot()
+    );
+
+    // task 2.4 插件侧: tracing 事件同图同路 (kameo 等依赖同宏) → Forwarder
+    let tracing_found = logging::ring().snapshot().iter().any(|e| {
+        e.src == "plugin:example_plugin" && e.msg.contains("plugin tracing bridge probe")
+    });
+    assert!(
+        tracing_found,
+        "ring 应含插件内 tracing 桥记录: {:?}",
+        logging::ring().snapshot()
+    );
+
+    // 单漏斗同源: 同一记录出现在 JSONL 文件, src 标签正确
+    let in_file = std::fs::read_dir(&log_dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .any(|e| {
+            std::fs::read_to_string(e.path())
+                .map(|c| {
+                    c.contains("\"src\":\"plugin:example_plugin\"")
+                        && c.contains("demo service created")
+                })
+                .unwrap_or(false)
+        });
+    assert!(in_file, "JSONL 文件应含插件记录 (单漏斗同源)");
+
+    let _ = std::fs::remove_dir_all(&log_dir);
+    let _ = std::fs::remove_dir_all(&dir);
+}

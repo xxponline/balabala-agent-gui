@@ -231,6 +231,8 @@ impl crate::session::SessionIo for PiAgentShell {
 }
 
 #[cfg(test)]
+// add-core-logging 3.3: 测试豁免 — 跳过说明/探针输出是测试行为
+#[allow(clippy::print_stdout, clippy::print_stderr)]
 mod tests {
     use super::*;
     use std::fs;
