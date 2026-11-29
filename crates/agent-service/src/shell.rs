@@ -236,7 +236,6 @@ impl crate::session::SessionIo for PiAgentShell {
 mod tests {
     use super::*;
     use std::fs;
-    use std::io::Write as _;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     /// task 1.1 spike: 会话整体必须 Send+Sync (所有权进 `Service: Send + Sync`);
@@ -247,24 +246,65 @@ mod tests {
         assert_send_sync::<PiAgentShell>();
     }
 
-    /// 假 pi: 记录 cwd 并对每个 JSON 请求回 success
-    /// (与 tests/embed_layout.rs 同款, 探活/事件循环可跑通)。
-    fn write_stub(dir: &std::path::Path) -> PathBuf {
-        let pwd_file = dir.join("pwd.txt");
-        let script = format!(
-            "#!/bin/sh\npwd > '{}'\nwhile IFS= read -r line; do\n  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\"\\([^\"]*\\)\".*/\\1/p')\n  printf '{{\"type\":\"response\",\"id\":\"%s\",\"success\":true,\"data\":{{}}}}\\n' \"$id\"\ndone\n",
-            pwd_file.display()
-        );
-        let path = dir.join("fake-pi.sh");
-        let mut f = fs::File::create(&path).unwrap();
-        f.write_all(script.as_bytes()).unwrap();
-        drop(f);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    /// 按需编译共享假 pi 夹具（change fix-windows-test-baseline D1，与
+    /// `src/app.rs` / `tests/embed_layout.rs` 的同名助手保持同步）：
+    /// rustc 出到 temp 缓存（源 mtime 键），唯一名临时 + rename 防互踩。
+    fn ensure_fake_pi(variant: &str) -> PathBuf {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests")
+            .join("fixtures")
+            .join("fake_pi.rs");
+        let mtime = std::fs::metadata(&src)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let exe = if cfg!(windows) { ".exe" } else { "" };
+        let out = std::env::temp_dir().join(format!("balabala-fake-pi{variant}-{mtime}{exe}"));
+        if out.exists() {
+            return out;
         }
-        path
+        // 串行化编译：并行首跑各起一个 rustc 会把冷路径拖过测试等待预算
+        // （实测4并发 → 会话创建超时）；等锁期间赢家建好则直接用。
+        static COMPILE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = COMPILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if out.exists() {
+            return out;
+        }
+        let seq = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let tmp = std::env::temp_dir().join(format!(
+            "balabala-fake-pi{variant}-{mtime}-{}-{seq}.tmp{exe}",
+            std::process::id()
+        ));
+        let st = std::process::Command::new("rustc")
+            .arg("--edition")
+            .arg("2021")
+            .arg(&src)
+            .arg("-o")
+            .arg(&tmp)
+            .status()
+            .expect("rustc 应在 PATH（与 cargo 同工具链）");
+        assert!(st.success(), "rustc 编译假 pi 应成功: {src:?}");
+        let _ = std::fs::remove_file(tmp.with_extension("pdb")); // 孤儿调试符号不进 temp
+        match std::fs::rename(&tmp, &out) {
+            Ok(_) => out,
+            Err(_) if out.exists() => {
+                let _ = std::fs::remove_file(&tmp); // 输家用赢家的完整文件
+                out
+            }
+            Err(_) => tmp, // 极端: 目标不可替换 → 用自己的
+        }
+    }
+
+    /// 假 pi: 记录 cwd 并对每个 JSON 请求回 success
+    /// (与 tests/embed_layout.rs 同款, 探活/事件循环可跑通; 改用共享
+    /// Rust 夹具 —— Win32 不能 spawn .sh)。
+    fn write_stub(_dir: &std::path::Path) -> PathBuf {
+        ensure_fake_pi("")
     }
 
     /// Windows: 解析必须给出可直接 spawn 的文件, 否则

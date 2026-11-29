@@ -367,9 +367,18 @@ fn submit_success_closes_tab_and_appends(cx: &mut TestAppContext) {
     assert_eq!(center_tabs(cx, &app).0.len(), 1, "签已移除, 回 console 单签");
     // 文件落盘 (spec: append + Root outside the workspace is accepted)
     let json = solutions_json(&ws);
+    // 文件落盘 (spec: append + Root outside the workspace is accepted)。
+    // 按 JSON 解析后按 Path 比对 —— 文件文本里反斜杠是转义形态 (\\)，
+    // 裸 contains 在 Windows 恒假（Unix 的 / 无转义，历史上掩盖了这点）
+    let items: Vec<serde_json::Value> =
+        serde_json::from_str(&json).unwrap_or_else(|e| panic!("文件应是合法 JSON: {e}: {json}"));
+    let paths: Vec<&str> = items
+        .iter()
+        .filter_map(|v| v.get("path").and_then(|p| p.as_str()))
+        .collect();
     assert!(
-        json.contains(&outside.to_string_lossy().to_string()),
-        "solutions 文件应含该 root: {json}"
+        paths.iter().any(|p| Path::new(p) == outside.as_path()),
+        "solutions 文件应含该 root: outside={outside:?} paths={paths:?}"
     );
     assert!(cx.update(|cx| app.read(cx).sol_config_error.is_none()), "成功无行内错误");
 }
@@ -416,11 +425,15 @@ fn duplicate_root_blocks_second_submit(cx: &mut TestAppContext) {
         assert_eq!(t.tree().projects.len(), 1, "重复提交零变化 (spec: Re-adding …)");
     });
     let json = solutions_json(&ws);
-    assert_eq!(
-        json.matches(&root.to_string_lossy().to_string()).count(),
-        1,
-        "文件仅一条 item: {json}"
-    );
+    // 按 JSON 解析后比对（反斜杠在文件文本里是转义形态, 裸 matches 恒 0）
+    let items: Vec<serde_json::Value> =
+        serde_json::from_str(&json).unwrap_or_else(|e| panic!("文件应是合法 JSON: {e}: {json}"));
+    assert_eq!(items.len(), 1, "文件仅一条 item: {json}");
+    let p = items[0]
+        .get("path")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default();
+    assert_eq!(Path::new(p), root.as_path(), "唯一条目应是该 root: {json}");
 }
 
 // ---------- 3.3: 未提交关闭 → 零写入 ----------

@@ -277,7 +277,7 @@
         .expect("update window");
 
         // 展开: 库内置切换 + TreeEvent → 面板集合同步
-        let dir_cell = format!("cell-{}/stub-dir", ws.display());
+        let dir_cell = format!("cell-{}", ws.join("stub-dir").display());
         click_id(handle, &dir_cell, cx);
         render(handle, cx);
         cx.update_window(handle, |_, window, _cx| {
@@ -289,13 +289,12 @@
         .expect("update window");
         app_entity.update(cx, |app, cx| {
             let panel = app.asset_overview.read(cx);
-            let ws_path = ws.to_string_lossy().to_string();
             assert!(
-                panel.expanded.contains(&format!("{ws_path}/stub-dir")),
+                panel.expanded.contains(&format!("{}", ws.join("stub-dir").display())),
                 "展开态集合应记录该目录"
             );
             assert!(
-                panel.dir_ids.contains(&format!("{ws_path}/stub-dir")),
+                panel.dir_ids.contains(&format!("{}", ws.join("stub-dir").display())),
                 "目录 id 集合应含该目录"
             );
         });
@@ -315,7 +314,7 @@
             assert!(
                 !panel
                     .expanded
-                    .contains(&format!("{}/stub-dir", ws.display())),
+                    .contains(&format!("{}", ws.join("stub-dir").display())),
                 "折叠后集合应移除该目录"
             );
         });
@@ -382,7 +381,7 @@
         render(handle, cx);
 
         // 目录行: 库内置展开生效 (共存证明), 打开意图为 None → 不入 dedup
-        click_id(handle, &format!("cell-{}/stub-dir", ws.display()), cx);
+        click_id(handle, &format!("cell-{}", ws.join("stub-dir").display()), cx);
         render(handle, cx);
         cx.update_window(handle, |_, window, _cx| {
             assert!(
@@ -393,17 +392,17 @@
         .expect("update window");
         let dir_opened = cx.update(|cx| {
             let app = app.read(cx);
-            app.open_tabs.contains_key(&format!("{}/stub-dir", ws.display()))
+            app.open_tabs.contains_key(&format!("{}", ws.join("stub-dir").display()))
         });
         assert!(!dir_opened, "目录行不产生打开意图 (kind 门禁)");
 
         // 文件行: 点两次 → manager 打开意图 → open_object 认领 .rs →
         // 中槽 viewer 签登记; dedup 保证恰一个 (恰一次语义)
-        click_id(handle, &format!("cell-{}/stub-top.rs", ws.display()), cx);
-        click_id(handle, &format!("cell-{}/stub-top.rs", ws.display()), cx);
+        click_id(handle, &format!("cell-{}", ws.join("stub-top.rs").display()), cx);
+        click_id(handle, &format!("cell-{}", ws.join("stub-top.rs").display()), cx);
         let opened = cx.update(|cx| {
             let app = app.read(cx);
-            app.open_tabs.contains_key(&format!("{}/stub-top.rs", ws.display()))
+            app.open_tabs.contains_key(&format!("{}", ws.join("stub-top.rs").display()))
                 && app.open_tabs.len() == 1
         });
         assert!(
@@ -436,7 +435,7 @@
 
         // 点目录行 (无打开意图) → 根级 on_click 冒泡把键盘/IME 交回
         // active tab 面板 = 终端面板 (design D6-3)
-        click_id(handle, &format!("cell-{}/stub-dir", ws.display()), cx);
+        click_id(handle, &format!("cell-{}", ws.join("stub-dir").display()), cx);
 
         let focused = cx.update_window(handle, |_, window, cx| window.focused(cx))
             .expect("update window");
@@ -461,14 +460,14 @@
         let term_focus = cx.update(|cx| app.read(cx).terminal.read(cx).focus_handle(cx));
 
         // 点 .rs 行 → open 分发 → viewer 签开且成 active tab
-        click_id(handle, &format!("cell-{}/stub-top.rs", ws.display()), cx);
+        click_id(handle, &format!("cell-{}", ws.join("stub-top.rs").display()), cx);
         render(handle, cx);
 
         let viewer_focus = cx.update(|cx| {
             let app = app.read(cx);
             let panel_id = app
                 .open_tabs
-                .get(&format!("{}/stub-top.rs", ws.display()))
+                .get(&format!("{}", ws.join("stub-top.rs").display()))
                 .copied()
                 .expect("点 .rs 行应开 viewer 签");
             let area = app.dock_area.read(cx);
@@ -486,7 +485,7 @@
         cx.run_until_parked();
 
         // 重复点已开行 (dedup 聚焦不换面板) → 冒泡交回 viewer
-        click_id(handle, &format!("cell-{}/stub-top.rs", ws.display()), cx);
+        click_id(handle, &format!("cell-{}", ws.join("stub-top.rs").display()), cx);
 
         let focused = cx.update_window(handle, |_, window, cx| window.focused(cx))
             .expect("update window");
@@ -511,7 +510,7 @@
         render(handle, cx);
 
         cx.update_window(handle, |_, window, cx| {
-            window.right_click(format!("cell-{}/stub-top.rs", ws.display()), cx);
+            window.right_click(format!("cell-{}", ws.join("stub-top.rs").display()), cx);
         })
         .expect("update window");
         cx.run_until_parked();
@@ -541,7 +540,7 @@
         render(handle, cx);
 
         cx.update_window(handle, |_, window, cx| {
-            window.right_click(format!("cell-{}/stub-top.rs", ws.display()), cx);
+            window.right_click(format!("cell-{}", ws.join("stub-top.rs").display()), cx);
         })
         .expect("update window");
         cx.run_until_parked();
@@ -575,7 +574,7 @@
             .and_then(|item| item.text());
         assert_eq!(
             text.as_deref(),
-            Some(format!("{}/stub-top.rs", ws.display())).as_deref(),
+            Some(format!("{}", ws.join("stub-top.rs").display())).as_deref(),
             "复制路径效果应把行的绝对路径写进剪贴板 (服务声明 → 面板执行 → CopyText)"
         );
 
@@ -979,7 +978,7 @@
         setup_filetree(cx, &app, &ws, None);
         render(handle, cx);
 
-        let dir_cell = format!("cell-{}/keepdir", ws.display());
+        let dir_cell = format!("cell-{}", ws.join("keepdir").display());
         click_id(handle, &dir_cell, cx);
         render(handle, cx);
         cx.update_window(handle, |_, window, _cx| {
@@ -1001,12 +1000,11 @@
         })
         .expect("update window");
         app.update(cx, |app, cx| {
-            let ws_path = ws.to_string_lossy().to_string();
             assert!(
                 app.asset_overview
                     .read(cx)
                     .expanded
-                    .contains(&format!("{ws_path}/keepdir")),
+                    .contains(&format!("{}", ws.join("keepdir").display())),
                 "expanded 集合跨刷新保留"
             );
         });
@@ -1165,7 +1163,7 @@
         .expect("update window");
 
         // 展开 keepdir
-        click_id(handle, &format!("cell-{}/keepdir", ws1.display()), cx);
+        click_id(handle, &format!("cell-{}", ws1.join("keepdir").display()), cx);
         render(handle, cx);
         cx.update_window(handle, |_, window, _cx| {
             assert!(window.try_find_by_label("child.txt").is_some(), "展开可见子文件");

@@ -22,10 +22,45 @@ pub fn solutions_path(workspace_dir: &Path) -> PathBuf {
 /// `type` 单列 [`LoadError::UnknownType`]，其余 serde 失败归
 /// [`LoadError::Parse`]。配置字段缺省注入由 DTO 的 `serde(default)` 承担
 /// （缺失 = true，spec: legacy item without flags）。
+///
+/// 路径归一（fix-windows-test-baseline C）：载入即剥 `\\?\` 扩展前缀，
+/// 与 persist 侧同一 helper —— 旧带前缀条目与新 plain 条目身份同形
+/// （no-op 比对不重、文件懒收敛）。
 pub fn parse_items(text: &str) -> Result<Vec<SolutionItem>, LoadError> {
     let values: Vec<serde_json::Value> =
         serde_json::from_str(text).map_err(|e| LoadError::Parse(e.to_string()))?;
-    values.iter().map(parse_item).collect()
+    let items = values
+        .iter()
+        .map(parse_item)
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(items
+        .into_iter()
+        .map(|mut item| {
+            if let SolutionItem::Simple { path, .. } = &mut item {
+                *path = strip_verbatim_prefix(path);
+            }
+            item
+        })
+        .collect())
+}
+
+/// 剥 Windows verbatim 前缀（fix-windows-test-baseline C）：canonicalize
+/// 产出的 `\\?\C:\…` → `C:\…`、`\\?\UNC\server\share` →
+/// `\\server\share`。**persist 与 load 共用此 helper** —— solutions
+/// 文件是可编辑 JSON，路径形态在写入、读出、身份比对三处必须同形。
+/// 非 Windows：canonicalize 不产此前缀 → 恒等。
+pub fn strip_verbatim_prefix(p: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let s = p.to_string_lossy();
+        if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{rest}"));
+        }
+        if let Some(rest) = s.strip_prefix(r"\\?\") {
+            return PathBuf::from(rest.to_string());
+        }
+    }
+    p.to_path_buf()
 }
 
 /// 单 item 解析：`type` 缺失/非对象 → Parse；未知变体 → UnknownType。
@@ -130,6 +165,61 @@ pub fn check_dag(node_count: usize, edges: &[(usize, usize)]) -> Result<(), Load
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// fix-windows-test-baseline C: verbatim 前缀三形态 + 恒等 + 幂等
+    /// （persist/load 同 helper —— 形态在写、读、比对三处同形）。
+    #[test]
+    fn strip_verbatim_prefix_three_forms_and_idempotent() {
+        // plain 恒等（跨平台）
+        assert_eq!(
+            strip_verbatim_prefix(Path::new("/plain/x")),
+            Path::new("/plain/x")
+        );
+        assert_eq!(
+            strip_verbatim_prefix(strip_verbatim_prefix(Path::new("/plain/x")).as_path()),
+            Path::new("/plain/x"),
+            "归一幂等"
+        );
+        #[cfg(windows)]
+        {
+            assert_eq!(
+                strip_verbatim_prefix(Path::new(r"\\?\C:\ws\proj")),
+                Path::new(r"C:\ws\proj")
+            );
+            assert_eq!(
+                strip_verbatim_prefix(Path::new(r"\\?\UNC\srv\share\x")),
+                Path::new(r"\\srv\share\x")
+            );
+            assert_eq!(
+                strip_verbatim_prefix(Path::new(r"C:\plain")),
+                Path::new(r"C:\plain")
+            );
+            assert_eq!(
+                strip_verbatim_prefix(strip_verbatim_prefix(Path::new(r"\\?\C:\x")).as_path()),
+                Path::new(r"C:\x"),
+                "归一幂等"
+            );
+        }
+    }
+
+    /// 载入归一（spec: Historical prefixed entries）：带前缀旧条目 → plain。
+    #[cfg(windows)]
+    #[test]
+    fn parse_items_normalizes_prefixed_paths() {
+        let text = serde_json::json!([{
+            "type": "simple",
+            "path": r"\\?\C:\ws\proj",
+        }])
+        .to_string();
+        let items = parse_items(&text).expect("带前缀条目应可解析");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].path(), Path::new(r"C:\ws\proj"));
+        // 幂等: 归一后再归一不变
+        assert_eq!(
+            strip_verbatim_prefix(items[0].path()),
+            Path::new(r"C:\ws\proj")
+        );
+    }
 
     /// 旧格式 fixture（无配置字段）→ 缺省双 true（spec: legacy item
     /// without flags loads with unchanged behavior）。

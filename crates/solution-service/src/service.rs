@@ -856,20 +856,24 @@ impl SolutionService {
             let _ = self.ctx.messaging.reject(env);
             return;
         };
-        if valid_checker::create_is_noop(&self.items, &create_req.path) {
+        // 路径归一 (fix-windows-test-baseline C): canonicalize 的 `\\?\`
+        // 前缀不进 no-op 比对、不落盘 —— 与 load 侧同一 helper, 两侧同形
+        // （旧带前缀条目归一后与 plain 入参比对相等 → 不重复）
+        let path = loader::strip_verbatim_prefix(&create_req.path);
+        if valid_checker::create_is_noop(&self.items, &path) {
             // 幂等 no-op (spec: Re-adding an existing solution changes
             // nothing): 不写盘、不发树变更、原样回执
             self.reply_to(env, Ok(self.snapshot().await));
             return;
         }
         // 未绑定工作区 (load 从未成功) → 无处落盘; **先查再改内存**,
-        // 不留"内存已改但没落盘"的半吊子状态 (design D5)。
+        // 不留“内存已改但没落盘”的半吊子状态 (design D5)。
         let Some(ws_dir) = self.workspace_dir.clone() else {
             self.reply_to(env, Err(OpError::Persist(NO_BOUND_WORKSPACE.into())));
             return;
         };
         self.items.push(SolutionItem::Simple {
-            path: create_req.path.clone(),
+            path,
             register_to_asset_manager: true,
             git_enabled: true,
         });
@@ -1034,6 +1038,47 @@ mod tests {
                 args: Some(Payload::new(CreateReq { path })),
             },
         )
+    }
+
+    /// fix-windows-test-baseline C (spec: Historical prefixed entries):
+    /// 旧 `\\?\` 条目载入即归一为 plain → plain 再提交 = no-op，
+    /// 不产生重复项；no-op 不写盘，文件保持原样。
+    #[cfg(windows)]
+    #[test]
+    fn legacy_prefixed_entry_normalizes_on_load_and_resubmit_is_noop() {
+        let ws = temp_ws("plain-path");
+        let proj = make_project(&ws, "proj");
+        let prefixed = format!(r"\\?\{}", proj.display()); // canonicalize 形态
+        std::fs::write(
+            loader::solutions_path(&ws),
+            serde_json::json!([{"type": "simple", "path": prefixed}]).to_string(),
+        )
+        .unwrap();
+        let (ctx, msg) = test_ctx(9);
+        let mut svc = SolutionService::new(ctx);
+        drive(
+            &mut svc,
+            ask_env(
+                KIND_LOAD,
+                LoadReq {
+                    workspace_dir: ws.clone(),
+                },
+            ),
+        );
+        assert!(
+            last_reply(&msg).is_ok(),
+            "带前缀条目应可载入: {:?}",
+            last_reply(&msg)
+        );
+        // plain 同路径再提交 → no-op（载入侧已归一, 比对同形）
+        drive(&mut svc, create_env(proj.clone()));
+        assert!(last_reply(&msg).is_ok(), "no-op 也应回执 Ok");
+        let txt = std::fs::read_to_string(loader::solutions_path(&ws)).unwrap();
+        assert_eq!(
+            txt.matches("\"type\"").count(),
+            1,
+            "不得产生重复条目: {txt}"
+        );
     }
 
     /// configure 动作信封：目标在 `node`（design D4 目标单源），值在 `args`。

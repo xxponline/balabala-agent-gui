@@ -134,10 +134,13 @@ fn resign_ad_hoc(dest: &std::path::Path) {
     let _ = dest;
 }
 
-/// 把产物拷进临时扫描目录并改写 export trie 的契约名 `NAME` 边标签
-/// （前缀共享：与 `FINGERPRINT` 同级的兄弟边，翻首字节等长改写）——
-/// `dlsym` 查不到该导出 → MissingSymbol（spec: 契约身份声明场景）。
-/// 注：实测 dlsym 走 export trie，改 strtab 不生效（已踩）。
+/// 把产物拷进临时扫描目录并改写契约名 `NAME` 边标签（等长翻首字节）
+/// —— `dlsym`/`GetProcAddress` 查不到该导出 → MissingSymbol（spec:
+/// 契约身份声明场景）。两种布局：macOS 的 dyld export-trie 字节
+/// （`FINGERPRINT\0\tNAME`，`\0\t` = 兄弟边后的 ULEB 偏移）；Windows
+/// PE 是**线性导出名表**，trie 字节结构上不存在 → 直接改
+/// `SERVICE_CONTRACT_NAME` 导出名。注：实测 dlsym 只看导出名表，改
+/// 值/strtab 不生效（已踩）。
 fn scan_dir_with_corrupted_contract_name_symbol(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "smf-plugin-{tag}-{}-{:04x}",
@@ -154,7 +157,21 @@ fn scan_dir_with_corrupted_contract_name_symbol(tag: &str) -> PathBuf {
         bytes[name_at] = b'X'; // NAME → XAME, 等长, trie 布局不变
         patch_count += 1;
     }
-    assert!(patch_count > 0, "产物 export trie 必须含契约名 NAME 边");
+    if patch_count == 0 {
+        // Windows PE 导出名是线性表（无 dyld 式 trie 字节，`\0\t` 是 mac
+        // trie 的 ULEB 偏移字节，这里结构上不存在）—— 直接改
+        // `SERVICE_CONTRACT_NAME` 导出名的 NAME 段首字节（等长 → 表布局
+        // 不变；查不到 → MissingSymbol，与 mac 路径同语义）。
+        for start in find_all(&bytes, b"SERVICE_CONTRACT_NAME") {
+            let name_at = start + b"SERVICE_CONTRACT_".len();
+            bytes[name_at] = b'X'; // NAME → XAME
+            patch_count += 1;
+        }
+    }
+    assert!(
+        patch_count > 0,
+        "产物须含可改写的契约名 NAME 边（mac trie 字节或 Windows 导出名表）"
+    );
     std::fs::write(&dest, bytes).unwrap();
     resign_ad_hoc(&dest);
     dir

@@ -1578,43 +1578,70 @@ mod tests {
         assert_ne!(after[0], *after.last().unwrap(), "两次配色必须不同");
     }
 
+    /// 按需编译共享假 pi 夹具（change fix-windows-test-baseline D1）：
+    /// rustc 出到 temp 缓存（源 mtime 键 → 源更新自动失效），唯一名临时
+    /// 文件 + rename 防并行首跑互踩；`variant` = 文件名后缀（`"-sleepy"` /
+    /// `""`）—— 夹具靠自身文件名识别 sleepy（spawn 参数产品写死）。
+    fn ensure_fake_pi(variant: &str) -> std::path::PathBuf {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("fixtures")
+            .join("fake_pi.rs");
+        let mtime = std::fs::metadata(&src)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let exe = if cfg!(windows) { ".exe" } else { "" };
+        let out = std::env::temp_dir().join(format!("balabala-fake-pi{variant}-{mtime}{exe}"));
+        if out.exists() {
+            return out;
+        }
+        // 串行化编译：并行首跑各起一个 rustc 会把冷路径拖过测试等待预算
+        // （实测4并发 → 会话创建超时）；等锁期间赢家建好则直接用。
+        static COMPILE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = COMPILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if out.exists() {
+            return out;
+        }
+        let seq = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let tmp = std::env::temp_dir().join(format!(
+            "balabala-fake-pi{variant}-{mtime}-{}-{seq}.tmp{exe}",
+            std::process::id()
+        ));
+        let st = std::process::Command::new("rustc")
+            .arg("--edition")
+            .arg("2021")
+            .arg(&src)
+            .arg("-o")
+            .arg(&tmp)
+            .status()
+            .expect("rustc 应在 PATH（与 cargo 同工具链）");
+        assert!(st.success(), "rustc 编译假 pi 应成功: {src:?}");
+        let _ = std::fs::remove_file(tmp.with_extension("pdb")); // 孤儿调试符号不进 temp
+        match std::fs::rename(&tmp, &out) {
+            Ok(_) => out,
+            Err(_) if out.exists() => {
+                let _ = std::fs::remove_file(&tmp); // 输家用赢家的完整文件
+                out
+            }
+            Err(_) => tmp, // 极端: 目标不可替换 → 用自己的
+        }
+    }
+
     /// 假 pi (sleepy 版): 每个响应前 sleep 1s — 让 badge 测试首帧确定为
     /// [Starting] (与 write_stub 同款 RPC 行为, 仅加 sleep)。
-    fn write_stub_sleepy(dir: &std::path::Path) -> std::path::PathBuf {
-        let pwd_file = dir.join("pwd.txt");
-        let script = format!(
-            "#!/bin/sh\npwd > '{}'\nwhile IFS= read -r line; do\n  sleep 1\n  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\"\\([^\"]*\\)\".*/\\1/p')\n  printf '{{\"type\":\"response\",\"id\":\"%s\",\"success\":true,\"data\":{{}}}}\\n' \"$id\"\ndone\n",
-            pwd_file.display()
-        );
-        let path = dir.join("fake-pi-sleepy.sh");
-        let mut f = fs::File::create(&path).unwrap();
-        f.write_all(script.as_bytes()).unwrap();
-        drop(f);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
-        path
+    fn write_stub_sleepy(_dir: &std::path::Path) -> std::path::PathBuf {
+        ensure_fake_pi("-sleepy")
     }
 
     /// 假 pi (与 tests/embed_layout.rs 同款), 供 stub 会话嵌入。
-    fn write_stub(dir: &std::path::Path) -> std::path::PathBuf {
-        let pwd_file = dir.join("pwd.txt");
-        let script = format!(
-            "#!/bin/sh\npwd > '{}'\nwhile IFS= read -r line; do\n  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\"\\([^\"]*\\)\".*/\\1/p')\n  printf '{{\"type\":\"response\",\"id\":\"%s\",\"success\":true,\"data\":{{}}}}\\n' \"$id\"\ndone\n",
-            pwd_file.display()
-        );
-        let path = dir.join("fake-pi.sh");
-        let mut f = fs::File::create(&path).unwrap();
-        f.write_all(script.as_bytes()).unwrap();
-        drop(f);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-        }
-        path
+    fn write_stub(_dir: &std::path::Path) -> std::path::PathBuf {
+        ensure_fake_pi("")
     }
 
     /// add-light-dark-theme task 1.2: 主题跟随系统外观, 不被强制固定。
@@ -3484,10 +3511,11 @@ mod tests {
     ) {
         let history = fresh_history_path();
         let (handle, app_entity) = open_app(cx, history, None);
-        app_entity.update(cx, |app, _cx| {
-            inject_test_workspace(app, "sol-row"); // ws 目录即 project root
+        let full = app_entity.update(cx, |app, _cx| {
+            inject_test_workspace(app, "sol-row") // ws 目录即 project root
         });
         cx.run_until_parked();
+        let proj_prefix = format!("project-name-{full}");
 
         // 用内层 `*-name-*` 观测锚点 (外层 row div 无 test_support, 且
         // 点击/观测都走内层 — 冒泡是本仓既定模式)
@@ -3498,7 +3526,7 @@ mod tests {
             .unwrap_or_else(|| panic!("solution 行应渲染, 实际 id: {ids:?}"));
         let proj_pos = ids
             .iter()
-            .position(|i| i.starts_with("project-name-/"))
+            .position(|i| i.starts_with(proj_prefix.as_str()))
             .unwrap_or_else(|| panic!("project 行应渲染, 实际 id: {ids:?}"));
 
         assert!(
@@ -4181,9 +4209,12 @@ mod tests {
         cx.run_until_parked();
 
         let sol_id = format!("solution-name-solution://{}", full);
+        let proj_prefix = format!("project-name-{full}");
         let (ids_before, _) = ids_and_texts(handle, cx);
         assert!(
-            ids_before.iter().any(|i| i.starts_with("project-name-/")),
+            ids_before
+                .iter()
+                .any(|i| i.starts_with(proj_prefix.as_str())),
             "折叠前 project 行在场, 实际: {ids_before:?}"
         );
         let active_before = cx.update(|cx| {
@@ -4202,7 +4233,9 @@ mod tests {
 
         let (ids_after, _) = ids_and_texts(handle, cx);
         assert!(
-            !ids_after.iter().any(|i| i.starts_with("project-name-/")),
+            !ids_after
+                .iter()
+                .any(|i| i.starts_with(proj_prefix.as_str())),
             "折叠隐藏子行, 实际: {ids_after:?}"
         );
         assert!(
@@ -4237,7 +4270,9 @@ mod tests {
         cx.run_until_parked();
         let (ids_again, _) = ids_and_texts(handle, cx);
         assert!(
-            ids_again.iter().any(|i| i.starts_with("project-name-/")),
+            ids_again
+                .iter()
+                .any(|i| i.starts_with(proj_prefix.as_str())),
             "再点恢复子行, 实际: {ids_again:?}"
         );
 
