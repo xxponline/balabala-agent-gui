@@ -9,9 +9,8 @@ state, including exited — is rooted in the owning project's root or that
 worktree's path, so deletion clears the session list first. Otherwise it
 SHALL run the system git worktree remove without force, so git's own
 cleanliness check decides: a worktree with modified or untracked files
-stays in place, with the refusal surfaced as the action's failure notice.
-A successful deletion removes the working copy and its git worktree
-metadata.
+stays in place. A successful deletion removes the working copy and its
+git worktree metadata.
 
 #### Scenario: Running agent blocks deletion
 
