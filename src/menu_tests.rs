@@ -4,9 +4,12 @@
 //! (app.rs / pdm tests 同款教训)。
 
 use crate::app::TerminalApp;
-use gpui_kit::test::{TestQueryExt, TestWindowExt};
+// popup 查询扩展 (try_find/within/find_by_label) 仅非 macOS popup 路径用
+#[cfg(not(target_os = "macos"))]
+use gpui_kit::test::TestQueryExt;
+use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
-    AnyWindowHandle, AppContext, Bounds, OwnedMenu, OwnedMenuItem, Point,
+    AnyWindowHandle, AppContext, Bounds, Focusable, OwnedMenu, OwnedMenuItem, Point,
     TestAppContext, WindowBounds, WindowOptions, px, size,
 };
 
@@ -688,6 +691,9 @@ fn rebuild_menus_updates_content_then_keeps_order(cx: &mut TestAppContext) {
 
 
 /// 打开下标 ix 的菜单（popup 未开时点击 menu-bar 项 + 泵帧）。
+/// `cfg(not(macos))`: 窗口内 popup 仅非 macOS 存在 (macOS 走原生
+/// set_menus) — 调用方全部同门控, 避免 macOS never-used 警告 (D3)。
+#[cfg(not(target_os = "macos"))]
 fn open_menu_at(cx: &mut TestAppContext, handle: AnyWindowHandle, ix: usize) {
     let is_open = cx
         .update_window(handle, |_, window, _cx| window.try_find("popup-menu").is_some())
@@ -704,6 +710,7 @@ fn open_menu_at(cx: &mut TestAppContext, handle: AnyWindowHandle, ix: usize) {
 ///
 /// 「未开会 panic」本身就是菜单没开的信号 —— `find_by_label` 找不到即报
 /// missing accessible label, 不用另设布尔。
+#[cfg(not(target_os = "macos"))]
 fn open_edit_menu(cx: &mut TestAppContext, handle: AnyWindowHandle) -> bool {
     open_menu_at(cx, handle, 0);
     cx.update_window(handle, |_, window, _cx| {
@@ -932,107 +939,186 @@ fn copy_disabled_follows_selection(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(&ws);
 }
 
-/// win-in-window-app-menu-bar task 3.3 (design Risks: TerminalApp::render 是
-/// memoized 的, 未必每次选区变化都重跑): 验证 `AgentTerminal::notify` 经
-/// `mark_view_dirty` + `view_path_reversed` **把祖先链上的 TerminalApp 标脏**,
-/// 使 `TerminalApp::render` 在选区变化后自动重跑并推进 GlobalState。
+/// fix-nonmacos-embed-test-compile task 1.2（原 win-in-window task 3.3 移植）:
+/// 验证选区变化的 notify 经祖先标脏链使 `TerminalApp::render` 自动重跑并
+/// 推进 GlobalState (design Risks: render 是 memoized 的, 未必每次重跑)。
 ///
-/// **本测试在选区变化后不调 `render()`、也不开菜单** —— `click_target` 内部
-/// 自带 `render_frame`, 一点菜单就把被测机制掩盖了; `run_until_parked` 只跑
-/// dispatcher 不绘制, 所以画面推进**只能**来自 notify 标脏后的重渲。
+/// **本测试在选区建立后不调 `render()`、也不开菜单** —— `run_until_parked`
+/// 之外无任何绘制推进, 画面只能来自拖选 notify 标脏后的重渲。
 ///
-/// 观测点是 `copy_disabled` (GlobalState), 它**只**在 `TerminalApp::render`
-/// 里被 `rebuild_menus` 更新 —— 不重跑就不会变。
-#[cfg(not(target_os = "macos"))]
+/// 移植要点 (design D1/D3): 旧 `t.selection = CellRange` 直赋随旧渲染层
+/// 删除 (窗口选区无公开 setter) → 改真实拖选建立; 会话流换现行绿色模板
+/// (`write_restore_stub` + `.rpc_bin` + `create_session`)。观测点不变:
+/// `copy_disabled` (GlobalState) 只在 `TerminalApp::render` 的
+/// `rebuild_menus` 更新 —— 不重跑就不会变。**去 cfg 全平台跑**: 观测面
+/// 与平台无关, 且本机编译即死符号清除的证明 (design D5)。
 #[gpui_kit::test]
 fn render_reruns_on_selection_change_without_manual_render(cx: &mut TestAppContext) {
+    use crate::app::tests::{drag_select, inject_test_workspace, write_restore_stub};
+    use gpui_kit::{point, px};
+    use std::time::{Duration, Instant};
+
+    cx.executor().allow_parking();
     let (handle, app) = open_app(cx);
-    inject_session(cx, &app, "notify-chain");
-    render(handle, cx); // 首帧 (装配期 install 已 feed: 无选区 → 灰显)
-
-    assert!(
-        copy_disabled(cx),
-        "前置: 装配期无选区, Copy 应已灰显"
-    );
-
-    // 选区变化: 只 notify (AgentTerminal 的 cx.notify), **不 render、不开菜单**
-    app.update(cx, |app, cx| {
-        app.terminal.update(cx, |t, cx| {
-            t.selection = Some(CellRange {
-                anchor: CellPos { row: 0, col: 0 },
-                focus: CellPos { row: 0, col: 4 },
-            });
-            cx.notify();
-        });
+    app.update(cx, |app, _cx| {
+        inject_test_workspace(app, "notify-chain");
     });
+    let root = std::env::temp_dir().join(format!(
+        "notify-chain-root-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    write_restore_stub(&root, "cd", 1, false);
+    std::fs::write(
+        root.join(".rpc_bin"),
+        root.join("fake-pi-rpc.sh").to_str().unwrap(),
+    )
+    .unwrap();
+    let _ = crate::service_layer::test_sessions::create_session(cx, &app, &root);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while cx.update(|cx| app.read(cx).components.len()) < 1 {
+        cx.run_until_parked();
+        app.update(cx, |app, cx| app.poll_sessions(cx));
+        assert!(Instant::now() < deadline, "组件未挂载");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let _ = render(handle, cx); // 首帧 (无选区 → 灰显)
+
+    assert!(copy_disabled(cx), "前置: 无选区, Copy 应已灰显");
+
+    // 选区建立: 真实拖选 (框架建选区 → notify), **不 render、不开菜单**
+    let hit = cx
+        .update_window(handle, |_, window, _| {
+            gpui_kit::base::test_support::texts(window)
+                .iter()
+                .find(|t| t.text().contains("q0") || t.text().contains("a0"))
+                .map(|t| t.bounds())
+        })
+        .expect("locate text");
+    let b = hit.expect("组件消息文本应已渲染");
+    let from = point(b.origin.x + px(2.), b.origin.y + b.size.height * 0.5);
+    let to = point(
+        (b.origin.x + b.size.width - px(2.)).max(b.origin.x + px(20.)),
+        b.origin.y + b.size.height * 0.5,
+    );
+    drag_select(handle, cx, from, to);
     cx.run_until_parked();
 
     assert!(
         !copy_disabled(cx),
-        "notify 应使 TerminalApp::render 重跑并重建菜单 (design Risks 末条); \
+        "拖选 notify 应使 TerminalApp::render 重跑并重建菜单 (design Risks 末条); \
          若此处失败 = 祖先标脏链断了, 需在选区变化处补 TerminalApp 显式 notify"
     );
+    let _ = std::fs::remove_dir_all(&root);
 }
 
-/// win-in-window-app-menu-bar task 3.4 (spec 场景: Focus outside the console
-/// does not disable Copy): 灰显判定**只看选区, 焦点不参与** (design D2)。
+/// fix-nonmacos-embed-test-compile task 1.3（原 win-in-window task 3.4
+/// 移植, spec 场景: Focus outside the console does not disable Copy）:
+/// 灰显判定**只看选区, 焦点不参与**。
 ///
-/// 关键是**反向对照** —— 焦点移出 console 后, gpui 的动态可用性路径
-/// (`window.is_action_available`) 此刻确实报「不可用」(Copy 监听挂在 terminal
-/// pane 上, 焦点不在其派发路径内)。若只断言「菜单仍可用」, 无法区分
-/// 「焦点真的不参与」与「断言压根没生效」。两条一起断言才把这个分叉钉死。
+/// **对照重设计 (design D2)**: 旧反向对照 `is_action_available(&TerminalCopy)
+/// == false` 已失效 —— 新架构 Copy 监听在 Root 根节点 (gpui-base
+/// `on_action_copy`), 对任意焦点都在派发路径上, `is_action_available`
+/// 恒真、无区分度。新对照 = 测试内自带翻转: ① 前置无选区 → 灰 (钉住
+/// 灰显可为真, 断言非恒假) → ② 拖选 → 亮 (读数是活的) → ③ 焦点外移
+/// **仍亮** (场景本体; 任何"灰显加焦点门"的回退都在此失败)。
 ///
-/// 代价 (design D2 已接受): 焦点在侧栏 + 有选区时菜单显示可用, 点下去
-/// `dispatch_confirm_action` 恢复 `action_context` 后路径上无监听 → 静默无操作;
-/// `handle_copy` 本身无选区即返回, 不会误写剪贴板。
-#[cfg(not(target_os = "macos"))]
+/// popup 开合尾段保留 `cfg(not(macos))`: 窗口内 popup 仅非 macOS 存在
+/// (macOS 走原生 set_menus), 走 GlobalState → popup 快照的递送链 (design
+/// D3)。代价 (原 design D2 已接受): 焦点在侧栏 + 有选区时菜单显示可用,
+/// 点下去路径上无 console 监听 → 静默无操作; `handle_copy` 无选区即返回,
+/// 不会误写剪贴板。
 #[gpui_kit::test]
 fn focus_outside_console_does_not_disable_copy(cx: &mut TestAppContext) {
+    use crate::app::tests::{drag_select, inject_test_workspace, write_restore_stub};
+    use gpui_kit::{point, px};
+    use std::time::{Duration, Instant};
+
+    cx.executor().allow_parking();
     let (handle, app) = open_app(cx);
-    inject_session(cx, &app, "focus-out");
-    render(handle, cx);
-
-    // 有选区 → 应可用 (前置)
-    app.update(cx, |app, cx| {
-        app.terminal.update(cx, |t, cx| {
-            t.selection = Some(CellRange {
-                anchor: CellPos { row: 0, col: 0 },
-                focus: CellPos { row: 0, col: 4 },
-            });
-            cx.notify();
-        });
+    app.update(cx, |app, _cx| {
+        inject_test_workspace(app, "focus-out");
     });
-    render(handle, cx);
-    assert!(!copy_disabled(cx), "前置: 有选区 + 焦点在 console, Copy 应可用");
+    let root = std::env::temp_dir().join(format!(
+        "focus-out-root-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    write_restore_stub(&root, "cd", 1, false);
+    std::fs::write(
+        root.join(".rpc_bin"),
+        root.join("fake-pi-rpc.sh").to_str().unwrap(),
+    )
+    .unwrap();
+    let _ = crate::service_layer::test_sessions::create_session(cx, &app, &root);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while cx.update(|cx| app.read(cx).components.len()) < 1 {
+        cx.run_until_parked();
+        app.update(cx, |app, cx| app.poll_sessions(cx));
+        assert!(Instant::now() < deadline, "组件未挂载");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let _ = render(handle, cx);
 
-    // 焦点移至 solution-overview 面板 (原 sidebar, change solution-overview 5.1 改名)
+    // ① 前置: 无选区 → 灰 (钉住灰显可为真 — 断言非恒假)
+    assert!(copy_disabled(cx), "前置: 无选区 Copy 应灰显");
+
+    // ② 拖选 → 亮 (灰→亮翻转: 读数是活的)
+    let hit = cx
+        .update_window(handle, |_, window, _| {
+            gpui_kit::base::test_support::texts(window)
+                .iter()
+                .find(|t| t.text().contains("q0") || t.text().contains("a0"))
+                .map(|t| t.bounds())
+        })
+        .expect("locate text");
+    let b = hit.expect("组件消息文本应已渲染");
+    let from = point(b.origin.x + px(2.), b.origin.y + b.size.height * 0.5);
+    let to = point(
+        (b.origin.x + b.size.width - px(2.)).max(b.origin.x + px(20.)),
+        b.origin.y + b.size.height * 0.5,
+    );
+    drag_select(handle, cx, from, to);
+    let _ = render(handle, cx);
+    assert!(
+        !copy_disabled(cx),
+        "前置: 有选区 + 焦点在 console, Copy 应可用"
+    );
+
+    // ③ 焦点移至 solution-overview 面板 (程序化 — 不经鼠标, console 不收焦)
     let overview_focus =
         cx.update(|cx| app.read(cx).solution_overview.read(cx).focus_handle(cx));
     cx.update_window(handle, |_, window, cx| overview_focus.focus(window, cx))
         .expect("focus solution-overview");
-    render(handle, cx);
+    let _ = render(handle, cx);
 
-    // 反向对照: 动态可用性路径此刻报不可用 — 证明下面的断言非空转
-    let available = cx
-        .update_window(handle, |_, window, cx| {
-            window.is_action_available(&TerminalCopy, cx)
-        })
-        .expect("is_action_available");
-    assert!(
-        !available,
-        "反向对照: 焦点已移出 console, is_action_available 应为 false — \
-         否则本测试的『焦点不参与』断言就没有区分度"
-    );
-
-    // 正向: 灰显仍只看选区 → 焦点在外仍可用
-    assert!(
-        open_edit_menu(cx, handle),
-        "焦点在侧栏时 Edit 菜单仍应能打开"
-    );
+    // 场景本体: 焦点在外, 灰显仍只看选区 → 不禁用
     assert!(
         !copy_disabled(cx),
         "焦点不参与灰显判定 (spec: Focus outside the console does not disable Copy)"
     );
+
+    // popup 递送链尾段 (仅非 macOS: 窗口内 popup) — GlobalState → popup 快照
+    #[cfg(not(target_os = "macos"))]
+    {
+        assert!(
+            open_edit_menu(cx, handle),
+            "焦点在侧栏时 Edit 菜单仍应能打开"
+        );
+        assert!(
+            !copy_disabled(cx),
+            "popup 快照同源 (spec: Focus outside the console does not disable Copy)"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// win-in-window-app-menu-bar task 5.1 (spec: Menu content rebuild on change):

@@ -3403,7 +3403,8 @@ done
 
     /// 拖选辅助（task 5.1）：从 a 到 b 的行内拖选（上游选区 spike 口径：
     /// hover → down → move×n → up）。坐标由调用方按文本 bounds 计算。
-    fn drag_select(
+    /// `pub(crate)`: menu_tests 的焦点外移/notify 链两测试复用（D4）。
+    pub(crate) fn drag_select(
         handle: gpui_kit::AnyWindowHandle,
         cx: &mut TestAppContext,
         from: gpui_kit::Point<gpui_kit::Pixels>,
