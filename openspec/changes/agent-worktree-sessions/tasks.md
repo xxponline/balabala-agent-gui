@@ -24,8 +24,13 @@
       存在、`feat-x/pi-1` 行缩进在 wt 行下；project 版按钮回归不断
       （spec 场景 "Empty worktree layer renders no button"）
       **记录**：`app::tests::worktree_row_renders_sessions_and_new_agent_
-      button` 绿——元素 id 序断言 w<a1<b1<a2<b2<b3 + 按钮数 3 + 空层
-      wt 行数 1（agent 行无 test_text，顺序断言走 elements() id 序）
+      button` 绿——元素 id 序断言 + 按钮数 3 + 空层 wt 行数 1（agent 行
+      无 test_text，顺序断言走 elements() id 序）。**冒烟反馈 2**：定序
+      "Project 的 Agent 和 + Agent 放在 Worktree 前面" → 渲染块交换
+      （project 级行块紧随 project 行、wt 块整段后移），断言改钉
+      `a2<b2<w`（project 会话与按钮先于 wt 行）+ `w<a1<b1`（wt 块完整）
+      + `b1<b3`（with-wt 段先于 without-wt 段）；spec 增场景
+      "Project block precedes worktree blocks"
 
 ## 2. 创建链路（服务零改动）
 
@@ -83,6 +88,18 @@
       真实 workspace 建 worktree → wt 行建会话 → 核对命名
       `feat-x/pi-1`、嵌套位置、状态栏显示 wt 路径、cwd=wt 目录 →
       Exited 后删 worktree 被点名拦下 → × 关闭后再删成功
+      **记录（首轮反馈，待修复后复跑）**：反馈1 日志报错——
+      ① `window not found`（gpui-pre window.rs:2202，active-status 回调
+      竞态：窗口已销毁、焦点事件后到）与② 退出时 `Invalid window
+      handle` ×5（DWrite/DXGI 对已销毁 HWND 的清理）均在外部
+      gpui-pre(-windows) 窗口生命周期内；本 change diff 零窗口 API
+      （6a6461a 中 window 字样全为测试 harness 的
+      update_window/render_frame），仓内唯一关窗路径 = launcher
+      `remove_window`（存量功能）；data/logs 仅存 rCURRENT 无法证历史
+      存量——归因需复现时记出错前最后动作。反馈2 定序已修（见 1.3
+      记录）；`cargo run` 另见 `loader.rs:39 irrefutable if-let` 警告 =
+      fix-windows 引入（SolutionItem 单变体），已改 `let` 直构解构，
+      `cargo check -p solution-service` 零警告
 
 ## Workflow follow-up
 

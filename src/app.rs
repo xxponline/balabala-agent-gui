@@ -6157,14 +6157,14 @@ done
         let b2 = pos(&format!("new-agent-label-{}", with_wt.display()));
         let b3 = pos(&format!("new-agent-label-{}", without_wt.display()));
         assert!(
+            a2 < b2 && b2 < w,
+            "project 会话与 [+ agent] 先于 worktree 行 (冒烟定序): {ids:?}"
+        );
+        assert!(
             w < a1 && a1 < b1,
             "wt 行 → wt 会话 → wt [+ agent] 顺序: {ids:?}"
         );
-        assert!(
-            b1 < a2 && a2 < b2,
-            "wt 组完整先于 project 会话与其按钮: {ids:?}"
-        );
-        assert!(b2 < b3, "两个 project 按钮各在其 project 段: {ids:?}");
+        assert!(b1 < b3, "with-wt 全段先于 without-wt 段: {ids:?}");
         assert_eq!(
             ids.iter()
                 .filter(|i| i.starts_with("worktree-name-"))

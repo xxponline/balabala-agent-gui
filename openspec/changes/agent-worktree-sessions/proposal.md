@@ -13,7 +13,8 @@ hierarchy 第三层——"在 worktree 里开 agent、cwd 落在 worktree 目录
 
 - **对称嵌套（方案 A）**：worktree 行成为父行——自己的 agent 列表 + 自己的
   `[+ agent]` 按钮（镜像 project 行模式，无独立折叠态，project 折叠覆盖粗
-  粒度）；worktree 会话行嵌套渲染于该 worktree 行之下
+  粒度）；worktree 会话行嵌套渲染于该 worktree 行之下；块间定序（冒烟
+  反馈）：project 行 → project 级（agents + 按钮）→ wt 块
 - **归组过滤**：会话按 `project_root == project.root || == worktree.path`
   归入对应行，消除孤儿类
 - **创建链路零服务端改动**：`CreateReq{root}` 本就泛型——载荷换 worktree
@@ -50,8 +51,9 @@ hierarchy 第三层——"在 worktree 里开 agent、cwd 落在 worktree 目录
 
 ## Impact
 
-- `src/solution_overview/mod.rs`：渲染循环（wt 行后跟其 agent 行 + 按钮）、
-  `WorktreeRow` 增 agents、`project_row` 过滤拆分、新按钮构建函数
+- `src/solution_overview/mod.rs`：渲染循环（project 级行块紧随 project
+  行、整段先于 wt 块；wt 行后跟其 agent 行 + 按钮）、`WorktreeRow` 增
+  agents、`project_row` 过滤拆分、新按钮构建函数
 - `src/app.rs`：`worktree_delete_blocked` 去状态匹配 + notice 文案；
   `SolutionOverviewEvent::NewAgent` 载荷本就 PathBuf，零改动
 - `crates/agent-service`：**零改动**（CreateReq/counters/factory 对 root

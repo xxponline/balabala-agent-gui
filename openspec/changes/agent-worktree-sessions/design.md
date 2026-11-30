@@ -39,7 +39,9 @@ root（proposal.md 有完整链路图）。缺口只在视图与门：
 
 worktree 行成为父行：渲染循环里 "wt 行 → 其 agent 行 → 其 [+ agent]"
 与 project 行同构（`rows.push` 三连即可，无需新折叠状态——worktree 行
-仅在 project 展开时渲染，粗粒度折叠由 project 承担）。B 方案（会话仍挂
+仅在 project 展开时渲染，粗粒度折叠由 project 承担）。块间定序（冒烟
+反馈）：project 行 → project 级（agents + 按钮）→ wt 块——"Project 的
+Agent 和 + Agent 放在 Worktree 前面"。B 方案（会话仍挂
 project 行、名字自带身份）省一层缩进，但按钮仍需 worktree 级入口，成本
 差只剩"行是否当父行"，而嵌套的归属感与删除门"按根识别会话"的心智一致。
 C 方案（走 `WorktreeNode.actions` 的 declared-action）动作由

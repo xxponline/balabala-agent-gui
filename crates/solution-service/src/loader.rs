@@ -36,9 +36,10 @@ pub fn parse_items(text: &str) -> Result<Vec<SolutionItem>, LoadError> {
     Ok(items
         .into_iter()
         .map(|mut item| {
-            if let SolutionItem::Simple { path, .. } = &mut item {
-                *path = strip_verbatim_prefix(path);
-            }
+            // SolutionItem v1 单变体 → 直构解构 (if-let 会触发
+            // irrefutable_let_patterns 警告; fix-windows 引入的写法修正)
+            let SolutionItem::Simple { path, .. } = &mut item;
+            *path = strip_verbatim_prefix(path);
             item
         })
         .collect())

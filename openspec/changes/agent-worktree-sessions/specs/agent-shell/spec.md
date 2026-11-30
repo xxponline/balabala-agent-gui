@@ -58,6 +58,14 @@ no such button.
 - **THEN** the worktree's session renders beneath the worktree row, not
   among the project-level agent rows
 
+#### Scenario: Project block precedes worktree blocks
+
+- **WHEN** a project has agent sessions and one or more worktree
+  sessions
+- **THEN** the project's agent rows and its `[+ agent]` render
+  immediately after the project row, and each worktree row with its
+  agent rows and its own `[+ agent]` renders after the project block
+
 #### Scenario: Empty worktree layer renders no button
 
 - **WHEN** the workspace has a project with an empty worktree layer

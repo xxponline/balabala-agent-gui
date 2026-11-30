@@ -388,8 +388,16 @@ impl Render for SolutionOverviewPanel {
                 for project in &sol.projects {
                     rows.push(build_project_row(project, cx).into_any_element());
                     if !project.collapsed {
+                        // project 级 (其 agent 行 + 按钮) 紧随 project 行,
+                        // 整段先于 worktree 块 —— 冒烟定序: "Project 的 Agent
+                        // 和 + Agent 放在 Worktree 前面"
+                        for agent in &project.agents {
+                            rows.push(build_agent_row(agent, cx).into_any_element());
+                        }
+                        rows.push(
+                            build_new_agent_button(project.root.clone(), cx).into_any_element(),
+                        );
                         // hierarchy 第三层 (change solution-git-worktree 5.3):
-                        // worktree 行紧跟其 project, 位于 agent 行之前;
                         // change agent-worktree-sessions: wt 行成父行 ——
                         // 其 agent 行与自己的 [+ agent] 紧随其后
                         for wt in &project.worktrees {
@@ -401,12 +409,6 @@ impl Render for SolutionOverviewPanel {
                                 build_new_agent_button(wt.path.clone(), cx).into_any_element(),
                             );
                         }
-                        for agent in &project.agents {
-                            rows.push(build_agent_row(agent, cx).into_any_element());
-                        }
-                        rows.push(
-                            build_new_agent_button(project.root.clone(), cx).into_any_element(),
-                        );
                     }
                 }
             }
