@@ -1,6 +1,7 @@
 # 远期计划：AgentTerminal 直接消费 pi 原生 RPC，GPUI 层原生渲染
 
-> 状态：**远期方向记录 — 近期不做**（用户决策 2026-11-19）
+> 状态：**✅ 已交付**（`openspec/changes/embed-gpui-agent-terminal`，2026-11-30；
+> 见文末「交付实录」——本文其余部分保留为方向记录原文）
 > 关联：`openspec/changes/archive/2026-11-19-service-management-framework`（服务骨架）、
 > 后续 agent-service change（待开，薄服务 + 渲染层归 AgentTerminal + 字节全推）、
 > `openspec/specs/{agent-shell}`（现行终端渲染行为约束）
@@ -11,6 +12,10 @@
 >   已决定薄服务只推 ANSI 字节、渲染层整体归 AgentTerminal，那"不经过终端编码、
 >   直接从 pi 原生 RPC 转发到 AgentTerminal 在 GPUI 层构建界面"作为远期换代方向
 >   记录在案。
+> - 2026-11-30：**交付**。`embed-gpui-agent-terminal` 落地（详见文末实录）：
+>   §5 的三条触发条件未齐即启动——因组合层已由上游 `gpui-agent-terminal`
+>   组件（pi-shell-rs，`gpui-support` 特性）完成原生重写，本仓只消费；本文
+>   §1/§2 的两段 ASCII 化与 §6 的"组合逻辑工作量"风险随旧渲染层一并删除。
 
 ---
 
@@ -80,6 +85,8 @@ pi --mode rpc (JSONL)
    "宿主原生渲染"成为 pi 生态的推荐姿势。
 
 三条不齐，不动。**近期（本次 change 及可见的下几个 change）明确不做。**
+（2026-11-30 更新：实际交付路径绕开了 §6 的第一条风险——组合层由上游
+`gpui-agent-terminal` 组件承担，本仓以宿主形态直嵌，见文末实录。）
 
 ## 6. 风险与未知
 
@@ -95,3 +102,28 @@ pi --mode rpc (JSONL)
   需要终端兜底、能否与原生块混排，未调研；
 - **双轨期的切换成本**：渐进接管期间 cell 网格与原生组件共存，布局/滚动/
   选区跨两套渲染——若走渐进路线，这个过渡形态要先设计。
+
+---
+
+## 7. 交付实录（2026-11-30，`embed-gpui-agent-terminal`）
+
+本方向已交付，落地形态与 §2 蓝图的差异点：
+
+- **组合层不重写，改消费**：上游 `pi-shell-rs` 的 `gpui-agent-terminal`
+  组件（`gpui-support` 特性门内）以宿主形态 `from_parts(actor, commander,
+  probe)` 直嵌——组件自订阅事件扇出、不接管会话生死；§6 的"用 gpui 重写
+  TUI 组合层"工作量整体在上游完成，本仓 pin 跟进（`b9d7912`）。
+- **typed 提取层 = 组件内部**：`ClientEvent::Event(Value)` 直入组件归约
+  （§2 蓝图的"typed 提取层"由组件的 `SessionState::handle` 承担），
+  无中间 ANSI/字节通路。
+- **两段 ASCII 化整体消失**：`VirtualBackend → ANSI → take_ansi → drain →
+  vt100 → build_grid` 全链删除（`agent-service/src/terminal/`、`shell.rs`、
+  `frame_gen.rs`、FrameBytes/input/resize/theme 消息族）。
+- **输入侧换结构化命令面**：组件经 `CommandSender` 直发 prompt/abort 等
+  结构化命令，crossterm KeyEvent 合成与 `send_key/send_text/...` 通路删除。
+- **会话所有权在服务侧**：`RpcSession` 由 AgentService 持有（生死/shutdown/
+  liveness 观察口），组件为可销毁可重连视图——重连靠 `get_state` +
+  `get_messages` 恢复链（`GPUIAgentTerminal::restore_messages`，上游
+  `add-host-restore-entry`）。
+- **遗留**：§3 的 `UiEvent` 注入钩子随输入族删除；`extension_ui_request`
+  渐进入口未启用（组件按事件流全量渲染，未走渐进接管）。

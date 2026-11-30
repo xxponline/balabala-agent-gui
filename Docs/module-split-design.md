@@ -8,6 +8,12 @@
 > - 2026-11-08：**D1 翻转** —— 由"自研轻量 Dock"改为**直接采用 gpui-component 的
 >   `DockArea`**（用户决策：后续省事——tab 化/拖拽换位/持久化/resize/开合全部内建）。
 >   本文档已按此全面修订；被推翻的旧结论见 §12 "已作废"。
+> - 2026-11-30：**渲染层归属变更**（`embed-gpui-agent-terminal`）——
+>   本文 §3 的 `pane/terminal`（网格渲染层）与 §4.1 的 `TerminalPanel::render`
+>   已整体删除（vt100/cell 网格随旧渲染层换代）；中槽主面板改为
+>   `console_surface`（`shell::build` 直挂中心签，含 spec 状态行 + 占位行），
+>   会话内容由上游 `gpui-agent-terminal` 组件按会话常驻渲染。下文相应小节
+>   保留为历史记录，渲染归属以本条为准。
 
 ---
 
@@ -172,6 +178,13 @@ TerminalApp (窗口根 entity; EntityInputHandler 留此)
 ## 4. 渲染与装配
 
 ### 4.1 渲染
+
+> **2026-11-30 归属注记**（`embed-gpui-agent-terminal`）：下图中
+> `TerminalPanel::render`（#terminal-pane / #terminal-grid / IME canvas）
+> 与 `Terminal` key_context 已删除——中槽主面板是 `ConsoleSurface`
+> （状态行 + `waiting for pi to start…` 占位 + 常驻 `GPUIAgentTerminal`
+> 组件实体），网格/选区/度量契约随旧层移除；`ShellParts` 相应字段为
+> `console_surface`（无 `terminal`）。
 
 ```text
 TerminalApp::render (外壳空间, R3)

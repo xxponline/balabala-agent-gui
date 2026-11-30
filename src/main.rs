@@ -17,6 +17,8 @@ mod settings;
 mod solution_config;
 // 日志查看器 (add-core-logging): 非门控 — release 常驻 (B 方案)
 mod log_viewer;
+// console 容器面板 (embed-gpui-agent-terminal task 2.4, design D5)
+mod console_surface;
 mod property_detail_manager;
 mod shell;
 mod solution_overview;

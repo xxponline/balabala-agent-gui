@@ -82,7 +82,7 @@ fn center_tabs(cx: &mut TestAppContext, app: &Entity<TerminalApp>) -> (Vec<Panel
 }
 
 fn console_id(cx: &mut TestAppContext, app: &Entity<TerminalApp>) -> PanelId {
-    cx.update(|cx| PanelId::from(app.read(cx).terminal.entity_id()))
+    cx.update(|cx| PanelId::from(app.read(cx).console_surface.entity_id()))
 }
 
 /// 渲染一帧 (menu_tests 同款)。

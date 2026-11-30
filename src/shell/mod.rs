@@ -18,24 +18,12 @@ use gpui_kit::*;
 
 use crate::app::TerminalApp;
 use crate::solution_overview::SolutionOverviewPanel;
-use agent_service::terminal::{AgentTerminal, TerminalBus};
 use std::sync::Arc;
 use asset_service::contract::{AssetKind, TreeSnapshot};
 use asset_service::panel::{AssetHost, AssetOverview};
 use crate::property_detail_manager::OpenObject;
 use std::path::PathBuf;
 
-/// AgentTerminal 出站窄缝的 GUI 实现 (change agent-service design D7):
-/// 面板语义 → TerminalApp 控制方法 (ask/tell 由 app 内部走服务消息)。
-struct AppTerminalBus {
-    app: WeakEntity<TerminalApp>,
-}
-
-impl AppTerminalBus {
-    fn new(app: WeakEntity<TerminalApp>) -> Arc<Self> {
-        Arc::new(Self { app })
-    }
-}
 
 /// `AssetOverview` 出站窄缝的 GUI 实现 (change asset-service 5.1;
 /// 形态对齐上方 `AppTerminalBus` —— 面板只表达语义, 不触 `TerminalApp`)。
@@ -254,55 +242,15 @@ impl cpp_language_service::ClangdConfigHost for AppClangdHost {
     }
 }
 
-impl TerminalBus for AppTerminalBus {
-    fn send_key(&self, cx: &mut App, key: crossterm::event::KeyEvent) {
-        self.app
-            .update(cx, |app, cx| app.send_key(key, cx))
-            .ok();
-    }
-
-    fn send_text(&self, cx: &mut App, text: &str) {
-        self.app
-            .update(cx, |app, cx| app.send_text(text, cx))
-            .ok();
-    }
-
-    fn send_wheel(&self, cx: &mut App, lines: i16) {
-        self.app
-            .update(cx, |app, cx| app.send_wheel(lines, cx))
-            .ok();
-    }
-
-    fn send_click(&self, cx: &mut App, x: u16, y: u16) {
-        self.app
-            .update(cx, |app, cx| app.send_click(x, y, cx))
-            .ok();
-    }
-
-    fn propagate_grid_size(
-        &self,
-        cx: &mut App,
-        cols: u16,
-        rows: u16,
-        w: f32,
-        h: f32,
-        cell_w: gpui_kit::Pixels,
-        line_h: gpui_kit::Pixels,
-    ) {
-        self.app
-            .update(cx, |app, cx| {
-                app.propagate_grid_size(cols, rows, w, h, cell_w, line_h, cx)
-            })
-            .ok();
-    }
-}
 
 /// `shell::build` 的产出；TerminalApp 保存实体句柄
-/// （solution-overview 用于 notify 转发，terminal 用于一步切焦点/关闭右 dock 后回焦点）。
+/// （solution-overview 用于 notify 转发，console 容器用于一步切焦点/关闭右 dock 后回焦点）。
 pub struct ShellParts {
     pub dock_area: Entity<DockArea>,
     pub solution_overview: Entity<SolutionOverviewPanel>,
-    pub terminal: Entity<AgentTerminal>,
+    /// console 容器面板（embed change task 2.4）：**embed group4 起即中槽
+    /// 主面板**（旧终端已删，容器直挂中心签；组件挂载前渲染占位行）。
+    pub console_surface: Entity<crate::console_surface::ConsoleSurface>,
     /// 资产树面板 (notify 转发名单 + 一步焦点目标; app 持实体)。
     /// 改名 `asset_view` → `asset_overview`（task 5.3：与镜像字段
     /// `service_layer.asset_view` 区分开 —— 那个才是数据）。
@@ -327,7 +275,9 @@ pub fn build(
     skin.set_close_button_visible(true, cx);
 
     let solution_overview = cx.new(|cx| SolutionOverviewPanel::new(weak_app.clone(), cx));
-    let terminal = cx.new(|cx| AgentTerminal::new(AppTerminalBus::new(weak_app.clone()), cx));
+    let console_surface = cx.new(|cx| {
+        crate::console_surface::ConsoleSurface::new(weak_app.clone(), cx)
+    });
     let right = cx.new(|cx| {
         AssetOverview::new(AppAssetHost::new(weak_app.clone()), cx)
     });
@@ -353,7 +303,7 @@ pub fn build(
         area.set_dock_collapsible(DockPlacement::Left, false, window, cx);
         // R5: 中心主面板 = DockLayout 单 pane（未来分屏用 h_split()）
         area.set_center(
-            DockLayout::tabs().panel_view(panel_handle(terminal.clone()), cx),
+            DockLayout::tabs().panel_view(panel_handle(console_surface.clone()), cx),
             window,
             cx,
         );
@@ -362,7 +312,7 @@ pub fn build(
     ShellParts {
         dock_area,
         solution_overview,
-        terminal,
+        console_surface,
         asset_overview: right,
     }
 }

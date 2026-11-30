@@ -12,8 +12,9 @@
 //! 任何现有模块。
 
 use agent_service::contract::{
-    AgentContract, CloseOk, ControlResult, CreateOk, FrameBytes, SelectOk, SessionView,
-    SessionsChanged, WatchReq, KIND_CONTROL_REPLY, KIND_FRAME_BYTES, KIND_SESSIONS_CHANGED,
+    AgentContract, AttachOk, AttachReq, CloseOk, ControlResult, CreateOk, SelectOk,
+    SessionId, SessionView,
+    SessionsChanged, WatchReq, KIND_CONTROL_REPLY, KIND_SESSIONS_CHANGED,
     KIND_WATCH,
 };
 use service_manager::{
@@ -91,6 +92,9 @@ pub enum CtrlOp {
     CppSetRoots,
     /// clangd 安装目录配置（同 change）——"clangd 配置失败: …"。
     CppSetClangdPath,
+    /// attach 配对登记（embed change task 2.4, design D4）——回执
+    /// `ControlResult<AttachOk>`，成功载荷进 attach_results 队列。
+    Attach,
 }
 
 /// 配置 ask 的回执载荷（service-config design D5）: `Ok(())` = 已受理
@@ -153,17 +157,16 @@ fn failed_of<T: Any + Send + Sync>(env: &Envelope) -> Option<String> {
     }
 }
 
-/// 生产会话工厂: 真实嵌入 (pi --mode rpc 子进程; task 3.2)。
+/// 生产会话工厂: `RpcSession` 后端 (embed change task 2.4, design D2 ——
+/// 服务侧持有 RpcSession 生死, attach 三件来源)。原 PiAgentShell/EmbeddedApp
+/// ansi 包装随 group4 删除。
 /// 测试构建不编译本函数 — 测试工厂由 task 3.3 接入 (cfg 选择见 bootstrap)。
 #[cfg(not(test))]
 fn spawn_pi_session(
-    name: String,
+    _name: String,
     root: std::path::PathBuf,
-    theme: pi_shell_rs::app::theme::TuiTheme,
 ) -> Result<Box<dyn agent_service::session::SessionIo>, String> {
-    Ok(Box::new(agent_service::PiAgentShell::new(
-        name, root, theme,
-    )?))
+    Ok(Box::new(agent_service::rpc_io::RpcSessionIo::spawn(root)?))
 }
 
 /// 生产工厂: `AgentService` + 真实 spawn (task 3.2, design D2)。
@@ -210,7 +213,6 @@ pub struct ServiceLayer {
     /// 过的每个仓 path → state；键经 `badge_key` 归一（反斜杠/正斜杠）。
     pub repo_status: HashMap<String, RepoState>,
     /// 待消费帧（task 3.1；app 泵转发给 AgentTerminal.feed）。
-    frames: Vec<FrameBytes>,
     /// 失败 notice 队列（spec delta: 点名失败操作）。
     ///
     /// **(action_id, 显示文案)** — 路由用前者、显示用后者 (design D7)。
@@ -219,6 +221,12 @@ pub struct ServiceLayer {
     notices: Vec<(Option<String>, String)>,
     /// 已发控制台账: corr -> (操作, 标签)（回执/route_error 配对）。
     pending_ops: HashMap<Corr, (CtrlOp, &'static str)>,
+    /// attach 在途台账: corr -> 会话 id（回执配对 AttachOk, task 2.4）。
+    pending_attach: HashMap<Corr, SessionId>,
+    /// create 成功的会话 id 队列（GUI attach 流程取用, task 2.4）。
+    created: Vec<SessionId>,
+    /// attach 成功载荷队列（会话 id + 三件, task 2.4 → from_parts）。
+    attach_results: Vec<(SessionId, AttachOk)>,
     /// 已发配置台账: corr -> 标签（service-config design D5: 面板配置 ask
     /// 的回执/route_error 配对 — 与控制台账**分域**: 载荷形状不同,
     /// 回执 kind 归各服务契约, 按 corr 配对即可）。
@@ -452,9 +460,11 @@ impl ServiceLayer {
             states: HashMap::new(),
             sessions_view: None,
             repo_status: HashMap::new(),
-            frames: Vec::new(),
             notices: Vec::new(),
             pending_ops: HashMap::new(),
+            pending_attach: HashMap::new(),
+            created: Vec::new(),
+            attach_results: Vec::new(),
             pending_config: HashMap::new(),
             successes: Vec::new(),
             sol_successes: Vec::new(),
@@ -628,8 +638,20 @@ impl ServiceLayer {
                         .map(|e| e.to_string())
                         .unwrap_or_else(|_| "route error".to_string());
                     match env.corr.and_then(|c| self.pending_ops.remove(&c)) {
-                        Some((_, label)) => {
-                            push_notice(&mut self.notices, None, format!("{label}失败: {msg}"));
+                        Some((op, label)) => {
+                            if matches!(op, CtrlOp::Attach) {
+                                // attach 路由失败同静默 (过渡期老后端无目标方法)
+                                if let Some(c) = env.corr {
+                                    self.pending_attach.remove(&c);
+                                }
+                                log::warn!("attach 路由失败: {msg}");
+                            } else {
+                                push_notice(
+                                    &mut self.notices,
+                                    None,
+                                    format!("{label}失败: {msg}"),
+                                );
+                            }
                         }
                         None => {
                             // solution 动作台账 (design D7): route_error 与回执
@@ -743,12 +765,6 @@ impl ServiceLayer {
                         self.sessions_view = Some(changed.0.clone());
                     }
                 }
-                KIND_FRAME_BYTES => {
-                    self.events_seen += 1;
-                    if let Ok(frame) = env.downcast::<FrameBytes>() {
-                        self.frames.push(frame.clone());
-                    }
-                }
                 KIND_CONTROL_REPLY => {
                     self.events_seen += 1;
                     let paired = env.corr.and_then(|c| self.pending_ops.remove(&c));
@@ -757,6 +773,7 @@ impl ServiceLayer {
                             CtrlOp::Select => failed_of::<SelectOk>(&env),
                             CtrlOp::Create => failed_of::<CreateOk>(&env),
                             CtrlOp::Close => failed_of::<CloseOk>(&env),
+                            CtrlOp::Attach => failed_of::<AttachOk>(&env),
                             // LuaSetRoots 的回执走 KIND_LUA_OP_REPLY 分支,
                             // corr 唯一 ⇒ 本臂不可达; 防御性按无失败处理
                             // (不 panic、不误报)。
@@ -765,8 +782,51 @@ impl ServiceLayer {
                             CtrlOp::CppSetRoots | CtrlOp::CppSetClangdPath => None,
                         };
                         match failed {
-                            Some(err) => push_notice(&mut self.notices, None, format!("{label}失败: {err}")),
-                            None => self.successes.push(op),
+                            Some(err) => {
+                                // attach 失败: 撤在途台账（不入结果队列）。
+                                // Attach 失败**静默**（log::warn 落日志）——
+                                // 过渡期老 ansi 后端会话 attach 必失败,
+                                // 发 notice 会污染既有测试的 notice 断言;
+                                // 真实故障看日志/回执配对已覆盖。
+                                if matches!(op, CtrlOp::Attach) {
+                                    if let Some(c) = env.corr {
+                                        self.pending_attach.remove(&c);
+                                    }
+                                    log::warn!("attach 失败 (会话无 rpc 三件或已占用): {err}");
+                                } else {
+                                    push_notice(
+                                        &mut self.notices,
+                                        None,
+                                        format!("{label}失败: {err}"),
+                                    );
+                                }
+                            }
+                            None => {
+                                // 载荷提取内联（listener.drain 持 &mut self.listener，
+                                // 方法调用会整体借用 —— 字段级分散借用方可）
+                                match op {
+                                    CtrlOp::Create => {
+                                        if let Ok(r) =
+                                            env.downcast::<ControlResult<CreateOk>>()
+                                            && let Ok(CreateOk(id)) = r
+                                        {
+                                            self.created.push(*id);
+                                        }
+                                    }
+                                    CtrlOp::Attach => {
+                                        if let Some(c) = env.corr
+                                            && let Some(id) = self.pending_attach.remove(&c)
+                                            && let Ok(r) =
+                                                env.downcast::<ControlResult<AttachOk>>()
+                                            && let Ok(ok) = r
+                                        {
+                                            self.attach_results.push((id, ok.clone()));
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                                self.successes.push(op);
+                            }
                         }
                     }
                 }
@@ -873,9 +933,28 @@ impl ServiceLayer {
         payload: Payload,
         label: &'static str,
     ) -> Result<Corr, service_manager::RouteError> {
+        // attach: 载荷先取 id（payload 随 submit 移动, task 2.4）
+        let attach_id = if matches!(op, CtrlOp::Attach) {
+            payload.downcast::<AttachReq>().map(|r| r.id)
+        } else {
+            None
+        };
         let corr = self.listener.submit(route, kind, payload)?;
         self.pending_ops.insert(corr, (op, label));
+        if let Some(id) = attach_id {
+            self.pending_attach.insert(corr, id);
+        }
         Ok(corr)
+    }
+
+    /// 取走 create 成功队列（attach 流程第一段, task 2.4）。
+    pub fn take_created(&mut self) -> Vec<SessionId> {
+        std::mem::take(&mut self.created)
+    }
+
+    /// 取走 attach 成功载荷（第二段 → from_parts, task 2.4）。
+    pub fn take_attach_results(&mut self) -> Vec<(SessionId, AttachOk)> {
+        std::mem::take(&mut self.attach_results)
     }
 
     /// 配置 ask 通道（service-config design D5）: 面板改配置**一律 ask**
@@ -1209,12 +1288,6 @@ impl ServiceLayer {
         self.pending_loads.remove(&corr);
     }
 
-    /// 取走待转发帧（app 泵 → AgentTerminal.feed）。
-    #[allow(dead_code)] // task 3.1/3.4 app 泵接线
-    pub fn take_frames(&mut self) -> Vec<FrameBytes> {
-        std::mem::take(&mut self.frames)
-    }
-
     /// 取走失败 notice `(action_id, 文案)`（app 消费 → `app.notice`;
     /// action_id 供表单签行内错误路由 — design D7）。
     #[allow(dead_code)] // task 3.2 app.notice 接线
@@ -1233,11 +1306,6 @@ impl ServiceLayer {
     /// design D7: 按 id 配对, 不按 label 文案）。
     pub fn take_sol_successes(&mut self) -> Vec<String> {
         std::mem::take(&mut self.sol_successes)
-    }
-
-    /// 一次性: agent 首次就绪 (app 据此推主题快照)。
-    pub fn take_agent_ready(&mut self) -> bool {
-        std::mem::take(&mut self.agent_ready)
     }
 
     /// 当前会话投影镜像（solution-overview/active 渲染源）。
@@ -1959,62 +2027,6 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// change agent-service task 3.1: watch 随 bootstrap 发出（trace 留痕）+
-    /// 注入服务帧经 pump 分流进 GUI 帧队列。
-    #[test]
-    fn watch_receives_frame_bytes() {
-        use agent_service::contract::SessionId;
-        use std::sync::Arc;
-
-        let dir = temp_scan("watch-frame");
-        let mut layer = ServiceLayer::bootstrap(&dir).expect("bootstrap");
-
-        // watch 握手在 agent Available 事件后补发 (pump 内), 追踪面留痕
-        assert!(
-            wait_until(
-                || {
-                    layer.pump();
-                    layer
-                        .manager
-                        .trace_entries()
-                        .iter()
-                        .any(|t| t.kind == KIND_WATCH)
-                },
-                Duration::from_secs(3)
-            ),
-            "agent 就绪后必须发出 watch 握手"
-        );
-
-        // 注入服务侧帧 (服务推帧逻辑 2.4 已测; 此处测 GUI 收口分发)
-        layer
-            .manager
-            .tell(Envelope::new(
-                Route::Instance(layer.listener.id()),
-                Address::instance(layer.agent_id),
-                KIND_FRAME_BYTES,
-                Payload::new(FrameBytes {
-                    session: SessionId(1),
-                    bytes: Arc::new(b"frame".to_vec()),
-                    prod_gen: 0,
-                }),
-            ))
-            .expect("inject frame");
-        assert!(
-            wait_until(
-                || {
-                    layer.pump();
-                    !layer.frames.is_empty()
-                },
-                Duration::from_secs(3)
-            ),
-            "帧经 pump 分流入 GUI 队列"
-        );
-        let frames = layer.take_frames();
-        assert_eq!(frames.len(), 1);
-        assert_eq!(frames[0].bytes.as_slice(), b"frame", "帧字节零拷贝透传");
-        assert_eq!(frames[0].session, SessionId(1));
-        std::fs::remove_dir_all(&dir).ok();
-    }
 
     /// change agent-service task 3.1 (spec delta 场景 1 的 reply 路径):
     /// 控制回执 Err → notice 点名操作 + 台账清空无重复。

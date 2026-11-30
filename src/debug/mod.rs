@@ -23,7 +23,6 @@ use gpui_kit::{AnyView, App, AppContext, Context, Window};
 use crate::app::TerminalApp;
 
 pub mod panel;
-pub mod term_rate;
 pub mod thread_count;
 pub mod threads_pipeline;
 
@@ -79,11 +78,6 @@ pub fn section_by_id(id: &str) -> Option<DebugSection> {
 /// `TerminalApp::new` 装配阶段填充, 菜单在装配完成后构建一次)。
 /// 幂等 — `register` 按 id 去重, 测试多开窗口重复调无碍。
 pub fn register_builtin() {
-    register(DebugSection {
-        id: "term-rate",
-        title: "term-rate",
-        factory: term_rate::factory,
-    });
     register(DebugSection {
         id: "threads-pipeline",
         title: "threads/pipeline",

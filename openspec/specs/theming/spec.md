@@ -90,63 +90,34 @@ No chrome surface SHALL keep a color that is legible in only one theme.
 - **THEN** badge and control colors remain distinguishable from the row
   background in the active theme
 
-### Requirement: Terminal default colors follow the theme
+### Requirement: Session content colors follow the active theme
 
-The terminal grid's default foreground and default background SHALL follow the
-active theme so empty cells and unstyled text match the pane surface. Colors
-explicitly emitted by the session SHALL be passed through unchanged in both
-themes.
-
-#### Scenario: Empty terminal area matches the pane
-
-- **WHEN** a session screen contains cells with no explicit colors
-- **THEN** those cells render in the theme's default background and foreground,
-  with no visible seam against the pane frame
-
-#### Scenario: Explicit session colors pass through
-
-- **WHEN** a session emits text with an explicit RGB color
-- **THEN** the cell renders in exactly that RGB value in both themes
-
-### Requirement: ANSI palette is theme-appropriate
-
-ANSI color indices 0-15 SHALL map to a palette tuned for the active theme, so
-index-based colors (status text, labels, highlights) stay legible in both
-themes. Higher xterm indices (256-color cube and grayscale) SHALL keep the
-standard conversion in both themes. When the theme switches, already-rendered
-session screens SHALL re-render under the new palette without restarting the
-session.
-
-#### Scenario: Index-colored text readable in dark theme
-
-- **WHEN** the theme is dark and a session emits index-colored text (e.g. green
-  success or yellow warning)
-- **THEN** the text is legible on the dark default background
-
-#### Scenario: Theme switch re-maps existing screen
-
-- **WHEN** the system appearance changes while a session screen already shows
-  index-colored content
-- **THEN** the same screen is displayed with the new theme's palette after the
-  switch, session still running
-
-### Requirement: Session content colors follow the injected theme
-
-Session-rendered content whose colors are designed by the embedded interface
+Session-rendered content whose colors are designed by the session interface
 (tool-card panel backgrounds, scrollbar track/thumb, code-block syntax
-highlighting) SHALL be provided a theme-matching color set by the host when
-spawning the session and SHALL be re-provided when the theme changes, so this
-content is legible in the active theme. Without injection, the embedded
-interface's default (dark-designed) colors SHALL remain unchanged.
+highlighting) SHALL render legibly in the active theme: the console
+component reads the application's framework-global theme, so this content
+follows every theme switch automatically. There SHALL be no separate
+injection channel — spawning a session or changing the theme SHALL NOT
+require re-providing a color set. Session-emitted semantic colors (status,
+errors, diffs) SHALL resolve against the active theme's palette.
 
 #### Scenario: Light theme receives light color set
 
-- **WHEN** a session is spawned while the light theme is active
-- **THEN** its tool-card panels, scrollbar, and syntax highlighting render in
-  the light color set, legible on the light default background
+- **WHEN** the application runs in the light theme and a session shows
+  tool-card panels and syntax-highlighted code
+- **THEN** those panels and highlights render in theme-matching colors,
+  legible on the light console background
 
 #### Scenario: Theme change updates live sessions
 
-- **WHEN** the system appearance changes while sessions are running
-- **THEN** running sessions re-render their content in the new color set
-  without restarting or losing scrollback
+- **WHEN** the theme switches (system appearance change or user preference)
+  while sessions are running
+- **THEN** all resident consoles and their tool cards, scrollbars, and
+  syntax highlighting re-render in the new theme without restarting any
+  session or losing scroll position
+
+#### Scenario: No injection on spawn
+
+- **WHEN** a new session is spawned under the active theme
+- **THEN** its content renders in the active theme immediately, with no
+  host color-set provisioning step

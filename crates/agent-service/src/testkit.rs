@@ -7,8 +7,7 @@
 
 #![allow(dead_code)] // 见上: 后续 task 测试消费的预置件
 
-use crate::session::{SessionFactory, SessionIo};
-use pi_shell_rs::app::theme::TuiTheme;
+use crate::session::{Liveness, SessionFactory, SessionIo};
 use std::any::Any;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -138,36 +137,33 @@ pub(crate) fn test_ctx(id: InstanceId) -> service_core::ServiceCtx {
 
 // ---------- 会话桩 (task 2.1) ----------
 
-/// 桩会话的共享剧本：测试直改字段驱动行为、回读记录断言转发。
-/// 默认**存活**（`alive: true`）——模拟正常 embed 线程；终态测试显式置 false。
+/// 桩会话的共享剧本：测试直改字段驱动行为、回读记录断言。
+/// 默认**存活**（`alive: true`）——模拟正常会话；终态测试显式置 false。
+/// `saw_event`（design D6）：legacy 后端「输出即事件」折算落
+/// [`StubScript::inject_output`]（embed group4：drain 已删），测试亦可
+/// 直置——零输出驱动 Running 的换源判别。
 pub(crate) struct StubScript {
-    /// 下次 `drain` 返回并清空的字节。
-    pub pending_bytes: Vec<u8>,
     /// 存活标志。
     pub alive: bool,
-    pub keys: Vec<crossterm::event::KeyEvent>,
-    pub texts: Vec<String>,
-    pub wheels: Vec<i16>,
-    pub clicks: Vec<(u16, u16)>,
-    pub resized: Vec<(u16, u16)>,
-    pub themes: Vec<TuiTheme>,
-    /// 每次 create 工厂收到的注入主题（快照断言用）。
-    pub create_themes: Vec<TuiTheme>,
+    /// 已见会话事件（design D6 徽章换源的三原子位之一；legacy 后端折算
+    /// 「输出即事件」落在 [`StubScript::inject_output`]）。
+    pub saw_event: bool,
     pub shutdowns: u32,
+}
+
+impl StubScript {
+    /// legacy 后端折算「输出即事件」（embed group4：drain 已删，折算点
+    /// 移到注入缝 —— 见 design D6 口径不变）。
+    pub fn inject_output(&mut self) {
+        self.saw_event = true;
+    }
 }
 
 impl Default for StubScript {
     fn default() -> Self {
         Self {
-            pending_bytes: Vec::new(),
             alive: true,
-            keys: Vec::new(),
-            texts: Vec::new(),
-            wheels: Vec::new(),
-            clicks: Vec::new(),
-            resized: Vec::new(),
-            themes: Vec::new(),
-            create_themes: Vec::new(),
+            saw_event: false,
             shutdowns: 0,
         }
     }
@@ -185,38 +181,14 @@ impl StubSession {
 }
 
 impl SessionIo for StubSession {
-    fn drain(&mut self) -> Vec<u8> {
-        let mut s = self.script.lock().expect("stub script");
-        std::mem::take(&mut s.pending_bytes)
-    }
-
-    fn alive(&self) -> bool {
-        self.script.lock().expect("stub script").alive
-    }
-
-    fn send_key(&mut self, key: crossterm::event::KeyEvent) {
-        self.script.lock().expect("stub script").keys.push(key);
-    }
-
-    fn send_text(&mut self, text: &str) {
-        self.script.lock().expect("stub script").texts.push(text.into());
-    }
-
-    fn send_wheel(&mut self, lines: i16) {
-        self.script.lock().expect("stub script").wheels.push(lines);
-    }
-
-    fn send_click(&mut self, x: u16, y: u16) {
-        self.script.lock().expect("stub script").clicks.push((x, y));
-    }
-
-    fn resize(&mut self, cols: u16, rows: u16) -> bool {
-        self.script.lock().expect("stub script").resized.push((cols, rows));
-        true
-    }
-
-    fn set_theme(&mut self, theme: &TuiTheme) {
-        self.script.lock().expect("stub script").themes.push(theme.clone());
+    fn liveness(&self) -> Liveness {
+        let s = self.script.lock().expect("stub script");
+        Liveness {
+            process_alive: s.alive,
+            saw_event: s.saw_event,
+            // 桩无独立关闭位：终止经 `alive=false` 折入 process_alive。
+            closed: false,
+        }
     }
 
     fn shutdown(&mut self) {
@@ -228,14 +200,9 @@ impl SessionIo for StubSession {
     }
 }
 
-/// 共享同一剧本的桩工厂（`create` 产出的桩与测试互见；记录注入主题）。
+/// 共享同一剧本的桩工厂（`create` 产出的桩与测试互见）。
 pub(crate) fn stub_factory(script: Arc<Mutex<StubScript>>) -> SessionFactory {
-    Arc::new(move |_name, _root, theme| {
-        script
-            .lock()
-            .expect("stub script")
-            .create_themes
-            .push(theme);
+    Arc::new(move |_name, _root| {
         Ok(Box::new(StubSession::new(Arc::clone(&script))) as Box<dyn SessionIo>)
     })
 }

@@ -2,12 +2,12 @@
 //!
 //! 测试构建下 `bootstrap` 注册的工厂产出**可检视**测试会话：登记表按
 //! project root 隔离（各测试 root 唯一 → 并行零互扰），测试持
-//! `Arc<Mutex<TestSession>>` 直读转发记录/注入帧字节。
+//! `Arc<Mutex<TestSession>` 直读转发记录。embed group4：ANSI 帧/输入/
+//! 尺寸/配色族已删（spec: REMOVED 旧渲染层）——桩只剩活性与关闭记录。
 
 #![allow(dead_code)] // 各测试按需取用; 整体为测试地基
 
-use agent_service::session::{SessionFactory, SessionIo};
-use pi_shell_rs::app::theme::TuiTheme;
+use agent_service::session::{Liveness, SessionFactory, SessionIo};
 use std::any::Any;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -17,14 +17,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 #[derive(Default)]
 pub struct TestSession {
     pub alive: bool,
-    /// 下次 drain 返回并清空的帧字节。
-    pub pending_bytes: Vec<u8>,
-    pub keys: Vec<crossterm::event::KeyEvent>,
-    pub texts: Vec<String>,
-    pub wheels: Vec<i16>,
-    pub clicks: Vec<(u16, u16)>,
-    pub resized: Vec<(u16, u16)>,
-    pub themes: Vec<TuiTheme>,
+    /// 已见会话事件（design D6；`inject_output` 见输出自动置位 —— legacy
+    /// 后端「输出即事件」折算，embed group4：drain 已删，折算点移注入缝）。
+    pub saw_event: bool,
     pub shutdowns: u32,
 }
 
@@ -34,6 +29,11 @@ impl TestSession {
             alive: true,
             ..Self::default()
         }
+    }
+
+    /// legacy 后端折算「输出即事件」（design D6 口径不变）。
+    pub fn inject_output(&mut self) {
+        self.saw_event = true;
     }
 }
 
@@ -59,35 +59,14 @@ pub fn sessions_of(root: &std::path::Path) -> Vec<SharedSession> {
 struct SharedIo(SharedSession);
 
 impl SessionIo for SharedIo {
-    fn drain(&mut self) -> Vec<u8> {
-        let mut s = self.0.lock().expect("test session");
-        std::mem::take(&mut s.pending_bytes)
-    }
-    fn alive(&self) -> bool {
-        self.0.lock().expect("test session").alive
-    }
-    fn send_key(&mut self, key: crossterm::event::KeyEvent) {
-        self.0.lock().expect("test session").keys.push(key);
-    }
-    fn send_text(&mut self, text: &str) {
-        self.0.lock().expect("test session").texts.push(text.into());
-    }
-    fn send_wheel(&mut self, lines: i16) {
-        self.0.lock().expect("test session").wheels.push(lines);
-    }
-    fn send_click(&mut self, x: u16, y: u16) {
-        self.0.lock().expect("test session").clicks.push((x, y));
-    }
-    fn resize(&mut self, cols: u16, rows: u16) -> bool {
-        self.0.lock().expect("test session").resized.push((cols, rows));
-        true
-    }
-    fn set_theme(&mut self, theme: &TuiTheme) {
-        self.0
-            .lock()
-            .expect("test session")
-            .themes
-            .push(theme.clone());
+    fn liveness(&self) -> Liveness {
+        let s = self.0.lock().expect("test session");
+        Liveness {
+            process_alive: s.alive,
+            saw_event: s.saw_event,
+            // 测试会话无独立关闭位：终止经 `alive=false` 折入 process_alive。
+            closed: false,
+        }
     }
     fn shutdown(&mut self) {
         self.0.lock().expect("test session").shutdowns += 1;
@@ -103,17 +82,18 @@ impl SessionIo for SharedIo {
 /// 真实 spawn 嵌入会话（stub pi e2e — input_kick 类测试用）；否则产出
 /// 可检视测试会话（计数/帧脚本）。
 pub fn factory() -> SessionFactory {
-    Arc::new(|name, root, _theme| {
-        let marker = root.join(".pi_bin");
-        if marker.exists() {
-            let bin = std::fs::read_to_string(&marker)
-                .map_err(|e| format!(".pi_bin 读取失败: {e}"))?;
-            let shell = agent_service::PiAgentShell::new_with_pi_bin(
-                name,
-                root,
-                Some(bin.trim().to_string()),
+    Arc::new(|_name, root| {
+        // embed change task 2.4: `.rpc_bin` → RpcSession 后端 (可 attach,
+        // design D2)；旧 `.pi_bin` embed 后端已随 group4 删除。
+        let marker_rpc = root.join(".rpc_bin");
+        if marker_rpc.exists() {
+            let bin = std::fs::read_to_string(&marker_rpc)
+                .map_err(|e| format!(".rpc_bin 读取失败: {e}"))?;
+            let io = agent_service::rpc_io::RpcSessionIo::spawn_with_bin(
+                bin.trim(),
+                &root,
             )?;
-            return Ok(Box::new(shell) as Box<dyn SessionIo>);
+            return Ok(Box::new(io) as Box<dyn SessionIo>);
         }
         let session: SharedSession = Arc::new(Mutex::new(TestSession::running()));
         registry()
@@ -170,11 +150,6 @@ pub fn create_session(
         });
         if let Some(id) = found {
             let shared = sessions_of(root).last().cloned();
-            // 面板视图同步 (部分测试不跑 50ms 泵) — active/id 清单一律
-            // 读投影, 无需本地字段自举 (solution-overview D5)
-            app.update(cx, |app, cx| {
-                app.sync_terminal_view(cx);
-            });
             return (id, shared);
         }
         if std::time::Instant::now() >= deadline {
@@ -265,69 +240,6 @@ pub fn inject_view(
 }
 
 /// 轮询等待（真实 tokio 线程 + 虚拟时钟混合；每轮推进泵）。
-
-// ---------- 计数句柄 (property_detail 测试的 `inject_session` 返回值) ----------
-// 形状保持 `.get()` 读法: NumCounter(usize→i64 语义) + ClickCounter,
-// 调用点 `let (keys, texts, wheels, clicks) = ...` 与断言零改动。
-
-/// 计数维度。
-pub enum Metric {
-    Keys,
-    Texts,
-    /// 累计和 (旧行为: Cell 随 send_wheel 累加)。
-    Wheels,
-}
-
-/// 数值计数句柄（读时从共享测试会话取）。
-pub struct NumCounter {
-    session: SharedSession,
-    metric: Metric,
-}
-
-impl NumCounter {
-    pub fn get(&self) -> i64 {
-        let s = self.session.lock().expect("test session");
-        match self.metric {
-            Metric::Keys => s.keys.len() as i64,
-            Metric::Texts => s.texts.len() as i64,
-            Metric::Wheels => s.wheels.iter().map(|&x| i64::from(x)).sum(),
-        }
-    }
-}
-
-/// 点击坐标句柄 (最后一次点击; 旧行为: Cell<Option> 覆写)。
-pub struct ClickCounter {
-    session: SharedSession,
-}
-
-impl ClickCounter {
-    pub fn get(&self) -> Option<(u16, u16)> {
-        self.session.lock().expect("test session").clicks.last().copied()
-    }
-}
-
-/// 从共享会话取计数句柄组 (inject_session 用)。
-pub fn counters(
-    session: &SharedSession,
-) -> (NumCounter, NumCounter, NumCounter, ClickCounter) {
-    (
-        NumCounter {
-            session: Arc::clone(session),
-            metric: Metric::Keys,
-        },
-        NumCounter {
-            session: Arc::clone(session),
-            metric: Metric::Texts,
-        },
-        NumCounter {
-            session: Arc::clone(session),
-            metric: Metric::Wheels,
-        },
-        ClickCounter {
-            session: Arc::clone(session),
-        },
-    )
-}
 pub fn wait_until(
     cx: &mut gpui_kit::TestAppContext,
     mut pred: impl FnMut() -> bool,

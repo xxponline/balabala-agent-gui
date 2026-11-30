@@ -139,7 +139,7 @@ fn select_console(
     app: &Entity<TerminalApp>,
 ) {
     cx.update_window(handle, |_, window, cx| {
-        let console = PanelId::from(app.read(cx).terminal.entity_id());
+        let console = PanelId::from(app.read(cx).console_surface.entity_id());
         let area = app.read(cx).dock_area.clone();
         area.update(cx, |area, cx| area.select_panel(console, window, cx));
     })

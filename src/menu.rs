@@ -8,9 +8,9 @@
 //! design D11: 装配完成 (`TerminalApp::new_inner` 尾部) 构建一次;
 //! 注册表变化整根 `set_menus` 重推。
 
-use agent_service::terminal::TerminalCopy;
 use crate::app::TerminalApp;
 use crate::theme_preference::{SetThemeMode, ThemePreference};
+use gpui_kit::base::input::Copy;
 use gpui_kit::component::menu::AppMenuBar;
 use gpui_kit::{Entity, Menu, MenuItem};
 
@@ -21,7 +21,11 @@ use gpui_kit::{Entity, Menu, MenuItem};
 /// 主窗装配完成时会整根 `set_menus` 重推带 Debug 的完整版
 /// (spec: Menu content rebuild on change)。
 pub fn build_launcher() -> Vec<Menu> {
-    vec![Menu::new("Edit").items([MenuItem::action("Copy", TerminalCopy)])]
+    // embed group5：Copy 换底座到框架窗口选区（`TextSelection` + 框架
+    // `Copy` action，spec: Copy selection with Cmd+C 的 MODIFIED 承接）——
+    // 菜单项派发与 Root 的 cmd-c/ctrl-c 绑定是**同一 action**（单通路，
+    // 快捷键提示与实际键位同源）。Launcher 期无窗口选区，点击即 no-op。
+    vec![Menu::new("Edit").items([MenuItem::action("Copy", Copy)])]
 }
 
 /// 当前应用菜单 (task 6.1: Edit/Copy; 6.2 追加 cfg 门控的 Debug 子菜单;
@@ -39,7 +43,11 @@ pub fn build(copy_enabled: bool, theme_preference: ThemePreference) -> Vec<Menu>
     // (app.rs legacy 播种的 `#[allow(unused_mut)]` 同款豁免)
     #[allow(unused_mut)]
     let mut menus = vec![Menu::new("Edit").items([
-        MenuItem::action("Copy", TerminalCopy).disabled(!copy_enabled),
+        // 单通路（task 5.2）：菜单项与框架 Root 的 cmd-c/ctrl-c 绑定派发
+        // 同一 `Copy` action —— 无第二 Copy 通路（宿主不注册任何 Copy
+        // 键位，rg 确认）；灰显源 = `TextSelection::selected_text`（app 侧
+        // 灰显链），非 action 可用性（Root 监听常驻）。
+        MenuItem::action("Copy", Copy).disabled(!copy_enabled),
     ])];
     // View > Theme 三选一 (add-theme-preference 3.1, specs/app-menu-bar:
     // View menu carries theme selection)。子菜单路径 View > Theme,

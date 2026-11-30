@@ -13,7 +13,14 @@ log = "0.4"
 gpui-kit = { version = "0.9.0", features = ["syntect"] }
 vt100 = "0.18.1"
 crossterm = "0.29.0"
-pi-shell-rs = { git = "ssh://git@github.com/xxponline/pi-shell-rs.git" }
+# change embed-gpui-agent-terminal (design D11): gpui-support 与根包
+# **features 必须一致** (同一编译单元 —— D12 分叉前科): 上游 gpui_agent
+# 模块 (RpcActor/CommandSender/from_parts 面) 在 `-p` 单构时也要在场。
+pi-shell-rs = { git = "ssh://git@github.com/xxponline/pi-shell-rs.git", features = ["gpui-support"] }
+# attach 回执 probe = get_state 原始返回 (serde_json::Value, design D4)
+serde_json = "1"
+# pairing::TerminalSink = kameo Actor (task 2.2; 与 workspace 同版本同 features)
+kameo = "0.22.2"
 # drain 循环的 timer (task 2.6, design D7 补充): 与 service-manager/
 # service-plugin/example-plugin **features 完全一致** (同一编译单元,
 # D12 已踩过的坑); agent-service 与宿主同二进制, 无 dylib 边界风险。
@@ -22,6 +29,8 @@ tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"
 [dev-dependencies]
 # 终端测试随迁 (task 4.1): 无头窗口 + ElementSnapshot (与 GUI dev-dep 同款)
 gpui-kit = { version = "0.9.0", features = ["test-support"] }
+# spike S1-S4 (task 2.1): 配对表死亡探测语义的可执行结论 (embed_spikes)
+kameo = "0.22.2"
 
 # add-core-logging 3.3: 采纳 workspace print 守门
 [lints]

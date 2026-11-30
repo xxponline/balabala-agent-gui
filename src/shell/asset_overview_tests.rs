@@ -423,7 +423,7 @@
         setup_filetree(cx, &app, &ws, None);
         render(handle, cx);
 
-        let term_focus = cx.update(|cx| app.read(cx).terminal.read(cx).focus_handle(cx));
+        let term_focus = cx.update(|cx| app.read(cx).console_surface.read(cx).focus_handle(cx));
         let tree_focus = cx.update(|cx| app.read(cx).asset_overview.read(cx).focus_handle(cx));
 
         // 模拟 dock TabGroup 把焦点交给树面板 (spike E2)
@@ -457,7 +457,7 @@
         setup_filetree(cx, &app, &ws, None);
         render(handle, cx);
 
-        let term_focus = cx.update(|cx| app.read(cx).terminal.read(cx).focus_handle(cx));
+        let term_focus = cx.update(|cx| app.read(cx).console_surface.read(cx).focus_handle(cx));
 
         // 点 .rs 行 → open 分发 → viewer 签开且成 active tab
         click_id(handle, &format!("cell-{}", ws.join("stub-top.rs").display()), cx);

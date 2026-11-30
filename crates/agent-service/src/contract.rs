@@ -2,9 +2,14 @@
 //! 之间唯一的共享词汇。全部类型宿主同二进制（非 dylib 边界，不进
 //! `contracts`）；payload 经 `Payload::Typed(Arc<..>)` 零拷贝透传。
 
-use pi_shell_rs::app::theme::TuiTheme;
+use kameo::actor::ActorRef;
+use pi_shell_rs::gpui_agent::actor::RpcActor;
+use pi_shell_rs::rpc::client::CommandSender;
+use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::Arc;
+
+use crate::pairing::TerminalSink;
 
 // ----------契约类标记 ----------
 
@@ -55,8 +60,6 @@ pub struct SessionView {
 pub struct SelectReq(pub SessionId);
 pub struct CreateReq {
     pub root: PathBuf,
-    // spawn 配色取服务持有的最近 `theme` 快照（`ThemeReq` 先行广播），
-    // 载荷保持最小（D3 表）。
 }
 pub struct CloseReq(pub SessionId);
 
@@ -74,68 +77,56 @@ pub struct ControlErr(pub String);
 /// 控制回执：`Result<Ok, ControlErr>`（回复 kind = `KIND_CONTROL_REPLY`）。
 pub type ControlResult<T> = Result<T, ControlErr>;
 
-// ---------- 输入/设备（GUI → 服务，tell，静默失败，D6） ----------
-
-pub struct InputKey {
-    pub session: SessionId,
-    pub key: crossterm::event::KeyEvent,
-}
-pub struct InputText {
-    pub session: SessionId,
-    pub text: String,
-}
-pub struct InputWheel {
-    pub session: SessionId,
-    pub lines: i16,
-}
-pub struct InputClick {
-    pub session: SessionId,
-    pub x: u16,
-    pub y: u16,
-}
-pub struct ResizeReq {
-    pub session: SessionId,
-    pub cols: u16,
-    pub rows: u16,
-}
-/// 主题广播（同时作为服务侧 create 时的注入快照）。
-#[derive(Clone, Debug)]
-pub struct ThemeReq {
-    pub theme: TuiTheme,
-}
-
 // ---------- 观察/订阅（服务 → GUI） ----------
 
 /// watch 握手载荷（订阅身份取信封 `from`，不走载荷，D3）。
 pub struct WatchReq;
 
-/// 帧全推载荷：字节所有权**移动**（`take_ansi` → Arc），传输零拷贝。
-/// `prod_gen` = 生产代际（推送处取 [`crate::frame_gen::current`]，任务 1.2）：
-/// "代际 > 输入基线" = 字节产生于输入注入之后（回显帧候选）。
-#[derive(Clone, Debug)]
-pub struct FrameBytes {
-    pub session: SessionId,
-    pub bytes: Arc<Vec<u8>>,
-    pub prod_gen: u64,
-}
-
 /// 会话投影事件（事件自带快照）。
 #[derive(Clone, Debug)]
 pub struct SessionsChanged(pub SessionView);
+
+// ---------- attach 配对（embed-gpui-agent-terminal task 2.3, design D4） ----------
+
+/// attach 请求：GUI 登记组件侧身份（控制面，envelope ask）。
+#[derive(Clone)]
+pub struct AttachReq {
+    /// 目标会话。
+    pub id: SessionId,
+    /// GUI 侧身份 actor（强引用住 GUI 映射表；表内存 Weak —— S2 RAII）。
+    pub sink: ActorRef<TerminalSink>,
+}
+
+/// attach 回执三件（组件 `from_parts` 入参，全 Clone —— design D4）。
+#[derive(Clone)]
+pub struct AttachOk {
+    /// 路由 actor（组件经它自订阅事件扇出）。
+    pub rpc_actor: ActorRef<RpcActor>,
+    /// 命令句柄（prompt/abort 等出站）。
+    pub commander: CommandSender,
+    /// `get_state` 探活原始返回（组件状态注入）。
+    pub probe: Value,
+}
+
+// CommandSender 只 derive了 Clone（无 Debug）——手写最小面。
+impl std::fmt::Debug for AttachOk {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AttachOk")
+            .field("rpc_actor", &self.rpc_actor)
+            .field("commander", &"<CommandSender>")
+            .field("probe", &self.probe)
+            .finish()
+    }
+}
 
 // ---------- kind 常量（Envelope.kind；追踪/分发用，不依赖 TypeId，D5） ----------
 
 pub const KIND_SELECT: &str = "select";
 pub const KIND_CREATE: &str = "create";
 pub const KIND_CLOSE: &str = "close";
-pub const KIND_INPUT_KEY: &str = "input.key";
-pub const KIND_INPUT_TEXT: &str = "input.text";
-pub const KIND_INPUT_WHEEL: &str = "input.wheel";
-pub const KIND_INPUT_CLICK: &str = "input.click";
-pub const KIND_RESIZE: &str = "resize";
-pub const KIND_THEME: &str = "theme";
 pub const KIND_WATCH: &str = "watch";
-pub const KIND_FRAME_BYTES: &str = "frame_bytes";
+/// attach 配对登记（ask → `ControlResult<AttachOk>`，task 2.3 / design D4）。
+pub const KIND_ATTACH: &str = "attach";
 pub const KIND_SESSIONS_CHANGED: &str = "sessions_changed";
 /// 控制 ask 的回执 kind（载荷 = 各操作的 `ControlResult<_>`）。
 pub const KIND_CONTROL_REPLY: &str = "control.reply";

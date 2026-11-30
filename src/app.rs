@@ -9,15 +9,14 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui_kit::*;
-use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::dock::{DockArea, DockPlacement};
 use gpui_kit::base::dock::PanelId;
 
 use agent_service::contract::{
-    CloseReq, CreateReq, InputClick, InputKey, InputText, InputWheel, ResizeReq, SelectReq,
-    SessionId, ThemeReq, KIND_CLOSE, KIND_CREATE, KIND_INPUT_CLICK, KIND_INPUT_KEY,
-    KIND_INPUT_TEXT, KIND_INPUT_WHEEL, KIND_RESIZE, KIND_SELECT, KIND_THEME,
+    AttachReq, CloseReq, CreateReq, SelectReq, SessionId, KIND_ATTACH, KIND_CLOSE, KIND_CREATE,
+    KIND_SELECT,
 };
+use agent_service::pairing::{spawn_sink, TerminalSink};
 use service_manager::{Envelope, Payload, Route};
 // change solution-service 2.3/5.2: 打开链路 load + create 均走服务 ask (design D8)
 // solution-overview 2.5/3.x: create 经 `solution.action` 单点 (design D6),
@@ -28,7 +27,8 @@ use solution_service::contract::{
 };
 
 use crate::service_layer::CtrlOp;
-use agent_service::terminal::{AgentTerminal, TerminalCopy, TerminalTab};
+use kameo::actor::ActorRef;
+use pi_shell_rs::gpui_agent::terminal::GPUIAgentTerminal;
 use crate::property_detail_manager::{OpenObject, active_center_panel_id, handler_for};
 use crate::shell;
 use asset_service::panel::AssetOverview;
@@ -89,12 +89,8 @@ pub struct TerminalApp {
     menu_bar: Option<Entity<gpui_kit::component::menu::AppMenuBar>>,
     /// Copy 菜单项当前是否可用 = 有无选区 (design D2: 灰显只看选区, 焦点
     /// 不参与)。`render` 内比对翻转, **翻转才**重建菜单 (design D3)。
-    /// 只存 bool 不存选区内容 — 重建的触发条件就是这个位的翻转。
-    copy_enabled: bool,
     /// solution-overview 面板实体 (D2; notify 转发目标 — spike §10.5)
     pub solution_overview: Entity<SolutionOverviewPanel>,
-    /// 终端面板实体 (4.1; 焦点在其内, 一步切焦点/步骤 5 进 DockArea 中心)
-    pub terminal: Entity<AgentTerminal>,
     /// 资产树面板实体 `asset-overview` (原右槽文件树, right-dock-file-tree;
     /// notify 转发名单成员) —— change asset-service 5.1/5.3 改名
     pub asset_overview: Entity<AssetOverview>,
@@ -114,19 +110,6 @@ pub struct TerminalApp {
     /// 系统外观订阅 (add-light-dark-theme D1): 启动同步 + 热切换时重新
     /// sync 主题; 存实体上保活 (drop 即退订)
     _appearance_subscription: Subscription,
-    /// 累计实际传播的网格 resize 次数 (诊断/测试观测: 输入型重绘不增)
-    pub grid_resizes: usize,
-    /// 上次传播的目标网格 (GUI 侧去重; task 3.2 — 未变布局零传播)
-    last_grid_size: Option<(u16, u16)>,
-    /// 累计经 send_key 转发给会话的 Tab 键数 (诊断/测试观测: spec
-    /// Keyboard input forwarding - Tab 的端到端守卫; pi 收到 Tab 无可见
-    /// 反应, 只能在转发边界计数验证 — 见 spike F3 结论)
-    pub tab_forwards: usize,
-    /// 累计转发给会话的滚轮事件次数 (诊断/测试观测: terminal-pointer-and-
-    /// scroll-input — 行数载荷由 CountingAgent 端累计, 这里计入口次数)
-    pub wheel_forwards: usize,
-    /// 累计转发给会话的点击坐标次数 (同上, 载荷在假会话端断言)
-    pub click_forwards: usize,
     /// 默认打开系统的 dedup 表 (center-slot-multi-tab, design D1):
     /// key = 对象绝对路径字符串 (与 AssetNode.id 同一身份体系),
     /// value = 已开面板的 PanelId; 签关闭时经 `open_tab_removed` 摘除。
@@ -152,6 +135,24 @@ pub struct TerminalApp {
     /// dedup 真值仍以 `open_tabs` 的 `LOG_VIEWER_TAB_KEY` 为准, 此处只存
     /// Entity 供 `remove_panel`（测试/后续自关）调用）。**release 常驻**。
     pub(crate) log_viewer_panel: Option<Entity<crate::log_viewer::LogViewerPanel>>,
+    /// 常驻组件表（embed change design D5）：session -> 上游组件实体；
+    /// 投影掉行即摘（实体销毁 → 自订阅随亡）。
+    pub(crate) components: HashMap<SessionId, Entity<GPUIAgentTerminal>>,
+    /// 组件身份强引用（S2：强引用住 GUI 映射表——投影掉行脱落即 sink
+    /// actor 自停；服务侧配对表 upgrade→None = 陈旧，attach 时替换）。
+    pub(crate) sinks: HashMap<SessionId, ActorRef<TerminalSink>>,
+    /// Edit > Copy 灰显位（task 5.2 换底座）：源 = 框架窗口选区
+    /// `TextSelection::selected_text`（spec: Copy disabled without a
+    /// selection —— 灰显只看选区，焦点不参与）。
+    copy_enabled: bool,
+    /// console 容器面板实体（task 2.4；首次挂载换底前进中槽前不渲染）。
+    pub(crate) console_surface: Entity<crate::console_surface::ConsoleSurface>,
+    /// 中槽 console 当前面板：初始 = 旧 terminal，挂载换底后 = 容器。
+    pub(crate) console_panel: PanelId,
+    /// Select 的在途目标（D10 一步焦点竞态钉）：ask 回执与
+    /// `sessions_changed` 投影走两条通道，回执先到时镜像 active 尚未
+    /// 翻转——焦点目标改用 dispatch 时已知的 id，免落给上一个会话。
+    pub(crate) pending_select: Option<SessionId>,
 }
 
 /// 按**平台主修饰键**绑一个键位 (task 4.1/4.2, spec: Copy selection with
@@ -219,22 +220,9 @@ impl TerminalApp {
         theme_preference_path: PathBuf,
         startup: Option<PathBuf>,
     ) -> Result<Self, String> {
-        // Terminal context 下的 tab 终端转发绑定 (Root 的焦点遍历
-        // 绑定在更浅的 context, 被这条压过 — design D5)
-        //
-        // 数组先在 `&App` 借用域内建好, 出块后再 `bind_keys` (需 `&mut App`)
-        // — 避开同一次调用里 `&cx` / `&mut cx` 的重叠。
         let key_bindings = {
             let app: &gpui_kit::App = cx;
             [
-                KeyBinding::new("tab", TerminalTab, Some("Terminal")),
-                // 复制选区 (terminal-text-selection task 4.1, spec: Copy
-                // selection with Cmd+C)。**用 `secondary-` 而非 `cmd-`**:
-                // 见 [`platform_binding`] — `KeyBinding::new` 遇 `secondary`
-                // 会 panic, 且 `cmd-` 在 Windows 解析成 Win 键而非 Ctrl。
-                // Terminal context 深于全局, 不与文本框的复制键抢;
-                // modifiers 已被 handle_key_down 拦, 不漏给会话。
-                platform_binding(app, "secondary-c", TerminalCopy, Some("Terminal")),
                 // md 查看切换 (md-viewer-toggle task 3.1): context=None 任意
                 // context 匹配 — MdPanel 无专属 key_context, 且无键位冲突
                 platform_binding(app, "secondary-shift-m", ToggleMdView, None),
@@ -252,9 +240,11 @@ impl TerminalApp {
         let shell::ShellParts {
             dock_area,
             solution_overview,
-            terminal,
+            console_surface,
             asset_overview,
         } = shell::build(weak_app, window, cx);
+        // 初始 console 面板 = 容器（embed group4：旧终端已删，容器即中槽）
+        let console_panel = PanelId::from(console_surface.entity_id());
         // 主题偏好 (add-theme-preference design D3/D4): 按存储偏好 apply
         // (System → 真窗口 sync 到外观; pinned → 钉住), 再订阅外观变化 →
         // 统一走 `on_system_appearance_changed` 门控: System 才 sync +
@@ -286,11 +276,6 @@ impl TerminalApp {
             _dialog_task: None,
             _open_task: None,
             _appearance_subscription: appearance_subscription,
-            grid_resizes: 0,
-            last_grid_size: None,
-            tab_forwards: 0,
-            wheel_forwards: 0,
-            click_forwards: 0,
             open_tabs: HashMap::new(),
             sol_config_panel: None,
             sol_config_inflight: false,
@@ -299,11 +284,15 @@ impl TerminalApp {
             debug_tabs: HashMap::new(),
             settings_tabs: HashMap::new(),
             log_viewer_panel: None,
+            components: HashMap::new(),
+            sinks: HashMap::new(),
+            console_surface,
+            console_panel,
+            pending_select: None,
             dock_area,
             menu_bar: None, // 装配尾部由 menu::install 填入 (design D1)
             copy_enabled: false, // 装配期必无选区 (任务 3.2: 首帧即灰显)
             solution_overview,
-            terminal,
             asset_overview,
             service_layer,
         };
@@ -425,7 +414,6 @@ impl TerminalApp {
         if let Err(e) = crate::theme_preference::save_at(mode, &self.theme_preference_path) {
             log::warn!("theme preference save failed: {e}"); // 便利数据: 不红条
         }
-        self.push_tui_theme(cx);
         self.rebuild_menus(cx);
         cx.set_menus(crate::menu::build(self.copy_enabled, mode));
     }
@@ -439,22 +427,10 @@ impl TerminalApp {
             return; // 钉住态: 系统外观变化不生效
         }
         gpui_kit::component::theme::Theme::sync_system_appearance(Some(window), cx);
-        // 主题已切 → 遍历活会话 set_theme (spec: Theme change updates
-        // live sessions — 不重启、不丢 scrollback)
-        self.push_tui_theme(cx);
+        // embed group4：TuiTheme 服务注入退役 —— 组件随框架全局 Theme 热切换
+        // (spec: Theme change updates live sessions — 不重启、不丢 scrollback)
     }
 
-    /// 把当前主题推给服务 (服务存快照并广播全部会话; create 注入同源
-    /// — add-light-dark-theme D4 语义不变, change agent-service 3.2 改走消息)。
-    fn push_tui_theme(&self, cx: &mut Context<Self>) {
-        let theme = crate::ui::tui_theme(cx.theme().mode);
-        let _ = self.service_layer.manager.tell(Envelope::new(
-            Route::Service("agent".into()),
-            self.service_layer.listener.address().clone(),
-            KIND_THEME,
-            Payload::new(ThemeReq { theme }),
-        ));
-    }
 
     /// 把一个键送给 active session (tell, D6 静默; 输入注入归服务)。
     /// active 会话身份 — 一律读 sessions 投影 (change solution-overview:
@@ -463,142 +439,10 @@ impl TerminalApp {
         self.service_layer.sessions_view().and_then(|v| v.active)
     }
 
-    pub(crate) fn send_key(&mut self, key: crossterm::event::KeyEvent, cx: &mut Context<Self>) {
-        if key.code == crossterm::event::KeyCode::Tab {
-            self.tab_forwards += 1; // 诊断/测试观测 (spec: Tab 转发边界)
-        }
-        let Some(active) = self.active_session() else {
-            return;
-        };
-        // 代际基线 (t0 同时, 任务 2.1): 快泵窗/echo 口径共用——此刻尚未
-        // tell 送入 mailbox；回显由快泵/主泵拉取。
-        let _ = self
-            .service_layer
-            .manager
-            .tell(Envelope::new(
-                Route::Service("agent".into()),
-                self.service_layer.listener.address().clone(),
-                KIND_INPUT_KEY,
-                Payload::new(InputKey {
-                    session: active,
-                    key,
-                }),
-            ));
-        self.kick_input_drain(cx); // 快速 pump (design D5): 字节即到即显
-    }
 
-    /// 把一段已提交文本（IME commit / 粘贴）送给 active session。
-    pub(crate) fn send_text(&mut self, text: &str, cx: &mut Context<Self>) {
-        let Some(active) = self.active_session() else {
-            return;
-        };
-        let _ = self.service_layer.manager.tell(Envelope::new(
-            Route::Service("agent".into()),
-            self.service_layer.listener.address().clone(),
-            KIND_INPUT_TEXT,
-            Payload::new(InputText {
-                session: active,
-                text: text.to_string(),
-            }),
-        ));
-        self.kick_input_drain(cx); // 快速 pump (design D5)
-    }
 
-    /// 把滚轮行数送给 active session (task 2.2)。无 active session 时不
-    /// 计数不转发 (与 send_text 同款: 无收者即无动作)。
-    pub(crate) fn send_wheel(&mut self, lines: i16, cx: &mut Context<Self>) {
-        let Some(active) = self.active_session() else {
-            return;
-        };
-        self.wheel_forwards += 1;
-        let _ = self.service_layer.manager.tell(Envelope::new(
-            Route::Service("agent".into()),
-            self.service_layer.listener.address().clone(),
-            KIND_INPUT_WHEEL,
-            Payload::new(InputWheel {
-                session: active,
-                lines,
-            }),
-        ));
-        self.kick_input_drain(cx); // 快速 pump (design D5): 滚动帧即到即显
-    }
 
-    /// 把左键单元格坐标送给 active session (task 2.2; 坐标系 = 会话帧
-    /// 0-based, 命中在会话内部)。
-    pub(crate) fn send_click(&mut self, x: u16, y: u16, cx: &mut Context<Self>) {
-        let Some(active) = self.active_session() else {
-            return;
-        };
-        self.click_forwards += 1;
-        let _ = self.service_layer.manager.tell(Envelope::new(
-            Route::Service("agent".into()),
-            self.service_layer.listener.address().clone(),
-            KIND_INPUT_CLICK,
-            Payload::new(InputClick {
-                session: active,
-                x,
-                y,
-            }),
-        ));
-        self.kick_input_drain(cx); // 快速 pump (design D5)
-    }
 
-    /// 把 (cols, rows) 分发给全部会话 (tell 经服务; 服务侧逐会话去重 +
-    /// 新会话迟到补传 — change agent-service 3.2)。GUI 侧按目标尺寸去重:
-    /// 未变尺寸的重绘零传播零日志零计数 (spec 语义保持)。
-    ///
-    /// 输入: cols/rows — 目标网格尺寸 (已夹取下限); w/h — 面板像素面积;
-    ///       cell_w/line_h — 度量值 (日志用); cx — 实体上下文
-    /// 输出: 副作用为传播 resize + notify + 诊断日志
-    pub(crate) fn propagate_grid_size(
-        &mut self,
-        cols: u16,
-        rows: u16,
-        w: f32,
-        h: f32,
-        cell_w: Pixels,
-        line_h: Pixels,
-        cx: &mut Context<Self>,
-    ) {
-        let target = (cols, rows);
-        if self.last_grid_size == Some(target) {
-            return; // 未变布局: 零传播 (旧逐会话去重的全局等价)
-        }
-        self.last_grid_size = Some(target);
-        let ids: Vec<SessionId> = self
-            .service_layer
-            .sessions_view()
-            .map(|v| v.sessions.iter().map(|s| s.id).collect())
-            .unwrap_or_default();
-        if ids.is_empty() {
-            return; // 无会话: 不计数不日志 (同旧行为)
-        }
-        for session in ids {
-            let _ = self.service_layer.manager.tell(Envelope::new(
-                Route::Service("agent".into()),
-                self.service_layer.listener.address().clone(),
-                KIND_RESIZE,
-                Payload::new(ResizeReq {
-                    session,
-                    cols,
-                    rows,
-                }),
-            ));
-        }
-        let resized = self
-            .service_layer
-            .sessions_view()
-            .map(|v| v.sessions.len())
-            .unwrap_or(0);
-        self.grid_resizes += resized;
-        log::debug!(
-            "[grid] pane {w:.0}x{h:.0}px -> {cols}x{rows} cells \
-             (cell_w {:.2}, line_h {:.2}); resized {resized} session(s)",
-            f32::from(cell_w),
-            f32::from(line_h)
-        );
-        self.kick_input_drain(cx); // 快速 pump (design D5): 拖窗重排即显
-    }
 
     /// 发起一次工作区打开 (Launcher 交棒 / picker 确认后): epoch++ 后台探测
     /// +加载, 回主线程按 epoch 提交 (design D5: 旧结果丢弃)。返回本次
@@ -946,7 +790,8 @@ impl TerminalApp {
         self.dock_area.update(cx, |area, cx| {
             area.toggle_dock(DockPlacement::Right, window, cx);
         });
-        let focus = self.terminal.read(cx).focus_handle(cx);
+        // 旧终端已删 (embed group4) — 焦点交回 console 容器
+        let focus = self.console_surface.read(cx).focus_handle(cx);
         focus.focus(window, cx);
     }
 
@@ -1041,7 +886,11 @@ impl TerminalApp {
                     "切换会话",
                 );
                 match result {
-                    Ok(_) => self.kick_input_drain(cx),
+                    Ok(_) => {
+                        // D10 一步焦点的目标钉在 dispatch 时点 (见 poll)
+                        self.pending_select = Some(id);
+                        self.kick_input_drain(cx);
+                    }
                     Err(e) => self.notice = Some(format!("切换会话失败: {e}")),
                 }
             }
@@ -1064,14 +913,14 @@ impl TerminalApp {
     /// 已 end_lease → 安全。
     pub(crate) fn notify_panels(&self, cx: &mut Context<Self>) {
         let panel = self.solution_overview.clone();
-        let terminal = self.terminal.clone();
+        let console = self.console_surface.clone();
         let asset_overview = self.asset_overview.clone();
         // 表单签: 预检读树镜像/行内错误读 app — 变更须随轮询重绘
         // (solution-config-tab 3.1/3.3)
         let sol_config = self.sol_config_panel.clone();
         cx.defer(move |cx| {
             panel.update(cx, |_, cx| cx.notify());
-            terminal.update(cx, |_, cx| cx.notify());
+            console.update(cx, |_, cx| cx.notify());
             // 树面板不是裸 notify: 要走"根比对→按需重扫→同步 TreeState"
             asset_overview.update(cx, |panel, cx| panel.on_data_changed(cx));
             if let Some(panel) = sol_config {
@@ -1163,9 +1012,87 @@ impl TerminalApp {
         // 树镜像变更 → 资产注册同步 (5.2/5.4 装配单点: handoff 交树)
         self.sync_asset_registration(cx);
         // 控制成功回执 → 中央切回 console (成功才切 — spec delta: 失败不切)
-        if !self.service_layer.take_successes().is_empty() {
-            self.switch_console_tab(cx);
+        let successes = self.service_layer.take_successes();
+        if !successes.is_empty() {
+            // D10 一步焦点: Select 成功的目标用 dispatch 时已知的 id
+            // (回执与投影两通道无序, 按镜像取目标会把焦点落给上一个
+            // 会话 —— embed_switch/background 测试钉住的竞态)。
+            let target = if successes.contains(&CtrlOp::Select) {
+                self.pending_select.take()
+            } else {
+                None
+            };
+            self.switch_console_tab(cx, target);
             changed = true;
+        }
+        // ---- embed change task 2.4: attach 流程 (design D4) ----
+        // create 成功 → 起身份 actor (强引用入表, S2) → attach ask。
+        // 老 ansi 后端会话 attach 必失败（无 rpc 三件）→ 服务侧静默 warn
+        // （不发 notice —— 过渡期旧工厂测试零污染），且**不换底**。
+        for id in self.service_layer.take_created() {
+            let sink = spawn_sink(id);
+            self.sinks.insert(id, sink.clone());
+            let _ = self.service_layer.submit_control(
+                Route::Service("agent".into()),
+                CtrlOp::Attach,
+                KIND_ATTACH,
+                Payload::new(AttachReq { id, sink }),
+                "连接会话",
+            );
+        }
+        // attach 回执 → 挂载 + 恢复链 (task 3.3, design D5)。每回执独立:
+        // get_state(挂载前取新探活 —— 上游 add-host-restore-entry D1 口径)
+        // → from_parts 建订阅挂载 + 换底 + 一步焦点 (D10) → get_messages →
+        // restore_messages 全量重建 (幂等)。R1 顺序钉: 订阅先于快照 fetch
+        // —— 漏 delta 由 message_end 全量内容自愈, 注入整体替换抹平重建
+        // 窗口暂态 (双通道竞态, 不做屏障同步 —— 上游切换链同款窗口)。
+        let attaches = self.service_layer.take_attach_results();
+        if !attaches.is_empty() {
+            for (id, ok) in attaches {
+                let weak = cx.entity().downgrade();
+                let dock = self.dock_area.clone();
+                let container = self.console_surface.clone();
+                let entity_id = cx.entity().entity_id();
+                let already_swapped = self.console_panel == PanelId::from(container.entity_id());
+                cx.spawn(async move |_this, cx: &mut AsyncApp| {
+                    // 恢复链前半: get_state（阻塞 ask 跑背景执行器）
+                    let probe = {
+                        let commander = ok.commander.clone();
+                        cx.background_executor()
+                            .spawn(async move {
+                                commander.send_command(
+                                    serde_json::json!({"type": "get_state"}),
+                                    Duration::from_secs(15),
+                                    pi_shell_rs::rpc::ResponsePolicy::RequireSuccess,
+                                )
+                            })
+                            .await
+                    };
+                    // 探活失败退回 spawn 时快照 —— 不阻塞挂载
+                    let probe = probe.unwrap_or_else(|_| ok.probe.clone());
+                    let _ = weak.update(cx, |app, cx| {
+                        app.mount_attached(
+                            id,
+                            ok,
+                            probe,
+                            dock,
+                            container,
+                            entity_id,
+                            already_swapped,
+                            cx,
+                        );
+                    });
+                })
+                .detach();
+            }
+            changed = true;
+        }
+        // 投影掉行 → 摘组件与身份强引用 (S2: 强引用脱落 = sink actor 自停;
+        // 服务侧配对表 upgrade→None = 陈旧, 下次 attach 替换)。
+        if let Some(view) = self.service_layer.sessions_view() {
+            let live = &view.sessions;
+            self.components.retain(|id, _| live.iter().any(|s| s.id == *id));
+            self.sinks.retain(|id, _| live.iter().any(|s| s.id == *id));
         }
         // solution Create 成功回执 → 表单签自关 (specs/project-model:
         // Successful creation closes the tab)。defer 落关 — 直接 remove 会
@@ -1193,49 +1120,118 @@ impl TerminalApp {
             self.notice = Some(text);
             changed = true;
         }
-        // agent 首次就绪 → 补推主题 (服务快照默认深色, 宿主主题为准)
-        if self.service_layer.take_agent_ready() {
-            self.push_tui_theme(cx);
-        }
         // 镜像同步进面板 (design D7 入站: set_view) — active/id 清单不再
         // 本地拷贝 (solution-overview: 一律读投影; 变化由 pump 消费服务
         // 事件置 changed, 通知链不丢 — design D4)
-        if self.service_layer.sessions_view().is_some() {
-            self.sync_terminal_view(cx);
-        }
-        // 帧 → AgentTerminal (本地 parser 喂养; 字节零拷贝透传)
-        let frames = self.service_layer.take_frames();
-        if !frames.is_empty() {
-            self.terminal.update(cx, |t, cx| {
-                for f in frames {
-                    t.feed(f.session, &f.bytes, f.prod_gen, cx);
-                }
-            });
-            changed = true;
-        }
         if changed {
             self.notify_panels(cx);
         }
         changed
     }
 
-    /// 投影镜像 → 面板 (测试镜像自举后调用; pump 路径在 poll_sessions 内)。
-    pub(crate) fn sync_terminal_view(&mut self, cx: &mut Context<Self>) {
-        let view = self.service_layer.sessions_view().cloned();
-        self.terminal.update(cx, |t, cx| t.set_view(view, cx));
+    /// attach 回执的挂载 + 恢复链后半 (task 3.3, design D5)。从 async
+    /// update 回主线程执行, 全程走 defer: 本方法持 TerminalApp 外层租约,
+    /// with_window 内改自身 = double-lease (close_solution_config_tab
+    /// 同款教训)。
+    #[allow(clippy::too_many_arguments)]
+    fn mount_attached(
+        &mut self,
+        id: SessionId,
+        ok: agent_service::contract::AttachOk,
+        probe: serde_json::Value,
+        dock: Entity<DockArea>,
+        container: Entity<crate::console_surface::ConsoleSurface>,
+        entity_id: gpui_kit::EntityId,
+        already_swapped: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let this = cx.entity();
+        cx.defer(move |cx| {
+            // with_window: 建组件 + 一步焦点 + (首次) dock 换底 —— dock
+            // 是独立实体, 此处仅 &mut App, 无 TerminalApp 重入。
+            let comp = cx.with_window(entity_id, |window, cx| {
+                if !already_swapped {
+                    let dock = dock.clone();
+                    let container = container.clone();
+                    dock.update(cx, |area, cx| {
+                        area.set_center(
+                            gpui_kit::component::dock::DockLayout::tabs().panel_view(
+                                gpui_kit::component::dock::panel_handle(container),
+                                cx,
+                            ),
+                            window,
+                            cx,
+                        );
+                    });
+                }
+                let comp = cx.new(|cx| {
+                    GPUIAgentTerminal::from_parts(
+                        ok.rpc_actor.clone(),
+                        ok.commander.clone(),
+                        probe,
+                        window,
+                        cx,
+                    )
+                });
+                // 一步焦点 (D10: selection grants keyboard and IME focus
+                // in one step — IME 归属随焦点)
+                comp.read(cx).input_focus().focus(window, cx);
+                comp
+            });
+            let Some(comp) = comp else {
+                return; // 窗口缺席 (收尾期) — 回执已消费, 不悬挂
+            };
+            this.update(cx, |app, cx| {
+                app.components.insert(id, comp.clone());
+                if !already_swapped {
+                    app.console_panel = PanelId::from(container.entity_id());
+                }
+                app.notify_panels(cx);
+                // 恢复链后半: 订阅已建 (from_parts) → get_messages →
+                // restore_messages 全量重建 (幂等; 组件已亡自然丢弃)。
+                let weak = comp.downgrade();
+                cx.spawn(async move |_this, cx: &mut AsyncApp| {
+                    let data = cx
+                        .background_executor()
+                        .spawn(async move {
+                            ok.commander.send_command(
+                                serde_json::json!({"type": "get_messages"}),
+                                Duration::from_secs(15),
+                                pi_shell_rs::rpc::ResponsePolicy::RequireSuccess,
+                            )
+                        })
+                        .await;
+                    if let Ok(data) = data {
+                        let _ = weak.update(cx, |term, cx| {
+                            term.restore_messages(&data);
+                            cx.notify(); // 状态整体重建 → 重绘（否则实体不脏, render 复用旧树）
+                        });
+                    }
+                })
+                .detach();
+            });
+        });
     }
 
     /// 控制成功回执 → 中央切回 console 签并交焦 (spec: sidebar select
     /// returns to the console tab; 成功才切 — spec delta)。经 `with_window`
     /// 拿窗口 (TerminalApp 即窗口根视图)。
-    fn switch_console_tab(&mut self, cx: &mut Context<Self>) {
-        let console = PanelId::from(self.terminal.entity_id());
+    fn switch_console_tab(&mut self, cx: &mut Context<Self>, select_target: Option<SessionId>) {
+        let console = self.console_panel; // 换底后 = 容器 (task 2.4)
+        // D10 一步焦点: active 会话已有组件 → 焦点直接进组件输入区
+        // (IME 归属随焦点, spec: Sidebar selection grants focus in one step);
+        // 无组件 (未挂载/旧后端) → 面板焦点 (旧行为)。焦点目标优先用
+        // Select 的 dispatch id (免镜像竞态), 其余回执按镜像 active。
+        let focus_target = select_target.or_else(|| self.active_session());
+        let active_comp = focus_target.and_then(|id| self.components.get(&id).cloned());
         let dock = self.dock_area.clone();
         let entity_id = cx.entity().entity_id();
         cx.with_window(entity_id, move |window, cx| {
             dock.update(cx, |area, cx| {
                 area.select_panel(console, window, cx);
-                if let Some(handle) = area.panel(console).map(|p| p.focus_handle(cx)) {
+                if let Some(comp) = active_comp.clone() {
+                    comp.read(cx).input_focus().focus(window, cx);
+                } else if let Some(handle) = area.panel(console).map(|p| p.focus_handle(cx)) {
                     handle.focus(window, cx);
                 }
             });
@@ -1299,23 +1295,20 @@ fn surface_fatal(msg: &str) {
 #[cfg(test)]
 fn surface_fatal(_msg: &str) {}
 
-/// IME 桥 (design D5): 平台 NSTextInputClient → 这些方法。
-/// 只有 `replace_text_in_range` (最终提交/粘贴) 产生字节;
-/// preedit (`replace_and_mark_text_in_range`) 按 spec 不转发。
-
 impl Render for TerminalApp {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // 灰显翻转检测 (task 3.2, specs/app-menu-bar: Copy item enabled state
-        // follows selection changes; design D2 只看选区 + D3 翻转才重建)。
-        //
-        // **必须在构建元素树之前** —— 重建会 `AppMenuBar::reload()` 重建
-        // 全部 AppMenu 实体, 而子实体在本帧稍后才 render; 先重建本帧才画出
-        // 新状态。读 `terminal.selection` 是 pub 字段直读, 无订阅 —— 依赖
-        // AgentTerminal 的 `cx.notify()` 经 mark_view_dirty 把祖先链上的
-        // 本视图标脏 (design Risks 末条, task 3.3 验证)。
-        let copy_enabled = self.terminal.read(cx).selection.is_some();
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // 灰显翻转检测 (task 5.2 换底座, specs/app-menu-bar: Copy item
+        // enabled state follows selection changes; design D2 只看选区 + D3
+        // 翻转才重建)。源 = 框架窗口选区 `TextSelection::selected_text`
+        // (spec: Copy disabled without a selection)。**必须在构建元素树
+        // 之前** —— 重建会 `AppMenuBar::reload()` 重建全部 AppMenu 实体。
+        let copy_enabled = !gpui_kit::base::TextSelection::selected_text(window, cx)
+            .trim()
+            .is_empty();
         if copy_enabled != self.copy_enabled {
             self.copy_enabled = copy_enabled;
+            // 直调（&self 重借 + &mut cx 不相交）—— render 已在实体租约内,
+            // entity.update 重入 = double-lease panic（notify_panels 文档同款）
             self.rebuild_menus(cx);
         }
 
@@ -1365,7 +1358,7 @@ impl Render for TerminalApp {
 #[cfg(test)]
 // add-core-logging 3.3: 测试豁免 — [dbg]/[F4-diag] 诊断输出是断言辅助
 #[allow(clippy::print_stdout, clippy::print_stderr)]
-mod tests {
+pub(crate) mod tests {
     //! 自适应网格分发的无头验证 (spec: Adaptive terminal grid sizing /
     //! Grid resize propagation): canvas paint 量出的 bounds 经 defer 分发,
     //! 换算与去重在真实渲染路径上成立。显式导入、不用 glob (避免
@@ -1379,10 +1372,7 @@ mod tests {
     // (会话测试直构已随 task 3.2 迁服务工厂; 见 test_sessions)
     use crate::service_layer::test_sessions;
     use crate::workspace::Workspace;
-    use pi_shell_rs::app::theme::TuiTheme;
     use std::path::{Path, PathBuf};
-    use gpui_kit::Focusable;
-    use agent_service::terminal::{MIN_GRID_COLS, MIN_GRID_ROWS, grid_metrics};
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{
         AppContext, Bounds, Point, TestAppContext, WindowBounds, WindowOptions, px, size,
@@ -1396,7 +1386,7 @@ mod tests {
     /// 测试齐挂的教训)。返回 full_path 字符串供行 id 拼装/定位;
     /// 同时注入一个同路径 root project — 项目行/`[+ agent]`/分组都锚
     /// 在它上 (project root == workspace dir 是测试约定)。
-    fn inject_test_workspace(app: &mut TerminalApp, tag: &str) -> String {
+    pub(crate) fn inject_test_workspace(app: &mut TerminalApp, tag: &str) -> String {
         let path = std::env::temp_dir().join(format!("bw-test-{tag}-{}", std::process::id()));
         let full = path.to_string_lossy().to_string();
         // 项目树经服务镜像注入 (5.4: 视图读镜像, 无本地副本 — 测试缝直写)
@@ -1512,72 +1502,6 @@ mod tests {
     }
 
 
-    /// task 4.2 (spec: Theme change updates live sessions): 外观切换 →
-    /// push_tui_theme 把当前主题的配色推给所有活会话 (不重启)。
-    #[gpui_kit::test]
-    fn theme_change_pushes_tui_theme_to_live_sessions(cx: &mut TestAppContext) {
-        use gpui_kit::component::theme::{Theme, ThemeMode};
-
-        cx.update(gpui_kit::init);
-        let (handle, app_entity) = cx.update(|cx| {
-            gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds {
-                        origin: Point::default(),
-                        size: size(px(1000.), px(600.)),
-                    })),
-                    ..Default::default()
-                },
-                cx,
-                |window, cx| {
-                    cx.new(|cx| TerminalApp::new(window, cx, None).expect("app 启动"))
-                },
-            )
-            .expect("open test window")
-        });
-        let _ = handle;
-
-        app_entity.update(cx, |app, _cx| {
-            inject_test_workspace(app, "theme-push");
-        });
-        let ws_path = cx.update(|cx| {
-            app_entity.read(cx).workspace.as_ref().expect("测试 workspace").path.clone()
-        });
-        // 经服务创建可检视测试会话 (task 3.2: 主题广播经服务)
-        let (_id, shared) = test_sessions::create_session(cx, &app_entity, &ws_path);
-        let shared = shared.expect("测试会话 (非 real-pi 路径)");
-
-        // 启动同步后主题 = 系统外观 (测试平台 = Light) → 推浅色 (服务广播)
-        app_entity.update(cx, |app, cx| app.push_tui_theme(cx));
-        test_sessions::wait_until(cx, || shared.lock().unwrap().themes.len() >= 1, "首推广播");
-        let first = shared.lock().unwrap().themes.clone();
-        assert_eq!(
-            first[0],
-            crate::ui::tui_theme(ThemeMode::Light),
-            "Light 主题下应推入浅色 TuiTheme"
-        );
-
-        // 切到 Dark → 再推 → 会话收到 pi 默认深色 (不重启会话)。
-        // 按**值**等待 (agent-ready 的一次性补推可能插队 Light — 不按下标)。
-        cx.update(|cx| Theme::change(ThemeMode::Dark, None, cx));
-        app_entity.update(cx, |app, cx| app.push_tui_theme(cx));
-        test_sessions::wait_until(
-            cx,
-            || shared.lock().unwrap().themes.iter().any(|t| *t == TuiTheme::default()),
-            "切换推广播 (Dark 配色)",
-        );
-        let after = shared.lock().unwrap().themes.clone();
-        assert!(
-            after.iter().any(|t| *t == crate::ui::tui_theme(ThemeMode::Light)),
-            "浅色配色仍在推送序列里"
-        );
-        assert!(
-            after.iter().any(|t| *t == TuiTheme::default()),
-            "Dark 主题下应推入 pi dark.json 默认值"
-        );
-        assert_ne!(after[0], *after.last().unwrap(), "两次配色必须不同");
-    }
-
     /// 按需编译共享假 pi 夹具（change fix-windows-test-baseline D1）：
     /// rustc 出到 temp 缓存（源 mtime 键 → 源更新自动失效），唯一名临时
     /// 文件 + rename 防并行首跑互踩；`variant` = 文件名后缀（`"-sleepy"` /
@@ -1632,13 +1556,6 @@ mod tests {
             Err(_) => tmp, // 极端: 目标不可替换 → 用自己的
         }
     }
-
-    /// 假 pi (sleepy 版): 每个响应前 sleep 1s — 让 badge 测试首帧确定为
-    /// [Starting] (与 write_stub 同款 RPC 行为, 仅加 sleep)。
-    fn write_stub_sleepy(_dir: &std::path::Path) -> std::path::PathBuf {
-        ensure_fake_pi("-sleepy")
-    }
-
     /// 假 pi (与 tests/embed_layout.rs 同款), 供 stub 会话嵌入。
     fn write_stub(_dir: &std::path::Path) -> std::path::PathBuf {
         ensure_fake_pi("")
@@ -1757,523 +1674,6 @@ mod tests {
         });
     }
 
-    /// 3.2: View > Theme 切换五步链路 (design D5) — 经平台同款
-    /// `cx.dispatch_action` 驱动 (menu_tests 6.3 形态), 断四项:
-    /// ① 落盘 ② mode 生效 ③ 活会话收到重注入 (既有 push 断言形态)
-    /// ④ 下次 build 勾选位落新项 (GlobalState + 原生 set_menus 两路)。
-    #[gpui_kit::test]
-    fn theme_toggle_persists_applies_and_reinjects(cx: &mut TestAppContext) {
-        use crate::theme_preference::{SetThemeMode, ThemePreference};
-        use gpui_kit::component::theme::{Theme, ThemeMode};
-
-        /// 当前 View > Theme 里勾选的项名 (两路菜单共用断言)
-        fn theme_checked(menus: &[gpui_kit::OwnedMenu]) -> Vec<String> {
-            menus
-                .iter()
-                .find(|m| m.name.as_str() == "View")
-                .and_then(|view| {
-                    view.items.iter().find_map(|i| match i {
-                        gpui_kit::OwnedMenuItem::Submenu(sub)
-                            if sub.name.as_str() == "Theme" =>
-                        {
-                            Some(sub)
-                        }
-                        _ => None,
-                    })
-                })
-                .map(|theme| {
-                    theme
-                        .items
-                        .iter()
-                        .filter_map(|i| match i {
-                            gpui_kit::OwnedMenuItem::Action {
-                                name,
-                                checked: true,
-                                ..
-                            } => Some(name.clone()),
-                            _ => None,
-                        })
-                        .collect()
-                })
-                .expect("View > Theme 在场")
-        }
-
-        let pref_path = fresh_theme_preference_path("toggle");
-        let (handle, app_entity) =
-            open_app_with_prefs(cx, fresh_history_path(), pref_path.clone(), None);
-        cx.update_window(handle, |_, window, cx| window.render_frame(cx))
-            .expect("首帧");
-        // 激活窗口 — 监听体读 active_window, 菜单派发走活动窗口路径
-        // (menu_tests dispatch_tests 同款前提)
-        cx.update_window(handle, |_, window, _| window.activate_window())
-            .expect("activate");
-
-        // 会话: push 断言形态 = 既有 theme_change_pushes_tui_theme_to_live_sessions
-        app_entity.update(cx, |app, _cx| {
-            inject_test_workspace(app, "theme-toggle");
-        });
-        let ws_path = cx.update(|cx| {
-            app_entity
-                .read(cx)
-                .workspace
-                .as_ref()
-                .expect("测试 workspace")
-                .path
-                .clone()
-        });
-        let (_id, shared) = test_sessions::create_session(cx, &app_entity, &ws_path);
-        let shared = shared.expect("测试会话 (非 real-pi 路径)");
-
-        // 模拟点击 View > Dark: 平台 on_app_menu_action 回调 → dispatch_action
-        cx.update(|cx| {
-            cx.dispatch_action(&SetThemeMode {
-                mode: ThemePreference::Dark,
-            })
-        });
-        cx.run_until_parked();
-
-        // ① 落盘
-        assert_eq!(
-            crate::theme_preference::load_at(&pref_path),
-            ThemePreference::Dark,
-            "① 偏好落盘 dark"
-        );
-        // ② apply 生效
-        cx.update(|cx| {
-            assert_eq!(Theme::global(cx).mode, ThemeMode::Dark, "② mode 切到 Dark");
-        });
-        // ③ 活会话重注入 (按值等待防 agent-ready 一次性补推插队)
-        test_sessions::wait_until(
-            cx,
-            || {
-                shared
-                    .lock()
-                    .unwrap()
-                    .themes
-                    .iter()
-                    .any(|t| *t == TuiTheme::default())
-            },
-            "③ 切换推广播 (Dark 配色)",
-        );
-        // ④a GlobalState (in-window 数据源) 勾选落新项
-        let global_checked = cx.update(|cx| {
-            let menus = gpui_kit::base::GlobalState::global(cx)
-                .app_menus()
-                .iter()
-                .cloned()
-                .collect::<Vec<_>>();
-            theme_checked(&menus)
-        });
-        assert_eq!(global_checked, vec!["Dark"], "④a GlobalState 勾选落 Dark");
-        // ④b 原生 set_menus 重推 (checked 只在建 NSMenu 时落 setState)
-        let native = cx.update(|cx| cx.get_menus()).expect("get_menus");
-        assert_eq!(theme_checked(&native), vec!["Dark"], "④b 原生菜单勾选落 Dark");
-
-        let _ = std::fs::remove_file(&pref_path);
-    }
-
-    /// 输入触发的快速 drain (task 5.4, design D7): 测试 app 不启主循环
-    /// (`start_update_loop` 只在 main.rs 调) → 消费帧的唯一途径是输入后
-    /// 的 burst。断言链: stub 启动帧经手动 poll 清场 (顺带验证
-    /// `poll_sessions` 返回值), 注入输入 → 真实等待 pi 重绘写入 →
-    /// run_until_parked 只跑 burst → 新帧被消费 (screen 出现注入字符)。
-    #[gpui_kit::test]
-    fn input_kick_drains_frames_before_main_tick(cx: &mut TestAppContext) {
-        use std::time::{Duration, Instant};
-
-        cx.update(gpui_kit::init);
-        let (handle, app_entity) = cx.update(|cx| {
-            gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds {
-                        origin: Point::default(),
-                        size: size(px(1000.), px(600.)),
-                    })),
-                    ..Default::default()
-                },
-                cx,
-                |window, cx| {
-                    cx.new(|cx| TerminalApp::new(window, cx, None).expect("app 启动"))
-                },
-            )
-            .expect("open test window")
-        });
-        let _ = handle;
-
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!("input-kick-{unique}"));
-        fs::create_dir_all(&dir).unwrap();
-        let stub = write_stub(&dir);
-        app_entity.update(cx, |app, _cx| {
-            inject_test_workspace(app, "kick");
-            assert!(
-                app._input_drain_task.is_none(),
-                "输入前无 burst (主循环也未启动)"
-            );
-        });
-        // 注入目录是纯内存的 — spawn 需要 cwd 真实存在 (否则 ENOENT)
-        let ws_path =
-            cx.update(|cx| app_entity.read(cx).workspace.as_ref().unwrap().path.clone());
-        fs::create_dir_all(&ws_path).unwrap();
-        // .pi_bin 标记 → 测试工厂真 spawn stub 会话 (task 3.2: 会话归服务)
-        fs::write(
-            Path::new(&ws_path).join(".pi_bin"),
-            stub.to_str().unwrap(),
-        )
-        .unwrap();
-        let (_agent_id, _) = test_sessions::create_session(cx, &app_entity, Path::new(&ws_path));
-
-        // 消费服务推送的首波事件 (poll_sessions 返回值语义 — design D5);
-        // 同时把投影镜像灌进 active (send_key 依赖)。
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            let got = cx.update(|cx| app_entity.update(cx, |app, cx| app.poll_sessions(cx)));
-            if got {
-                break;
-            }
-            assert!(Instant::now() < deadline, "启动事件未到达");
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        assert_eq!(
-            cx.update(|cx| app_entity.read(cx).active_session()),
-            Some(_agent_id),
-            "投影镜像灌入 active"
-        );
-
-        // 注入输入 (kick 创建 burst) → 真实等待 pi 重绘写入 buffer
-        cx.update(|cx| {
-            app_entity.update(cx, |app, cx| {
-                app.send_key(
-                    crossterm::event::KeyEvent::new(
-                        crossterm::event::KeyCode::Char('汉'),
-                        crossterm::event::KeyModifiers::NONE,
-                    ),
-                    cx,
-                );
-                assert!(
-                    app._input_drain_task.is_some(),
-                    "send_key 尾部必须 kick burst (design D5)"
-                );
-            });
-        });
-        // burst 尚未跑前: 字节最多到 mailbox, 本地 parser 未喂 → 不含注入
-        // 字符 (mailbox 与 parser 解耦 — 仅 poll_sessions 喂 parser)
-        let has_han = |cx: &mut TestAppContext| {
-            cx.update(|cx| {
-                let app = app_entity.read(cx);
-                let active = app.active_session();
-                app.terminal
-                    .read(cx)
-                    .active_screen_text(active)
-                    .is_some_and(|t| t.contains('汉'))
-            })
-        };
-        assert!(!has_han(cx), "burst 尚未跑前 screen 不含注入字符");
-        // 逐轮: 真实等待 pi 重绘 → 推进虚拟时钟 (burst 的 8ms timer 必须
-        // 靠 advance_clock 到期 — run_until_parked 不推进时钟) → burst 跑
-        // poll_sessions → 喂 parser。消费完全归因于 burst: 主循环未启动。
-        // (30s 预算: 链路 = 真实 stub pi 回显 + 服务 50ms 真实时钟 tick + watch
-        // 推送, 并行压力下真实时钟被严重挤压 — 单跑 0.5s 内完成; 预算只为
-        // 承压不误报, 真故障仍会在预算内显形)
-        let deadline = Instant::now() + Duration::from_secs(30);
-        loop {
-            std::thread::sleep(Duration::from_millis(30)); // pi 线程重绘时延
-            cx.executor().advance_clock(Duration::from_millis(50));
-            cx.run_until_parked();
-            if has_han(cx) {
-                break;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "burst 未在主循环缺席下消费到输入响应帧 (advance_clock 已推进)"
-            );
-        }
-
-        let _ = fs::remove_dir_all(&dir);
-        let _ = fs::remove_dir_all(&ws_path);
-    }
-
-    #[gpui_kit::test]
-    fn adaptive_grid_dispatch(cx: &mut TestAppContext) {
-        cx.update(gpui_kit::init);
-        let (handle, app_entity) = cx.update(|cx| {
-            gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds {
-                        origin: Point::default(),
-                        size: size(px(1000.), px(600.)),
-                    })),
-                    ..Default::default()
-                },
-                cx,
-                |window, cx| {
-                    cx.new(|cx| TerminalApp::new(window, cx, None).expect("app 启动"))
-                },
-            )
-            .expect("open test window")
-        });
-
-        // 注入 stub 会话并激活 (经服务: .pi_bin 标记 → 工厂真 spawn;
-        // task 3.2 — 会话本体归 AgentService)
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!("grid-dispatch-{unique}"));
-        fs::create_dir_all(&dir).unwrap();
-        let stub = write_stub(&dir);
-        app_entity.update(cx, |app, _cx| {
-            inject_test_workspace(app, "adaptive"); // hermetic: 不依赖本地文件
-        });
-        let ws_path =
-            cx.update(|cx| app_entity.read(cx).workspace.as_ref().unwrap().path.clone());
-        fs::create_dir_all(&ws_path).unwrap();
-        fs::write(
-            Path::new(&ws_path).join(".pi_bin"),
-            stub.to_str().unwrap(),
-        )
-        .unwrap();
-        let (agent_id, _) = test_sessions::create_session(cx, &app_entity, Path::new(&ws_path));
-
-        // 等服务推送首帧并经 poll 喂进本地 parser (parser 存在才可断言尺寸)
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        loop {
-            let fed = cx.update(|cx| {
-                app_entity.update(cx, |app, cx| {
-                    app.poll_sessions(cx);
-                    app.terminal
-                        .read(cx)
-                        .active_parser_size(Some(agent_id))
-                        .is_some()
-                })
-            });
-            if fed {
-                break;
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "启动帧未喂进本地 parser"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-
-        // frame 1: paint 量 bounds -> defer 分发
-        let _ = cx.update_window(handle.into(), |_, window, cx| {
-            window.render_frame(cx);
-        });
-        cx.run_until_parked();
-
-        // 读取分发结果 + 网格区域 bounds + 度量 (尺寸真值 = 面板本地 parser)
-        let (resizes1, screen) = app_entity.read_with(cx, |app, cx| {
-            let size = app
-                .terminal
-                .read(cx)
-                .active_parser_size(Some(agent_id))
-                .expect("本地 parser 已喂帧");
-            (app.grid_resizes, size)
-        });
-        let (win_bounds, bounds, (cell_w, line_h)) = cx
-            .update_window(handle.into(), |_, window, _cx| {
-                let b = window.find("terminal-grid").bounds();
-                (window.bounds(), b, grid_metrics(window))
-            })
-            .expect("update window");
-        eprintln!(
-            "[dbg] window {:?}x{:?} grid {}x{} cell_w {:.2} line_h {:.2}",
-            f32::from(win_bounds.size.width),
-            f32::from(win_bounds.size.height),
-            f32::from(bounds.size.width),
-            f32::from(bounds.size.height),
-            f32::from(cell_w),
-            f32::from(line_h)
-        );
-
-        // 换算必须与 paint 侧同一公式一致 (1.1 bounds 流通 + 3.1 分发)
-        let clamp = |v: f32, min: u16| {
-            (v.floor() as i64).clamp(min as i64, u16::MAX as i64) as u16
-        };
-        let exp_cols = clamp(f32::from(bounds.size.width) / f32::from(cell_w), MIN_GRID_COLS);
-        let exp_rows = clamp(f32::from(bounds.size.height) / f32::from(line_h), MIN_GRID_ROWS);
-        assert!(
-            resizes1 >= 1,
-            "首帧测量后应至少传播一次 resize, 得 {resizes1}"
-        );
-        let (rows, cols) = screen;
-        assert_eq!(cols, exp_cols, "会话列数 = floor(宽/cell_w)");
-        assert_eq!(rows, exp_rows, "会话行数 = floor(高/line_h)");
-        // bounds 应排除 solution-overview (240px) 与 chrome: 1000px 窗口下明显小于全宽
-        assert!(
-            f32::from(bounds.size.width) < 800.,
-            "网格 bounds 应排除 solution-overview 等 chrome: {}",
-            f32::from(bounds.size.width)
-        );
-
-        // 3.2: 未变布局的重绘零传播 (计数不变 = 无 resize 调用)
-        let _ = cx.update_window(handle.into(), |_, window, cx| {
-            window.render_frame(cx);
-        });
-        cx.run_until_parked();
-        let resizes2 = app_entity.read_with(cx, |app, _| app.grid_resizes);
-        assert_eq!(
-            resizes2, resizes1,
-            "输入型重绘不得再传播 resize (去重)"
-        );
-
-        // 1.1: 窗口 resize -> canvas 量到的 bounds 跟踪面板 -> 再传播一次
-        cx.simulate_window_resize(handle.into(), size(px(1200.), px(700.)));
-        let _ = cx.update_window(handle.into(), |_, window, cx| {
-            window.render_frame(cx);
-        });
-        cx.run_until_parked();
-        let (resizes3, screen3) = app_entity.read_with(cx, |app, cx| {
-            let size = app
-                .terminal
-                .read(cx)
-                .active_parser_size(Some(agent_id))
-                .expect("本地 parser 已喂帧");
-            (app.grid_resizes, size)
-        });
-        let bounds3 = cx
-            .update_window(handle.into(), |_, window, _cx| {
-                window.find("terminal-grid").bounds()
-            })
-            .expect("update window");
-        eprintln!("[dbg] after resize: resizes {resizes1}->{resizes2}->{resizes3} bounds {}x{} -> {}x{}", f32::from(bounds.size.width), f32::from(bounds.size.height), f32::from(bounds3.size.width), f32::from(bounds3.size.height));
-        assert!(resizes3 > resizes2, "窗口 resize 后必须再传播一次");
-        assert!(
-            f32::from(bounds3.size.width) > f32::from(bounds.size.width),
-            "bounds 应随窗口变宽: {} -> {}",
-            f32::from(bounds.size.width),
-            f32::from(bounds3.size.width)
-        );
-        let exp_cols3 = clamp(f32::from(bounds3.size.width) / f32::from(cell_w), MIN_GRID_COLS);
-        let exp_rows3 = clamp(f32::from(bounds3.size.height) / f32::from(line_h), MIN_GRID_ROWS);
-        let (rows3, cols3) = screen3;
-        assert_eq!(cols3, exp_cols3, "resize 后列数跟随新 bounds");
-        assert_eq!(rows3, exp_rows3, "resize 后行数跟随新 bounds");
-
-        // 收尾: 经服务关会话、清 stub
-        app_entity.update(cx, |app, cx| app.close_agent(agent_id, cx));
-        cx.run_until_parked();
-        let _ = fs::remove_dir_all(&dir);
-        let _ = fs::remove_dir_all(&ws_path);
-    }
-
-    /// win-in-window-app-menu-bar task 1.2 (spec: Windowed menu bar leaves
-    /// the dock its full remaining space): 菜单栏位定高占顶, dock 位吃掉剩余
-    /// 全部高度, 终端网格随之缩短但仍 >= 最小行数 —— 没有面板被挤出窗口。
-    ///
-    /// 与 `adaptive_grid_dispatch` 的关键区别: 那条写 `.pi_bin` 走真 spawn
-    /// (Windows 上 `fake-pi.sh` 无法执行 → 既有 A 类失败, 本机不可执行);
-    /// 本测试用无标记 root → `factory()` 产出进程内 `TestSession`, `feed`
-    /// 同步建 parser, **全程零 spawn**, 故本机可跑。
-    #[gpui_kit::test]
-    fn menu_bar_slot_leaves_full_height_to_dock(cx: &mut TestAppContext) {
-        cx.update(gpui_kit::init);
-        let (handle, app_entity) = cx.update(|cx| {
-            gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds {
-                        origin: Point::default(),
-                        size: size(px(1000.), px(600.)),
-                    })),
-                    ..Default::default()
-                },
-                cx,
-                |window, cx| {
-                    cx.new(|cx| TerminalApp::new(window, cx, None).expect("app 启动"))
-                },
-            )
-            .expect("open test window")
-        });
-
-        // 不写 `.pi_bin` → factory 走进程内 TestSession (零 spawn)
-        app_entity.update(cx, |app, _cx| {
-            inject_test_workspace(app, "menu-bar-slot");
-        });
-        let ws_path =
-            cx.update(|cx| app_entity.read(cx).workspace.as_ref().unwrap().path.clone());
-        fs::create_dir_all(&ws_path).unwrap();
-        let (agent_id, _) = test_sessions::create_session(cx, &app_entity, &ws_path);
-        // feed 同步建本地 parser → `terminal-grid` 才会渲染
-        app_entity.update(cx, |app, cx| {
-            app.terminal.update(cx, |t, cx| {
-                t.feed(
-                    agent_id,
-                    b"probe\r\n",
-                    agent_service::frame_gen::current(),
-                    cx,
-                );
-            });
-        });
-        cx.run_until_parked();
-
-        let _ = cx.update_window(handle.into(), |_, window, cx| {
-            window.render_frame(cx);
-        });
-        cx.run_until_parked();
-
-        let (win, slot, dock, grid, (_cell_w, line_h)) = cx
-            .update_window(handle.into(), |_, window, _cx| {
-                let win = window.bounds();
-                let slot = window.find("app-menu-bar-slot").bounds();
-                let dock = window.find("dock-slot").bounds();
-                let grid = window.find("terminal-grid").bounds();
-                let metrics = grid_metrics(window);
-                (win, slot, dock, grid, metrics)
-            })
-            .expect("update window");
-
-        let win_h = f32::from(win.size.height);
-        let menu_h = super::MENU_BAR_HEIGHT;
-        let eps = 1.; // 设备像素吸附容差
-
-        // 菜单栏位: 从窗口顶起, 恰为定高
-        assert!(
-            f32::from(slot.origin.y) <= eps,
-            "菜单栏位应贴窗口顶, 得 y={}",
-            f32::from(slot.origin.y)
-        );
-        assert!(
-            (f32::from(slot.size.height) - menu_h).abs() <= eps,
-            "菜单栏位应恰为 {menu_h}px, 得 {}",
-            f32::from(slot.size.height)
-        );
-
-        // dock 位: 紧接菜单栏之下, 一直铺到窗口底 (占满剩余空间)
-        assert!(
-            (f32::from(dock.origin.y) - menu_h).abs() <= eps,
-            "dock 位应从菜单栏下沿 ({menu_h}px) 起, 得 {}",
-            f32::from(dock.origin.y)
-        );
-        let dock_bottom = f32::from(dock.origin.y) + f32::from(dock.size.height);
-        assert!(
-            (dock_bottom - win_h).abs() <= eps,
-            "dock 位应铺到窗口底 (占满剩余空间): bottom={dock_bottom} win_h={win_h}"
-        );
-
-        // spec 场景: 网格随让出的高度缩短, 但仍容得下最小行数
-        assert!(
-            f32::from(grid.size.height) < win_h,
-            "网格高度应小于窗口高度 (菜单栏让位): grid={} win={}",
-            f32::from(grid.size.height),
-            win_h
-        );
-        let min_h = f32::from(MIN_GRID_ROWS) * f32::from(line_h);
-        assert!(
-            f32::from(grid.size.height) > min_h,
-            "网格高度应大于 {MIN_GRID_ROWS} 行 ({min_h}px), 得 {}",
-            f32::from(grid.size.height)
-        );
-
-        app_entity.update(cx, |app, cx| app.close_agent(agent_id, cx));
-        cx.run_until_parked();
-        let _ = fs::remove_dir_all(&ws_path);
-    }
-
     /// 回归 (crash fix): solution-overview 行点击的 listener 在**面板 lease 内**执行,
     /// funnel 的 notify_panels 必须 `cx.defer` — 同步 panel.update 会重入
     /// panic/abort ("cannot update SolutionOverviewPanel while it is already being
@@ -2363,212 +1763,6 @@ mod tests {
             );
         });
     }
-    /// 回归 (6.1 手动发现 F1/F3): 点击 agent 行后**一步切焦点**必须把
-    /// 键盘/IME 焦点交给终端面板 (spec: Sidebar selection grants keyboard
-    /// and IME focus in one step), 且 Tab 派发后焦点保持 (若焦点不在
-    /// Terminal context, Root 的 tab 绑定会做焦点遍历 -> 焦点跑掉 = F3 症状)。
-    /// 坑点: 点击 dock 内面板时 dock 机制可能在 frame-end 把焦点交给该
-    /// 面板 (spike E2 实测) — 本测试用 run_until_parked 冲掉延迟任务后再断言。
-    #[gpui_kit::test]
-    fn solution_overview_select_grants_one_step_focus(cx: &mut TestAppContext) {
-        cx.update(gpui_kit::init);
-        let (handle, app_entity) = cx.update(|cx| {
-            gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds {
-                        origin: Point::default(),
-                        size: size(px(1000.), px(600.)),
-                    })),
-                    ..Default::default()
-                },
-                cx,
-                |window, cx| {
-                    cx.new(|cx| TerminalApp::new(window, cx, None).expect("app 启动"))
-                },
-            )
-            .expect("open test window")
-        });
-
-        // 注入 workspace 拿 root: 会话 cwd 必须 == project root
-        // (spec: Session working directory), 否则 solution-overview 分组键
-        // (project_root == root) 不命中, agent 行不渲染
-        let ws_path = cx.update(|cx| {
-            app_entity.update(cx, |app, _cx| inject_test_workspace(app, "one-step-focus"))
-        });
-        // 注入目录是纯内存的 — spawn 需要 cwd 真实存在 (否则 ENOENT)
-        fs::create_dir_all(&ws_path).unwrap();
-        let stub = write_stub(Path::new(&ws_path));
-        // .pi_bin 标记 → 测试工厂真 spawn stub 会话 (task 3.2: 归服务)
-        fs::write(
-            Path::new(&ws_path).join(".pi_bin"),
-            stub.to_str().unwrap(),
-        )
-        .unwrap();
-        let (agent_id, _) =
-            test_sessions::create_session(cx, &app_entity, Path::new(&ws_path));
-        cx.update(|cx| {
-            let app = app_entity.update(cx, |app, cx| {
-                // 直接注入绕过 funnel, 面板需显式 notify 才会重渲 (§10.5)
-                app.solution_overview.update(cx, |_, cx| cx.notify());
-            });
-            let _ = app;
-        });
-        cx.run_until_parked();
-
-        let term_focus = cx.update(|cx| app_entity.read(cx).terminal.read(cx).focus_handle(cx));
-
-        // 渲染 + 点击 agent 行 (内层观测锚点冒泡到行 on_select)
-        let _ = cx.update_window(handle.into(), |_, window, cx| {
-            window.render_frame(cx);
-            window.click(format!("agent-name-{agent_id}"), cx);
-        });
-        cx.run_until_parked(); // 冲掉 frame-end 任务 (dock 焦点 handoff)
-
-        // 断言 1: 一步切焦点 — 焦点必须在终端面板
-        let focused = cx.update_window(handle.into(), |_, window, cx| window.focused(cx))
-            .expect("update window");
-        assert_eq!(
-            focused,
-            Some(term_focus.clone()),
-            "点击 agent 行后焦点必须在终端面板 (spec: one-step focus)"
-        );
-
-        // 断言 2: Tab 派发后焦点保持 (焦点在 Terminal context -> TerminalTab
-        // action 转发并 stop_propagation; 若焦点错位, Root tab 绑定会做
-        // 焦点遍历 -> 焦点跑掉)
-        let forwards_before = cx.update(|cx| app_entity.read(cx).tab_forwards);
-        let _ = cx.update_window(handle.into(), |_, window, cx| {
-            window.press("tab", cx);
-        });
-        cx.run_until_parked();
-        let focused_after = cx.update_window(handle.into(), |_, window, cx| window.focused(cx))
-            .expect("update window");
-        assert_eq!(
-            focused_after,
-            Some(term_focus),
-            "Tab 派发后焦点应保持在终端面板 (TerminalTab 截获而非 Root 遍历)"
-        );
-        // 断言 3: Tab 必须到达 send_key 转发边界 (spec: Keyboard input
-        // forwarding - Tab; pi 收到 Tab 无可见反应, 只能在边界计数)
-        let forwards_after = cx.update(|cx| app_entity.read(cx).tab_forwards);
-        assert!(
-            forwards_after > forwards_before,
-            "Tab 应经 send_key 转发给会话 (spec: Tab SHALL be delivered),              实际 {forwards_before} -> {forwards_after}"
-        );
-
-        let _ = fs::remove_dir_all(&ws_path);
-    }
-    /// 回归 (6.1 手动发现 F4): agent 输出到达 -> drain 循环 (50ms 测试时钟)
-    /// -> notify 转发 -> 面板重渲, 状态 starting -> running 实时刷新
-    /// (spec: status badge reflect running)。sleepy stub 把首个响应推迟到
-    /// ~1s (真实时间), 保证首帧确定为 [Starting]; drain 计时器走测试时钟,
-    /// 用 advance_clock 推进。
-    #[gpui_kit::test]
-    fn status_badge_refreshes_via_drain_loop(cx: &mut TestAppContext) {
-        cx.update(gpui_kit::init);
-        let (handle, app_entity) = cx.update(|cx| {
-            gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds {
-                        origin: Point::default(),
-                        size: size(px(1000.), px(600.)),
-                    })),
-                    ..Default::default()
-                },
-                cx,
-                |window, cx| {
-                    cx.new(|cx| TerminalApp::new(window, cx, None).expect("app 启动"))
-                },
-            )
-            .expect("open test window")
-        });
-
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!("badge-refresh-{unique}"));
-        fs::create_dir_all(&dir).unwrap();
-        let stub = write_stub_sleepy(&dir);
-        app_entity.update(cx, |app, _cx| {
-            inject_test_workspace(app, "badge"); // hermetic
-        });
-        let ws_path =
-            cx.update(|cx| app_entity.read(cx).workspace.as_ref().unwrap().path.clone());
-        fs::create_dir_all(&ws_path).unwrap();
-        // .pi_bin 标记 → 真 spawn sleepy stub (状态三态经服务观测, task 3.2)
-        fs::write(
-            Path::new(&ws_path).join(".pi_bin"),
-            stub.to_str().unwrap(),
-        )
-        .unwrap();
-        let (agent_id, _) = test_sessions::create_session(cx, &app_entity, Path::new(&ws_path));
-        cx.update(|cx| {
-            app_entity.update(cx, |app, cx| {
-                // 直接注入绕过 funnel: 两个面板都需显式 notify (§10.5)
-                app.solution_overview.update(cx, |_, cx| cx.notify());
-                app.terminal.update(cx, |_, cx| cx.notify());
-            });
-        });
-        cx.run_until_parked();
-
-        // 首帧: sleepy stub 的响应 ≥1s (真实时间) 才到, 此刻必为 [Starting]
-        // (服务观测: 尚无字节 → Starting)
-        let starting = cx.update_window(handle.into(), |_, window, cx| {
-            window.render_frame(cx);
-            let all: Vec<String> = gpui_kit::base::test_support::texts(window)
-                .iter()
-                .map(|t| t.text().to_string())
-                .collect();
-            eprintln!("[F4-diag] texts({}) = {all:?}", all.len());
-            all.iter().any(|t| t.contains("[Starting]"))
-        })
-        .expect("update window");
-        assert!(starting, "首帧状态条应显示 [Starting]");
-
-        // 服务 drain 循环 (真实 tokio 时钟) 消费首字节 → Running 投影事件
-        // → GUI 泵 (测试时钟, advance 推进) 消费 → 面板重渲 (F4 回归)
-        app_entity.update(cx, |app, cx| app.start_update_loop(cx));
-        std::thread::sleep(std::time::Duration::from_millis(1300)); // 真实时间等 sleepy stub
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-        loop {
-            cx.executor().advance_clock(std::time::Duration::from_millis(200));
-            cx.run_until_parked();
-            let status = cx.update(|cx| {
-                let app = app_entity.read(cx);
-                app.service_layer
-                    .sessions_view()
-                    .and_then(|v| v.sessions.iter().find(|s| s.id == agent_id))
-                    .map(|s| s.status)
-            });
-            if status == Some(agent_service::contract::SessionStatus::Running) {
-                break;
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "服务侧状态未翻 Running: {status:?}"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-
-        let running = cx.update_window(handle.into(), |_, window, cx| {
-            window.render_frame(cx);
-            gpui_kit::base::test_support::texts(window)
-                .iter()
-                .any(|t| t.text().contains("[Running]"))
-        })
-        .expect("update window");
-        assert!(
-            running,
-            "drain -> notify 转发后面板状态必须刷新为 [Running] (F4 回归)"
-        );
-
-        // 收尾: 经服务关会话、清 stub
-        app_entity.update(cx, |app, cx| app.close_agent(agent_id, cx));
-        cx.run_until_parked();
-        let _ = fs::remove_dir_all(&dir);
-        let _ = fs::remove_dir_all(&ws_path);
-    }
 
 
     // ===== single-workspace-project-model 新增测试 =====
@@ -2645,7 +1839,7 @@ mod tests {
     }
 
     /// hermetic 空历史文件路径 (不存在 → load_at 得默认空历史)。
-    fn fresh_history_path() -> PathBuf {
+    pub(crate) fn fresh_history_path() -> PathBuf {
         let p = std::env::temp_dir().join(format!(
             "sw-hist-{}-{}.json",
             std::process::id(),
@@ -2665,6 +1859,1751 @@ mod tests {
         ));
         let _ = fs::remove_file(&p);
         p
+    }
+
+    /// rpc stub（embed change task 2.4）：应答 get_state 且带 model 探针
+    /// —— 组件 `apply_get_state(probe)` 后状态行渲染 = 首帧内容来自
+    /// stub 的证明（协议同上游 fake-pi，行 JSON 应答）。
+    fn write_rpc_stub(dir: &std::path::Path) -> std::path::PathBuf {
+        let script = r#"#!/bin/sh
+d=$(dirname "$0")
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$d/pi-cmds.log"
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
+  printf '{"type":"response","id":"%s","success":true,"data":{"model":{"name":"StubModel-9"}}}\n' "$id"
+  cmd=$(printf '%s' "$line" | sed -n 's/.*"type":"\([^"]*\)".*/\1/p')
+  if [ "$cmd" = "prompt" ]; then
+    printf '{"type":"message_start","message":{"role":"assistant","content":[]}}\n'
+    printf '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"hello-back-42"}}\n'
+  fi
+done
+"#;
+        let path = dir.join("fake-pi-rpc.sh");
+        let mut f = fs::File::create(&path).unwrap();
+        f.write_all(script.as_bytes()).unwrap();
+        drop(f);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        path
+    }
+
+    /// 带流标签的 rpc stub（group 3 测试）：`tag` 进 model 探针与流式
+    /// delta（区分会话内容）；`slow_tail` = prompt 后先回一段、sleep 1s
+    /// 再回尾段 + `message_end`（task 3.2 后台归约的慢流触发器——尾段
+    /// 必须落在切后台之后）。`message_end` 带全量内容（上游自愈语义）。
+    fn write_rpc_stub_tagged(
+        dir: &std::path::Path,
+        tag: &str,
+        slow_tail: bool,
+    ) -> std::path::PathBuf {
+        let tail = if slow_tail {
+            "    sleep 1\n    printf '{\"type\":\"message_update\",\"assistantMessageEvent\":{\"type\":\"text_delta\",\"contentIndex\":0,\"delta\":\"__TAG__-2\"}}\\n'\n"
+        } else {
+            "    printf '{\"type\":\"message_update\",\"assistantMessageEvent\":{\"type\":\"text_delta\",\"contentIndex\":0,\"delta\":\"__TAG__-2\"}}\\n'\n"
+        };
+        let script = r#"#!/bin/sh
+d=$(dirname "$0")
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$d/pi-cmds.log"
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
+  printf '{"type":"response","id":"%s","success":true,"data":{"model":{"name":"__TAG__"}}}\n' "$id"
+  cmd=$(printf '%s' "$line" | sed -n 's/.*"type":"\([^"]*\)".*/\1/p')
+  if [ "$cmd" = "prompt" ]; then
+    printf '{"type":"message_start","message":{"role":"assistant","content":[]}}\n'
+    printf '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"__TAG__-1"}}\n'
+__TAIL__    printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"__TAG__-1__TAG__-2"}]}}\n'
+  fi
+done
+"#
+        .replace("__TAIL__", tail)
+        .replace("__TAG__", tag);
+        let path = dir.join("fake-pi-rpc.sh");
+        let mut f = fs::File::create(&path).unwrap();
+        f.write_all(script.as_bytes()).unwrap();
+        drop(f);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        path
+    }
+
+    /// task 2.4 验证：新建（rpc 后端）→ attach → 组件挂载 + 中槽换底 +
+    /// stub 探针首帧渲染 + 一步焦点（spec: Sidebar selection grants
+    /// keyboard and IME focus in one step；design D10）。
+    #[gpui_kit::test]
+    fn embed_attach_mounts_component(cx: &mut TestAppContext) {
+        use gpui_kit::base::dock::PanelId;
+        use std::time::{Duration, Instant};
+
+        cx.update(gpui_kit::init);
+        let (handle, app_entity) = open_app(cx, fresh_history_path(), None);
+
+        // 工作区 + `.rpc_bin` → 测试工厂出 RpcSession 后端（可 attach）
+        app_entity.update(cx, |app, _cx| {
+            inject_test_workspace(app, "embed-attach");
+        });
+        let ws_path = cx
+            .update(|cx| app_entity.read(cx).workspace.as_ref().unwrap().path.clone());
+        fs::create_dir_all(&ws_path).unwrap();
+        let stub = write_rpc_stub(&ws_path);
+        fs::write(
+            Path::new(&ws_path).join(".rpc_bin"),
+            stub.to_str().unwrap(),
+        )
+        .unwrap();
+
+        // GUI 入口创建（create_agent → poll: created → sink → attach ask
+        // → 回执 → from_parts 挂载 + 换底 + 焦点）
+        let (_id, _) = test_sessions::create_session(cx, &app_entity, &ws_path);
+
+        // 等组件挂载（attach 回执 + defer flush）
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            cx.run_until_parked();
+            cx.update(|cx| {
+                app_entity.update(cx, |app, cx| {
+                    app.poll_sessions(cx);
+                })
+            });
+            cx.run_until_parked();
+            let mounted = cx.update(|cx| app_entity.read(cx).components.len());
+            if mounted >= 1 {
+                break;
+            }
+            assert!(Instant::now() < deadline, "组件未挂载 (attach 流程未完成)");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        // 换底：console 面板 = 容器（design D1 首次挂载才换 —— 老后端
+        // 会话 attach 必失败永不换底，旧网格测试过渡期保持绿）
+        let swapped = cx.update(|cx| {
+            let app = app_entity.read(cx);
+            app.console_panel == PanelId::from(app.console_surface.entity_id())
+        });
+        assert!(swapped, "首次挂载后中槽换底为容器");
+
+        // 首帧渲染：stub get_state 探针（model）注入组件状态 → 渲染在场
+        let texts = render_texts(handle, cx);
+        let joined = texts.join("\n");
+        assert!(
+            joined.contains("StubModel-9") || joined.contains("You:"),
+            "组件首帧渲染 (stub 探针 model / 组件 chrome): {joined}"
+        );
+
+        // 一步焦点：挂载即 input_focus 聚焦（IME 归属随焦点，D10）
+        cx.update_window(handle, |_, window, cx| {
+            let app = app_entity.read(cx);
+            let comp = app.components.values().next().expect("组件在场").clone();
+            assert!(
+                comp.read(cx).input_focus().is_focused(window),
+                "挂载即一步焦点 (input_focus.is_focused)"
+            );
+        })
+        .expect("update window");
+    }
+
+    /// task 2.5 验证：数据面直连——键入本地成帧、Enter 提交 prompt 经
+    /// commander 往返、stub 流式回包渲染；全程**无 envelope 承载事件/按键**
+    /// （router trace 零 `input.*`，send_key kick 未触发）。
+    #[gpui_kit::test]
+    fn embed_data_plane_bypasses_envelope(cx: &mut TestAppContext) {
+        use std::time::{Duration, Instant};
+
+        cx.update(gpui_kit::init);
+        // gpui 测试调度器非确定性检测开关 (I/O 测试官方语义): 上游组件的
+        // 生产归约泵/命令回执以 **后台线程** 唤醒 gpui 任务 —— 上游自家
+        // 测试靠 cfg(test) 手动泵规避, 依赖方拿不到 pump_ui_events, 只能
+        // 走 allow_parking (parking_allowed_once 置位后放行跨线程唤醒;
+        // block_until 同步切真实等待语义, 正合本测试的真实子进程 I/O)。
+        // 必须在首个后台唤醒之前调用 (错误在 end_test 才 panic, 晚了已记录)。
+        cx.executor().allow_parking();
+        let (handle, app_entity) = open_app(cx, fresh_history_path(), None);
+
+        app_entity.update(cx, |app, _cx| {
+            inject_test_workspace(app, "embed-dp");
+        });
+        let ws_path = cx
+            .update(|cx| app_entity.read(cx).workspace.as_ref().unwrap().path.clone());
+        fs::create_dir_all(&ws_path).unwrap();
+        let stub = write_rpc_stub(&ws_path);
+        fs::write(
+            Path::new(&ws_path).join(".rpc_bin"),
+            stub.to_str().unwrap(),
+        )
+        .unwrap();
+        let (_id, _) = test_sessions::create_session(cx, &app_entity, &ws_path);
+
+        // 等组件挂载（attach 回执 + defer flush）
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            cx.run_until_parked();
+            cx.update(|cx| {
+                app_entity.update(cx, |app, cx| {
+                    app.poll_sessions(cx);
+                })
+            });
+            cx.run_until_parked();
+            if cx.update(|cx| app_entity.read(cx).components.len()) >= 1 {
+                break;
+            }
+            assert!(Instant::now() < deadline, "组件未挂载");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        // 1) 键入（窗口文本注入 — 数据面不经总线）
+        // 诊断钉: 输入前焦点必须在组件输入区 (D10)
+        cx.update_window(handle, |_, window, cx| {
+            let app = app_entity.read(cx);
+            let comp = app.components.values().next().expect("组件在场").clone();
+            assert!(
+                comp.read(cx).input_focus().is_focused(window),
+                "键入前焦点应在组件输入区"
+            );
+        })
+        .expect("focus check");
+        cx.update_window(handle, |_, window, cx| window.input("hi", cx))
+            .expect("input");
+        cx.run_until_parked();
+
+        // 2) Enter 提交 prompt → commander 直达 stub → 流式回包渲染
+        //    （transcript 事件流驱动、无本地回显 —— "含新字符"以录制
+        //    日志证明: prompt 行携带键入字符经数据面上线）
+        cx.simulate_keystrokes(handle, "enter");
+        let deadline2 = Instant::now() + Duration::from_secs(5);
+        loop {
+            cx.run_until_parked();
+            let texts = render_texts(handle, cx);
+            if texts.join("\n").contains("hello-back-42") {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline2,
+                "prompt 流式回包未渲染: {texts:?}"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let wire = fs::read_to_string(ws_path.join("pi-cmds.log")).unwrap_or_default();
+        assert!(
+            wire.contains(r#""type":"prompt""#) && wire.contains("hi"),
+            "prompt 行携带键入字符 (commander 直达, 零 envelope 中转): {wire}"
+        );
+
+        // 3) 全程 router trace 零 input.* —— 事件/按键从未倒进 envelope
+        //    （design D3 分域; task 文本 "grep 断言旧 input 消息族" 的运行时面）
+        let trace = cx.update(|cx| {
+            app_entity
+                .read(cx)
+                .service_layer
+                .manager
+                .trace_entries()
+        });
+        let leaked: Vec<&str> = trace
+            .iter()
+            .filter(|t| t.kind.starts_with("input.") || t.kind == "frame_bytes")
+            .map(|t| t.kind)
+            .collect();
+        assert!(
+            leaked.is_empty(),
+            "数据面不得经 envelope（旧 input/frame 消息族零调用）: {leaked:?}"
+        );
+    }
+
+    /// task 3.1 验证（spec: 组件-会话绑定与常驻切换 / Switching preserves
+    /// per-session state）：A/B 两会话互切 —— 切换 = 挪可见性 + set
+    /// active：双组件**实体身份不变**（切换不新建/销毁终端实体）、切换
+    /// 零 pi 往返（无重载闪烁）、每会话状态（transcript）连续保留。
+    /// 滚动位/展开态存于同一未触实体内 —— 身份不变即状态保留（spec
+    /// 不变量：切换 MUST NOT re-enter spawn/load_state/mount/subscribe/
+    /// attach；本测以实体身份 + 零 pi 往返两面钉死）。
+    #[gpui_kit::test]
+    fn embed_switch_keeps_resident_components(cx: &mut TestAppContext) {
+        use agent_service::contract::SessionId;
+        use gpui_kit::base::dock::PanelId;
+        use std::time::{Duration, Instant};
+
+        cx.update(gpui_kit::init);
+        cx.executor().allow_parking();
+        let (handle, app_entity) = open_app(cx, fresh_history_path(), None);
+        // workspace 需在场（create_agent 前置）；会话根另设双目录（各自 stub）
+        app_entity.update(cx, |app, _cx| {
+            inject_test_workspace(app, "sw31");
+        });
+        let ws_path = cx
+            .update(|cx| app_entity.read(cx).workspace.as_ref().unwrap().path.clone());
+        fs::create_dir_all(&ws_path).unwrap();
+
+        // 两个工作区（各自 stub —— 流标签区分会话内容）
+        let mut roots = Vec::new();
+        for tag in ["swA", "swB"] {
+            let root = std::env::temp_dir().join(format!(
+                "sw31-{tag}-{}-{}",
+                std::process::id(),
+                SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+            ));
+            fs::create_dir_all(&root).unwrap();
+            write_rpc_stub_tagged(&root, tag, false);
+            fs::write(
+                root.join(".rpc_bin"),
+                root.join("fake-pi-rpc.sh").to_str().unwrap(),
+            )
+            .unwrap();
+            roots.push(root);
+        }
+        let mut ids: Vec<SessionId> = Vec::new();
+        for root in &roots {
+            let (id, _) = test_sessions::create_session(cx, &app_entity, root);
+            ids.push(id);
+        }
+        let (a, b) = (ids[0], ids[1]);
+
+        // 等两组件挂载
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            cx.run_until_parked();
+            cx.update(|cx| {
+                app_entity.update(cx, |app, cx| {
+                    app.poll_sessions(cx);
+                })
+            });
+            cx.run_until_parked();
+            if cx.update(|cx| app_entity.read(cx).components.len()) >= 2 {
+                break;
+            }
+            assert!(Instant::now() < deadline, "两组件未挂载");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        // 选 A → 键入 + Enter → A 流入内容（per-session 状态底料）
+        cx.update_window(handle, |_, window, cx| {
+            app_entity.update(cx, |app, cx| {
+                app.on_solution_overview_event(
+                    super::SolutionOverviewEvent::SelectAgent(a),
+                    window,
+                    cx,
+                );
+            });
+        })
+        .expect("select A");
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while cx.update(|cx| app_entity.read(cx).active_session()) != Some(a) {
+            cx.run_until_parked();
+            cx.update(|cx| {
+                app_entity.update(cx, |app, cx| {
+                    app.poll_sessions(cx);
+                })
+            });
+            assert!(Instant::now() < deadline, "active 未到 A");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // D10 一步焦点落 A（免再点）：等 switch_console_tab 消费成功回执
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            cx.run_until_parked();
+            cx.update(|cx| {
+                app_entity.update(cx, |app, cx| {
+                    app.poll_sessions(cx);
+                })
+            });
+            let focused = cx
+                .update_window(handle, |_, window, cx| {
+                    let app = app_entity.read(cx);
+                    app.components
+                        .get(&a)
+                        .expect("A 组件在场")
+                        .read(cx)
+                        .input_focus()
+                        .is_focused(window)
+                })
+                .expect("focus check");
+            if focused {
+                break;
+            }
+            assert!(Instant::now() < deadline, "选 A 后焦点未落 A 组件输入区");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        cx.update_window(handle, |_, window, cx| window.input("hi", cx))
+            .expect("input");
+        cx.run_until_parked();
+        cx.simulate_keystrokes(handle, "enter");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            cx.run_until_parked();
+            let texts = render_texts(handle, cx);
+            if texts.join("\n").contains("swA-2") {
+                break;
+            }
+            assert!(Instant::now() < deadline, "A 流式未落地");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        // 基线：实体身份表 + A 状态 + 双 stub 的 pi 往返行数（settle 后取）
+        let identities = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                let app = app_entity.read(cx);
+                let mut v: Vec<(SessionId, PanelId)> = app
+                    .components
+                    .iter()
+                    .map(|(k, c)| (*k, PanelId::from(c.entity_id())))
+                    .collect();
+                v.sort_by_key(|(k, _)| k.0);
+                v
+            })
+        };
+        let state_of = |cx: &mut TestAppContext, id: SessionId| {
+            cx.update(|cx| {
+                let app = app_entity.read(cx);
+                app.components
+                    .get(&id)
+                    .expect("组件在场")
+                    .read(cx)
+                    .state()
+                    .session()
+                    .entries()
+                    .iter()
+                    .map(|e| format!("{e:?}"))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+        };
+        std::thread::sleep(Duration::from_millis(300)); // 补全类异步往返落定
+        let base_ids = identities(cx);
+        assert_eq!(base_ids.len(), 2, "双组件在场");
+        let base_state = state_of(cx, a);
+        assert!(base_state.contains("swA-2"), "A 状态底料: {base_state}");
+        let log_lines = |cx: &mut TestAppContext| -> usize {
+            let _ = cx;
+            roots
+                .iter()
+                .map(|r| {
+                    fs::read_to_string(r.join("pi-cmds.log"))
+                        .unwrap_or_default()
+                        .lines()
+                        .count()
+                })
+                .sum()
+        };
+        let base_logs = log_lines(cx);
+
+        // A → B → A 互切
+        for target in [b, a] {
+            cx.update_window(handle, |_, window, cx| {
+                app_entity.update(cx, |app, cx| {
+                    app.on_solution_overview_event(
+                        super::SolutionOverviewEvent::SelectAgent(target),
+                        window,
+                        cx,
+                    );
+                });
+            })
+            .expect("select");
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while cx.update(|cx| app_entity.read(cx).active_session()) != Some(target) {
+                cx.run_until_parked();
+                cx.update(|cx| {
+                    app_entity.update(cx, |app, cx| {
+                        app.poll_sessions(cx);
+                    })
+                });
+                assert!(Instant::now() < deadline, "active 未到 {target:?}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            // 切换即断言：实体身份不变（无新建/销毁）、A 状态保留
+            assert_eq!(identities(cx), base_ids, "切换不动组件实体身份");
+            assert_eq!(state_of(cx, a), base_state, "A 状态跨切换保留");
+        }
+
+        // 零 pi 往返（无重载闪烁：spawn/load_state 重入会落 get_state 行）
+        assert_eq!(log_lines(cx), base_logs, "切换零 pi 往返");
+        // 回 A 后可见面 = A 的保留状态（spec: 切换保留每会话状态）
+        let texts = render_texts(handle, cx);
+        assert!(
+            texts.join("\n").contains("swA-2"),
+            "回 A 显示 A 的保留状态: {texts:?}"
+        );
+    }
+
+    /// task 3.2 验证（spec: Background sessions keep streaming）：B 后台
+    /// （非可见）收流式 —— 非可见组件的 reduce 泵照常消费事件；切到 B
+    /// 时内容已最新。
+    #[gpui_kit::test]
+    fn embed_background_component_keeps_reducing(cx: &mut TestAppContext) {
+        use agent_service::contract::SessionId;
+        use std::time::{Duration, Instant};
+
+        cx.update(gpui_kit::init);
+        cx.executor().allow_parking();
+        let (handle, app_entity) = open_app(cx, fresh_history_path(), None);
+        // workspace 需在场（create_agent 前置）；会话根另设双目录（各自 stub）
+        app_entity.update(cx, |app, _cx| {
+            inject_test_workspace(app, "sw32");
+        });
+        let ws_path = cx
+            .update(|cx| app_entity.read(cx).workspace.as_ref().unwrap().path.clone());
+        fs::create_dir_all(&ws_path).unwrap();
+
+        // 两工作区（慢尾 stub —— 尾段落在切后台之后）
+        let mut roots = Vec::new();
+        for tag in ["bgA", "bgB"] {
+            let root = std::env::temp_dir().join(format!(
+                "sw32-{tag}-{}-{}",
+                std::process::id(),
+                SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+            ));
+            fs::create_dir_all(&root).unwrap();
+            write_rpc_stub_tagged(&root, tag, true);
+            fs::write(
+                root.join(".rpc_bin"),
+                root.join("fake-pi-rpc.sh").to_str().unwrap(),
+            )
+            .unwrap();
+            roots.push(root);
+        }
+        let mut ids: Vec<SessionId> = Vec::new();
+        for root in &roots {
+            let (id, _) = test_sessions::create_session(cx, &app_entity, root);
+            ids.push(id);
+        }
+        let (a, b) = (ids[0], ids[1]);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            cx.run_until_parked();
+            cx.update(|cx| {
+                app_entity.update(cx, |app, cx| {
+                    app.poll_sessions(cx);
+                })
+            });
+            cx.run_until_parked();
+            if cx.update(|cx| app_entity.read(cx).components.len()) >= 2 {
+                break;
+            }
+            assert!(Instant::now() < deadline, "两组件未挂载");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        let select = |cx: &mut TestAppContext, target: SessionId| {
+            cx.update_window(handle, |_, window, cx| {
+                app_entity.update(cx, |app, cx| {
+                    app.on_solution_overview_event(
+                        super::SolutionOverviewEvent::SelectAgent(target),
+                        window,
+                        cx,
+                    );
+                });
+            })
+            .expect("select");
+        };
+        let wait_active = |cx: &mut TestAppContext, target: SessionId| {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while cx.update(|cx| app_entity.read(cx).active_session()) != Some(target) {
+                cx.run_until_parked();
+                cx.update(|cx| {
+                    app_entity.update(cx, |app, cx| {
+                        app.poll_sessions(cx);
+                    })
+                });
+                assert!(Instant::now() < deadline, "active 未到 {target:?}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let b_text = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                let app = app_entity.read(cx);
+                app.components
+                    .get(&b)
+                    .expect("B 组件在场")
+                    .read(cx)
+                    .state()
+                    .session()
+                    .entries()
+                    .iter()
+                    .map(|e| format!("{e:?}"))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+        };
+
+        // B（active）键入 + Enter 触发慢流；立即切 A —— 尾段（1s 后）落
+        // 在 B 后台期间
+        select(cx, b);
+        wait_active(cx, b);
+        // D10 一步焦点落 B（免再点）：等 switch_console_tab 消费成功回执
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            cx.run_until_parked();
+            cx.update(|cx| {
+                app_entity.update(cx, |app, cx| {
+                    app.poll_sessions(cx);
+                })
+            });
+            let focused = cx
+                .update_window(handle, |_, window, cx| {
+                    let app = app_entity.read(cx);
+                    app.components
+                        .get(&b)
+                        .expect("B 组件在场")
+                        .read(cx)
+                        .input_focus()
+                        .is_focused(window)
+                })
+                .expect("focus check");
+            if focused {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "选 B 后焦点未落 B 组件输入区 (一步焦点)"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        cx.update_window(handle, |_, window, cx| window.input("hi", cx))
+            .expect("input");
+        cx.run_until_parked();
+        cx.simulate_keystrokes(handle, "enter");
+        cx.run_until_parked();
+        select(cx, a);
+        wait_active(cx, a);
+
+        // B 后台期间其组件继续归约：慢尾（bgB-2）到达并落 transcript
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            cx.run_until_parked();
+            if b_text(cx).contains("bgB-2") {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "后台组件未继续归约 (B 状态: {})",
+                b_text(cx)
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(
+            cx.update(|cx| app_entity.read(cx).active_session()),
+            Some(a),
+            "B 归约期间可见会话仍是 A"
+        );
+        // 切到 B 时内容已最新（spec: its content is current when displayed）
+        select(cx, b);
+        wait_active(cx, b);
+        let texts = render_texts(handle, cx);
+        assert!(
+            texts.join("\n").contains("bgB-2"),
+            "切到 B 内容已最新: {texts:?}"
+        );
+    }
+
+    /// 恢复链 stub（task 3.3/3.4）：get_state（逐次计数 model —— 挂载前
+    /// 新探活的判据）、get_messages（固定 `pairs` 对历史）、prompt 流式
+    /// （`slow` = 第二段与 message_end 押 2s —— 3.4 在途窗口）；启动即写
+    /// `pi.pid`（进程未重启判据）。
+    pub(crate) fn write_restore_stub(dir: &std::path::Path, tag: &str, pairs: usize, slow: bool) {
+        let msgs = (0..pairs)
+            .flat_map(|i| {
+                [
+                    format!(r#"{{"role":"user","content":[{{"type":"text","text":"q{i}"}}]}}"#),
+                    format!(r#"{{"role":"assistant","content":[{{"type":"text","text":"a{i}"}}]}}"#),
+                ]
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        let p2 = "printf '{\"type\":\"message_update\",\"assistantMessageEvent\":{\"type\":\"text_delta\",\"contentIndex\":0,\"delta\":\"-p2\"}}\\n'";
+        let end = "printf '{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"__TAG__-p1-p2\"}]}}\\n'";
+        // slow = 尾段后台子 shell 押后（主读循环保持应答 get_state/
+        // get_messages —— 恢复链不得被在途 turn 串行阻塞）
+        let tail = if slow {
+            format!("    ( sleep 2; {p2}; {end} ) &\n")
+        } else {
+            format!("    {p2}\n    {end}\n")
+        };
+        let script = r#"#!/bin/sh
+d=$(dirname "$0")
+echo $$ > "$d/pi.pid"
+n=0
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$d/pi-cmds.log"
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
+  cmd=$(printf '%s' "$line" | sed -n 's/.*"type":"\([^"]*\)".*/\1/p')
+  case "$cmd" in
+    get_state)
+      n=$((n+1))
+      printf '{"type":"response","id":"%s","success":true,"data":{"model":{"name":"__TAG__-state-%s"}}}\n' "$id" "$n"
+      ;;
+    get_messages)
+      printf '{"type":"response","id":"%s","success":true,"data":{"messages":[__MESSAGES__]}}\n' "$id"
+      ;;
+    prompt)
+      printf '{"type":"message_start","message":{"role":"assistant","content":[]}}\n'
+      printf '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"__TAG__-p1"}}\n'
+__TAIL__      ;;
+    *) printf '{"type":"response","id":"%s","success":true,"data":{}}\n' "$id" ;;
+  esac
+done
+"#
+        .replace("__TAIL__", &tail)
+        .replace("__MESSAGES__", &msgs)
+        .replace("__TAG__", tag);
+        let path = dir.join("fake-pi-rpc.sh");
+        let mut f = fs::File::create(&path).unwrap();
+        f.write_all(script.as_bytes()).unwrap();
+        drop(f);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+
+    /// task 3.3 验证（spec: 断开重连恢复三场景）：组件销毁重建后 40 条
+    /// 历史全量渲染、进程未重启、客户端态为默认。恢复链 = get_state
+    /// （挂载前取新探活）+ get_messages（订阅后整体重建，幂等）。
+    #[gpui_kit::test]
+    fn embed_restore_rebuilds_history_on_reattach(cx: &mut TestAppContext) {
+        use std::time::{Duration, Instant};
+
+        cx.update(gpui_kit::init);
+        cx.executor().allow_parking();
+        let (handle, app_entity) = open_app(cx, fresh_history_path(), None);
+        app_entity.update(cx, |app, _cx| {
+            inject_test_workspace(app, "sw33");
+        });
+        let ws_path = cx
+            .update(|cx| app_entity.read(cx).workspace.as_ref().unwrap().path.clone());
+        fs::create_dir_all(&ws_path).unwrap();
+
+        let root = std::env::temp_dir().join(format!(
+            "sw33-rs-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        write_restore_stub(&root, "rs", 20, false); // 20 对 = 40 条
+        fs::write(
+            root.join(".rpc_bin"),
+            root.join("fake-pi-rpc.sh").to_str().unwrap(),
+        )
+        .unwrap();
+
+        let (id, _) = test_sessions::create_session(cx, &app_entity, &root);
+        let entries_of = |cx: &mut TestAppContext| -> usize {
+            cx.update(|cx| {
+                app_entity
+                    .read(cx)
+                    .components
+                    .get(&id)
+                    .map(|c| c.read(cx).state().session().entries().len())
+                    .unwrap_or(0)
+            })
+        };
+        let wait_entries = |cx: &mut TestAppContext, want: usize| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while entries_of(cx) < want {
+                cx.run_until_parked();
+                cx.update(|cx| {
+                    app_entity.update(cx, |app, cx| {
+                        app.poll_sessions(cx);
+                    })
+                });
+                assert!(
+                    Instant::now() < deadline,
+                    "恢复链未落地 (entries={}, want={want})",
+                    entries_of(cx)
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        // 首挂也跑恢复链 —— 40 条已进组件
+        wait_entries(cx, 40);
+        let pid_before = fs::read_to_string(root.join("pi.pid")).unwrap_or_default();
+
+        // 销毁组件实体 + sink 强引用 → 配对变陈旧 (S2) → 重挂：新 attach
+        // 替换陈旧配对（spec: Stale binding replaced on re-attach）
+        app_entity.update(cx, |app, _cx| {
+            app.components.remove(&id);
+            app.sinks.remove(&id);
+        });
+        assert_eq!(
+            cx.update(|cx| app_entity.read(cx).components.len()),
+            0,
+            "组件已销毁"
+        );
+        let sink = agent_service::pairing::spawn_sink(id);
+        app_entity.update(cx, |app, cx| {
+            let _ = app.service_layer.submit_control(
+                service_manager::Route::Service("agent".into()),
+                crate::service_layer::CtrlOp::Attach,
+                agent_service::contract::KIND_ATTACH,
+                Payload::new(agent_service::contract::AttachReq { id, sink }),
+                "连接会话",
+            );
+            app.kick_input_drain(cx);
+        });
+        wait_entries(cx, 40);
+
+        // 40 条历史全量渲染（spec: History restored after reconnect）
+        let (entries, inflight) = cx.update(|cx| {
+            let app = app_entity.read(cx);
+            let c = app.components.get(&id).expect("重挂组件在场");
+            let st = c.read(cx).state().session();
+            (st.entries().len(), st.is_in_flight())
+        });
+        assert_eq!(entries, 40, "组件销毁重建后 40 条历史全量渲染");
+        assert!(!inflight, "客户端态为默认（无在途残迹）");
+        // 进程未重启（spec: without restarting the process）
+        assert_eq!(
+            fs::read_to_string(root.join("pi.pid")).unwrap_or_default(),
+            pid_before,
+            "进程未重启"
+        );
+        // 恢复链双腿的往返证据：get_messages × 2（每挂载一次）、
+        // get_state × 3（1 次探活=spawn + 2 次恢复链）——重建未重开进程
+        let wire = fs::read_to_string(root.join("pi-cmds.log")).unwrap_or_default();
+        assert_eq!(
+            wire.matches("\"type\":\"get_messages\"").count(),
+            2,
+            "每挂载一条 get_messages 恢复链: {wire}"
+        );
+        assert_eq!(
+            wire.matches("\"type\":\"get_state\"").count(),
+            3,
+            "1 次探活 + 2 次挂载前新探活: {wire}"
+        );
+        // 渲染面：历史尾部可见（视口只现尾几条 —— 全量在 transcript，上断言）
+        let texts = render_texts(handle, cx);
+        let joined = texts.join("\n");
+        assert!(
+            joined.contains("a19") && joined.contains("model:rs-state-3"),
+            "尾部渲染 + 恢复链新探活生效 (rs-state-3 = 重挂后的 get_state): {joined:?}"
+        );
+    }
+
+    /// task 3.4 验证（R1 竞态回归，spec: 流式中注入后自愈）：turn 进行中
+    /// 销毁重建组件 —— 快照 2 条历史 + 在途 turn 的漏前缀 delta 落暂态，
+    /// `message_end` 全量内容收束后无重复/缺块（允许重建瞬间已知瞬态）。
+    #[gpui_kit::test]
+    fn embed_restore_midturn_self_heals(cx: &mut TestAppContext) {
+        use std::time::{Duration, Instant};
+
+        cx.update(gpui_kit::init);
+        cx.executor().allow_parking();
+        let (handle, app_entity) = open_app(cx, fresh_history_path(), None);
+        app_entity.update(cx, |app, _cx| {
+            inject_test_workspace(app, "sw34");
+        });
+        let ws_path = cx
+            .update(|cx| app_entity.read(cx).workspace.as_ref().unwrap().path.clone());
+        fs::create_dir_all(&ws_path).unwrap();
+
+        let root = std::env::temp_dir().join(format!(
+            "sw34-rd-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        write_restore_stub(&root, "rd", 1, true); // 1 对历史 + 慢尾
+        fs::write(
+            root.join(".rpc_bin"),
+            root.join("fake-pi-rpc.sh").to_str().unwrap(),
+        )
+        .unwrap();
+
+        let (id, _) = test_sessions::create_session(cx, &app_entity, &root);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while cx.update(|cx| app_entity.read(cx).components.len()) < 1 {
+            cx.run_until_parked();
+            cx.update(|cx| {
+                app_entity.update(cx, |app, cx| {
+                    app.poll_sessions(cx);
+                })
+            });
+            assert!(Instant::now() < deadline, "首挂未完成");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        // 键入 + Enter → turn 起流（rd-p1 即到；-p2 与 message_end 押 2s）
+        cx.update_window(handle, |_, window, cx| window.input("hi", cx))
+            .expect("input");
+        cx.run_until_parked();
+        cx.simulate_keystrokes(handle, "enter");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            cx.run_until_parked();
+            let texts = render_texts(handle, cx);
+            if texts.join("\n").contains("rd-p1") {
+                break;
+            }
+            assert!(Instant::now() < deadline, "turn 未起流");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        // turn 进行中销毁重建（落在 stub 的 sleep 窗内）
+        app_entity.update(cx, |app, _cx| {
+            app.components.remove(&id);
+            app.sinks.remove(&id);
+        });
+        let sink = agent_service::pairing::spawn_sink(id);
+        app_entity.update(cx, |app, cx| {
+            let _ = app.service_layer.submit_control(
+                service_manager::Route::Service("agent".into()),
+                crate::service_layer::CtrlOp::Attach,
+                agent_service::contract::KIND_ATTACH,
+                Payload::new(agent_service::contract::AttachReq { id, sink }),
+                "连接会话",
+            );
+            app.kick_input_drain(cx);
+        });
+
+        // message_end 全量内容收束 → 无重复/缺块
+        let dump = |cx: &mut TestAppContext| -> String {
+            cx.update(|cx| {
+                app_entity
+                    .read(cx)
+                    .components
+                    .get(&id)
+                    .map(|c| {
+                        c.read(cx)
+                            .state()
+                            .session()
+                            .entries()
+                            .iter()
+                            .map(|e| format!("{e:?}"))
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    })
+                    .unwrap_or_default()
+            })
+        };
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            cx.run_until_parked();
+            cx.update(|cx| {
+                app_entity.update(cx, |app, cx| {
+                    app.poll_sessions(cx);
+                })
+            });
+            if dump(cx).contains("rd-p1-p2") {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "message_end 未收束: {}",
+                dump(cx)
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let d = dump(cx);
+        // 历史 2 条 + 在途 turn 1 条；全量内容恰一条（无重复）
+        assert_eq!(
+            d.lines().count(),
+            3,
+            "快照 2 条 + 收束 1 条（无重复/缺块）: {d}"
+        );
+        assert_eq!(
+            d.matches("rd-p1-p2").count(),
+            1,
+            "message_end 全量内容恰一条: {d}"
+        );
+        assert!(d.contains("q0") && d.contains("a0"), "快照历史在场: {d}");
+    }
+
+    /// task 4.4 验证（spec theming MODIFIED：Theme change updates live
+    /// sessions / No injection on spawn）：主题切换（偏好 + 系统外观）→
+    /// 控制台随全局 Theme 热切换（重绘读到新 mode，test kit 无颜色快照
+    /// —— `ConsoleSurface::rendered_mode` 代笔）、会话不重启、内容不丢、
+    /// 无注入调用（trace 零 theme 消息）。
+    #[gpui_kit::test]
+    fn theme_switch_hot_redraws_console_without_restart(cx: &mut TestAppContext) {
+        use gpui_kit::component::theme::{Theme, ThemeMode};
+        use std::time::{Duration, Instant};
+
+        cx.update(gpui_kit::init);
+        cx.executor().allow_parking();
+        // 主题偏好写临时路径（2.2 写纪律：不碰进程共享 default_path）
+        let pref_path = fresh_theme_preference_path("theme-hot");
+        let (handle, app_entity) =
+            open_app_with_prefs(cx, fresh_history_path(), pref_path.clone(), None);
+        app_entity.update(cx, |app, _cx| {
+            inject_test_workspace(app, "theme-hot");
+        });
+        let ws_path = cx
+            .update(|cx| app_entity.read(cx).workspace.as_ref().unwrap().path.clone());
+        fs::create_dir_all(&ws_path).unwrap();
+        let root = std::env::temp_dir().join(format!(
+            "theme-hot-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        write_restore_stub(&root, "th", 1, false);
+        fs::write(
+            root.join(".rpc_bin"),
+            root.join("fake-pi-rpc.sh").to_str().unwrap(),
+        )
+        .unwrap();
+        let (id, _) = test_sessions::create_session(cx, &app_entity, &root);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while cx.update(|cx| app_entity.read(cx).components.len()) < 1 {
+            cx.run_until_parked();
+            cx.update(|cx| {
+                app_entity.update(cx, |app, cx| {
+                    app.poll_sessions(cx);
+                })
+            });
+            assert!(Instant::now() < deadline, "组件未挂载");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        // 基线：组件身份 + 会话状态 + transcript（切换后须逐项不变）
+        let snap = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                let app = app_entity.read(cx);
+                let comp = app.components.get(&id).expect("组件在场");
+                (
+                    gpui_kit::base::dock::PanelId::from(comp.entity_id()),
+                    app.service_layer
+                        .sessions_view()
+                        .and_then(|v| v.sessions.iter().find(|s| s.id == id))
+                        .map(|s| s.status),
+                    comp.read(cx).state().session().entries().len(),
+                )
+            })
+        };
+        let base = snap(cx);
+        let rendered = |cx: &mut TestAppContext| {
+            cx.update(|cx| app_entity.read(cx).console_surface.read(cx).rendered_mode)
+        };
+        // 渲一帧让 console surface 记录当前 mode
+        let _ = render_texts(handle, cx);
+
+        // ---- 偏好切换：Dark → 控制台热重绘读到 Dark ----
+        cx.update_window(handle, |_, window, cx| {
+            app_entity.update(cx, |app, cx| {
+                app.set_theme_mode(ThemePreference::Dark, window, cx);
+            });
+        })
+        .expect("set_theme_mode");
+        let _ = render_texts(handle, cx);
+        assert_eq!(
+            cx.update(|cx| Theme::global(cx).mode),
+            ThemeMode::Dark,
+            "偏好切换落地全局 Theme"
+        );
+        assert_eq!(
+            rendered(cx),
+            ThemeMode::Dark,
+            "控制台重绘读到新主题 (spec: consoles re-render in the new theme)"
+        );
+        assert_eq!(snap(cx), base, "切换不重启会话、不丢内容");
+
+        // ---- 偏好切回 Light → 热重绘跟随 ----
+        cx.update_window(handle, |_, window, cx| {
+            app_entity.update(cx, |app, cx| {
+                app.set_theme_mode(ThemePreference::Light, window, cx);
+            });
+        })
+        .expect("set_theme_mode");
+        let _ = render_texts(handle, cx);
+        assert_eq!(
+            rendered(cx),
+            ThemeMode::Light,
+            "偏好回切热重绘跟随"
+        );
+        assert_eq!(snap(cx), base, "回切同样不重启不丢内容");
+
+        // ---- 系统外观路径：钉住态忽略，System 跟随 ----
+        cx.update_window(handle, |_, window, cx| {
+            app_entity.update(cx, |app, cx| {
+                // 钉住 Light 时系统外观翻转不生效 (spec: Pinned preference
+                // holds against system changes)
+                app.on_system_appearance_changed(window, cx);
+            });
+        })
+        .expect("appearance");
+        let _ = render_texts(handle, cx);
+        assert_eq!(
+            rendered(cx),
+            ThemeMode::Light,
+            "钉住态忽略系统外观翻转"
+        );
+        // 切 System → 跟随外观
+        cx.update_window(handle, |_, window, cx| {
+            app_entity.update(cx, |app, cx| {
+                app.set_theme_mode(ThemePreference::System, window, cx);
+                app.on_system_appearance_changed(window, cx);
+            });
+        })
+        .expect("system follow");
+        let _ = render_texts(handle, cx);
+        let appearance = cx.update(|cx| ThemeMode::from(cx.window_appearance()));
+        assert_eq!(
+            rendered(cx),
+            appearance,
+            "System 跟随外观热重绘"
+        );
+        assert_eq!(snap(cx), base, "全程会话不重启");
+
+        // ---- 无注入：trace 零 theme 消息 + 会话进程未重启（wire 连续）
+        let trace = cx.update(|cx| {
+            app_entity
+                .read(cx)
+                .service_layer
+                .manager
+                .trace_entries()
+        });
+        let leaked: Vec<&str> = trace
+            .iter()
+            .filter(|t| t.kind == "theme")
+            .map(|t| t.kind)
+            .collect();
+        assert!(
+            leaked.is_empty(),
+            "主题切换不得产生注入消息 (无注入调用残留): {leaked:?}"
+        );
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_file(&pref_path);
+    }
+
+    /// 选区复制 stub（task 5.1）：`get_messages` 载荷含**四类可选中内容**
+    /// —— 消息文本（CJK+ASCII）、工具卡（toolCall 头行）、`!bash` 条目、
+    /// 通知（errorMessage 空消息）——恢复链注入后供跨条目拖选复制断言。
+    fn write_selection_stub(dir: &std::path::Path) {
+        // 单行（JSONL 逐行泵 —— 多行响应会被截断成坏行）
+        let msgs = r#"{"messages":[{"role":"user","content":[{"type":"text","text":"消息文本 hello"}]},{"role":"assistant","content":[{"type":"text","text":"回答 answer"},{"type":"toolCall","id":"t1","name":"read_file","arguments":"{}"}]},{"role":"toolResult","toolCallId":"t1","content":"file contents"},{"role":"bashExecution","command":"ls","output":"bash output"},{"role":"assistant","content":[],"errorMessage":"通知 notice"}]}"#;
+        let script = format!(
+            r#"#!/bin/sh
+d=$(dirname "$0")
+echo $$ > "$d/pi.pid"
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$d/pi-cmds.log"
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
+  cmd=$(printf '%s' "$line" | sed -n 's/.*"type":"\([^"]*\)".*/\1/p')
+  case "$cmd" in
+    get_messages)
+      printf '{{"type":"response","id":"%s","success":true,"data":%s}}\n' "$id" '{msgs}'
+      ;;
+    prompt)
+      printf '{{"type":"response","id":"%s","success":true}}\n' "$id"
+      printf '{{"type":"message_start","message":{{"role":"assistant","content":[]}}}}\n'
+      printf '{{"type":"message_update","assistantMessageEvent":{{"type":"text_delta","contentIndex":0,"delta":"流式 in-flight"}}}}\n'
+      ( sleep 1
+        printf '{{"type":"message_update","assistantMessageEvent":{{"type":"text_delta","contentIndex":0,"delta":"-tail"}}}}\n'
+        printf '{{"type":"message_end","message":{{"role":"assistant","content":[{{"type":"text","text":"流式 in-flight-tail"}}]}}}}\n'
+      ) &
+      ;;
+    *) printf '{{"type":"response","id":"%s","success":true,"data":{{}}}}\n' "$id" ;;
+  esac
+done
+"#
+        );
+        let path = dir.join("fake-pi-rpc.sh");
+        let mut f = fs::File::create(&path).unwrap();
+        f.write_all(script.as_bytes()).unwrap();
+        drop(f);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+
+    /// task 5.1 验证（spec: Terminal area text selection / Copy selection
+    /// with Cmd+C）：跨条目拖选（消息文本 CJK+ASCII、工具卡、`!bash`、
+    /// 通知四类）→ `secondary-c` → 剪贴板 == 实时选区（CJK 恰一次、行以
+    /// 换行拼接）；复制不改选区。选区建立与参与面依赖上游
+    /// `TextSelection`/SelectableText 全覆盖（add-output-area-selection）。
+    #[gpui_kit::test]
+    fn copy_selected_console_text_to_clipboard(cx: &mut TestAppContext) {
+        use gpui_kit::base::TextSelection;
+        use gpui_kit::{
+            MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, point, px,
+        };
+        use std::time::{Duration, Instant};
+
+        cx.update(gpui_kit::init);
+        cx.executor().allow_parking();
+        let (handle, app_entity) = open_app(cx, fresh_history_path(), None);
+        app_entity.update(cx, |app, _cx| {
+            inject_test_workspace(app, "copy-sel");
+        });
+        let ws_path = cx
+            .update(|cx| app_entity.read(cx).workspace.as_ref().unwrap().path.clone());
+        fs::create_dir_all(&ws_path).unwrap();
+        let root = std::env::temp_dir().join(format!(
+            "copy-sel-root-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        write_selection_stub(&root);
+        fs::write(
+            root.join(".rpc_bin"),
+            root.join("fake-pi-rpc.sh").to_str().unwrap(),
+        )
+        .unwrap();
+        let (id, _) = test_sessions::create_session(cx, &app_entity, &root);
+
+        // 等挂载 + 恢复链落地（四类内容进 transcript）
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            cx.run_until_parked();
+            cx.update(|cx| {
+                app_entity.update(cx, |app, cx| {
+                    app.poll_sessions(cx);
+                })
+            });
+            cx.run_until_parked();
+            let n = cx.update(|cx| {
+                app_entity
+                    .read(cx)
+                    .components
+                    .get(&id)
+                    .map(|c| c.read(cx).state().session().entries().len())
+                    .unwrap_or(0)
+            });
+            // 5 条消息 → 4 条目（toolResult 并入工具卡条目）
+            if n >= 4 {
+                break;
+            }
+            assert!(Instant::now() < deadline, "四类内容未恢复 (entries={n})");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        // 预置剪贴板标记（隔离 + 可断言被覆盖）
+        cx.update(|cx| {
+            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("MARKER".to_string()))
+        });
+
+        // 拖选：首条消息文本起点 → 末条通知文本终点（跨条目）
+        let locate = |cx: &mut TestAppContext, needle: &str| {
+            cx.update_window(handle, |_, window, _| {
+                gpui_kit::base::test_support::texts(window)
+                    .iter()
+                    .find(|t| t.text().contains(needle))
+                    .map(|t| t.bounds())
+            })
+            .expect("locate")
+        };
+        // 诊断: 拖前焦点 (create 成功 → switch_console_tab 一步焦点)
+        cx.update_window(handle, |_, window, cx| {
+            let app = app_entity.read(cx);
+            let comp = app.components.get(&id).expect("组件在场");
+            assert!(
+                comp.read(cx).input_focus().is_focused(window),
+                "拖选前焦点应在组件输入区"
+            );
+        })
+        .expect("pre-drag focus");
+        let first = locate(cx, "消息文本").expect("首条消息文本应已渲染");
+        let last = locate(cx, "通知 notice").expect("通知文本应已渲染");
+        let from = point(first.origin.x + px(2.), first.origin.y + first.size.height * 0.5);
+        let to = point(last.origin.x + last.size.width - px(2.), last.origin.y + last.size.height * 0.5);
+        let mods = gpui_kit::Modifiers::default();
+        let focus_probe = |cx: &mut TestAppContext| {
+            cx.update_window(handle, |_, window, cx| {
+                let app = app_entity.read(cx);
+                let comp = app.components.get(&id).expect("组件在场");
+                comp.read(cx).input_focus().is_focused(window)
+            })
+            .expect("focus probe")
+        };
+        // 拖选不抢焦点（spec: Selection does not steal keyboard focus ——
+        // 判据即场景原文: focus remains ... as it was after any other press
+        // in the pane area）：先记普通按下（无拖动）的焦点态, 拖选后对比。
+        cx.update_window(handle, |_, window, cx| {
+            let _ = window.dispatch_event(
+                PlatformInput::MouseDown(MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: from,
+                    modifiers: mods,
+                    click_count: 1,
+                    first_mouse: true,
+                }),
+                cx,
+            );
+            let _ = window.dispatch_event(
+                PlatformInput::MouseUp(MouseUpEvent {
+                    button: MouseButton::Left,
+                    position: from,
+                    modifiers: mods,
+                    click_count: 1,
+                }),
+                cx,
+            );
+        })
+        .expect("plain press");
+        cx.run_until_parked();
+        let press_focus = focus_probe(cx);
+        cx.update_window(handle, |_, window, cx| {
+            let _ = window.dispatch_event(
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    position: from,
+                    pressed_button: None,
+                    modifiers: mods,
+                }),
+                cx,
+            );
+            let _ = window.dispatch_event(
+                PlatformInput::MouseDown(MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: from,
+                    modifiers: mods,
+                    click_count: 1,
+                    first_mouse: true,
+                }),
+                cx,
+            );
+            for k in [0.25f32, 0.5, 0.75, 1.0] {
+                let mid = point(
+                    from.x + (to.x - from.x) * k,
+                    from.y + (to.y - from.y) * k,
+                );
+                let _ = window.dispatch_event(
+                    PlatformInput::MouseMove(MouseMoveEvent {
+                        position: mid,
+                        pressed_button: Some(MouseButton::Left),
+                        modifiers: mods,
+                    }),
+                    cx,
+                );
+            }
+            let _ = window.dispatch_event(
+                PlatformInput::MouseUp(MouseUpEvent {
+                    button: MouseButton::Left,
+                    position: to,
+                    modifiers: mods,
+                    click_count: 1,
+                }),
+                cx,
+            );
+        })
+        .expect("dispatch drag");
+        cx.run_until_parked();
+        let drag_focus = focus_probe(cx);
+        assert_eq!(
+            drag_focus, press_focus,
+            "拖选不得比普通按下多动焦点 (spec: does not steal keyboard focus)"
+        );
+        let _ = render_texts(handle, cx);
+
+        let selected = cx
+            .update_window(handle, |_, window, cx| {
+                TextSelection::selected_text(window, cx)
+            })
+            .expect("read selection");
+        assert!(
+            !selected.trim().is_empty(),
+            "跨条目拖选应建立选区, 得 {selected:?}"
+        );
+        // 越界拖钳位（spec: Dragging outside the grid clamps to the edge）：
+        // 焦点端越出可选内容 → 选区止于最后可选位置（不产生越界垃圾文本）
+        let beyond = point(last.origin.x + last.size.width + px(400.), last.origin.y + px(500.));
+        cx.update_window(handle, |_, window, cx| {
+            let _ = window.dispatch_event(
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    position: beyond,
+                    pressed_button: Some(MouseButton::Left),
+                    modifiers: mods,
+                }),
+                cx,
+            );
+            let _ = window.dispatch_event(
+                PlatformInput::MouseUp(MouseUpEvent {
+                    button: MouseButton::Left,
+                    position: beyond,
+                    modifiers: mods,
+                    click_count: 1,
+                }),
+                cx,
+            );
+        })
+        .expect("drag beyond");
+        cx.run_until_parked();
+        let clamped = cx
+            .update_window(handle, |_, window, cx| {
+                TextSelection::selected_text(window, cx)
+            })
+            .expect("read clamped");
+        assert!(
+            clamped.contains("通知 notice"),
+            "越界拖应钳位到末条可选内容 (选区含最后一条), 得 {clamped:?}"
+        );
+        assert!(
+            !clamped.contains('\u{0}') && clamped.len() <= selected.len() + 32,
+            "钳位后不得产生越界垃圾, 得 {clamped:?}"
+        );
+
+        // secondary-c → 平台主修饰词 C（组件拦截层: TextSelection → 剪贴板）
+        cx.simulate_keystrokes(handle, "secondary-c");
+        cx.run_until_parked();
+        let clip = cx
+            .update(|cx| cx.read_from_clipboard())
+            .and_then(|i| i.text())
+            .unwrap_or_default();
+
+        // 四类内容均入剪贴板（spec: selection spans output areas）
+        // 四类可选中内容的选中面: 消息文本(用户/助手)、工具卡头行
+        // (结果体默认折叠 —— 展开面选区由上游 add-output-area-selection
+        // 自测覆盖)、`!bash` 条目、通知
+        for needle in [
+            "消息文本 hello",
+            "回答 answer",
+            "read_file",
+            "bash output",
+            "通知 notice",
+        ] {
+            assert!(
+                clip.contains(needle),
+                "剪贴板应含 {needle:?} (四类可选中内容), 实际: {clip:?}"
+            );
+        }
+        // CJK 恰一次（spec: CJK characters appear once）
+        assert_eq!(
+            clip.matches('息').count(),
+            1,
+            "CJK 恰复制一次, 实际: {clip:?}"
+        );
+        // 行以换行拼接（spec: rows joined by a newline）
+        assert!(
+            clip.contains('\n'),
+            "跨行选区应以换行拼接, 实际: {clip:?}"
+        );
+        assert_ne!(clip, "MARKER", "标记被覆盖");
+        // 复制不改选区（spec: SHALL NOT modify the selection）
+        let after = cx
+            .update_window(handle, |_, window, cx| {
+                TextSelection::selected_text(window, cx)
+            })
+            .expect("read selection after copy");
+        assert_eq!(after, selected, "复制不得改选区");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// task 5.1 验证（spec: Cmd+C without selection leaves clipboard
+    /// untouched）：无选区时平台主修饰词 C 不写剪贴板。
+    #[gpui_kit::test]
+    fn copy_without_selection_leaves_clipboard_untouched(cx: &mut TestAppContext) {
+        use std::time::{Duration, Instant};
+
+        cx.update(gpui_kit::init);
+        cx.executor().allow_parking();
+        let (handle, app_entity) = open_app(cx, fresh_history_path(), None);
+        app_entity.update(cx, |app, _cx| {
+            inject_test_workspace(app, "copy-none");
+        });
+        let ws_path = cx
+            .update(|cx| app_entity.read(cx).workspace.as_ref().unwrap().path.clone());
+        fs::create_dir_all(&ws_path).unwrap();
+        let root = std::env::temp_dir().join(format!(
+            "copy-none-root-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        write_selection_stub(&root);
+        fs::write(
+            root.join(".rpc_bin"),
+            root.join("fake-pi-rpc.sh").to_str().unwrap(),
+        )
+        .unwrap();
+        let (id, _) = test_sessions::create_session(cx, &app_entity, &root);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while cx.update(|cx| app_entity.read(cx).components.len()) < 1 {
+            cx.run_until_parked();
+            cx.update(|cx| {
+                app_entity.update(cx, |app, cx| {
+                    app.poll_sessions(cx);
+                })
+            });
+            assert!(Instant::now() < deadline, "组件未挂载 ({id:?})");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let _ = render_texts(handle, cx);
+
+        cx.update(|cx| {
+            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
+                "PRE-EXISTING".to_string(),
+            ))
+        });
+        cx.simulate_keystrokes(handle, "secondary-c");
+        cx.run_until_parked();
+        let clip = cx
+            .update(|cx| cx.read_from_clipboard())
+            .and_then(|i| i.text())
+            .unwrap_or_default();
+        assert_eq!(
+            clip, "PRE-EXISTING",
+            "无选区复制不得写剪贴板 (spec: leaves clipboard untouched)"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// 选区复制测试的公共装配（task 5.1 三测共用）：workspace + 四类内容
+    /// stub + 创建挂载 + 恢复链落地。返回 (窗口, 实体, root)。
+    fn setup_selection_session(
+        cx: &mut TestAppContext,
+        tag: &str,
+    ) -> (
+        gpui_kit::AnyWindowHandle,
+        gpui_kit::Entity<TerminalApp>,
+        PathBuf,
+    ) {
+        use std::time::{Duration, Instant};
+        cx.update(gpui_kit::init);
+        cx.executor().allow_parking();
+        let (handle, app_entity) = open_app(cx, fresh_history_path(), None);
+        app_entity.update(cx, |app, _cx| {
+            inject_test_workspace(app, tag);
+        });
+        let ws_path = cx
+            .update(|cx| app_entity.read(cx).workspace.as_ref().unwrap().path.clone());
+        fs::create_dir_all(&ws_path).unwrap();
+        let root = std::env::temp_dir().join(format!(
+            "{tag}-root-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        write_selection_stub(&root);
+        fs::write(
+            root.join(".rpc_bin"),
+            root.join("fake-pi-rpc.sh").to_str().unwrap(),
+        )
+        .unwrap();
+        let (id, _) = test_sessions::create_session(cx, &app_entity, &root);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            cx.run_until_parked();
+            cx.update(|cx| {
+                app_entity.update(cx, |app, cx| {
+                    app.poll_sessions(cx);
+                })
+            });
+            cx.run_until_parked();
+            let n = cx.update(|cx| {
+                app_entity
+                    .read(cx)
+                    .components
+                    .get(&id)
+                    .map(|c| c.read(cx).state().session().entries().len())
+                    .unwrap_or(0)
+            });
+            if n >= 4 {
+                break;
+            }
+            assert!(Instant::now() < deadline, "四类内容未恢复 (entries={n})");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let _ = render_texts(handle, cx);
+        (handle, app_entity, root)
+    }
+
+    /// 拖选辅助（task 5.1）：从 a 到 b 的行内拖选（上游选区 spike 口径：
+    /// hover → down → move×n → up）。坐标由调用方按文本 bounds 计算。
+    fn drag_select(
+        handle: gpui_kit::AnyWindowHandle,
+        cx: &mut TestAppContext,
+        from: gpui_kit::Point<gpui_kit::Pixels>,
+        to: gpui_kit::Point<gpui_kit::Pixels>,
+    ) {
+        use gpui_kit::{
+            MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, point,
+        };
+        let mods = gpui_kit::Modifiers::default();
+        cx.update_window(handle, |_, window, cx| {
+            let _ = window.dispatch_event(
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    position: from,
+                    pressed_button: None,
+                    modifiers: mods,
+                }),
+                cx,
+            );
+            let _ = window.dispatch_event(
+                PlatformInput::MouseDown(MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: from,
+                    modifiers: mods,
+                    click_count: 1,
+                    first_mouse: true,
+                }),
+                cx,
+            );
+            for k in [0.25f32, 0.5, 0.75, 1.0] {
+                let mid = point(
+                    from.x + (to.x - from.x) * k,
+                    from.y + (to.y - from.y) * k,
+                );
+                let _ = window.dispatch_event(
+                    PlatformInput::MouseMove(MouseMoveEvent {
+                        position: mid,
+                        pressed_button: Some(MouseButton::Left),
+                        modifiers: mods,
+                    }),
+                    cx,
+                );
+            }
+            let _ = window.dispatch_event(
+                PlatformInput::MouseUp(MouseUpEvent {
+                    button: MouseButton::Left,
+                    position: to,
+                    modifiers: mods,
+                    click_count: 1,
+                }),
+                cx,
+            );
+        })
+        .expect("dispatch drag");
+        cx.run_until_parked();
+    }
+
+    /// task 5.1 验证（spec: Selection survives unrelated frame updates ——
+    /// Unrelated output keeps the selection）：选区上方内容不变的新增输出
+    /// （新 turn 追加在下方）不扰动选区。
+    #[gpui_kit::test]
+    fn unrelated_output_keeps_selection(cx: &mut TestAppContext) {
+        use gpui_kit::base::TextSelection;
+        use gpui_kit::{point, px};
+        use std::time::{Duration, Instant};
+
+        let (handle, app_entity, root) = setup_selection_session(cx, "sel-keep");
+        let _ = &app_entity;
+
+        // 先起追加 turn（焦点此时仍在输入区 —— 拖选会把焦点交回面板,
+        // 故输入必须在拖选前；尾段 1s 后到, 给选区留窗口）
+        cx.update_window(handle, |_, window, cx| window.input("hi", cx))
+            .expect("input");
+        cx.run_until_parked();
+        cx.simulate_keystrokes(handle, "enter");
+
+        // 选中首条消息（其上方无内容, 后续追加在下方）
+        let first = cx
+            .update_window(handle, |_, window, _| {
+                gpui_kit::base::test_support::texts(window)
+                    .iter()
+                    .find(|t| t.text().contains("消息文本"))
+                    .map(|t| t.bounds())
+            })
+            .expect("locate")
+            .expect("首条消息文本应已渲染");
+        let from = point(first.origin.x + px(2.), first.origin.y + first.size.height * 0.5);
+        let to = point(
+            (first.origin.x + first.size.width - px(2.)).max(first.origin.x + px(30.)),
+            first.origin.y + first.size.height * 0.5,
+        );
+        drag_select(handle, cx, from, to);
+        let sel_before = cx
+            .update_window(handle, |_, window, cx| {
+                TextSelection::selected_text(window, cx)
+            })
+            .expect("read selection");
+        assert!(
+            sel_before.contains("消息文本"),
+            "基线选区应含首条消息, 得 {sel_before:?}"
+        );
+
+        // 尾段输出到达（新 turn 追加在下方, 不改上方选中文本）
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            cx.run_until_parked();
+            let texts = render_texts(handle, cx);
+            if texts.join("\n").contains("流式 in-flight-tail") {
+                break;
+            }
+            assert!(Instant::now() < deadline, "追加输出未落地");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+
+        let sel_after = cx
+            .update_window(handle, |_, window, cx| {
+                TextSelection::selected_text(window, cx)
+            })
+            .expect("read selection");
+        assert_eq!(
+            sel_after, sel_before,
+            "选区下方的新增输出不得扰动选区 (spec: Unrelated output keeps the selection)"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// task 5.1 验证（spec: Selection cleared when its content changes ——
+    /// Streaming output clears a displaced selection）：选区盖住的在途文本
+    /// 被流式改写 → 选区清（不留错误内容上的陈旧高亮）。
+    #[gpui_kit::test]
+    fn streaming_output_clears_displaced_selection(cx: &mut TestAppContext) {
+        use gpui_kit::base::TextSelection;
+        use gpui_kit::{point, px};
+        use std::time::{Duration, Instant};
+
+        let (handle, app_entity, root) = setup_selection_session(cx, "sel-clear");
+        let _ = &app_entity;
+
+        // 起在途 turn（消息先到, 尾段 1s 后到 —— 给选区窗口）
+        cx.update_window(handle, |_, window, cx| window.input("hi", cx))
+            .expect("input");
+        cx.run_until_parked();
+        cx.simulate_keystrokes(handle, "enter");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            cx.run_until_parked();
+            let texts = render_texts(handle, cx);
+            if texts.join("\n").contains("流式 in-flight") {
+                break;
+            }
+            assert!(Instant::now() < deadline, "在途文本未渲染");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        // 选中在途文本（改写目标）
+        let inflight = cx
+            .update_window(handle, |_, window, _| {
+                gpui_kit::base::test_support::texts(window)
+                    .iter()
+                    .find(|t| t.text().contains("流式 in-flight"))
+                    .map(|t| t.bounds())
+            })
+            .expect("locate")
+            .expect("在途文本应已渲染");
+        let from = point(inflight.origin.x + px(2.), inflight.origin.y + inflight.size.height * 0.5);
+        let to = point(
+            (inflight.origin.x + inflight.size.width - px(2.)).max(inflight.origin.x + px(30.)),
+            inflight.origin.y + inflight.size.height * 0.5,
+        );
+        drag_select(handle, cx, from, to);
+        let sel = cx
+            .update_window(handle, |_, window, cx| {
+                TextSelection::selected_text(window, cx)
+            })
+            .expect("read selection");
+        assert!(
+            sel.contains("流式 in-flight"),
+            "基线选区应盖住在途文本, 得 {sel:?}"
+        );
+
+        // 尾段到达 → 在途文本被改写（追加 -tail）→ 选区应清
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            cx.run_until_parked();
+            let texts = render_texts(handle, cx);
+            if texts.join("\n").contains("流式 in-flight-tail") {
+                break;
+            }
+            assert!(Instant::now() < deadline, "尾段未落地");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let after = cx
+            .update_window(handle, |_, window, cx| {
+                TextSelection::selected_text(window, cx)
+            })
+            .expect("read selection");
+        assert!(
+            !after.contains("流式 in-flight-tail") || after.trim().is_empty(),
+            "改写后不得留错误内容上的陈旧选区 (spec: cleared or adjusted), 得 {after:?}"
+        );
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// 起 app 并**显式指定启动 path** (3.1: 自动恢复退场后的入口)。
@@ -2862,7 +3801,7 @@ mod tests {
     }
 
     /// 渲染一帧并收集全部文本 (空态/行存在性断言用)。
-    fn render_texts(
+    pub(crate) fn render_texts(
         handle: gpui_kit::AnyWindowHandle,
         cx: &mut TestAppContext,
     ) -> Vec<String> {
@@ -3281,7 +4220,6 @@ mod tests {
             // 状态栏外部 root: 投影已置 active (服务新建即 active,
             // create_session 自举已 sync_terminal_view — 无需直写)
             app.solution_overview.update(cx, |_, cx| cx.notify());
-            app.terminal.update(cx, |_, cx| cx.notify());
         });
         cx.run_until_parked();
 
@@ -4470,8 +5408,7 @@ mod tests {
         });
         let ws_path =
             cx.update(|cx| app_entity.read(cx).workspace.as_ref().unwrap().path.clone());
-        let (agent_id, shared) = test_sessions::create_session(cx, &app_entity, &ws_path);
-        let (keys, _, _, _) = test_sessions::counters(&shared.expect("计数会话"));
+        let (agent_id, _shared) = test_sessions::create_session(cx, &app_entity, &ws_path);
         render_texts(handle, cx);
 
         let center_tab = |cx: &mut TestAppContext| {
@@ -4513,14 +5450,6 @@ mod tests {
             "失败 select 不动 active (spec delta 场景 2)"
         );
         assert_eq!(center_tab(cx), center_before, "失败 select 不切 console 签");
-        app_entity.update(cx, |app, cx| app.send_key(
-            crossterm::event::KeyEvent::new(
-                crossterm::event::KeyCode::Char('k'),
-                crossterm::event::KeyModifiers::NONE,
-            ),
-            cx,
-        ));
-        test_sessions::wait_until(cx, || keys.get() >= 1, "原会话仍收键");
 
         // ---- 场景 1: 失败关 (未知 id) → 会话仍在清单 + active/签不变 + notice
         app_entity.update(cx, |app, cx| {
@@ -4541,14 +5470,14 @@ mod tests {
         assert_eq!(active, Some(agent_id), "失败关不动 active");
         assert_eq!(center_tab(cx), center_before, "失败关后 console 签内容不变");
 
-        // ---- 场景 3: 失败建 (.pi_bin 指坏二进制) → 无新行 + notice 点名
+        // ---- 场景 3: 失败建 (.rpc_bin 指坏二进制) → 无新行 + notice 点名
         let bad_root = std::env::temp_dir().join(format!(
             "delta-badpi-{}-{}",
             std::process::id(),
             SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
         ));
         fs::create_dir_all(&bad_root).unwrap();
-        fs::write(bad_root.join(".pi_bin"), "/nonexistent/pi-binary-xyz").unwrap();
+        fs::write(bad_root.join(".rpc_bin"), "/nonexistent/pi-binary-xyz").unwrap();
         app_entity.update(cx, |app, cx| {
             app.notice = None;
             app.create_agent(&bad_root, cx);
@@ -4563,55 +5492,6 @@ mod tests {
         });
         assert_eq!(len, 1, "失败建无新行 (spec delta 场景 3)");
         let _ = fs::remove_dir_all(&bad_root);
-        let _ = fs::remove_dir_all(&ws_path);
-    }
-
-    /// change agent-service task 3.3: 输入 tell 的信封面 — kind 进追踪面、
-    /// 载荷 session id 精确投递 (双会话: 键只达 active, 非 active 零计数)。
-    #[gpui_kit::test]
-    fn input_tell_envelope_targets_active_session(cx: &mut TestAppContext) {
-        use agent_service::contract::KIND_INPUT_KEY;
-
-        let history = fresh_history_path();
-        let (handle, app_entity) = open_app(cx, history, None);
-        app_entity.update(cx, |app, _cx| {
-            inject_test_workspace(app, "envelope");
-        });
-        let ws_path =
-            cx.update(|cx| app_entity.read(cx).workspace.as_ref().unwrap().path.clone());
-
-        // 同 root 两个会话 (pi-1/pi-2); 后建者为 active (create 置 active)
-        let (id_a, shared_a) = test_sessions::create_session(cx, &app_entity, &ws_path);
-        let (id_b, shared_b) = test_sessions::create_session(cx, &app_entity, &ws_path);
-        assert_ne!(id_a, id_b);
-        assert_eq!(
-            cx.update(|cx| app_entity.read(cx).active_session()),
-            Some(id_b)
-        );
-        let (ka, _, _, _) = test_sessions::counters(&shared_a.expect("会话 A"));
-        let (kb, _, _, _) = test_sessions::counters(&shared_b.expect("会话 B"));
-
-        // send_key → tell(input.key): 载荷 session = active (B)
-        app_entity.update(cx, |app, cx| {
-            app.send_key(
-                crossterm::event::KeyEvent::new(
-                    crossterm::event::KeyCode::Char('x'),
-                    crossterm::event::KeyModifiers::NONE,
-                ),
-                cx,
-            );
-        });
-        test_sessions::wait_until(cx, || kb.get() >= 1, "active 会话收到键");
-        assert_eq!(ka.get(), 0, "载荷 session id 精确: 非 active 零投递");
-
-        // kind 进追踪面 (manager 观测面: 一问一答全程留痕 — tell 也记 Out)
-        let trace = cx.update(|cx| app_entity.read(cx).service_layer.manager.trace_entries());
-        assert!(
-            trace.iter().any(|t| t.kind == KIND_INPUT_KEY),
-            "input.key 必须进追踪面, 实际 kinds: {:?}",
-            trace.iter().map(|t| t.kind).collect::<Vec<_>>()
-        );
-        let _ = handle;
         let _ = fs::remove_dir_all(&ws_path);
     }
 
@@ -5348,10 +6228,12 @@ mod tests {
         });
         cx.run_until_parked();
 
-        // 真 spawn: .pi_bin 标记在 wt 目录 → 工厂真 spawn stub (cwd = wt)
+        // 真 spawn: .rpc_bin 标记在 wt 目录 → 工厂真 spawn stub (cwd = wt)。
+        // embed-gpui-agent-terminal group4: 旧 `.pi_bin` embed 后端已删,
+        // 真 spawn 通路 = `.rpc_bin` (RpcSession, 同一 fake-pi 夹具)。
         let stub_dir = temp_dir("wt-click-stub");
         let stub = write_stub(&stub_dir);
-        fs::write(wt_dir.join(".pi_bin"), stub.to_str().unwrap()).unwrap();
+        fs::write(wt_dir.join(".rpc_bin"), stub.to_str().unwrap()).unwrap();
 
         // 首帧渲染 → 点击 wt 行自己的 [+ agent] (载荷 = wt 路径)
         cx.update_window(handle, |_, window, cx| {

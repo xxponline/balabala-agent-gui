@@ -98,7 +98,7 @@ fn center_tabs(
 }
 
 fn console_id(cx: &mut TestAppContext, app: &Entity<TerminalApp>) -> PanelId {
-    cx.update(|cx| PanelId::from(app.read(cx).terminal.entity_id()))
+    cx.update(|cx| PanelId::from(app.read(cx).console_surface.entity_id()))
 }
 
 /// 写 hermetic 临时文件 (pid 隔离), 返回绝对路径字符串。
@@ -246,7 +246,7 @@ fn second_open_focuses_without_duplicate(cx: &mut TestAppContext) {
     assert_eq!(after_first.len(), 2, "首开两签");
 
     // 焦点移开 (模拟用户点回 console) — 先证明确实移走了
-    let term_focus = cx.update(|cx| app.read(cx).terminal.read(cx).focus_handle(cx));
+    let term_focus = cx.update(|cx| app.read(cx).console_surface.read(cx).focus_handle(cx));
     cx.update_window(handle, |_, window, cx| term_focus.focus(window, cx))
         .expect("focus console");
     let focused = cx

@@ -795,6 +795,10 @@ mod tests {
             "Launcher 期装 Edit, 实际: {names:?}"
         );
         assert!(
+            !names.contains(&"View"),
+            "Launcher 期不得有 View, 实际: {names:?}"
+        );
+        assert!(
             !names.contains(&"Debug"),
             "Debug 子菜单依赖 TerminalApp, Launcher 期不该在场, 实际: {names:?}"
         );

@@ -90,7 +90,7 @@ fn center_tabs(
 }
 
 fn console_id(cx: &mut TestAppContext, app: &Entity<TerminalApp>) -> PanelId {
-    cx.update(|cx| PanelId::from(app.read(cx).terminal.entity_id()))
+    cx.update(|cx| PanelId::from(app.read(cx).console_surface.entity_id()))
 }
 
 fn render_texts(handle: AnyWindowHandle, cx: &mut TestAppContext) -> Vec<String> {

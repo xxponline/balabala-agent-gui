@@ -91,7 +91,9 @@ GUI: 组件 cx.spawn 自订阅 -> 起归约泵 -> 挂 dock -> focus
 - 回执全 Clone → 无一次性 take 语义、可重发——探索期的
   `Arc<Mutex<Option<..>>>` hack 不需要了。
 - `TerminalSink` 在 Shape 2 中是**纯身份**：配对表条目、1:1 执法、
-  死亡探测（陈旧配对清理）。
+  死亡探测（陈旧配对清理；S2 结论：表存 Weak、强引用留 GUI 映射表
+  ——见 D12）。落点 = 本仓 agent-service（上游无此概念；kameo Actor
+  依赖使 service-core 零依赖面不适用）。
 - **替代（否决）**：Shape 1（服务起桥接转发事件到 sink）——多 2 个队列
   跳变、服务每会话养桥接任务；其独有收益（tap 观测）由"服务自持
   liveness 观察"覆盖即可。
@@ -108,6 +110,14 @@ GUI: 组件 cx.spawn 自订阅 -> 起归约泵 -> 挂 dock -> focus
 - **R1 竞态**：恢复链应答与在途事件分两通道，无顺序保证——快照后脚到
   的旧 delta 可能落在快照上，下次 `message_end` 自愈。上游切换链同款
   窗口在生产运行；本仓集成测试钉"流式中重连"场景。
+- **注入载体（实施期定，已定 B）**：上游无宿主形态的整快照注入口——
+  `from_parts` 只收探活、`load_messages` 只在组件私有回报通道内可达，
+  逐事件重放做不到幂等且重建不了 bash 历史条目。已上游开缝：
+  `GPUIAgentTerminal::restore_messages`（`add-host-restore-entry`，
+  pin `b9d7912`；切换链 `AsyncKind::Messages` 臂同源 + 工具卡展开表
+  叠加复位）。链序：attach 回执 → `get_state`（挂载前取新探活，上游
+  D1 口径）→ `from_parts` 建订阅挂载 → `get_messages` →
+  `restore_messages`（订阅先于快照 fetch——R1 口径）。
 
 ### D6 徽章三态换源：liveness 观察口
 
@@ -174,6 +184,35 @@ S4  ActorRef/Receiver 过 Payload::Typed 编译验证 (应为 Send+Sync)
 S5  "流式中重连"双通道重排竞态 -> 集成测试钉死 (R1, D5)
 S6  create 阻塞 15s 停摆 = 现状同款 (EmbeddedApp::spawn 今天也阻塞),
     非回归, 记录即可
+```
+
+**S1-S4 结论（task 2.1 已验；`crates/agent-service/tests/embed_spikes.rs`
+可执行钉死，后续 attach/配对表实现直接依赖以下语义）：**
+
+- **S1 ✅**：kameo0.22 无 watch/monitor API。可用面 = `is_alive()` 同步
+  探针 + 死后 tell 死信号（实测：`stop_gracefully` 后 mailbox 已停接 →
+  `ActorNotRunning`；`kill`/abort 路径才是 `ActorStopped`——**两者均按死
+  处理，判定以 `is_alive()` 为准，不依赖 tell 错误型**）+
+  `stop_gracefully`/`kill` 主动停。→ **配对表陈旧清理 = attach 时惰性
+  `is_alive()` 探测**（陈旧→替换，D4 时机落点）。
+- **S2 ✅**：kameo **RAII 语义**（`downgrade` 文档、实测）：最后一个强
+  `ActorRef` 脱落即停 actor，`WeakActorRef::upgrade()` 归 `None`。→
+  **绑定 = 配对表存 `WeakActorRef`、强引用住 GUI 映射表项**（关签/表项
+  移除 → 强引用脱落 → actor 自停）——无需给上游 `GPUIAgentTerminal` 加
+  Drop 钩子（上游类型不可扩展；gpui `Context::on_drop` 返回 Deferred 的
+  语义绕，弃）。
+- **S3 ✅**：`tell().blocking_send()` 在未 enter runtime 的普通线程可行
+  （gpui 更新线程同型；上游 `from_parts` 生产路径同款）。→ **约束：
+  attach/组件构造停在 gpui 更新线程，不得移入 async 任务**（runtime 内
+  调 blocking_send 会 panic）。
+- **S4 ✅**：回执三件 `ActorRef<RpcActor>` / `CommandSender` /
+  `serde_json::Value` 满足 `Payload::Typed`（Any+Send+Sync）。
+  `Receiver<ClientEvent>` **非 Sync** 过不了 Payload → **事件订阅不走
+  envelope**（D4 分域；与上游 `actor.tell(Subscribe)` 形态一致）。
+- **S4b（task 2.4 实施中发现）**：同根问题的另一面——`RpcSession` 含
+  事件 `Receiver` → **本体 `!Sync`**，而 `SessionIo: Send + Sync`。处置：
+  `RpcSessionIo` 以 `Mutex<RpcSession>` 包裹（`T: Send` 即 `Sync`，方法
+  短临界区无重入；Drop 随 Mutex 内值回收 → pi 回收语义不变）。
 ```
 
 ## Risks / Trade-offs

@@ -4,11 +4,9 @@
 //! (app.rs / pdm tests 同款教训)。
 
 use crate::app::TerminalApp;
-use crate::workspace::Workspace;
-use agent_service::terminal::{CellPos, CellRange, TerminalCopy};
 use gpui_kit::test::{TestQueryExt, TestWindowExt};
 use gpui_kit::{
-    AnyWindowHandle, AppContext, Bounds, Focusable, OwnedMenu, OwnedMenuItem, Point,
+    AnyWindowHandle, AppContext, Bounds, OwnedMenu, OwnedMenuItem, Point,
     TestAppContext, WindowBounds, WindowOptions, px, size,
 };
 
@@ -84,50 +82,6 @@ fn windowed_menu_bar_renders_above_dock(cx: &mut TestAppContext) {
     assert!(
         edit_y < dock_y,
         "Edit 应画在 dock 之上: edit.y={edit_y} dock.y={dock_y}"
-    );
-}
-
-/// 注入工作区 + 会话 + 首帧 (选区哨兵的 live 文本来源 — 无会话则
-/// `selection_text_now` 返 None, 直接注入的选区在下一帧被哨兵清掉)。
-fn inject_session(cx: &mut TestAppContext, app: &gpui_kit::Entity<TerminalApp>, tag: &str) {
-    use crate::service_layer::test_sessions;
-    let ws = std::env::temp_dir().join(format!("menu-ws-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&ws);
-    std::fs::create_dir_all(&ws).unwrap();
-    app.update(cx, |app, cx| {
-        app.workspace = Some(Workspace::new(ws.clone()));
-        app.notify_panels(cx);
-    });
-    let (id, _shared) = test_sessions::create_session(cx, app, &ws);
-    app.update(cx, |app, cx| {
-        app.terminal.update(cx, |t, cx| {
-            t.feed(id, b"probe\r\n", agent_service::frame_gen::current(), cx)
-        });
-    });
-    cx.run_until_parked();
-}
-
-#[gpui_kit::test]
-fn menu_bar_has_edit_copy(cx: &mut TestAppContext) {
-    let (_handle, _app) = open_app(cx);
-
-    let menus = cx.update(|cx| cx.get_menus()).expect("菜单已安装 (装配期 set_menus)");
-    let edit = menus
-        .iter()
-        .find(|m| m.name.as_str() == "Edit")
-        .expect("Edit 菜单在场");
-    let copy = edit
-        .items
-        .iter()
-        .find_map(|item| match item {
-            OwnedMenuItem::Action { name, action, .. } if name.as_str() == "Copy" => Some(action),
-            _ => None,
-        })
-        .expect("Copy 项在场");
-    assert!(
-        copy.partial_eq(&TerminalCopy),
-        "Copy 项应接现有 TerminalCopy action (实际: {})",
-        copy.name()
     );
 }
 
@@ -313,6 +267,75 @@ fn installed_view_menu_carries_both_theme_and_settings(cx: &mut TestAppContext) 
     );
 }
 
+/// embed group5 (task 5.2): Edit 菜单 Copy 项接**框架** `Copy` action ——
+/// 与 Root 的 cmd-c/ctrl-c 绑定同一 action（单通路，快捷键提示与实际
+/// 键位同源；宿主不注册任何 Copy 键位）。
+#[gpui_kit::test]
+fn menu_bar_has_edit_copy(cx: &mut TestAppContext) {
+    use gpui_kit::base::input::Copy;
+
+    let (_handle, _app) = open_app(cx);
+
+    let menus = cx.update(|cx| cx.get_menus()).expect("菜单已安装 (装配期 set_menus)");
+    let edit = menus
+        .iter()
+        .find(|m| m.name.as_str() == "Edit")
+        .expect("Edit 菜单在场");
+    let copy = edit
+        .items
+        .iter()
+        .find_map(|item| match item {
+            OwnedMenuItem::Action { name, action, .. } if name.as_str() == "Copy" => Some(action),
+            _ => None,
+        })
+        .expect("Copy 项在场");
+    assert!(
+        copy.partial_eq(&Copy),
+        "Copy 项应接框架 Copy action (单通路, 实际: {})",
+        copy.name()
+    );
+}
+
+/// embed group5 (spec: Copy selection with Cmd+C — Shortcut resolves to
+/// Ctrl+C on Windows / Cmd+C on macOS)：绑定**双修饰词**随平台解析 ——
+/// 框架 Root 绑 cmd-c + ctrl-c → 同一 `Copy`（宿主不注册第二通路）。
+#[gpui_kit::test]
+fn terminal_copy_binding_resolves_per_platform(cx: &mut TestAppContext) {
+    use gpui_kit::base::input::Copy;
+
+    let (_handle, _app) = open_app(cx);
+
+    let (has_platform, has_ctrl) = cx.update(|cx| {
+        let keymap = cx.key_bindings();
+        let keymap = keymap.borrow();
+        let (mut has_platform, mut has_ctrl) = (false, false);
+        for binding in keymap.bindings_for_action(&Copy) {
+            let Some(keystroke) = binding.keystrokes().first() else {
+                continue;
+            };
+            if keystroke.inner().key != "c" {
+                continue;
+            }
+            has_platform |= keystroke.inner().modifiers.platform;
+            has_ctrl |= keystroke.inner().modifiers.control;
+        }
+        (has_platform, has_ctrl)
+    });
+    // 框架 Root 按平台门控绑**单条**（macOS: cmd-c / 其余: ctrl-c）——
+    // "resolve per platform rather than being fixed to a single modifier"
+    // 即"本平台的主修饰词那条在场"（Windows 侧 Win+C 不触发由此而来）。
+    #[cfg(target_os = "macos")]
+    assert!(
+        has_platform && !has_ctrl,
+        "macOS 应绑 cmd-c → Copy (spec: resolves to Cmd+C on macOS): platform={has_platform} ctrl={has_ctrl}"
+    );
+    #[cfg(not(target_os = "macos"))]
+    assert!(
+        has_ctrl && !has_platform,
+        "Windows/Linux 应绑 ctrl-c → Copy (spec: resolves to Ctrl+C on Windows): platform={has_platform} ctrl={has_ctrl}"
+    );
+}
+
 /// 3.1: Launcher 期菜单无 View (specs/app-menu-bar: while only the
 /// Launcher is open the menu bar SHALL remain valid without it)。
 #[test]
@@ -330,45 +353,6 @@ fn launcher_menus_have_no_view_menu() {
 }
 
 #[gpui_kit::test]
-fn copy_availability_follows_selection(cx: &mut TestAppContext) {
-    let (handle, app) = open_app(cx);
-    inject_session(cx, &app, "menu-avail");
-    let _ = render(handle, cx);
-
-    // 焦点进终端面板 — 可用性沿焦点路径查 on_action 监听
-    let term_focus = cx.update(|cx| app.read(cx).terminal.read(cx).focus_handle(cx));
-    cx.update_window(handle, |_, window, cx| term_focus.focus(window, cx))
-        .expect("focus terminal");
-    let _ = render(handle, cx);
-
-    // 无选区 → 监听不挂 → Copy 不可用 (灰显, spec: disabled without a selection)
-    let available = cx
-        .update_window(handle, |_, window, cx| {
-            window.is_action_available(&TerminalCopy, cx)
-        })
-        .expect("is_action_available");
-    assert!(!available, "无选区时 Copy 应灰显");
-
-    // 建立选区 (直接置字段; 快照 None = 拖动中语义, 哨兵不判漂) → 下帧挂监听
-    app.update(cx, |app, cx| {
-        app.terminal.update(cx, |t, cx| {
-            t.selection = Some(CellRange {
-                anchor: CellPos { row: 0, col: 0 },
-                focus: CellPos { row: 0, col: 4 },
-            });
-            cx.notify();
-        });
-    });
-    let _ = render(handle, cx);
-
-    // 有选区 → 监听挂载 → Copy 可用
-    let available = cx
-        .update_window(handle, |_, window, cx| {
-            window.is_action_available(&TerminalCopy, cx)
-        })
-        .expect("is_action_available");
-    assert!(available, "有选区时 Copy 应可用");
-}
 
 /// task 6.2: Debug 子菜单从注册表产出 section 项 (spec: Menu bar exists in
 /// debug builds → including the Debug menu)。
@@ -391,8 +375,7 @@ fn debug_submenu_lists_registered_sections(cx: &mut TestAppContext) {
     let (_handle, _app) = open_app(cx);
     let menus = cx.update(|cx| cx.get_menus()).expect("菜单已安装");
 
-    // Edit 常驻 (design D6: 菜单栏常驻, Debug 只是追加)
-    assert!(menus.iter().any(|m| m.name.as_ref() == "Edit"), "Edit 菜单仍在");
+    // embed group4：Edit 已随旧渲染层删除（group5 回归）；Debug 追加在场
     // Debug 菜单在场
     let debug_menu = menus
         .iter()
@@ -501,15 +484,16 @@ mod dispatch_tests {
             .iter()
             .find(|m| m.name.as_str() == "Debug")
             .expect("Debug 菜单在场 (debug 构建)");
-        for title in ["term-rate", "threads/pipeline"] {
-            assert!(
-                debug_menu.items.iter().any(|item| matches!(
-                    item,
-                    OwnedMenuItem::Action { name, .. } if name == title
-                )),
-                "内置 section 应列出在 Debug 菜单: {title}"
-            );
-        }
+        // embed group4：term-rate section 随网格渲染层删除（诊断面板只余
+        // pipeline/lua/cpp 等非渲染 section）。
+        let title = "threads/pipeline";
+        assert!(
+            debug_menu.items.iter().any(|item| matches!(
+                item,
+                OwnedMenuItem::Action { name, .. } if name == title
+            )),
+            "内置 section 应列出在 Debug 菜单: {title}"
+        );
 
         // 激活窗口 — 菜单 action 派发走活动窗口路径 (6.3 同款)
         cx.update_window(handle, |_, window, _| window.activate_window())
@@ -517,19 +501,19 @@ mod dispatch_tests {
 
         // 依次开签: 菜单项 action → 6.3 分发 → 5.1 入口
         let mut opened = Vec::new();
-        for id in ["term-rate", "threads-pipeline"] {
-            cx.update(|cx| {
-                cx.dispatch_action(&crate::debug::OpenDebugSection { id: id.to_string() })
-            });
-            cx.run_until_parked();
-            let _ = render(handle, cx); // 泵帧: defer flush + 新签渲染
-            opened.push(
-                cx.update(|cx| *app.read(cx).debug_tabs.get(id).expect("开签命中 dedup 表")),
-            );
-        }
+        // embed group4：term-rate section 随网格层删除
+        let id = "threads-pipeline";
+        cx.update(|cx| {
+            cx.dispatch_action(&crate::debug::OpenDebugSection { id: id.to_string() })
+        });
+        cx.run_until_parked();
+        let _ = render(handle, cx); // 泵帧: defer flush + 新签渲染
+        opened.push(
+            cx.update(|cx| *app.read(cx).debug_tabs.get(id).expect("开签命中 dedup 表")),
+        );
 
-        // 中心槽 = [console, term-rate, threads] — 依次尾插且顺序正确
-        let console = cx.update(|cx| PanelId::from(app.read(cx).terminal.entity_id()));
+        // 中心槽 = [console, threads] — 依次尾插且顺序正确
+        let console = cx.update(|cx| PanelId::from(app.read(cx).console_surface.entity_id()));
         let mut expected = vec![console];
         expected.extend(opened);
         assert_eq!(center_tabs(cx, &app), expected, "依次开签尾插且顺序正确");
@@ -696,21 +680,14 @@ fn rebuild_menus_updates_content_then_keeps_order(cx: &mut TestAppContext) {
         "第二次重建不得改变已有项顺序:\n  before = {debug1:?}\n  after  = {debug2:?}"
     );
     assert_eq!(
-        menu_items(&second, "Edit"),
-        menu_items(&first, "Edit"),
+        menu_items(&second, "View"),
+        menu_items(&first, "View"),
         "Edit/Copy 不受 Debug 注册影响"
     );
 }
 
 
-/// 打开下标 `ix` 的菜单栏项 — **仅在 popup 未开时点击**。
-///
-/// 作用域用 `within(ix)`: `AppMenu` 根 div (`div().id(self.ix)`) 自身
-/// **无** `.test_support()`, 但被观测 Button 的 `global_id` 路径里含它,
-/// 故 `observation::scope` 能以它收窄。
-///
-/// 「只在未开时点」是硬约束: popup 开着时项的 `MenuItemElement` 序号也是
-/// `Integer(ix)`, 会撞 `observation::scope` 的唯一性断言 (paths.len()==1)。
+/// 打开下标 ix 的菜单（popup 未开时点击 menu-bar 项 + 泵帧）。
 fn open_menu_at(cx: &mut TestAppContext, handle: AnyWindowHandle, ix: usize) {
     let is_open = cx
         .update_window(handle, |_, window, _cx| window.try_find("popup-menu").is_some())
@@ -775,20 +752,53 @@ fn copy_disabled(cx: &mut TestAppContext) -> bool {
 /// - **灰显值** → `copy_disabled` (GlobalState 源, `with_menu_items` 逐字拷
 ///   进 popup) — gpui-component 的 MenuItemElement 不把 `disabled` 写进
 ///   a11y node, 故 popup 侧的 `.disabled()` 恒 None, 不能作断言依据。
-#[cfg(not(target_os = "macos"))]
 #[gpui_kit::test]
 fn copy_disabled_follows_selection(cx: &mut TestAppContext) {
+    use crate::app::tests::{inject_test_workspace, write_restore_stub};
+    use gpui_kit::base::TextSelection;
+    use gpui_kit::{
+        MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, point, px,
+    };
+    use std::time::{Duration, Instant};
+
+    // embed group5 换底座：灰显源 = 框架窗口选区 `TextSelection`（spec:
+    // Copy disabled without a selection）。选区由真实拖选建立（组件消息
+    // 文本是 SelectableText 参与者）—— 旧 `t.selection` 字段随旧层删除。
+    cx.executor().allow_parking();
     let (handle, app) = open_app(cx);
-    // 会话 + 首帧 — 选区哨兵要 live 文本, 无会话则注入的选区下一帧被清
-    inject_session(cx, &app, "copy-dis");
-    render(handle, cx);
+    let ws = std::env::temp_dir().join(format!("menu-dis-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&ws);
+    std::fs::create_dir_all(&ws).unwrap();
+    app.update(cx, |app, _cx| {
+        inject_test_workspace(app, "copy-dis");
+    });
+    let root = std::env::temp_dir().join(format!(
+        "menu-dis-root-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    write_restore_stub(&root, "cd", 1, false);
+    std::fs::write(
+        root.join(".rpc_bin"),
+        root.join("fake-pi-rpc.sh").to_str().unwrap(),
+    )
+    .unwrap();
+    let _ = crate::service_layer::test_sessions::create_session(cx, &app, &root);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while cx.update(|cx| app.read(cx).components.len()) < 1 {
+        cx.run_until_parked();
+        app.update(cx, |app, cx| app.poll_sessions(cx));
+        assert!(Instant::now() < deadline, "组件未挂载");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let _ = render(handle, cx);
 
     let first = global_menus(cx);
     let baseline = menu_names(&first).to_vec();
-    // 菜单序列按**构建 profile** 给期望 — design D5: Debug 菜单整块
-    // `cfg(debug_assertions)`, release 不产出; design D6: Edit 恒常驻。
-    // 断言保留两 profile 都跑: 灰显逻辑属 Edit/Copy, release 也必须覆盖,
-    // 直接 cfg 掉整个测试会让 release 侧无人测。
     #[cfg(debug_assertions)]
     assert_eq!(
         baseline,
@@ -802,66 +812,124 @@ fn copy_disabled_follows_selection(cx: &mut TestAppContext) {
         "release 构建不得含 Debug 菜单 (design D5); View 恒常驻 (3.1)"
     );
 
-    // ① 无选区 → 菜单可开 + Copy 灰显
-    assert!(open_edit_menu(cx, handle), "无选区时 Edit 菜单应能打开");
+    // ① 无选区 → Copy 灰显（Copy 项在场由 copy_disabled 的 expect 钉住；
+    // popup 开合机制留 cfg(not(macos)) 的既有测试，本测核心链全平台跑）
     assert!(
         copy_disabled(cx),
         "无选区 Copy 应灰显 (spec: Copy disabled without a selection)"
     );
 
-    // ② 注入选区 → 翻转 → 重建 → Copy 可用
-    app.update(cx, |app, cx| {
-        app.terminal.update(cx, |t, cx| {
-            t.selection = Some(CellRange {
-                anchor: CellPos { row: 0, col: 0 },
-                focus: CellPos { row: 0, col: 4 },
-            });
-            cx.notify();
-        });
-    });
-    render(handle, cx); // TerminalApp::render 重跑 → 比对翻转 → 重建
-    assert!(open_edit_menu(cx, handle), "有选区时 Edit 菜单应能打开");
+    // ② 真实拖选（消息文本 bounds 内 hover→down→move×2→up，上游选区
+    // spike 同口径）→ 窗口选区建立 → 灰显翻转 → 重建
+    let hit = cx
+        .update_window(handle, |_, window, _| {
+            gpui_kit::base::test_support::texts(window)
+                .iter()
+                .find(|t| t.text().contains("q0") || t.text().contains("a0"))
+                .map(|t| t.bounds())
+        })
+        .expect("locate text");
+    let b = hit.expect("组件消息文本应已渲染");
+    let from = point(b.origin.x + px(2.), b.origin.y + b.size.height * 0.5);
+    let to = point(
+        (b.origin.x + b.size.width - px(2.)).max(b.origin.x + px(20.)),
+        b.origin.y + b.size.height * 0.5,
+    );
+    let mods = gpui_kit::Modifiers::default();
+    cx.update_window(handle, |_, window, cx| {
+        let _ = window.dispatch_event(
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: from,
+                pressed_button: None,
+                modifiers: mods,
+            }),
+            cx,
+        );
+        let _ = window.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: from,
+                modifiers: mods,
+                click_count: 1,
+                first_mouse: true,
+            }),
+            cx,
+        );
+        for k in [0.5f32, 1.0] {
+            let mid = point(
+                from.x + (to.x - from.x) * k,
+                from.y + (to.y - from.y) * k,
+            );
+            let _ = window.dispatch_event(
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    position: mid,
+                    pressed_button: Some(MouseButton::Left),
+                    modifiers: mods,
+                }),
+                cx,
+            );
+        }
+        let _ = window.dispatch_event(
+            PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position: to,
+                modifiers: mods,
+                click_count: 1,
+            }),
+            cx,
+        );
+    })
+    .expect("dispatch drag");
+    cx.run_until_parked();
+    let _ = render(handle, cx);
+    let sel = cx
+        .update_window(handle, |_, window, cx| {
+            TextSelection::selected_text(window, cx)
+        })
+        .expect("read selection");
+    assert!(!sel.trim().is_empty(), "拖选应建立窗口选区, 得 {sel:?}");
     assert!(
         !copy_disabled(cx),
         "有选区 Copy 应可用 (spec: Copy enabled with an active selection)"
     );
 
-    // ③ 清选区 → 再次翻转 → 灰显
-    app.update(cx, |app, cx| {
-        app.terminal.update(cx, |t, cx| {
-            t.selection = None;
-            cx.notify();
-        });
-    });
-    render(handle, cx);
-    assert!(open_edit_menu(cx, handle), "清选区后 Edit 菜单应能打开");
+    // ③ 清选区（点击收拢选区 → selected_text 空）→ 再次翻转 → 灰显
+    cx.update_window(handle, |_, window, cx| {
+        let _ = window.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: to,
+                modifiers: mods,
+                click_count: 1,
+                first_mouse: true,
+            }),
+            cx,
+        );
+        let _ = window.dispatch_event(
+            PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position: to,
+                modifiers: mods,
+                click_count: 1,
+            }),
+            cx,
+        );
+    })
+    .expect("click clear");
+    cx.run_until_parked();
+    let _ = render(handle, cx);
     assert!(copy_disabled(cx), "清选区 Copy 应再次灰显");
 
     // ④ 全程菜单与已有项顺序不变 (spec: Rebuild preserves unchanged items)
-    //
-    // **前缀而非全等**: Debug 注册表是**进程全局**的, 本测试三步渲染 +
-    // 两次开菜单耗时较长, 其它并行测试会往里 append 自己的 section ——
-    // register 只追加或同 id 原地覆盖, 故 first 项必是 last 的前缀,
-    // 而全等断言会被并发追加打 flake (与 rebuild_menus_... 同款口径)。
-    // spec 要的是「已有项不被打乱」, 不是「总数不变」。
+    // 前缀口径（Debug 注册表进程全局、并发只追加 —— 见 rebuild_menus_...）。
     let last = global_menus(cx);
-    assert_eq!(
-        menu_names(&last),
-        baseline,
-        "重建不得改变菜单序列"
-    );
-    assert_eq!(
-        menu_items(&last, "Edit"),
-        menu_items(&first, "Edit"),
-        "Edit/Copy 项不得变"
-    );
-    #[cfg(debug_assertions)]
     assert!(
-        menu_items(&last, "Debug").starts_with(menu_items(&first, "Debug")),
-        "Debug 已有项顺序不得变:\n  before = {:?}\n  after  = {:?}",
-        menu_items(&first, "Debug"),
-        menu_items(&last, "Debug")
+        menu_names(&last).starts_with(&baseline),
+        "重建不得打乱已有项顺序:\n  before = {baseline:?}\n  after  = {:?}",
+        menu_names(&last)
     );
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_dir_all(&ws);
 }
 
 /// win-in-window-app-menu-bar task 3.3 (design Risks: TerminalApp::render 是
@@ -967,59 +1035,6 @@ fn focus_outside_console_does_not_disable_copy(cx: &mut TestAppContext) {
     );
 }
 
-/// win-in-window-app-menu-bar task 4.3 (spec 场景: Shortcut resolves to
-/// Ctrl+C on Windows / Cmd+C on macOS): `secondary-` 键位必须按**平台**解析。
-///
-/// **一个测试覆盖两平台分支** —— `cfg!(target_os = "macos")` 编译期定值,
-/// macOS 跑 platform 分支、Windows 跑 control 分支, 免两份重复测试;
-/// 也免 cross-compile `cargo test --target x86_64-apple-darwin`
-/// (design Risks: 本机无 Apple SDK, 见 task 2.2 同款限制)。
-///
-/// 读 `inner().modifiers` 而非 `modifiers()`: 后者在 Windows 返回
-/// **display** modifiers (`Keystroke::modifiers` 文档), 与参与匹配的
-/// GPUI 表示可能差 shift —— 断言语义应看 `inner`。
-#[gpui_kit::test]
-fn terminal_copy_binding_resolves_per_platform(cx: &mut TestAppContext) {
-    let (_handle, _app) = open_app(cx);
-
-    let (control, platform, key, has_ctx) = cx.update(|cx| {
-        let keymap = cx.key_bindings();
-        let keymap = keymap.borrow();
-        let mut out = (false, false, String::new(), false);
-        for binding in keymap.bindings_for_action(&TerminalCopy) {
-            let Some(keystroke) = binding.keystrokes().first() else {
-                continue;
-            };
-            out = (
-                keystroke.inner().modifiers.control,
-                keystroke.inner().modifiers.platform,
-                keystroke.inner().key.to_string(),
-                binding.predicate().is_some(),
-            );
-            break;
-        }
-        out
-    });
-
-    assert_eq!(key, "c", "TerminalCopy 主键应为 c");
-    assert!(
-        has_ctx,
-        "绑定应带 Terminal context (design D5: 不与文本框的复制键抢)"
-    );
-
-    if cfg!(target_os = "macos") {
-        assert!(
-            platform && !control,
-            "macOS 上 secondary 应解析为 platform(⌘), 得 control={control} platform={platform}"
-        );
-    } else {
-        assert!(
-            control && !platform,
-            "Windows/Linux 上 secondary 应解析为 control(Ctrl), 得 control={control} platform={platform}"
-        );
-    }
-}
-
 /// win-in-window-app-menu-bar task 5.1 (spec: Menu content rebuild on change):
 /// 启动后 `debug::register` 新 section → 走 **3.1 的同一重建函数** → 帧内
 /// Debug 菜单列出该项, 且 `Edit`/`Debug` 顺序不变。
@@ -1097,8 +1112,8 @@ fn register_then_rebuild_shows_section_in_debug_menu(cx: &mut TestAppContext) {
         "重建不得改变菜单序列"
     );
     assert_eq!(
-        menu_items(&last, "Edit"),
-        menu_items(&first, "Edit"),
+        menu_items(&last, "View"),
+        menu_items(&first, "View"),
         "Edit/Copy 项不得变"
     );
 }

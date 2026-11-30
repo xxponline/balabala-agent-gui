@@ -115,8 +115,10 @@ version = "0.1.0"
 dependencies = [
  "crossterm",
  "gpui-kit",
+ "kameo",
  "log",
  "pi-shell-rs",
+ "serde_json",
  "service-core",
  "tokio",
  "vt100",
@@ -639,6 +641,7 @@ dependencies = [
  "directories",
  "futures",
  "gpui-kit",
+ "kameo",
  "libc",
  "log",
  "logging",
@@ -6210,14 +6213,17 @@ dependencies = [
 [[package]]
 name = "pi-shell-rs"
 version = "0.1.0"
-source = "git+ssh://git@github.com/xxponline/pi-shell-rs.git#eb918514f52e95eac96390d7048163d7f6dd16d6"
+source = "git+ssh://git@github.com/xxponline/pi-shell-rs.git#b9d79124becb405c0bda6e0151dd2d41b228c157"
 dependencies = [
  "crossterm",
+ "gpui-kit",
+ "kameo",
  "pulldown-cmark",
  "ratatui",
  "serde",
  "serde_json",
  "syntect",
+ "tokio",
  "unicode-width",
 ]
 

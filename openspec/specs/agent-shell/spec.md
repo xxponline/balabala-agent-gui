@@ -45,72 +45,37 @@ connection).
 
 While a newly created session is in the `starting` state, the main pane SHALL
 display a placeholder (e.g. "waiting for pi to start…") in addition to the
-terminal grid. Once the first byte of output arrives, the placeholder SHALL
-be removed.
+rendered console surface. Once the session has produced its first observed
+output, the placeholder SHALL be removed.
 
 #### Scenario: Placeholder until first output
 
 - **WHEN** the active session is in `starting` state
 - **THEN** the main pane shows the placeholder text above or inside the
-  terminal area
+  console surface
 
 #### Scenario: Placeholder disappears on first output
 
 - **WHEN** the active session transitions from `starting` to `running`
 - **THEN** the placeholder is no longer rendered
 
-### Requirement: Terminal output rendering
-
-The console tab SHALL render the active session's terminal screen
-cell-by-cell using monospace text. It SHALL preserve foreground and background
-colors produced by the session's embedded interface, and SHALL draw the
-terminal cursor as a static block (foreground/background inverted at the
-cursor position). Every rendered row SHALL have a pixel width exactly equal
-to the grid's column count times the monospace cell width: a wide character
-(e.g. CJK) SHALL contribute two cells of width, its continuation cell SHALL
-NOT be painted as an extra column, and an empty cell SHALL contribute one
-cell of width.
-
-#### Scenario: ANSI colors preserved
-
-- **WHEN** the session emits text with an ANSI color escape sequence
-- **THEN** the console tab renders that text in the corresponding color
-
-#### Scenario: Cursor visible
-
-- **WHEN** the active session's vt100 parser reports a cursor position
-- **THEN** the cell at that position is rendered with inverted colors
-
-#### Scenario: Mixed ASCII/CJK row stays aligned
-
-- **WHEN** a row contains both ASCII characters and CJK characters (e.g.
-  `> 帮我解释这段代码`)
-- **THEN** the row's rendered width equals its logical column count times the
-  cell width, and the row's right edge lines up with rows containing only
-  ASCII characters of the same column count
-
-#### Scenario: Wide character continuation not painted
-
-- **WHEN** the vt100 screen reports a cell as a wide-character continuation
-- **THEN** that cell contributes no additional rendered width beyond the two
-  cells already consumed by its leading wide character
-
 ### Requirement: Keyboard input forwarding
 
 While the application window is focused, the system SHALL deliver input to
 the panel of the active center tab. When the console tab is active, that
-panel is the active session's input, and the system SHALL deliver: printable
-characters (including IME-committed strings), Enter, Backspace, Tab, the four
-arrow keys, PageUp, and PageDown. The system SHALL deliver an IME-committed
-string as committed text (its UTF-8 characters), not as raw terminal bytes.
-Other IME events (preedit composition, surrounding-text deletion) SHALL NOT
-be delivered. Ctrl-combination keys SHALL NOT be delivered. When another tab
-is active, its panel receives the keystrokes and IME input instead of the
-session.
+panel is the active session's console surface, and the system SHALL deliver:
+printable characters, Enter, Backspace, Tab, the four arrow keys, PageUp,
+PageDown, and IME-committed strings as committed text (their UTF-8
+characters). IME composition in progress (preedit) SHALL be rendered by the
+input editor locally and SHALL NOT reach the session until committed. The
+console surface's global shortcuts (e.g. clearing the input, expanding
+content) SHALL be handled by its own key semantics and SHALL NOT be
+delivered as raw terminal bytes. When another tab is active, its panel
+receives the keystrokes and IME input instead of the session.
 
 Selecting an agent item in the solution-overview SHALL switch to the console
 tab and make that session's pane the recipient of keyboard input AND IME
-input in the same step: the system SHALL claim IME ownership for the pane
+input in the same step: the system SHALL claim input focus for the pane
 immediately upon selection, with no additional click required inside the
 pane area. While the session is selected, IME-committed strings SHALL be
 routed to that session. The macOS-level application losing focus SHALL
@@ -121,7 +86,7 @@ delivered to the active tab's panel.
 
 - **WHEN** the user types "hello" while the console tab is active and the
   window is focused
-- **THEN** key input for `h e l l o` is delivered to that session
+- **THEN** the characters appear in that session's input editor
 
 #### Scenario: Keystrokes follow the active tab
 
@@ -134,19 +99,21 @@ delivered to the active tab's panel.
 
 - **WHEN** the user composes "你好" with an IME and commits it (e.g. by
   pressing space or enter on the candidate) while the session is selected
-- **THEN** the UTF-8 characters of "你好" are delivered to that session as
-  committed text input, and the session's terminal shows the committed text
+- **THEN** the UTF-8 characters of "你好" appear in that session's input
+  editor as committed text
 
 #### Scenario: IME preedit not forwarded
 
 - **WHEN** the user is composing an IME candidate (preedit visible) but has
   not yet committed it
-- **THEN** no input is delivered to the session for the preedit text
+- **THEN** the preedit is rendered locally by the input editor and no input
+  reaches the session for the preedit text
 
 #### Scenario: Enter forwarded as CR
 
 - **WHEN** the user presses Enter while the console tab is active
-- **THEN** the Enter key input is forwarded to the active session
+- **THEN** the Enter key input is delivered to the active session (the input
+  buffer is submitted)
 
 #### Scenario: Page keys forwarded for history scrollback
 
@@ -192,14 +159,15 @@ remain.
 
 When a session's `pi` process ends its agent connection on its own (e.g. the
 user runs `/exit` inside `pi`), the system SHALL mark the session as
-`exited`, preserve the last rendered screen in the main pane, and keep the
-item in the solution-overview until the user explicitly closes it.
+`exited`, keep the session's conversation content visible in the main pane,
+show a disconnect notice on that console surface, and keep the item in the
+solution-overview until the user explicitly closes it.
 
 #### Scenario: Subprocess exits on its own
 
 - **WHEN** the active session's `pi` process closes its agent connection
-- **THEN** the badge becomes `exited`, the last screen remains visible, and
-  the sidebar item is still present
+- **THEN** the badge becomes `exited`, the conversation content remains
+  visible with a disconnect notice, and the sidebar item is still present
 
 #### Scenario: User closes an exited session
 
@@ -245,223 +213,143 @@ session.
 - **THEN** the pane border is drawn in the active color (blue); when no
   agent is selected, the pane is not rendered as an interactive surface
 
-### Requirement: Adaptive terminal grid sizing
-
-The terminal grid's column and row counts SHALL be derived from the measured
-pixel area available to the grid and the pane's monospace metrics (cell
-advance width and line height), using floor division clamped to a safe
-minimum (never zero or an invalid size).
-
-#### Scenario: Window resize changes grid resolution
-
-- **WHEN** the user enlarges the application window while a session is shown
-  in the main pane
-- **THEN** the grid renders more columns and/or rows in the freed space
-
-#### Scenario: Tiny pane clamps to minimum size
-
-- **WHEN** the pane is shrunk so that the pixel area would compute fewer than
-  the minimum columns or rows
-- **THEN** the grid uses the minimum dimensions instead of zero or an
-  invalid size
-
-### Requirement: Grid resize propagation
-
-When the computed grid dimensions differ from the current dimensions, the
-system SHALL propagate the new size to both the embedded interface (so its
-TUI re-lays out and redraws) and the session's vt100 screen (so the parsed
-screen reflows), in the same step. When dimensions are unchanged, no resize
-SHALL be propagated. Sessions in the `exited` state SHALL NOT be resized, so
-their preserved last rendered screen is not reflowed.
-
-#### Scenario: Resize reaches the embedded TUI
-
-- **WHEN** a session's grid dimensions change while it is running
-- **THEN** the embedded TUI redraws its layout for the new size and the
-  following parsed screen reflects the new dimensions
-
-#### Scenario: Unchanged layout propagates nothing
-
-- **WHEN** repaints occur while the grid's computed (columns, rows) equal its
-  current dimensions
-- **THEN** no resize is propagated to the embedded interface or the vt100
-  screen
-
-#### Scenario: Exited session screen preserved
-
-- **WHEN** the window is resized while the active session (or a background
-  session) is in the `exited` state
-- **THEN** that session's vt100 screen and last rendered frame are unchanged
-
 ### Requirement: Mouse wheel scrolls message history
 
-While the pointer hovers the console tab's terminal area, the system SHALL
-convert wheel input into a signed line count — negative for scrolling up
-into earlier history, positive for scrolling down toward newer content — and
-deliver it to the active session.
+While the pointer hovers the console tab's session area, the system SHALL
+route wheel input to the active session's message history: negative
+(scrolling up) moves toward earlier history, positive moves toward newer
+content.
 
 #### Scenario: Wheel up pages into history
 
-- **WHEN** the user scrolls up over the terminal area while the console tab
+- **WHEN** the user scrolls up over the session area while the console tab
   is active
-- **THEN** the session receives negative line counts and its message history
-  scrolls up
+- **THEN** the message history scrolls up
 
 #### Scenario: Wheel down scrolls toward newer content
 
 - **WHEN** the user scrolls down while partway up the history
-- **THEN** the session receives positive line counts and the view moves
-  toward the newest content
+- **THEN** the view moves toward the newest content
 
 ### Requirement: Wheel input follows hover and stops propagation
 
 Wheel input SHALL follow pointer hover, not keyboard focus: nothing SHALL
-be delivered when the console panel is not rendered (for example while a
-viewer tab is active). Wheel events SHALL stop propagating so outer scroll
+scroll when the console panel is not rendered (for example while a viewer
+tab is active). Wheel events SHALL stop propagating so outer scroll
 containers do not scroll instead.
 
 #### Scenario: Wheel while a viewer tab is active reaches no session
 
 - **WHEN** the user scrolls over a viewer tab (console panel not rendered)
-- **THEN** no session receives any wheel input
+- **THEN** no session history scrolls
 
 #### Scenario: Outer container does not scroll instead
 
-- **WHEN** the user scrolls over the terminal area of a panel whose group
+- **WHEN** the user scrolls over the session area of a panel whose group
   also offers an outer scroll container
-- **THEN** the wheel input reaches the session and the outer container's
-  scroll position is unchanged
+- **THEN** the session history scrolls and the outer container's scroll
+  position is unchanged
 
 ### Requirement: Wheel deltas accumulate to whole lines
 
 Pixel wheel deltas SHALL accumulate across events until a whole line is
-formed; fractional remainders SHALL be carried into later events rather
-than dropped, so slow scrolling always advances. Line deltas SHALL be
-delivered as-is. The accumulator SHALL reset its remainder whenever the
-terminal's line height changes.
+formed; fractional remainders SHALL be carried into later events rather than
+dropped, so slow scrolling always advances. The accumulator SHALL reset its
+remainder whenever the console's line metrics change.
 
 #### Scenario: Slow pixel scroll advances line by line
 
 - **WHEN** the user performs a slow trackpad scroll whose per-event pixel
   deltas are smaller than one line height
-- **THEN** lines are delivered once the accumulated deltas reach a whole
+- **THEN** the history advances once the accumulated deltas reach a whole
   line, and fractional remainders are carried to the next events
 
 #### Scenario: Remainder resets on line height change
 
-- **WHEN** the terminal grid's line height changes (window resize or font
+- **WHEN** the console's line height changes (window resize or font
   metrics) while a fractional remainder is held
 - **THEN** the held remainder is discarded rather than applied at the new
   line height
 
 ### Requirement: Alt multiplies wheel input
 
-Holding Alt while scrolling SHALL multiply the delivered line count by the
-session's alt-wheel multiplier, matching standalone terminal behavior.
+Holding Alt while scrolling SHALL multiply the scroll amount by the
+alt-wheel multiplier, matching standalone terminal behavior.
 
 #### Scenario: Alt multiplies wheel speed
 
 - **WHEN** the user scrolls one wheel notch while holding Alt
-- **THEN** the delivered line count is five times the unmodified count
-
-### Requirement: Terminal area click coordinates forwarded
-
-Left-clicking inside the terminal grid area SHALL deliver the click's
-0-based cell coordinate (column, row) to the active session, in the same
-coordinate space as the session's rendered frame, unless the gesture is a
-drag selection: a left-button press followed by pointer movement beyond the
-drag threshold SHALL be treated as a text-selection gesture instead and
-SHALL NOT deliver any coordinate. Clicks outside the grid area (status bar,
-separators, borders) SHALL NOT deliver a coordinate. The session performs
-its own hit-testing on the coordinate; the GUI SHALL NOT interpret what the
-coordinate means.
-
-#### Scenario: Click inside the grid delivers a cell coordinate
-
-- **WHEN** the user left-clicks a position inside the terminal grid while
-  the console tab is active
-- **THEN** the active session receives the corresponding 0-based (column,
-  row) cell coordinate
-
-#### Scenario: Drag selection delivers no coordinate
-
-- **WHEN** the user presses inside the terminal grid and drags beyond the
-  drag threshold before releasing
-- **THEN** a text selection is established (or extended) and the session
-  receives no click coordinate for that gesture
-
-#### Scenario: Click outside the grid delivers nothing
-
-- **WHEN** the user left-clicks the status bar or a panel border
-- **THEN** no coordinate is delivered to the session
-
-#### Scenario: Clicking a tool card toggles it end to end
-
-- **WHEN** the user left-clicks an expandable tool card rendered in the
-  terminal area
-- **THEN** the card toggles between its collapsed and expanded states
+- **THEN** the history scrolls five times the unmodified distance
 
 ### Requirement: Terminal area text selection
 
-While the pointer hovers the terminal grid, a left-button press SHALL
-anchor a selection at that cell; dragging SHALL extend a focus cell that
-follows the pointer, and the visible selection SHALL be rendered as an
-overlay highlight covering the cell rectangle between anchor and focus
-(normalized so start precedes end, across rows). Coordinates outside the
-grid SHALL clamp to the grid edge. The selection state SHALL NOT alter
+While the pointer hovers the console tab's session area, a left-button press
+SHALL anchor a text selection at that position; dragging SHALL extend the
+selection over the text between anchor and focus, normalized so start
+precedes end, spanning rows and output areas (message text, tool cards,
+`!bash` output, notifications) continuously. The selection SHALL be rendered
+as a highlight over the selected text. Selection SHALL stop at the
+selectable content's boundaries. The selection state SHALL NOT alter
 keyboard focus, and SHALL NOT be forwarded to the session in any form.
 
 #### Scenario: Drag establishes and extends a selection
 
-- **WHEN** the user presses inside the grid and drags to another cell
-- **THEN** an overlay highlight covers every cell rectangle from the anchor
-  cell to the focus cell, including intermediate rows
+- **WHEN** the user presses inside the session area and drags over
+  displayed text
+- **THEN** a highlight covers the text from the anchor position to the
+  focus position, including intermediate rows
 
 #### Scenario: Dragging outside the grid clamps to the edge
 
-- **WHEN** the user drags past the grid's right or bottom edge
-- **THEN** the focus cell stops at the last column or row of the grid
+- **WHEN** the user drags past the right or bottom edge of the selectable
+  content
+- **THEN** the selection stops at the last selectable position
+
+#### Scenario: Selection spans output areas
+
+- **WHEN** the user drags from message text into a tool card below it (or
+  the reverse)
+- **THEN** the selection is continuous across both regions
 
 #### Scenario: Selection does not steal keyboard focus
 
-- **WHEN** the user completes a drag selection inside the grid
+- **WHEN** the user completes a drag selection in the session area
 - **THEN** keyboard focus remains on the console pane as it was after any
   other press in the pane area
 
 ### Requirement: Selection cleared when its content changes
 
-Selections SHALL be anchored to the visible frame, not to a scrollback
-offset. The system SHALL snapshot the selected text while a selection is
-established and SHALL compare it against the live frame whenever a new
-frame arrives; when the text at the selection's coordinates differs from
-the snapshot, the selection SHALL be cleared. This single check covers
-every drift source (wheel, paging, streaming push, card expansion, resize,
-session switch).
+Selections SHALL be anchored to the content beneath them, not to a scroll
+offset. When the content at the selection changes such that the selection
+would remain visibly anchored over different text (streaming rewrite,
+scroll displacement, card expansion, session switch), the selection SHALL be
+cleared or adjusted so it never remains a stale highlight over wrong
+content.
 
 #### Scenario: Streaming output clears a displaced selection
 
-- **WHEN** the user selects a region and the session's streaming output
-  pushes that region to different screen coordinates
-- **THEN** the next arriving frame clears the selection, so no stale
-  highlight remains over wrong content
+- **WHEN** the user selects a region and streaming output replaces or
+  displaces the text under it
+- **THEN** the selection is cleared (or adjusted), so no stale highlight
+  remains over wrong content
 
 #### Scenario: Wheel scroll clears the selection when the region moves
 
-- **WHEN** the user scrolls the history while a selection is active and
-  the scroll changes the selected region's content
-- **THEN** the selection is cleared on the next frame
+- **WHEN** the user scrolls the history while a selection is active and the
+  scroll moves the selected content out from under the selection
+- **THEN** the selection is cleared
 
 ### Requirement: Selection survives unrelated frame updates
 
-When a new frame arrives and the text at the selection's coordinates still
-matches the snapshot, the selection SHALL be preserved — output outside
-the selected region SHALL NOT disturb it.
+When new content arrives and the text under the selection is unchanged, the
+selection SHALL be preserved — output outside the selected region SHALL NOT
+disturb it.
 
 #### Scenario: Unrelated output keeps the selection
 
 - **WHEN** the user has a selection and new output arrives that does not
-  change the text at the selection's coordinates
-- **THEN** the selection and its overlay highlight remain
+  change the selected text
+- **THEN** the selection and its highlight remain
 
 ### Requirement: Copy selection with Cmd+C
 
@@ -471,128 +359,35 @@ system clipboard and SHALL NOT modify the selection. The primary-modifier
 shortcut is Cmd+C on macOS and Ctrl+C on Windows and Linux; the binding
 SHALL resolve per platform rather than being fixed to a single modifier, so
 the shortcut that works is the one shown beside the menu item. The copied
-text SHALL be assembled per row from the live frame — skipping wide-character
-continuation cells — with trailing whitespace per row removed and rows joined
-by newlines. When no selection is active, the shortcut SHALL NOT write to the
-clipboard.
+text SHALL be the selected text as rendered (each character once,
+including CJK, with rows joined by newlines). When no selection is active,
+the shortcut SHALL NOT write to the clipboard.
 
 #### Scenario: Copy selected text
 
 - **WHEN** the user selects two lines containing ASCII and CJK text and
   presses the platform primary-modifier C shortcut
-- **THEN** the clipboard contains exactly those cells' text, CJK characters
-  appear once (not duplicated by their continuation cell), trailing spaces
-  are trimmed, and the lines are joined by a newline
+- **THEN** the clipboard contains exactly the selected text, CJK characters
+  appear once, and the lines are joined by a newline
 
 #### Scenario: Cmd+C without selection leaves clipboard untouched
 
-- **WHEN** the user presses the platform primary-modifier C shortcut while no
-  selection is active
+- **WHEN** the user presses the platform primary-modifier C shortcut while
+  no selection is active
 - **THEN** the system clipboard content is unchanged
 
 #### Scenario: Shortcut resolves to Ctrl+C on Windows
 
 - **WHEN** the user runs the application on Windows and presses Ctrl+C with
   an active selection in the console pane
-- **THEN** the selection is copied to the clipboard, and pressing the Windows
-  system-reserved Win+C does not perform the copy
+- **THEN** the selection is copied to the clipboard, and pressing the
+  Windows system-reserved Win+C does not perform the copy
 
 #### Scenario: Shortcut resolves to Cmd+C on macOS
 
 - **WHEN** the user runs the application on macOS and presses Cmd+C with an
   active selection in the console pane
 - **THEN** the selection is copied to the clipboard
-
-### Requirement: Cross-platform monospace font resolution
-
-The terminal grid SHALL resolve its monospace font from an ordered list of
-font families guaranteed to exist on each supported platform (Windows, macOS,
-Linux) rather than assuming a single vendor's font. The same resolved family
-SHALL be used for both cell-width measurement and glyph painting, so the two
-can never disagree.
-
-#### Scenario: Menlo unavailable on Windows
-
-- **WHEN** the application runs on a Windows host where `Menlo` is not
-  installed
-- **THEN** the grid resolves a monospace family from the fallback list and
-  both cell measurement and text painting use that same resolved family
-
-#### Scenario: Measurement and painting use one resolution
-
-- **WHEN** the grid computes its cell width and later paints a row of text
-- **THEN** both operations resolve the font through the same ordered list, so
-  the cell width (quantized to the layout pixel grid) is exactly the grid
-  the painted glyph positions land on — measurement and painting cannot
-  disagree
-
-### Requirement: Resolved font verified as monospace
-
-On first cell-width measurement the system SHALL verify that representative
-glyph classes (uppercase letter, lowercase letter, space, and an em dash) share the same advance within a small tolerance, and SHALL emit a
-clear diagnostic naming the resolved font when they do not — a non-monospace
-fallback must fail loudly at startup instead of drifting silently at render
-time.
-
-#### Scenario: Non-monospace fallback is reported
-
-- **WHEN** the resolved font reports different advances for `M`, `a`, the
-  space character, and `—`
-- **THEN** the application logs a startup diagnostic naming the resolved font
-  and the diverging advances, and rendering continues with the drift made
-  visible in the log
-
-#### Scenario: Monospace font passes silently
-
-- **WHEN** the resolved font reports equal advances for all sampled glyph
-  classes
-- **THEN** verification passes with no diagnostic and the grid renders
-  normally
-
-### Requirement: No horizontal drift inside the cell grid
-
-For every rendered row, the horizontal position of the glyph painted for
-column N SHALL equal N times the cell width (within sub-pixel tolerance),
-regardless of which glyph classes precede it on that row. This holds for the
-terminal cursor block and for box-drawing borders: both SHALL land exactly on
-cell boundaries.
-
-#### Scenario: Cursor stays glued to typed text
-
-- **WHEN** the user types ASCII characters into the session input box
-- **THEN** the inverted cursor cell begins exactly one cell after the last
-  typed character, with no gap between the text and the cursor block
-
-#### Scenario: Box borders align across mixed-content rows
-
-- **WHEN** a frame contains a bordered box whose rows mix ASCII text, spaces,
-  and box-drawing characters
-- **THEN** the right border of every row lands on the same cell column, so
-  the box renders as a rectangle
-
-#### Scenario: Drift-free rendering with a correct font
-
-- **WHEN** the resolved font is monospace and the grid renders any row
-- **THEN** every glyph's painted x position equals its cell index times the
-  cell width within sub-pixel tolerance
-
-### Requirement: Real-font metrics regression coverage
-
-The test suite SHALL include at least one test that measures glyph advances
-through a real text system (not a mock with uniform advances) and fails when
-the resolved font is non-monospace, so a broken font fallback cannot pass CI.
-
-#### Scenario: Non-monospace resolution fails the test suite
-
-- **WHEN** the font resolution under test yields unequal advances for the
-  sampled glyph classes
-- **THEN** the regression test fails, naming the resolved font
-
-#### Scenario: Mock-based tests are not treated as font evidence
-
-- **WHEN** existing cell-width tests run against the mock text system
-- **THEN** they still pass for their own contract but provide no verdict on
-  real-font correctness, which the real-metrics test owns
 
 ### Requirement: Project session creation
 
@@ -820,3 +615,90 @@ default-open behavior on left click beyond the collapse toggle.
 - **WHEN** the user left-clicks a solution row
 - **THEN** its collapse state toggles and no tab, viewer, or external
   program is opened
+
+### Requirement: 原生控制台渲染
+
+The console tab SHALL render the active session's conversation content
+natively — assistant markdown with syntax-highlighted code, collapsible
+thinking blocks, tool cards, `!bash` entries, inline notifications, and the
+streaming tail — without a terminal cell grid or ANSI round-trip. Session
+content SHALL follow the active theme. Rendering SHALL be driven solely by
+the session's event stream: no byte-level screen representation SHALL exist
+between the session and the console surface.
+
+#### Scenario: Conversation renders natively
+
+- **WHEN** a session streams a reply containing markdown, a thinking block,
+  and a tool call
+- **THEN** the console shows the formatted markdown, the collapsible
+  thinking block, and the tool card — not a character grid
+
+#### Scenario: Streaming updates live
+
+- **WHEN** session events arrive while the console is visible
+- **THEN** the new content renders incrementally without waiting for the
+  turn to finish
+
+#### Scenario: No screen representation in the path
+
+- **WHEN** a frame of console output is produced
+- **THEN** it originates from the session's structured events, with no
+  ANSI encoding or vt100 parsing step in the pipeline
+
+### Requirement: 组件-会话绑定与常驻切换
+
+Every session SHALL be backed by exactly one resident console component for
+its lifetime; the binding is one-to-one and SHALL be established through the
+service's control plane. Switching the active session SHALL display a
+different resident component WITHOUT detaching, re-subscribing, or
+reloading either session's state: scroll position, expanded blocks, and
+streaming progress SHALL survive the switch. A stale binding SHALL be
+replaceable by a fresh attach.
+
+#### Scenario: Switching preserves per-session state
+
+- **WHEN** the user switches from session A (scrolled up with a thinking
+  block expanded) to session B and back to A
+- **THEN** A's scroll position and expanded block are as they were, with no
+  reload flicker or re-subscription
+
+#### Scenario: Background sessions keep streaming
+
+- **WHEN** a non-visible session receives streaming events
+- **THEN** its resident component continues to consume them, and its content
+  is current when displayed
+
+#### Scenario: Stale binding replaced on re-attach
+
+- **WHEN** a component was destroyed while its session kept running and the
+  session is displayed again
+- **THEN** a fresh component attaches to the session, replacing the stale
+  binding, and the session process is unaffected
+
+### Requirement: 断开重连恢复
+
+When a console component attaches to a session whose content was previously
+displayed (component destroyed and recreated while the session continued),
+it SHALL restore the conversation history from the session's authoritative
+state before rendering, so the display matches the pre-disconnect content.
+Restoration SHALL NOT restart the session process. Transient client-side
+state — input draft, queued messages, scroll position, expansion toggles —
+SHALL NOT be restored (known gap).
+
+#### Scenario: History restored after reconnect
+
+- **WHEN** a component re-attaches to a session that has 40 prior messages
+- **THEN** all 40 messages render without replaying events or restarting the
+  process
+
+#### Scenario: Streaming in progress during reconnect
+
+- **WHEN** a turn is streaming when the component re-attaches
+- **THEN** completed messages appear from the restored history and the
+  ongoing turn continues rendering from subsequently arriving events
+
+#### Scenario: Client-side state starts fresh
+
+- **WHEN** a component re-attaches to a session
+- **THEN** the input editor is empty, no messages are queued, scroll starts
+  at the default position, and collapsed/expanded toggles are at defaults
