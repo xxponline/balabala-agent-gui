@@ -84,7 +84,7 @@
       git-diff 区间 = **0/0/0**（app 剩79、solution_overview 剩14、
       service_layer 剩29 均存量在外；修复含 use 块按出现序跳过
       wt-rows 存量测试的 Nth 替换）
-- [ ] 4.2 Windows 冒烟（用户手动，通过后由助手记录于本任务下）：
+- [x] 4.2 Windows 冒烟（用户手动，通过后由助手记录于本任务下）：
       真实 workspace 建 worktree → wt 行建会话 → 核对命名
       `feat-x/pi-1`、嵌套位置、状态栏显示 wt 路径、cwd=wt 目录 →
       Exited 后删 worktree 被点名拦下 → × 关闭后再删成功
@@ -100,6 +100,15 @@
       记录）；`cargo run` 另见 `loader.rs:39 irrefutable if-let` 警告 =
       fix-windows 引入（SolutionItem 单变体），已改 `let` 直构解构，
       `cargo check -p solution-service` 零警告
+      **记录（复跑，2026-11-30 23:04，冒烟通过）**：五步全过（建
+      `balabala-agent-gui-1796051094902` → 会话/命名/嵌套/状态栏 ✓ →
+      删除拦截与清场后删除成功 ✓；日志见创建/删除 notice 与两次会话
+      spawn）。日志报错二次定位实锤：① 两次均落在 **globset 建完后
+      8-16ms**、首窗 = Launcher（main.rs:71 启动关卡设计，先于主窗）
+      —— 交棒 `handoff` 同批摘窗，Launcher 失活事件下一 pump 才入队 →
+      撞已销毁实体（zed gpui 快照 `log_err`，非致命）；修复 = 延迟一拍
+      摘窗（见后续 commit）。② 退出期 DWrite/DXGI 清理 = zed
+      gpui-pre-windows 关窗噪声，进程收尾无功能影响
 
 ## Workflow follow-up
 

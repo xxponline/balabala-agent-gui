@@ -237,11 +237,23 @@ fn seed_history(history_path: &Path, legacy_path: &Path) {
 /// 校验通过后的交棒: 开主窗 → 关 Launcher (design D1 的顺序契约)。
 ///
 /// **必须先开主窗再关 Launcher** — `QuitMode::LastWindowClosed` 下顺序反了
-/// 会出现零窗口瞬退。两者同批 (defer) 执行, `remove_window` 只置标志由
-/// 同一次 update 的 `trail()` 摘窗, 不会提前于主窗打开。
+/// 会出现零窗口瞬退。关窗**延后 ~2 pump**（原同批 defer）：Launcher 失活
+/// 的平台事件在交棒后才入队（实测 globset 后 8-16ms），同批摘窗会让
+/// gpui-pre 的 on_active_status_change 撞上已销毁实体 → ERROR "window
+/// not found"（zed gpui 快照的 log_err，非致命但每次启动刷屏）。实体与
+/// 平台窗多活一拍，迟到事件在场时被消费；主窗已开，瞬退契约不受影响
+/// （两窗并存仅一拍）。
 fn handoff(path: PathBuf, launcher: AnyWindowHandle, cx: &mut App) {
     open_main_window(cx, path);
-    let _ = launcher.update(cx, |_, window, _| window.remove_window());
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        cx.background_executor()
+            .timer(std::time::Duration::from_millis(32))
+            .await;
+        cx.update(|cx| {
+            let _ = launcher.update(cx, |_, window, _| window.remove_window());
+        });
+    })
+    .detach();
 }
 
 /// 打开主窗 (装配 + 装载 Launcher 交棒的 path)。
@@ -730,6 +742,9 @@ mod tests {
         );
         // 交棒: 主窗已开, Launcher 已关 (design D1 顺序) —
         // 用句柄身份断言: 剩下的那个窗口不是 Launcher, 即主窗。
+        // 关窗延后一拍 (handoff doc) — 推进虚拟时钟触发定时摘窗。
+        cx.executor().advance_clock(std::time::Duration::from_millis(50));
+        cx.run_until_parked();
         let windows = cx.windows();
         assert_eq!(windows.len(), 1, "交棒后只剩一个窗口, 实际: {windows:?}");
         assert_ne!(
@@ -756,6 +771,9 @@ mod tests {
             window.click("launcher-entry-0", cx);
         })
         .expect("click launcher entry");
+        cx.run_until_parked();
+        // 关窗延后一拍 (handoff doc) — 推进虚拟时钟触发定时摘窗
+        cx.executor().advance_clock(std::time::Duration::from_millis(50));
         cx.run_until_parked();
 
         let windows = cx.windows();
