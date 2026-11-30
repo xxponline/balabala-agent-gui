@@ -3322,28 +3322,45 @@ pub(crate) mod tests {
         let (handle, app_entity, root) = setup_selection_session(cx, "sel-keep");
         let _ = &app_entity;
 
-        // 先起追加 turn（焦点此时仍在输入区 —— 拖选会把焦点交回面板,
-        // 故输入必须在拖选前；尾段 1s 后到, 给选区留窗口）
+        // turn1: 先起流式 turn 并等**整轮完成**（头段+尾段+message_end
+        // 落地、控制台静止）。Windows rustc 假 pi 响应快，流式在途时拖选
+        // 建立不了选区（sh 版启动慢从未踩中；实测头段在场即基线选区为空）
+        // —— 选区只在静止态建立（copy_selected 同款）。焦点仍在输入区
+        // （拖选会把焦点交回面板，故两轮输入都在拖选前/回焦后）。
         cx.update_window(handle, |_, window, cx| window.input("hi", cx))
             .expect("input");
         cx.run_until_parked();
         cx.simulate_keystrokes(handle, "enter");
+        let turn1_deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            cx.run_until_parked();
+            let texts = render_texts(handle, cx);
+            if texts.join("\n").contains("流式 in-flight-tail") {
+                break;
+            }
+            assert!(Instant::now() < turn1_deadline, "turn1 尾段未落地");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        cx.run_until_parked(); // message_end 收尾帧
 
-        // 选中首条消息（其上方无内容, 后续追加在下方）
+        // 选中末条基线消息（其下方只剩后续追加）。不选首条: turn1 完成
+        // 后视图跟随下滚, 首条消息滚出可选区（实测其拖选建立不了选区、
+        // 底部行可选）—— sh 版时序下首条一直可见, 从未踩中。
         let first = cx
             .update_window(handle, |_, window, _| {
                 gpui_kit::base::test_support::texts(window)
                     .iter()
-                    .find(|t| t.text().contains("消息文本"))
+                    .find(|t| t.text().contains("通知 notice"))
                     .map(|t| t.bounds())
             })
             .expect("locate")
-            .expect("首条消息文本应已渲染");
+            .expect("末条基线消息应已渲染");
         let from = point(first.origin.x + px(2.), first.origin.y + first.size.height * 0.5);
         let to = point(
             (first.origin.x + first.size.width - px(2.)).max(first.origin.x + px(30.)),
             first.origin.y + first.size.height * 0.5,
         );
+
         drag_select(handle, cx, from, to);
 
         let sel_before = cx
@@ -3352,19 +3369,48 @@ pub(crate) mod tests {
             })
             .expect("read selection");
         assert!(
-            sel_before.contains("消息文本"),
-            "基线选区应含首条消息, 得 {sel_before:?}"
+            sel_before.contains("通知 notice"),
+            "基线选区应含末条消息, 得 {sel_before:?}"
         );
 
-        // 尾段输出到达（新 turn 追加在下方, 不改上方选中文本）
+        // turn2 = 选区下方的未来无关输出。拖选把焦点交给了面板 —— 先回
+        // 焦输入区（D10 挂载同款 input_focus），再输第二轮
+        cx.update_window(handle, |_, window, cx| {
+            let app = app_entity.read(cx);
+            let comp = app.components.values().next().expect("组件在场").clone();
+            comp.read(cx).input_focus().focus(window, cx);
+        })
+        .expect("回焦输入区");
+        cx.update_window(handle, |_, window, cx| window.input("yo", cx))
+            .expect("input2");
+        cx.run_until_parked();
+        cx.simulate_keystrokes(handle, "enter");
+
+        // 等 turn2 输出落地（条目数 > 拖选时基线 —— 文本去重口径不稳，
+        // 用 session entries 计数，copy_selected 同款）
+        let entries_now = || {
+            cx.update(|cx| {
+                app_entity.update(cx, |app, cx| {
+                    app.components
+                        .values()
+                        .next()
+                        .expect("组件在场")
+                        .read(cx)
+                        .state()
+                        .session()
+                        .entries()
+                        .len()
+                })
+            })
+        };
+        let e1 = entries_now();
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             cx.run_until_parked();
-            let texts = render_texts(handle, cx);
-            if texts.join("\n").contains("流式 in-flight-tail") {
+            if entries_now() > e1 {
                 break;
             }
-            assert!(Instant::now() < deadline, "追加输出未落地");
+            assert!(Instant::now() < deadline, "turn2 追加输出未落地");
             std::thread::sleep(Duration::from_millis(50));
         }
 

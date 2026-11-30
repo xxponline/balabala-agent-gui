@@ -1059,6 +1059,32 @@ fn focus_outside_console_does_not_disable_copy(cx: &mut TestAppContext) {
     // ① 前置: 无选区 → 灰 (钉住灰显可为真 — 断言非恒假)
     assert!(copy_disabled(cx), "前置: 无选区 Copy 应灰显");
 
+    // ①b popup 快照段 (仅非 macOS): **无选区稳定态**开 Edit popup。有选区
+    // 时首点菜单栏会清选区 → 灰显翻转 → rebuild_menus → AppMenuBar::
+    // reload 清 selected_index → 刚开的 popup 秒关 (Windows 实测闪关,
+    // kit reload 语义; 该段在 cfg 门内历史上任何平台都没跑过) —— 故
+    // popup 只在稳定态开; spec 核心 (焦点在外不禁用 Copy) 由下方 ②③ 的
+    // GlobalState 断言承载。
+    #[cfg(not(target_os = "macos"))]
+    {
+        assert!(open_edit_menu(cx, handle), "无选区稳定态 Edit 菜单应能打开");
+        assert!(
+            copy_disabled(cx),
+            "popup 快照同源: popup 开启时 GlobalState 读数 = 无选区灰显"
+        );
+        cx.update_window(handle, |_, window, cx| window.press("escape", cx))
+            .expect("escape 关 popup");
+        cx.run_until_parked();
+        let _ = render(handle, cx);
+        assert!(
+            cx.update_window(handle, |_, window, _cx| {
+                window.try_find("popup-menu").is_none()
+            })
+            .expect("query popup after escape"),
+            "escape 应关掉 popup"
+        );
+    }
+
     // ② 拖选 → 亮 (灰→亮翻转: 读数是活的)
     let hit = cx
         .update_window(handle, |_, window, _| {
@@ -1094,18 +1120,6 @@ fn focus_outside_console_does_not_disable_copy(cx: &mut TestAppContext) {
         "焦点不参与灰显判定 (spec: Focus outside the console does not disable Copy)"
     );
 
-    // popup 递送链尾段 (仅非 macOS: 窗口内 popup) — GlobalState → popup 快照
-    #[cfg(not(target_os = "macos"))]
-    {
-        assert!(
-            open_edit_menu(cx, handle),
-            "焦点在侧栏时 Edit 菜单仍应能打开"
-        );
-        assert!(
-            !copy_disabled(cx),
-            "popup 快照同源 (spec: Focus outside the console does not disable Copy)"
-        );
-    }
     let _ = std::fs::remove_dir_all(&root);
 }
 

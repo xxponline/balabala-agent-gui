@@ -12,7 +12,6 @@
 //! 用 ——故以源码红线 + 槽位空探针代偿。
 
 use std::fs;
-use std::io::Write as _;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -41,7 +40,7 @@ fn spawn_discards_primary_receiver() {
     let unique = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
     let dir = std::env::temp_dir().join(format!("pi-rpc-liveness-{unique}-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
-    let stub = write_stub(&dir);
+    let stub = ensure_fake_pi();
 
     let io = RpcSessionIo::spawn_with_bin(stub.to_str().unwrap(), &dir).expect("spawn 应成功");
 
@@ -60,19 +59,54 @@ fn spawn_discards_primary_receiver() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// 假 pi：对每个 JSON 行回 success（探活 get_state 亦过）。
-fn write_stub(dir: &Path) -> PathBuf {
-    let script = "#!/bin/sh\nwhile IFS= read -r line; do\n  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\"\\([^\"]*\\)\".*/\\1/p')\n  printf '{\"type\":\"response\",\"id\":\"%s\",\"success\":true,\"data\":{}}\\n' \"$id\"\ndone\n";
-    let path = dir.join("fake-pi.sh");
-    let mut f = fs::File::create(&path).unwrap();
-    f.write_all(script.as_bytes()).unwrap();
-    drop(f);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+/// 跨平台假 pi（fix-nonmacos 返工漏网：本测试原带 POSIX `.sh` 夹具，
+/// Windows spawn os error193）：rustc 按需编译根 crate 共享夹具
+/// `tests/fixtures/fake_pi.rs`（与 balabala-agent-gui 测试同名产物共享
+/// temp 缓存；basic 模式 = 行 JSON 回 success，liveness 探活可过）。
+fn ensure_fake_pi() -> PathBuf {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("tests")
+        .join("fixtures")
+        .join("fake_pi.rs");
+    let mtime = fs::metadata(&src)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let exe = if cfg!(windows) { ".exe" } else { "" };
+    let out = std::env::temp_dir().join(format!("balabala-fake-pi-{mtime}{exe}"));
+    if out.exists() {
+        return out;
     }
-    path
+    let seq = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let tmp = std::env::temp_dir().join(format!(
+        "balabala-fake-pi-{mtime}-{}-{seq}.tmp{exe}",
+        std::process::id()
+    ));
+    let st = std::process::Command::new("rustc")
+        .arg("--edition")
+        .arg("2021")
+        .arg(&src)
+        .arg("-o")
+        .arg(&tmp)
+        .status()
+        .expect("rustc 应在 PATH（与 cargo 同工具链）");
+    assert!(st.success(), "rustc 编译假 pi 应成功: {src:?}");
+    let _ = fs::remove_file(tmp.with_extension("pdb"));
+    match fs::rename(&tmp, &out) {
+        Ok(_) => out,
+        Err(_) if out.exists() => {
+            let _ = fs::remove_file(&tmp);
+            out
+        }
+        Err(_) => tmp,
+    }
 }
 
 /// 递归扫 `.rs`：任一行含红线 token 即记 `文件:行: token`。
