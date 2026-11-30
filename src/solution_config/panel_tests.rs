@@ -376,8 +376,13 @@ fn submit_success_closes_tab_and_appends(cx: &mut TestAppContext) {
         .iter()
         .filter_map(|v| v.get("path").and_then(|p| p.as_str()))
         .collect();
+    // 落盘侧经服务 canonicalize（macOS /var → /private/var 符号链接、
+    // Windows 盘符形态同理）—— 断言侧同口径归一后再比，两形态都认。
+    let outside_canon = std::fs::canonicalize(&outside).unwrap_or_else(|_| outside.clone());
     assert!(
-        paths.iter().any(|p| Path::new(p) == outside.as_path()),
+        paths
+            .iter()
+            .any(|p| Path::new(p) == outside.as_path() || Path::new(p) == outside_canon),
         "solutions 文件应含该 root: outside={outside:?} paths={paths:?}"
     );
     assert!(cx.update(|cx| app.read(cx).sol_config_error.is_none()), "成功无行内错误");
