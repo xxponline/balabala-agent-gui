@@ -1864,72 +1864,28 @@ pub(crate) mod tests {
     /// rpc stub（embed change task 2.4）：应答 get_state 且带 model 探针
     /// —— 组件 `apply_get_state(probe)` 后状态行渲染 = 首帧内容来自
     /// stub 的证明（协议同上游 fake-pi，行 JSON 应答）。
-    fn write_rpc_stub(dir: &std::path::Path) -> std::path::PathBuf {
-        let script = r#"#!/bin/sh
-d=$(dirname "$0")
-while IFS= read -r line; do
-  printf '%s\n' "$line" >> "$d/pi-cmds.log"
-  id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
-  printf '{"type":"response","id":"%s","success":true,"data":{"model":{"name":"StubModel-9"}}}\n' "$id"
-  cmd=$(printf '%s' "$line" | sed -n 's/.*"type":"\([^"]*\)".*/\1/p')
-  if [ "$cmd" = "prompt" ]; then
-    printf '{"type":"message_start","message":{"role":"assistant","content":[]}}\n'
-    printf '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"hello-back-42"}}\n'
-  fi
-done
-"#;
-        let path = dir.join("fake-pi-rpc.sh");
-        let mut f = fs::File::create(&path).unwrap();
-        f.write_all(script.as_bytes()).unwrap();
-        drop(f);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-        }
-        path
+    /// 跨平台（fix-nonmacos 返工）：不再写 POSIX `.sh`（Windows spawn
+    /// os error 193）—— 返回共享 rustc 假 pi 的 rpc 模式 exe；plain/tagged
+    /// 由 cwd 的 `rpc-tag` 标记区分（协议见 tests/fixtures/fake_pi.rs）。
+    fn write_rpc_stub(_dir: &std::path::Path) -> std::path::PathBuf {
+        ensure_fake_pi("rpc")
     }
 
     /// 带流标签的 rpc stub（group 3 测试）：`tag` 进 model 探针与流式
     /// delta（区分会话内容）；`slow_tail` = prompt 后先回一段、sleep 1s
     /// 再回尾段 + `message_end`（task 3.2 后台归约的慢流触发器——尾段
     /// 必须落在切后台之后）。`message_end` 带全量内容（上游自愈语义）。
+    /// 跨平台：写 cwd 标记 + 返回共享 rpc 假 pi exe（原 `.sh` 已移植）。
     fn write_rpc_stub_tagged(
         dir: &std::path::Path,
         tag: &str,
         slow_tail: bool,
     ) -> std::path::PathBuf {
-        let tail = if slow_tail {
-            "    sleep 1\n    printf '{\"type\":\"message_update\",\"assistantMessageEvent\":{\"type\":\"text_delta\",\"contentIndex\":0,\"delta\":\"__TAG__-2\"}}\\n'\n"
-        } else {
-            "    printf '{\"type\":\"message_update\",\"assistantMessageEvent\":{\"type\":\"text_delta\",\"contentIndex\":0,\"delta\":\"__TAG__-2\"}}\\n'\n"
-        };
-        let script = r#"#!/bin/sh
-d=$(dirname "$0")
-while IFS= read -r line; do
-  printf '%s\n' "$line" >> "$d/pi-cmds.log"
-  id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
-  printf '{"type":"response","id":"%s","success":true,"data":{"model":{"name":"__TAG__"}}}\n' "$id"
-  cmd=$(printf '%s' "$line" | sed -n 's/.*"type":"\([^"]*\)".*/\1/p')
-  if [ "$cmd" = "prompt" ]; then
-    printf '{"type":"message_start","message":{"role":"assistant","content":[]}}\n'
-    printf '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"__TAG__-1"}}\n'
-__TAIL__    printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"__TAG__-1__TAG__-2"}]}}\n'
-  fi
-done
-"#
-        .replace("__TAIL__", tail)
-        .replace("__TAG__", tag);
-        let path = dir.join("fake-pi-rpc.sh");
-        let mut f = fs::File::create(&path).unwrap();
-        f.write_all(script.as_bytes()).unwrap();
-        drop(f);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        let _ = fs::write(dir.join("rpc-tag"), tag);
+        if slow_tail {
+            let _ = fs::write(dir.join("rpc-slow"), "1");
         }
-        path
+        ensure_fake_pi("rpc")
     }
 
     /// task 2.4 验证：新建（rpc 后端）→ attach → 组件挂载 + 中槽换底 +
@@ -2146,12 +2102,8 @@ done
                 SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
             ));
             fs::create_dir_all(&root).unwrap();
-            write_rpc_stub_tagged(&root, tag, false);
-            fs::write(
-                root.join(".rpc_bin"),
-                root.join("fake-pi-rpc.sh").to_str().unwrap(),
-            )
-            .unwrap();
+            let stub = write_rpc_stub_tagged(&root, tag, false);
+            fs::write(root.join(".rpc_bin"), stub.to_str().unwrap()).unwrap();
             roots.push(root);
         }
         let mut ids: Vec<SessionId> = Vec::new();
@@ -2355,12 +2307,8 @@ done
                 SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
             ));
             fs::create_dir_all(&root).unwrap();
-            write_rpc_stub_tagged(&root, tag, true);
-            fs::write(
-                root.join(".rpc_bin"),
-                root.join("fake-pi-rpc.sh").to_str().unwrap(),
-            )
-            .unwrap();
+            let stub = write_rpc_stub_tagged(&root, tag, true);
+            fs::write(root.join(".rpc_bin"), stub.to_str().unwrap()).unwrap();
             roots.push(root);
         }
         let mut ids: Vec<SessionId> = Vec::new();
@@ -2501,61 +2449,20 @@ done
     /// 新探活的判据）、get_messages（固定 `pairs` 对历史）、prompt 流式
     /// （`slow` = 第二段与 message_end 押 2s —— 3.4 在途窗口）；启动即写
     /// `pi.pid`（进程未重启判据）。
-    pub(crate) fn write_restore_stub(dir: &std::path::Path, tag: &str, pairs: usize, slow: bool) {
-        let msgs = (0..pairs)
-            .flat_map(|i| {
-                [
-                    format!(r#"{{"role":"user","content":[{{"type":"text","text":"q{i}"}}]}}"#),
-                    format!(r#"{{"role":"assistant","content":[{{"type":"text","text":"a{i}"}}]}}"#),
-                ]
-            })
-            .collect::<Vec<_>>()
-            .join(",");
-        let p2 = "printf '{\"type\":\"message_update\",\"assistantMessageEvent\":{\"type\":\"text_delta\",\"contentIndex\":0,\"delta\":\"-p2\"}}\\n'";
-        let end = "printf '{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"__TAG__-p1-p2\"}]}}\\n'";
-        // slow = 尾段后台子 shell 押后（主读循环保持应答 get_state/
-        // get_messages —— 恢复链不得被在途 turn 串行阻塞）
-        let tail = if slow {
-            format!("    ( sleep 2; {p2}; {end} ) &\n")
-        } else {
-            format!("    {p2}\n    {end}\n")
-        };
-        let script = r#"#!/bin/sh
-d=$(dirname "$0")
-echo $$ > "$d/pi.pid"
-n=0
-while IFS= read -r line; do
-  printf '%s\n' "$line" >> "$d/pi-cmds.log"
-  id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
-  cmd=$(printf '%s' "$line" | sed -n 's/.*"type":"\([^"]*\)".*/\1/p')
-  case "$cmd" in
-    get_state)
-      n=$((n+1))
-      printf '{"type":"response","id":"%s","success":true,"data":{"model":{"name":"__TAG__-state-%s"}}}\n' "$id" "$n"
-      ;;
-    get_messages)
-      printf '{"type":"response","id":"%s","success":true,"data":{"messages":[__MESSAGES__]}}\n' "$id"
-      ;;
-    prompt)
-      printf '{"type":"message_start","message":{"role":"assistant","content":[]}}\n'
-      printf '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"__TAG__-p1"}}\n'
-__TAIL__      ;;
-    *) printf '{"type":"response","id":"%s","success":true,"data":{}}\n' "$id" ;;
-  esac
-done
-"#
-        .replace("__TAIL__", &tail)
-        .replace("__MESSAGES__", &msgs)
-        .replace("__TAG__", tag);
-        let path = dir.join("fake-pi-rpc.sh");
-        let mut f = fs::File::create(&path).unwrap();
-        f.write_all(script.as_bytes()).unwrap();
-        drop(f);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    /// 跨平台：写 cwd 标记 + 返回共享 rpc 假 pi exe（原 `.sh` 已移植）。
+    pub(crate) fn write_restore_stub(
+        dir: &std::path::Path,
+        tag: &str,
+        pairs: usize,
+        slow: bool,
+    ) -> std::path::PathBuf {
+        let _ = fs::write(dir.join("rpc-mode"), "restore");
+        let _ = fs::write(dir.join("rpc-tag"), tag);
+        let _ = fs::write(dir.join("rpc-pairs"), pairs.to_string());
+        if slow {
+            let _ = fs::write(dir.join("rpc-slow"), "1");
         }
+        ensure_fake_pi("rpc")
     }
 
     /// task 3.3 验证（spec: 断开重连恢复三场景）：组件销毁重建后 40 条
@@ -2581,12 +2488,8 @@ done
             SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
         ));
         fs::create_dir_all(&root).unwrap();
-        write_restore_stub(&root, "rs", 20, false); // 20 对 = 40 条
-        fs::write(
-            root.join(".rpc_bin"),
-            root.join("fake-pi-rpc.sh").to_str().unwrap(),
-        )
-        .unwrap();
+        let stub = write_restore_stub(&root, "rs", 20, false); // 20 对 = 40 条
+        fs::write(root.join(".rpc_bin"), stub.to_str().unwrap()).unwrap();
 
         let (id, _) = test_sessions::create_session(cx, &app_entity, &root);
         let entries_of = |cx: &mut TestAppContext| -> usize {
@@ -2704,12 +2607,8 @@ done
             SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
         ));
         fs::create_dir_all(&root).unwrap();
-        write_restore_stub(&root, "rd", 1, true); // 1 对历史 + 慢尾
-        fs::write(
-            root.join(".rpc_bin"),
-            root.join("fake-pi-rpc.sh").to_str().unwrap(),
-        )
-        .unwrap();
+        let stub = write_restore_stub(&root, "rd", 1, true); // 1 对历史 + 慢尾
+        fs::write(root.join(".rpc_bin"), stub.to_str().unwrap()).unwrap();
 
         let (id, _) = test_sessions::create_session(cx, &app_entity, &root);
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -2838,12 +2737,8 @@ done
             SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
         ));
         fs::create_dir_all(&root).unwrap();
-        write_restore_stub(&root, "th", 1, false);
-        fs::write(
-            root.join(".rpc_bin"),
-            root.join("fake-pi-rpc.sh").to_str().unwrap(),
-        )
-        .unwrap();
+        let stub = write_restore_stub(&root, "th", 1, false);
+        fs::write(root.join(".rpc_bin"), stub.to_str().unwrap()).unwrap();
         let (id, _) = test_sessions::create_session(cx, &app_entity, &root);
         let deadline = Instant::now() + Duration::from_secs(5);
         while cx.update(|cx| app_entity.read(cx).components.len()) < 1 {
@@ -2970,44 +2865,10 @@ done
     /// 选区复制 stub（task 5.1）：`get_messages` 载荷含**四类可选中内容**
     /// —— 消息文本（CJK+ASCII）、工具卡（toolCall 头行）、`!bash` 条目、
     /// 通知（errorMessage 空消息）——恢复链注入后供跨条目拖选复制断言。
-    fn write_selection_stub(dir: &std::path::Path) {
-        // 单行（JSONL 逐行泵 —— 多行响应会被截断成坏行）
-        let msgs = r#"{"messages":[{"role":"user","content":[{"type":"text","text":"消息文本 hello"}]},{"role":"assistant","content":[{"type":"text","text":"回答 answer"},{"type":"toolCall","id":"t1","name":"read_file","arguments":"{}"}]},{"role":"toolResult","toolCallId":"t1","content":"file contents"},{"role":"bashExecution","command":"ls","output":"bash output"},{"role":"assistant","content":[],"errorMessage":"通知 notice"}]}"#;
-        let script = format!(
-            r#"#!/bin/sh
-d=$(dirname "$0")
-echo $$ > "$d/pi.pid"
-while IFS= read -r line; do
-  printf '%s\n' "$line" >> "$d/pi-cmds.log"
-  id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
-  cmd=$(printf '%s' "$line" | sed -n 's/.*"type":"\([^"]*\)".*/\1/p')
-  case "$cmd" in
-    get_messages)
-      printf '{{"type":"response","id":"%s","success":true,"data":%s}}\n' "$id" '{msgs}'
-      ;;
-    prompt)
-      printf '{{"type":"response","id":"%s","success":true}}\n' "$id"
-      printf '{{"type":"message_start","message":{{"role":"assistant","content":[]}}}}\n'
-      printf '{{"type":"message_update","assistantMessageEvent":{{"type":"text_delta","contentIndex":0,"delta":"流式 in-flight"}}}}\n'
-      ( sleep 1
-        printf '{{"type":"message_update","assistantMessageEvent":{{"type":"text_delta","contentIndex":0,"delta":"-tail"}}}}\n'
-        printf '{{"type":"message_end","message":{{"role":"assistant","content":[{{"type":"text","text":"流式 in-flight-tail"}}]}}}}\n'
-      ) &
-      ;;
-    *) printf '{{"type":"response","id":"%s","success":true,"data":{{}}}}\n' "$id" ;;
-  esac
-done
-"#
-        );
-        let path = dir.join("fake-pi-rpc.sh");
-        let mut f = fs::File::create(&path).unwrap();
-        f.write_all(script.as_bytes()).unwrap();
-        drop(f);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-        }
+    /// 跨平台：写 cwd 标记 + 返回共享 rpc 假 pi exe（原 `.sh` 已移植）。
+    fn write_selection_stub(dir: &std::path::Path) -> std::path::PathBuf {
+        let _ = fs::write(dir.join("rpc-mode"), "selection");
+        ensure_fake_pi("rpc")
     }
 
     /// task 5.1 验证（spec: Terminal area text selection / Copy selection
@@ -3038,12 +2899,8 @@ done
             SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
         ));
         fs::create_dir_all(&root).unwrap();
-        write_selection_stub(&root);
-        fs::write(
-            root.join(".rpc_bin"),
-            root.join("fake-pi-rpc.sh").to_str().unwrap(),
-        )
-        .unwrap();
+        let stub = write_selection_stub(&root);
+        fs::write(root.join(".rpc_bin"), stub.to_str().unwrap()).unwrap();
         let (id, _) = test_sessions::create_session(cx, &app_entity, &root);
 
         // 等挂载 + 恢复链落地（四类内容进 transcript）
@@ -3303,12 +3160,8 @@ done
             SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
         ));
         fs::create_dir_all(&root).unwrap();
-        write_selection_stub(&root);
-        fs::write(
-            root.join(".rpc_bin"),
-            root.join("fake-pi-rpc.sh").to_str().unwrap(),
-        )
-        .unwrap();
+        let stub = write_selection_stub(&root);
+        fs::write(root.join(".rpc_bin"), stub.to_str().unwrap()).unwrap();
         let (id, _) = test_sessions::create_session(cx, &app_entity, &root);
         let deadline = Instant::now() + Duration::from_secs(5);
         while cx.update(|cx| app_entity.read(cx).components.len()) < 1 {
@@ -3367,12 +3220,8 @@ done
             SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
         ));
         fs::create_dir_all(&root).unwrap();
-        write_selection_stub(&root);
-        fs::write(
-            root.join(".rpc_bin"),
-            root.join("fake-pi-rpc.sh").to_str().unwrap(),
-        )
-        .unwrap();
+        let stub = write_selection_stub(&root);
+        fs::write(root.join(".rpc_bin"), stub.to_str().unwrap()).unwrap();
         let (id, _) = test_sessions::create_session(cx, &app_entity, &root);
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
@@ -3496,6 +3345,7 @@ done
             first.origin.y + first.size.height * 0.5,
         );
         drag_select(handle, cx, from, to);
+
         let sel_before = cx
             .update_window(handle, |_, window, cx| {
                 TextSelection::selected_text(window, cx)

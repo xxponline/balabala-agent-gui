@@ -788,12 +788,8 @@ fn copy_disabled_follows_selection(cx: &mut TestAppContext) {
             .as_nanos()
     ));
     std::fs::create_dir_all(&root).unwrap();
-    write_restore_stub(&root, "cd", 1, false);
-    std::fs::write(
-        root.join(".rpc_bin"),
-        root.join("fake-pi-rpc.sh").to_str().unwrap(),
-    )
-    .unwrap();
+    let stub = write_restore_stub(&root, "cd", 1, false);
+    std::fs::write(root.join(".rpc_bin"), stub.to_str().unwrap()).unwrap();
     let _ = crate::service_layer::test_sessions::create_session(cx, &app, &root);
     let deadline = Instant::now() + Duration::from_secs(5);
     while cx.update(|cx| app.read(cx).components.len()) < 1 {
@@ -972,12 +968,8 @@ fn render_reruns_on_selection_change_without_manual_render(cx: &mut TestAppConte
             .as_nanos()
     ));
     std::fs::create_dir_all(&root).unwrap();
-    write_restore_stub(&root, "cd", 1, false);
-    std::fs::write(
-        root.join(".rpc_bin"),
-        root.join("fake-pi-rpc.sh").to_str().unwrap(),
-    )
-    .unwrap();
+    let stub = write_restore_stub(&root, "cd", 1, false);
+    std::fs::write(root.join(".rpc_bin"), stub.to_str().unwrap()).unwrap();
     let _ = crate::service_layer::test_sessions::create_session(cx, &app, &root);
     let deadline = Instant::now() + Duration::from_secs(5);
     while cx.update(|cx| app.read(cx).components.len()) < 1 {
@@ -1052,12 +1044,8 @@ fn focus_outside_console_does_not_disable_copy(cx: &mut TestAppContext) {
             .as_nanos()
     ));
     std::fs::create_dir_all(&root).unwrap();
-    write_restore_stub(&root, "cd", 1, false);
-    std::fs::write(
-        root.join(".rpc_bin"),
-        root.join("fake-pi-rpc.sh").to_str().unwrap(),
-    )
-    .unwrap();
+    let stub = write_restore_stub(&root, "cd", 1, false);
+    std::fs::write(root.join(".rpc_bin"), stub.to_str().unwrap()).unwrap();
     let _ = crate::service_layer::test_sessions::create_session(cx, &app, &root);
     let deadline = Instant::now() + Duration::from_secs(5);
     while cx.update(|cx| app.read(cx).components.len()) < 1 {
