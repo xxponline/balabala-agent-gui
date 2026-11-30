@@ -2,13 +2,26 @@
 
 记录当前 demo 阶段先简化、但未来需要重新评估的设计权衡。
 
-最近一次对齐: 2026-11-19 (change `agent-service` 落地后), 对照
-`openspec/specs/` 七份主 spec (原五份 + service-lifecycle / service-routing)。
-上一次: 2026-11-15 (embed-pi-shell 换代)。
+最近一次对齐: 2026-11-30 (change `embed-gpui-agent-terminal` 落地后) ——
+渲染层换代波及节逐节重写/改述, 受影响条款对照 `openspec/specs/agent-shell`。
+上一次: 2026-11-19 (change `agent-service` 落地后), 对照 `openspec/specs/`
+七份主 spec (原五份 + service-lifecycle / service-routing)。
+再上一次: 2026-11-15 (embed-pi-shell 换代)。
 
 ## 多 agent 的 IO 调度
 
-**当前选择 (2026-11-19 更新, 随 `agent-service` 换底)**: embed 线程模型不变
+**当前选择 (2026-11-30 更新, 随 `embed-gpui-agent-terminal` 换代)**: 宿主
+零帧管线、零输入转发 —— 会话内容由上游 pi-shell-rs 的 `GPUIAgentTerminal`
+GPUI 组件直接渲染:
+- 每会话一个常驻组件 (绑定经服务控制面建立; 切换不 detach/不重订阅/不重载),
+  缓冲与绘制全部组件自持, 宿主不 drain 任何帧;
+- 输入不经宿主转发: 键盘/IME/滚轮/点击由组件自有 key/mouse 语义处理
+  (spec: Keyboard input forwarding、原生控制台渲染);
+- 尺寸由组件自有 text metrics 推导, 宿主无网格概念, 无双端 resize 同步;
+- 线程: 每会话 ~5 线程 (embed 事件循环 + RPC 泵/读写) 归上游 embed 实现,
+  宿主侧只余服务侧 RPC 线程。
+
+**上一版 (2026-11-19, `agent-service` 换底)**: embed 线程模型不变
 (每 session 一条 embed 事件循环线程 + RPC 泵/读写线程, 约 5 线程/session;
 `AnsiBuffer` 共享无界注入不变), 但**所有权与帧 drain 归 AgentService**:
 - 会话本体 (`EmbeddedApp`) 由服务持有; 服务 50ms 自 tick drain (take_ansi
@@ -21,66 +34,68 @@
 - 输入 (键/滚轮/点击/文本) 改经 Router tell → 服务转发 embed `UiEvent`
   (embed 侧通道与注入语义不变); vt100 渲染 parser 迁 AgentTerminal 本地
   (每会话一个, 全推喂养, 切换零成本)。
-
-**上一版 (2026-11-15, embed-pi-shell)**: PTY 路径已删除; 宿主 50ms 轮询
-统一 drain + 输入后 8ms×4 burst。
-
-**为什么这样选**: 与 embed 架构一致, 实现最简; 50ms 轮询对 TUI 帧粒度够用,
+选型理由: 与 embed 架构一致, 实现最简; 50ms 轮询对 TUI 帧粒度够用,
 burst 消除了输入后的相位抖动。
 
+**上上版 (2026-11-15, embed-pi-shell)**: PTY 路径已删除; 宿主 50ms 轮询
+统一 drain + 输入后 8ms×4 burst。
+
+**为什么这样选**: 组件直渲把渲染/输入/尺寸的全部复杂度封进上游组件,
+宿主只管绑定与切换; 零管线意味着无帧轮询相位、无帧中转、无输入转发链,
+旧版的相位/补采调参与延迟指标一并失去测量对象。
+
 **未来需要重新评估的信号**:
-- session 数到 30+ 时 ~5 线程/session (≈150 线程) 是否成为问题
-- 狂喷输出 (例如粘贴巨量文本) 时 `AnsiBuffer` 在两个 drain 之间无界堆积,
-  vt100 单次解析洪峰
-- 空闲帧显示延迟上限: 双相位 ≤75ms (服务 25ms + GUI 泵 50ms;
-  change agent-service 三次回改后), 输入路径 9-18ms (打字)
-- **长文滚动 vs 原生控制台的差距 (2026-11-20 终判)**: term-rate 全链
-  实测 — 绘制侧帧→画 4-13ms、典型滚动输入→帧 18-25ms (25ms 主 tick
-  后, 曾 52-77ms), 典型总链 ≈10-38ms; 偶发 342-856ms 尖峰 (边界无重绘
-  伪影或 pi 极慢重绘, echo 300ms 窗口已隔离计数 miss)。管线无可挖余量,
-  残余 = pi 侧重绘 O(transcript) — 原生控制台是本地缓冲平移 (零往返),
-  TUI 架构性差距; 若需逼近, 方向在 pi-shell-rs/pi 渲染增量化/虚拟列表
-  > **前提修正 (2026-11-21, change 2026-11-20-streaming-input-echo-latency)**:
-  > 上述"残余 = pi 侧重绘 O(transcript)"成立于渲染链 52-113ms 时代、且未计
-  > H5。流式期输入延迟 (38-617ms) 主因实为 **H5 pi-shell-rs `event_loop`
-  > batch-draw 合并** (输入回显绑进大流式帧、等整批 draw), 非单纯重绘
-  > O(transcript)。已修: 输入类事件优先独立 draw (详见该 change design.md
-  > 归因段)。term-rate 口径: 回显帧 = 代际 > 输入基线的首帧, 但同代际不区分
-  > 流式/回显 (探针盲区), H5 修复后回显才独立成小帧。
+- session 数到 30+ 时 ~5 线程/session (≈150 线程) 是否成为问题 —— 归属
+  上游 pi-shell-rs embed 线程模型, 宿主侧只剩服务 RPC 线程, 立项在上游
+- 狂喷输出 (例如粘贴巨量文本) 的洪峰压力 —— 缓冲与重绘在上游组件内,
+  宿主不经手 (旧版"采样间隙无界堆积"命题随帧管线删除作废)
+- (已销号) 空闲帧显示延迟与输入回显指标 —— 测量对象 (帧轮询管线、输入
+  转发链) 已随换代删除, 实测工具一并移除
+- (已消解) 长文滚动 vs 原生控制台的差距 —— 原生控制台渲染落地后宿主
+  零管线, TUI 架构性差距的根源不复存在 (2026-11-20 终判与其 2026-11-21
+  H5 前提修正随上述实测段一并移除)
 - mio / epoll 选项已作废 — 不再有 pty master fd
 
 **备选方案**:
-- A: embed 帧就绪时事件驱动通知宿主 (condvar / 回调 → `cx.notify`), 替代
-  50ms 轮询 — 需要跨线程安全地打进 GPUI 调度
-- B: `AnsiBuffer` 改有界 + 背压 / 帧合并 (丢中间帧只留最新)
-- C: 线程池化 — 多 session 共享 I/O 线程, 降低每 session 线程数
+- A: 帧就绪时事件驱动通知宿主 (condvar / 回调 → `cx.notify`) — **销号**:
+  上游组件自渲染, 宿主不消费帧, 无轮询对象 (旧版定时帧轮询已删)
+- B: 帧缓冲改有界 + 背压 / 帧合并 — **销号**: 宿主持有的帧缓冲已随旧
+  渲染层删除, 无对象
+- C: 线程池化 — 多 session 共享 I/O 线程, 降低每 session 线程数 —
+  **改述保留**: ~5 线程/session 的问题移交上游 pi-shell-rs (embed 线程
+  模型), 宿主侧只剩服务 RPC 线程; 若立项在上游提
 
 ## 终端尺寸 (resize) 同步
 
-**状态: 已解决** (2026-11-08, change `add-adaptive-terminal-grid`)。
+**状态: 已随渲染层删除** (2026-11-30, change `embed-gpui-agent-terminal`)。
+原结论 (2026-11-08, change `add-adaptive-terminal-grid` 的"已解决") 的
+落点随旧渲染层一并删除:
 
-- spec 新增两条 requirement: **Adaptive terminal grid sizing** (网格行列由
-  可用像素面积 + monospace 字体 metrics 下取整推导, 钳制到安全最小值
-  20×5 — `MIN_GRID_COLS` / `MIN_GRID_ROWS`) 与 **Grid resize propagation**
-  (尺寸变化同一步同时传播到 embed TUI 与 vt100 屏; 未变化不传播;
-  `exited` 会话不 resize 以保留最后画面)。
-- 原"要做的事"全部落地: 每帧从 grid 区域 bounds 算
-  `cols=floor(w/cell_w)`、`rows=floor(h/line_h)` (text system metrics,
-  与 cell-width 渲染共用同一真值); 变化时 `EmbeddedApp::resize()` +
-  `vt100::Parser::set_size()` 同步调用, 同尺寸去重。
-- 不再有 SIGWINCH (无 PTY): embed 侧写共享 size 槽 + `UiEvent::Resize`
-  触发 autoresize。
-- 原固定 100×30 (`COLS`/`ROWS` 常量) 已删除, 首帧量测前用 fallback。
+- spec 两条 requirement **Adaptive terminal grid sizing** 与 **Grid resize
+  propagation** 已从 `agent-shell` 移除;
+- 宿主侧机制全删: 每帧 grid bounds 行列推导 (`MIN_GRID_COLS`/
+  `MIN_GRID_ROWS`、`COLS`/`ROWS` 常量)、`EmbeddedApp::resize()`、
+  `vt100::Parser::set_size()`、`UiEvent::Resize` 传播链。
+
+**当前归属**: resize 归上游 `GPUIAgentTerminal` 组件 —— 以组件自有 text
+metrics 从可用面积推导行列, 宿主无网格概念, 无跨端传播、无同尺寸去重
+需求; "未变化不传播 / `exited` 保留最后画面"一类语义由上游组件自行处理。
+
+- 仍成立的背景: 无 PTY ⇒ 无 SIGWINCH, 尺寸只能经布局路径送达 —— 现由
+  上游组件布局自持。
 
 ## Agent 关闭的优雅退出
 
-**当前选择 (2026-11-15 更新)**: 仍是硬杀, 但已序列化 — `shutdown()` 先发
-`UiEvent::Shutdown` 让 embed 事件循环正常退出并 join, 线程尾部
-`RpcClient::shutdown()` → `Transport::shutdown()` → `child.kill()` (SIGKILL)
-pi 子进程; GUI 不再直接持有 child 句柄。
+**当前选择 (2026-11-30 更新, 随 `embed-gpui-agent-terminal` 换代)**: 仍是
+序列化硬杀, 序列全在 RPC 层 — `RpcSessionIo::shutdown()` → 上游
+`RpcSession::shutdown()` → `RpcClient::shutdown()` 回收 pi 子进程;
+`RpcSession` 的 `Drop` 与显式 shutdown 幂等叠加 (会话句柄销毁即回收);
+GUI 不直接持有 child 句柄。(旧版前置: 先发 `UiEvent::Shutdown` 让 embed
+事件循环正常退出并 join —— embed 事件循环与宿主 `UiEvent` 消息族已随
+换代删除。)
 
-**为什么这样选**: MVP 阶段简化, 立刻释放资源; embed 线程自身干净退出,
-只有 pi 子进程被强杀。
+**为什么这样选**: MVP 阶段简化, 立刻释放资源; 关闭路径全在 RPC 层,
+宿主侧无事件循环线程需收尾, 只有 pi 子进程被强杀。
 
 **spec 约束**: agent-shell "Manual session close" 现在写明 "Closing SHALL
 **immediately** shut down the embedded session (terminating its pi
@@ -90,35 +105,46 @@ process)" — 立项优雅收尾须先开 spec delta。
 - pi agent 正在写文件 / 跑长任务时被强杀, 可能丢数据
 - 用户期望 Ctrl+D / exit 能让 agent 自己收尾
 
-**要做的事**:
-- 关闭时先经 embed 注入通道送 `\x04` (Ctrl+D) 或 `exit\r` (不再是 pty 写)
-- 等 N 秒看子进程是否自己退出 (监听 embed `is_running` / RPC 事件)
-- 没退出再 fallback 到现有 SIGKILL 序列
+**要做的事 (2026-11-30 重述)**: 旧版"经 embed 注入通道送 `\x04` (Ctrl+D)
+或 `exit\r`"的前提随注入通道删除 —— 剩余输入路径只有 RPC command 通道:
+- 关闭前经 RPC command 通道向 pi 发自行退出的请求 (协议能力待上游确认),
+  等 N 秒看子进程是否自己退出 (监听 RPC 事件 / 会话 liveness);
+- 没退出再 fallback 到现有 shutdown kill 序列。
 
 ## 键盘输入范围 (Ctrl 组合键)
 
-**当前选择 (2026-11-15 更新: 已由 spec 定案)**: agent-shell 的 Keyboard
-input forwarding 现在逐键列出可交付集合 — 可打印字符 (含 IME commit)、
-Enter、Backspace、Tab、四个方向键、PageUp、PageDown; 并明确
-**"Ctrl-combination keys SHALL NOT be delivered"**。滚轮 / 点击坐标是另外
-的独立 requirement。面板侧 `handle_key_down` 对 control/platform/function
-修饰键直接早退 (不转发也不拦截传播), 平台快捷键与 IME 菜单照常工作。
+**当前选择 (2026-11-30 更新, 随 `embed-gpui-agent-terminal` 换代)**:
+agent-shell 的 Keyboard input forwarding 逐键列出可交付集合 — 可打印
+字符 (含 IME commit)、Enter、Backspace、Tab、四个方向键、PageUp、
+PageDown、IME 上屏串 (UTF-8 字符); preedit 由 input editor 本地渲染、
+上屏前不达会话 ("SHALL be rendered by the input editor locally and
+SHALL NOT reach the session until committed"); 并明确 **"SHALL be
+handled by its own key semantics and SHALL NOT be delivered as raw
+terminal bytes"** —— console surface 自有快捷键 (清空输入、展开内容等)
+走其自有 key 语义, 不作 raw bytes 下发。滚轮 / 点击坐标是另外的独立
+requirement。旧版"面板 `handle_key_down` 对 control/platform/function
+修饰键早退"已随 GUI 转发层删除 —— 键盘/IME 现由上游组件直处理, 宿主
+不再逐键转发。
 
-**为什么仍是这个选择**: 不再是 demo 简化, 而是 spec 边界 — Ctrl+C 中断、
-Ctrl+R 翻历史等诉求被 spec 明确排除; 另外 Cmd+C 已被选区复制占用
-(Terminal context 的 `TerminalCopy` 绑定)。注意 pi-shell 侧其实已实现一批
-ctrl 快捷键 (ctrl+c 双击退出、ctrl+x/v 复制粘贴、ctrl+t/o 开关…), 但 GUI
-的 control 早退使它们在 embed 路径下全部不可达。
+**为什么仍是这个选择**: 可交付集合仍是 spec 边界 (Ctrl+C 中断、Ctrl+R
+翻历史不在集合内); 但 Ctrl 组合的去向已变 — 旧版 GUI 早退使 pi 侧
+ctrl 快捷键在 embed 路径下全部不可达, 现由组件自有 key 语义按 pi 的
+`key_intent` 路由 (ctrl+c 清空/双击退出、ctrl+d 空闲退出、ctrl+g 外部
+编辑器、ctrl+x 复制消息、ctrl+↑/↓ 消息边界跳转、ctrl+home/end 顶/底 —
+上游 `gpui_agent::terminal` 路由注释 "ctrl 组合 → 滚动键 → 编辑器"),
+均非 raw bytes 下发。Cmd+C 由选区复制占用 (spec: Copy selection with
+Cmd+C; 菜单 Edit > Copy 与平台门控绑定走同一框架 Copy action)。
 
 **未来需要重新评估的信号 (立项时须开 spec delta)**:
 - pi 生成长回复时, 用户想 Ctrl+C 中断
 - 用户想 Ctrl+R 翻历史 / Ctrl+D 退出当前 session
 
 **要做的事 (若立项)**:
-- spec: Keyboard input forwarding 的 "Ctrl-combination keys SHALL NOT be
-  delivered" 开明确例外 (列出允许的组合)
-- 面板: `handle_key_down` 的 control 早退改为按白名单把 Ctrl+字母 映射成
-  对应 ASCII 控制字符 (Ctrl+A=0x01 ... Ctrl+Z=0x1a) 并 stop_propagation
+- spec: Keyboard input forwarding 的可交付集合开明确例外 (列出允许的
+  Ctrl 组合)
+- 落点在上游组件 key 路由 (GUI 侧早退已删, 无可改对象): 按白名单把
+  Ctrl+字母 映射成对应 ASCII 控制字符 (Ctrl+A=0x01 ... Ctrl+Z=0x1a)
+  并交会让
 - 注意区分 Cmd+C (复制, 已占用) 和 Ctrl+C (中断), 取决于平台
 
 ## 统一 sidebar 事件处理器
@@ -200,22 +226,27 @@ agent sessions SHALL NOT be persisted"。
 
 ## IME preedit 在终端里的预览
 
-**当前选择**: 只转发 `ImeEvent::Commit(s)` (上屏后的最终字符串),
-不转发 `Preedit` (候选词预览) 和 `DeleteSurrounding` — 且已是 spec 条款
-(Keyboard input forwarding: "Other IME events (preedit composition,
-surrounding-text deletion) SHALL NOT be delivered"), 立项须开 spec delta。
+**当前选择 (2026-11-30 更新, 随 `embed-gpui-agent-terminal` 换代)**:
+preedit 由上游组件的 input editor 本地渲染, 上屏前不达会话 —— 已是 spec
+条款 (Keyboard input forwarding: "IME composition in progress (preedit)
+SHALL be rendered by the input editor locally and SHALL NOT reach the
+session until committed"; 场景 "IME preedit not forwarded")。宿主侧
+`ImeEvent::Commit/Preedit/DeleteSurrounding` 转发层已随换代删除 —— IME
+全链由组件自理, 无宿主转发可开关; 改语义须开 spec delta。
 
-**为什么这样选**: MVP 阶段先让中文能进会话, 预览是体验优化。
+**为什么仍是这个选择**: 中文输入可用, 预览在 input editor 内即见 (体验
+落点从"网格底部补画"移到编辑器自带预览), 无需宿主参与。
 
 **未来需要重新评估的信号**:
-- 用户抱怨打字时终端里看不到候选词预览, 体验跟原生终端差太多
-- 想做光标位置感知 (DeleteSurrounding 要知道光标在哪)
+- 用户抱怨候选词预览体验与原生终端有差距 (现归上游 input editor)
+- 想做光标位置感知 (DeleteSurrounding 要知道光标在哪) —— 现由组件
+  自持光标, 宿主无从介入
 
-**要做的事**:
-- 在 vt100 网格底部 (或光标下方) 画一个临时预览行
-- 监听 `Preedit { text, active_range_chars }` 事件, 实时更新预览
-- Commit 时把预览行清掉, 把最终文本写到主网格
-- DeleteSurrounding 要反查当前光标位置, 调 parser 删字符
+**要做的事 (2026-11-30 重述)**: 旧版"在 vt100 网格底部画预览行 / 调
+parser 删字符"的前提随网格与 parser 删除 —— 预览与 DeleteSurrounding
+的落点均在上游 input editor:
+- 若预览体验不足: 向上游组件的 input editor 预览路径提改进 (上游立项)
+- DeleteSurrounding 的光标感知由组件自理, 宿主侧无对象
 
 ## 一步切 pane focus (点 sidebar 直接拿焦点)
 
@@ -227,8 +258,11 @@ surrounding-text deletion) SHALL NOT be delivered"), 立项须开 spec delta。
 - specs delta 已同步 ("Sidebar selection grants keyboard and IME focus
   in one step")。
 - 原两步方案 (egui `InteractiveFrame` + `memory.focused`) 已随 egui 删除。
-- 仍待未来: keyboard-only 导航 — sidebar 尚未进 Tab 序, Tab 目前只在
-  终端面板内被转发 (Terminal context 绑定)。
+- 仍待未来: keyboard-only 导航 — sidebar 尚未进 Tab 序, Tab 送活跃
+  中心标签的面板 (spec 场景 "Keystrokes follow the active tab"), 由
+  console surface 自有 key 语义承接; 旧 "Terminal context" Tab 绑定随
+  渲染层换代删除 (现树 `platform_binding` 仅余 context 能力, 实际绑定
+  全为 context=None)。
 
 ## Streaming 活动指示 (badge 视觉反馈)
 
@@ -238,8 +272,9 @@ surrounding-text deletion) SHALL NOT be delivered"), 立项须开 spec delta。
 用户报告 "badge 在 streaming 期间没有实时变动"。诊断结论: **badge 无缺陷** —
 - 创建后即绿: pi 首帧输出极快 (<100ms), 黄点 starting 一闪而过, 肉眼即"直接变绿";
 - streaming 期间不变: running → running **本来就没有状态变化**, spec 无此态;
-- quit 变红 (exited): 实时 ✓ (无头回归测试 `status_badge_refreshes_via_drain_loop`
-  验证全链: drain → notify 转发 → 面板重渲)。
+- quit 变红 (exited): 实时 ✓ (守卫测试 `liveness_no_subscription.rs`
+  钉死全链: `SessionIo::liveness()` 三原子位推三态 → `status.tick` 状态
+  轮询 → notify → 面板重渲; 旧帧链守卫随渲染层换代删除)。
 
 **未来需要重新评估的信号**:
 - 用户明确想要 streaming 时的视觉反馈 (如"让绿点知道它在干活")
@@ -248,11 +283,12 @@ surrounding-text deletion) SHALL NOT be delivered"), 立项须开 spec delta。
 **要做的事** (若立项):
 - spec delta: agent-shell 的 status badge requirement 扩展一个活动态
   (或独立 capability), 定义视觉语义 (脉冲/闪烁/透明度呼吸)
-- 实现点: 与 drain 循环联动 (有帧消费 -> 临时活动态 -> 超时回落 running)
+- 实现点: 活动态信号须取自上游 (组件流式态 / pi 状态快照) 或 RPC 事件 —
+  宿主已无帧消费可联动 (旧帧链联动随帧管线删除)
 - 注意: 活动态是**纯视觉**, 不改变三态语义与 quit 行为
 
 **备选方案**:
-- A: 绿点脉冲动画 (透明度呼吸, 有帧消费时启动, idle 停)
+- A: 绿点脉冲动画 (透明度呼吸, 活动信号有效时启动, idle 停)
 - B: 状态点旁小 spinner 字符 (网格内不可行, 只能 sidebar 侧)
 - C: badge 数字/计数 (如本次会话 token 流量) — 依赖 pi 状态快照
 
@@ -267,11 +303,17 @@ surrounding-text deletion) SHALL NOT be delivered"), 立项须开 spec delta。
 - 上游修复: pi-shell-rs `add-path-tab-completion` (5ec2fee, 2026-11-10) —
   `key_intent` 把无修饰 Tab 分类为 `KeyIntent::ForcePath` → 打开路径补全
   菜单 (force 态); 菜单开着时 Tab 应用当前候选后关菜单。
-- 复验 (2026-11-15, embed 注入): 空输入 + Tab → 路径补全菜单出现
-  (候选列表 + `(1/16)` 计数), 整屏变化 ✓。
+- 复验 (2026-11-15, 当时经 embed 注入路径): 空输入 + Tab → 路径补全菜单
+  出现 (候选列表 + `(1/16)` 计数), 整屏变化 ✓。该注入路径已随渲染层
+  删除 —— 现行等价路径 = console surface 收键 → 组件路由 (同上), 复验
+  须走新路径。
 - 旧诊断里"零反应"另有一层无害解释: 输入行为 `你好好吗hi` 时路径前缀零
   候选 → 按 spec 静默 (零候选才静默关), 并非键未送达。
-- 应用侧交付边界与测试守卫不变 (同上)。
+- 应用侧交付边界与测试守卫已换代: 边界 = spec Keyboard input forwarding
+  可交付集合 (Tab ∈ 集合); 送达 = console surface 自有 key 语义 → 上游
+  组件路由 (`"tab" => Route::ToApp`, 菜单关闭即强制路径补全, 上游
+  `key_intent` 一族); 旧 `TerminalTab` 动作 / `tab_forwards` 计数守卫 /
+  "Tab SHALL be delivered" 字面均随换代删除。
 
 **备选方案**: 原 A (pi-shell-rs 修复 Tab) 已完成; B (文档化已知限制) 作废。
 

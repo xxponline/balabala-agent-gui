@@ -26,7 +26,7 @@ use std::path::PathBuf;
 
 
 /// `AssetOverview` 出站窄缝的 GUI 实现 (change asset-service 5.1;
-/// 形态对齐上方 `AppTerminalBus` —— 面板只表达语义, 不触 `TerminalApp`)。
+/// 窄缝原则: 面板只表达语义, 不直触 `TerminalApp`)。
 struct AppAssetHost {
     app: WeakEntity<TerminalApp>,
 }
