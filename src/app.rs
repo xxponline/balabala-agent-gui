@@ -792,8 +792,9 @@ impl TerminalApp {
         cx: &mut Context<Self>,
     ) {
         // delete-worktree 的会话前置门（change solution-git-worktree 5.1,
-        // design D3 路线 A）：invoke **前**查 sessions_view 官方投影 ——
-        // 属主 project 有 Starting|Running 会话 → notice 拦下, 不发消息。
+        // design D3 路线 A; agent-worktree-sessions D2 删前清场）：invoke
+        // **前**查 sessions_view 官方投影 —— 属主 project 或 worktree 根下
+        // 有会话（任何状态, 含 Exited）→ notice 拦下, 不发消息。
         // 服务端只跑 git 自己的干净门（D2）, 两门各司其职。
         if action_id == solution_service::ACTION_DELETE_WORKTREE {
             if let Some(reason) = self.worktree_delete_blocked(node) {
@@ -822,33 +823,32 @@ impl TerminalApp {
         self.notify_panels(cx);
     }
 
-    /// 会话前置门判据（5.1, design D3 路线 A）：返回 `Some(原因)` = 应拦下。
+    /// 会话前置门判据（5.1, design D3 路线 A; change agent-worktree-sessions
+    /// D2 删前清场）：返回 `Some(原因)` = 应拦下。
     ///
     /// 属主 project = 树镜像里 worktree 层命中的那个 project；拦的条件 =
-    /// 该 project root **或 worktree 自身路径**下有 `Starting|Running` 会话
-    /// （后者为 worktree 会话进场预铺）。镜像缺位/worktree 未登记/投影未到
-    /// → `None` 放行 —— 未知不拦（服务端 git 门还会拒不存在的 worktree）。
+    /// 该 project root **或 worktree 自身路径**下存在**任何状态**（含
+    /// Exited）的会话 —— 删前清场, 侧栏会话行先于 worktree 消失。镜像
+    /// 缺位/worktree 未登记 → `None` 放行 —— 未知不拦（服务端 git 门还会
+    /// 拒不存在的 worktree）。
     fn worktree_delete_blocked(&self, worktree_node: &str) -> Option<String> {
         let wt_path = std::path::PathBuf::from(worktree_node);
-        let canon = |p: &std::path::Path| {
-            std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
-        };
+        let canon =
+            |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
         let wt = canon(&wt_path);
-        let owner = self.service_layer.tree_view()?.hierarchy.iter()
+        let owner = self
+            .service_layer
+            .tree_view()?
+            .hierarchy
+            .iter()
             .flat_map(|s| s.projects.iter())
             .find(|p| p.worktrees.iter().any(|w| canon(&w.path) == wt))?;
         let sessions = self.service_layer.sessions_view()?;
         let busy = sessions.sessions.iter().find(|s| {
-            (canon(&s.project_root) == canon(&owner.desc.root)
-                || canon(&s.project_root) == wt)
-                && matches!(
-                    s.status,
-                    agent_service::contract::SessionStatus::Starting
-                        | agent_service::contract::SessionStatus::Running
-                )
+            canon(&s.project_root) == canon(&owner.desc.root) || canon(&s.project_root) == wt
         })?;
         Some(format!(
-            "{} 下有运行中的 agent ({})",
+            "{} 下有 agent 会话 ({})",
             owner.desc.name, busy.name
         ))
     }
@@ -4904,10 +4904,12 @@ mod tests {
         });
     }
 
-    /// change solution-git-worktree 5.1: delete-worktree 会话前置门
-    /// （design D3 路线 A）—— Running 拦下且**零消息发出**、Exited 放行。
+    /// change solution-git-worktree 5.1 + agent-worktree-sessions D2:
+    /// delete-worktree 会话前置门 = **删前清场** —— 属主 project 或
+    /// worktree 根下有**任何状态**（含 Exited）的会话即拦、零消息发出、
+    /// notice 点名；无任何会话才放行。
     #[gpui_kit::test]
-    fn worktree_delete_gated_by_running_session(cx: &mut TestAppContext) {
+    fn worktree_delete_gated_by_any_session(cx: &mut TestAppContext) {
         use agent_service::contract::{SessionId, SessionInfo, SessionStatus, SessionView};
         use solution_service::ACTION_DELETE_WORKTREE;
 
@@ -4916,16 +4918,13 @@ mod tests {
         cx.run_until_parked();
 
         // 假路径即可 —— 门只比对字符串 (canonicalize 失败回退原值), 不碰盘
-        let proj_root = std::env::temp_dir()
-            .join(format!("wt-gate-proj-{}", std::process::id()));
-        let wt_path = proj_root
-            .join(".balabala.worktrees")
-            .join("feat");
-        let mk_sessions = |status: SessionStatus| SessionView {
+        let proj_root = std::env::temp_dir().join(format!("wt-gate-proj-{}", std::process::id()));
+        let wt_path = proj_root.join(".balabala.worktrees").join("feat");
+        let mk_sessions = |root: &std::path::Path, name: &str, status: SessionStatus| SessionView {
             sessions: std::sync::Arc::from(vec![SessionInfo {
                 id: SessionId(42),
-                name: "pi-1".into(),
-                project_root: proj_root.clone(),
+                name: name.into(),
+                project_root: root.to_path_buf(),
                 status,
             }]),
             active: None,
@@ -4934,8 +4933,9 @@ mod tests {
         // 树镜像: project 带一个 worktree 层 (门的属主解析源)
         app_entity.update(cx, |app, cx| {
             inject_test_workspace(app, "wt-gate");
-            use solution_service::{ProjectDesc, ProjectNode, SolutionItem, SolutionNode,
-                TreeSnapshot, WorktreeNode};
+            use solution_service::{
+                ProjectDesc, ProjectNode, SolutionItem, SolutionNode, TreeSnapshot, WorktreeNode,
+            };
             app.service_layer.set_tree_view_for_test(TreeSnapshot {
                 solutions: std::sync::Arc::from(vec![SolutionItem::Simple {
                     path: proj_root.clone(),
@@ -4965,9 +4965,12 @@ mod tests {
                 }]),
             });
             app.workspace = Some(Workspace::new(proj_root.clone()));
+        });
 
-            // 态1: 属主 project 有 Running 会话 → 拦下
-            app.service_layer.sessions_view = Some(mk_sessions(SessionStatus::Running));
+        // 态1: 属主 project 有 Running 会话 → 拦下 (原语义保持)
+        app_entity.update(cx, |app, cx| {
+            app.service_layer.sessions_view =
+                Some(mk_sessions(&proj_root, "pi-1", SessionStatus::Running));
             app.notice = None;
             app.invoke_solution_action(
                 &wt_path.to_string_lossy(),
@@ -4980,7 +4983,10 @@ mod tests {
         cx.update(|cx| {
             let app = app_entity.read(cx);
             let notice = app.notice.clone().expect("Running 应拦下并出 notice");
-            assert!(notice.contains("删除 worktree"), "notice 点名动作: {notice}");
+            assert!(
+                notice.contains("删除 worktree"),
+                "notice 点名动作: {notice}"
+            );
             assert!(notice.contains("pi-1"), "notice 点名阻塞会话: {notice}");
             assert_eq!(
                 app.service_layer.sol_action_sends, 0,
@@ -4988,9 +4994,56 @@ mod tests {
             );
         });
 
-        // 态2: 同 project 但会话已 Exited → 放行 (消息真的发出)
+        // 态2: 同 project 会话已 Exited → 也拦 (D2 任何状态) + 文案中性化
         app_entity.update(cx, |app, cx| {
-            app.service_layer.sessions_view = Some(mk_sessions(SessionStatus::Exited));
+            app.service_layer.sessions_view =
+                Some(mk_sessions(&proj_root, "pi-1", SessionStatus::Exited));
+            app.notice = None;
+            app.invoke_solution_action(
+                &wt_path.to_string_lossy(),
+                ACTION_DELETE_WORKTREE,
+                "删除 worktree",
+                None,
+                cx,
+            );
+        });
+        cx.update(|cx| {
+            let app = app_entity.read(cx);
+            let notice = app.notice.clone().expect("project 根 Exited 也拦");
+            assert!(notice.contains("pi-1"), "点名: {notice}");
+            assert!(
+                !notice.contains("运行中"),
+                "文案已中性化 (任何状态): {notice}"
+            );
+            assert_eq!(app.service_layer.sol_action_sends, 0, "Exited 同样零消息");
+        });
+
+        // 态3: wt 根会话 Exited → 也拦 (点名; spec: Exited in the worktree)
+        app_entity.update(cx, |app, cx| {
+            app.service_layer.sessions_view =
+                Some(mk_sessions(&wt_path, "feat/pi-1", SessionStatus::Exited));
+            app.notice = None;
+            app.invoke_solution_action(
+                &wt_path.to_string_lossy(),
+                ACTION_DELETE_WORKTREE,
+                "删除 worktree",
+                None,
+                cx,
+            );
+        });
+        cx.update(|cx| {
+            let app = app_entity.read(cx);
+            let notice = app.notice.clone().expect("wt 根 Exited 也拦");
+            assert!(notice.contains("feat/pi-1"), "点名 wt 会话: {notice}");
+            assert_eq!(app.service_layer.sol_action_sends, 0, "wt 根同样零消息");
+        });
+
+        // 态4: 无任何会话 → 放行 (消息真的发出; spec: Clean idle)
+        app_entity.update(cx, |app, cx| {
+            app.service_layer.sessions_view = Some(SessionView {
+                sessions: std::sync::Arc::from(vec![]),
+                active: None,
+            });
             app.notice = None;
             app.invoke_solution_action(
                 &wt_path.to_string_lossy(),
@@ -5004,7 +5057,7 @@ mod tests {
             let app = app_entity.read(cx);
             assert_eq!(
                 app.service_layer.sol_action_sends, 1,
-                "Exited 放行 → 消息发出"
+                "无会话放行 → 消息发出"
             );
             assert!(app.notice.is_none(), "放行路径不在 view 层出 notice");
         });
@@ -5107,5 +5160,365 @@ mod tests {
             !wt_ids.iter().any(|id| id.contains(&without_wt.display().to_string())),
             "无 worktree 的 project 不得有 worktree 行: {wt_ids:?}"
         );
+    }
+
+    /// change agent-worktree-sessions 1.3 (spec: Worktree session creation
+    /// 场景 First session / Empty worktree layer renders no button):
+    /// wt 行后紧跟其 agent 行与 worktree 级 [+ agent]; project 版按钮回归。
+    #[gpui_kit::test]
+    fn worktree_row_renders_sessions_and_new_agent_button(cx: &mut TestAppContext) {
+        use solution_service::{
+            ProjectDesc, ProjectNode, SolutionItem, SolutionNode, TreeSnapshot, WorktreeNode,
+        };
+
+        let history = fresh_history_path();
+        let (handle, app_entity) = open_app(cx, history, None);
+        cx.run_until_parked();
+
+        let ws_path = std::env::temp_dir().join(format!("wt-children-{}", std::process::id()));
+        let with_wt = ws_path.join("with-wt");
+        let without_wt = ws_path.join("without-wt");
+        let wt_path = ws_path.join(".balabala.worktrees").join("feat");
+
+        app_entity.update(cx, |app, cx| {
+            inject_test_workspace(app, "wt-children");
+            let mk_project = |root: std::path::PathBuf, wts: Vec<WorktreeNode>| ProjectNode {
+                desc: ProjectDesc {
+                    name: root
+                        .file_name()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
+                    root,
+                    is_git: true,
+                },
+                worktrees: wts.into(),
+                actions: solution_service::project_actions(&[]),
+            };
+            app.service_layer.set_tree_view_for_test(TreeSnapshot {
+                solutions: std::sync::Arc::from(vec![SolutionItem::Simple {
+                    path: ws_path.clone(),
+                    register_to_asset_manager: true,
+                    git_enabled: true,
+                }]),
+                hierarchy: std::sync::Arc::from(vec![SolutionNode {
+                    item: SolutionItem::Simple {
+                        path: ws_path.clone(),
+                        register_to_asset_manager: true,
+                        git_enabled: true,
+                    },
+                    projects: std::sync::Arc::from(vec![
+                        mk_project(
+                            with_wt.clone(),
+                            vec![WorktreeNode {
+                                path: wt_path.clone(),
+                                branch: Some("feat".into()),
+                                actions: solution_service::worktree_actions(),
+                            }],
+                        ),
+                        mk_project(without_wt.clone(), vec![]),
+                    ]),
+                    actions: std::sync::Arc::from([]),
+                }]),
+            });
+            app.workspace = Some(Workspace::new(ws_path.clone()));
+            // 两层各一会话 (直设投影缝, 同 worktree_delete 门测试)
+            use agent_service::contract::{SessionId, SessionInfo, SessionStatus, SessionView};
+            app.service_layer.sessions_view = Some(SessionView {
+                sessions: std::sync::Arc::from(vec![
+                    SessionInfo {
+                        id: SessionId(1),
+                        name: "feat/pi-1".into(),
+                        project_root: wt_path.clone(),
+                        status: SessionStatus::Running,
+                    },
+                    SessionInfo {
+                        id: SessionId(2),
+                        name: "with-wt/pi-1".into(),
+                        project_root: with_wt.clone(),
+                        status: SessionStatus::Running,
+                    },
+                ]),
+                active: None,
+            });
+            app.solution_overview.update(cx, |_, cx| cx.notify());
+        });
+        cx.run_until_parked();
+
+        let texts = render_texts(handle, cx);
+        // 按钮: wt 1 + project 2 (空 wt 层 project 不产 wt 按钮)
+        assert_eq!(
+            texts.iter().filter(|t| *t == "+ agent").count(),
+            3,
+            "+ agent 按钮数 = wt1 + project2: {texts:?}"
+        );
+
+        // 顺序断言走元素 id 序 (agent 行无 test_text, texts() 看不见)
+        let ids = cx
+            .update_window(handle, |_, window, cx| {
+                use gpui_kit::test::TestQueryExt;
+                window.render_frame(cx);
+                window
+                    .elements()
+                    .iter()
+                    .filter_map(|e| e.path().last().map(|id| id.to_string()))
+                    .collect::<Vec<_>>()
+            })
+            .expect("update window");
+        let pos = |pref: &str| {
+            ids.iter()
+                .position(|i| i.starts_with(pref))
+                .unwrap_or_else(|| panic!("应有锚点 {pref}, 实际: {ids:?}"))
+        };
+        let w = pos(&format!("worktree-name-{}", wt_path.display()));
+        let a1 = pos("agent-name-1"); // wt 会话 (id=1)
+        let b1 = pos(&format!("new-agent-label-{}", wt_path.display()));
+        let a2 = pos("agent-name-2"); // project 会话 (id=2)
+        let b2 = pos(&format!("new-agent-label-{}", with_wt.display()));
+        let b3 = pos(&format!("new-agent-label-{}", without_wt.display()));
+        assert!(
+            w < a1 && a1 < b1,
+            "wt 行 → wt 会话 → wt [+ agent] 顺序: {ids:?}"
+        );
+        assert!(
+            b1 < a2 && a2 < b2,
+            "wt 组完整先于 project 会话与其按钮: {ids:?}"
+        );
+        assert!(b2 < b3, "两个 project 按钮各在其 project 段: {ids:?}");
+        assert_eq!(
+            ids.iter()
+                .filter(|i| i.starts_with("worktree-name-"))
+                .count(),
+            1,
+            "空 wt 层无 wt 行: {ids:?}"
+        );
+    }
+
+    /// change agent-worktree-sessions 2.1 (spec: Cwd equals worktree path
+    /// + Worktree session creation 场景 First session): 点 wt 行 [+ agent]
+    /// → CreateReq{root=wt.path} → 会话 project_root=wt、成为 active、
+    /// 中心 pane 切入，且 stub 真 spawn 的 pwd.txt 实证 cwd = wt 目录。
+    #[gpui_kit::test]
+    fn worktree_button_click_creates_session_with_worktree_root(cx: &mut TestAppContext) {
+        let history = fresh_history_path();
+        let (handle, app_entity) = open_app(cx, history, None);
+        cx.run_until_parked();
+
+        let full = app_entity.update(cx, |app, cx| inject_test_workspace(app, "wt-click"));
+        let proj_root = std::path::PathBuf::from(&full);
+        let wt_dir = proj_root.join(".balabala.worktrees").join("feat");
+        fs::create_dir_all(&wt_dir).unwrap();
+
+        // 树加 worktree 层 (inject 的树无层 → 覆盖注入)
+        app_entity.update(cx, |app, cx| {
+            use solution_service::{
+                ProjectDesc, ProjectNode, SolutionItem, SolutionNode, TreeSnapshot, WorktreeNode,
+            };
+            app.service_layer.set_tree_view_for_test(TreeSnapshot {
+                solutions: std::sync::Arc::from(vec![SolutionItem::Simple {
+                    path: proj_root.clone(),
+                    register_to_asset_manager: true,
+                    git_enabled: false,
+                }]),
+                hierarchy: std::sync::Arc::from(vec![SolutionNode {
+                    item: SolutionItem::Simple {
+                        path: proj_root.clone(),
+                        register_to_asset_manager: true,
+                        git_enabled: false,
+                    },
+                    projects: std::sync::Arc::from(vec![ProjectNode {
+                        desc: ProjectDesc {
+                            name: proj_root
+                                .file_name()
+                                .map(|s| s.to_string_lossy().into_owned())
+                                .unwrap_or_default(),
+                            root: proj_root.clone(),
+                            is_git: false,
+                        },
+                        worktrees: std::sync::Arc::from(vec![WorktreeNode {
+                            path: wt_dir.clone(),
+                            branch: Some("feat".into()),
+                            actions: solution_service::worktree_actions(),
+                        }]),
+                        actions: solution_service::project_actions(&[]),
+                    }]),
+                    actions: std::sync::Arc::from([]),
+                }]),
+            });
+            app.solution_overview.update(cx, |_, cx| cx.notify());
+        });
+        cx.run_until_parked();
+
+        // 真 spawn: .pi_bin 标记在 wt 目录 → 工厂真 spawn stub (cwd = wt)
+        let stub_dir = temp_dir("wt-click-stub");
+        let stub = write_stub(&stub_dir);
+        fs::write(wt_dir.join(".pi_bin"), stub.to_str().unwrap()).unwrap();
+
+        // 首帧渲染 → 点击 wt 行自己的 [+ agent] (载荷 = wt 路径)
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.click(format!("new-agent-label-{}", wt_dir.display()), cx);
+        })
+        .expect("update window");
+
+        // 等回执落投影 (同 create_session 泵法: run_until_parked + 手动 poll)
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let id = loop {
+            cx.run_until_parked();
+            app_entity.update(cx, |app, cx| app.poll_sessions(cx));
+            let found = app_entity.read_with(cx, |app, _| {
+                app.service_layer.sessions_view().and_then(|v| {
+                    v.sessions
+                        .iter()
+                        .find(|s| s.project_root == wt_dir)
+                        .map(|s| s.id)
+                })
+            });
+            if let Some(id) = found {
+                break id;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "点击 [+ agent] 后 wt 会话应创建"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        cx.run_until_parked();
+
+        // project_root = wt 路径 + 新建即 active + 命名 = wt 目录末段/pi-1
+        let (root_ok, active_ok, name) = app_entity.read_with(cx, |app, _| {
+            let v = app.service_layer.sessions_view().expect("投影应有");
+            let s = v
+                .sessions
+                .iter()
+                .find(|s| s.id == id)
+                .expect("新会话在投影中");
+            (
+                s.project_root == wt_dir,
+                v.active == Some(id),
+                s.name.clone(),
+            )
+        });
+        assert!(root_ok, "会话 root = wt 路径 (cwd 语义)");
+        assert!(active_ok, "服务新建即 active");
+        assert_eq!(name, "feat/pi-1", "命名 = wt 目录末段/pi-1");
+
+        // cwd 实证: 真 spawn 的 stub 写 pwd.txt = 其 cwd
+        let pwd = fs::read_to_string(wt_dir.join("pwd.txt")).expect("stub 应在 cwd 写 pwd.txt");
+        let want = std::fs::canonicalize(&wt_dir).unwrap();
+        let got = std::fs::canonicalize(pwd.trim()).unwrap();
+        assert_eq!(got, want, "pi 进程 cwd 应为 wt 目录: {pwd:?}");
+
+        // 中心 pane 切入: 状态栏显示 active 会话的 root (wt 路径)
+        let texts = render_texts(handle, cx);
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.contains(&wt_dir.display().to_string())),
+            "状态栏应显示 wt 路径, 实际: {texts:?}"
+        );
+        let row_found = cx
+            .update_window(handle, |_, window, _cx| {
+                window.try_find(format!("agent-name-{id}")).is_some()
+            })
+            .expect("update window");
+        assert!(row_found, "wt 会话行已渲染");
+
+        let _ = fs::remove_dir_all(&proj_root);
+        let _ = fs::remove_dir_all(&stub_dir);
+    }
+
+    /// change agent-worktree-sessions 2.2 (spec 场景: Counters are
+    /// independent per container + First session in a worktree 的标签):
+    /// project 与 wt 各建一会话 → `<proj>/pi-1` 与 `feat/pi-1` 并存、
+    /// 互不顶号 (计数按 root 分桶, agent-service 零改动)。
+    #[gpui_kit::test]
+    fn worktree_and_project_counters_are_independent(cx: &mut TestAppContext) {
+        let history = fresh_history_path();
+        let (handle, app_entity) = open_app(cx, history, None);
+        cx.run_until_parked();
+
+        let full = app_entity.update(cx, |app, cx| inject_test_workspace(app, "wt-count"));
+        let proj_root = std::path::PathBuf::from(&full);
+        let wt_dir = proj_root.join(".balabala.worktrees").join("feat");
+
+        // 树加 worktree 层 (同 2.1 夹具; 计数测试不需真目录/真 spawn)
+        app_entity.update(cx, |app, cx| {
+            use solution_service::{
+                ProjectDesc, ProjectNode, SolutionItem, SolutionNode, TreeSnapshot, WorktreeNode,
+            };
+            app.service_layer.set_tree_view_for_test(TreeSnapshot {
+                solutions: std::sync::Arc::from(vec![SolutionItem::Simple {
+                    path: proj_root.clone(),
+                    register_to_asset_manager: true,
+                    git_enabled: false,
+                }]),
+                hierarchy: std::sync::Arc::from(vec![SolutionNode {
+                    item: SolutionItem::Simple {
+                        path: proj_root.clone(),
+                        register_to_asset_manager: true,
+                        git_enabled: false,
+                    },
+                    projects: std::sync::Arc::from(vec![ProjectNode {
+                        desc: ProjectDesc {
+                            name: proj_root
+                                .file_name()
+                                .map(|s| s.to_string_lossy().into_owned())
+                                .unwrap_or_default(),
+                            root: proj_root.clone(),
+                            is_git: false,
+                        },
+                        worktrees: std::sync::Arc::from(vec![WorktreeNode {
+                            path: wt_dir.clone(),
+                            branch: Some("feat".into()),
+                            actions: solution_service::worktree_actions(),
+                        }]),
+                        actions: solution_service::project_actions(&[]),
+                    }]),
+                    actions: std::sync::Arc::from([]),
+                }]),
+            });
+            app.solution_overview.update(cx, |_, cx| cx.notify());
+        });
+        cx.run_until_parked();
+
+        // 各建一会话 (进程内 TestSession, 零 spawn — 计数与 spawn 无关)
+        let (pid_proj, _) = test_sessions::create_session(cx, &app_entity, &proj_root);
+        let (pid_wt, _) = test_sessions::create_session(cx, &app_entity, &wt_dir);
+        cx.run_until_parked();
+
+        let (name_proj, name_wt) = app_entity.read_with(cx, |app, _| {
+            let v = app.service_layer.sessions_view().expect("投影应有");
+            let get = |id| {
+                v.sessions
+                    .iter()
+                    .find(|s| s.id == id)
+                    .map(|s| s.name.clone())
+                    .expect("会话在投影中")
+            };
+            (get(pid_proj), get(pid_wt))
+        });
+        let proj_seg = proj_root
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        assert_eq!(name_proj, format!("{proj_seg}/pi-1"), "project 计数从 1 起");
+        assert_eq!(
+            name_wt, "feat/pi-1",
+            "wt 计数独立 — 共用桶会让它变 pi-2: {name_wt}"
+        );
+
+        // 两行作为独立项都渲染
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                window.try_find(format!("agent-name-{pid_proj}")).is_some(),
+                "project 会话行渲染"
+            );
+            assert!(
+                window.try_find(format!("agent-name-{pid_wt}")).is_some(),
+                "wt 会话行渲染"
+            );
+        })
+        .expect("update window");
     }
 }

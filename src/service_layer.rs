@@ -290,9 +290,9 @@ pub struct ServiceLayer {
     #[cfg(test)]
     pub(crate) asset_action_sends: usize,
     /// 测试观测面：`solution.action` 发送次数 —— task 5.1 会话前置门
-    /// （design D3 路线 A）的判据：Running 拦下 ⇒ 本计数不增；
-    /// Exited 放行 ⇒ 增 1。[`Self::submit_action`] 是 solution 动作的
-    /// 唯一写入口。
+    /// （design D3 路线 A; agent-worktree-sessions D2 删前清场）的判据：
+    /// 有会话（任何状态, 含 Exited）拦下 ⇒ 本计数不增；无任何会话放行
+    /// ⇒ 增 1。[`Self::submit_action`] 是 solution 动作的唯一写入口。
     #[cfg(test)]
     pub(crate) sol_action_sends: usize,
     /// 项目树镜像（`tree_changed` 快照 + 操作回执自带快照；视图/交树渲染源）。

@@ -143,6 +143,9 @@ pub struct WorktreeRow {
     pub name: String,
     /// 服务为该节点声明的动作 (右键菜单源, 恒含 delete, design D5)。
     pub actions: Vec<ActionDesc>,
+    /// 展开时渲染的 agent 行 (change agent-worktree-sessions: worktree
+    /// 会话按 root 归到本行; project 折叠时为空)。
+    pub agents: Vec<AgentRow>,
     /// 仓库状态徽标 (change solution-git-sync D4): None = 未观测 (灰)。
     pub badge: Option<RepoState>,
 }
@@ -199,6 +202,26 @@ pub struct SidebarSnapshot {
     pub ws: Option<WsView>,
 }
 
+/// 按 root 把会话归成 agent 行 (project 行与 worktree 行共用 —— change
+/// agent-worktree-sessions: 会话按其 root 落到所属容器行; 裸等值、与
+/// 创建载荷同源, 不需要 badge_key 式归一)。
+fn agent_rows_for(sessions: Option<&SessionView>, root: &std::path::Path) -> Vec<AgentRow> {
+    sessions
+        .map(|v| {
+            v.sessions
+                .iter()
+                .filter(|s| s.project_root == root)
+                .map(|s| AgentRow {
+                    id: s.id,
+                    name: s.name.clone(),
+                    status: s.status,
+                    is_active: v.active == Some(s.id),
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default()
+}
+
 /// 组装一个 project 行 (含其 agent/worktree 行; project 折叠时两者为空)。
 fn project_row(
     p: &solution_service::ProjectNode,
@@ -210,20 +233,7 @@ fn project_row(
     let agents = if collapsed {
         Vec::new()
     } else {
-        sessions
-            .map(|v| {
-                v.sessions
-                    .iter()
-                    .filter(|s| s.project_root == desc.root)
-                    .map(|s| AgentRow {
-                        id: s.id,
-                        name: s.name.clone(),
-                        status: s.status,
-                        is_active: v.active == Some(s.id),
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default()
+        agent_rows_for(sessions, &desc.root)
     };
     let worktrees = if collapsed {
         Vec::new()
@@ -242,6 +252,7 @@ fn project_row(
                             .unwrap_or_default()
                     }),
                 actions: w.actions.to_vec(),
+                agents: agent_rows_for(sessions, &w.path),
                 badge: None, // 由 snapshot() 按徽标表回填
             })
             .collect::<Vec<_>>()
@@ -378,9 +389,17 @@ impl Render for SolutionOverviewPanel {
                     rows.push(build_project_row(project, cx).into_any_element());
                     if !project.collapsed {
                         // hierarchy 第三层 (change solution-git-worktree 5.3):
-                        // worktree 行紧跟其 project, 位于 agent 行之前
+                        // worktree 行紧跟其 project, 位于 agent 行之前;
+                        // change agent-worktree-sessions: wt 行成父行 ——
+                        // 其 agent 行与自己的 [+ agent] 紧随其后
                         for wt in &project.worktrees {
                             rows.push(build_worktree_row(wt, cx).into_any_element());
+                            for agent in &wt.agents {
+                                rows.push(build_agent_row(agent, cx).into_any_element());
+                            }
+                            rows.push(
+                                build_new_agent_button(wt.path.clone(), cx).into_any_element(),
+                            );
                         }
                         for agent in &project.agents {
                             rows.push(build_agent_row(agent, cx).into_any_element());
@@ -926,4 +945,67 @@ fn build_add_solution_button(cx: &mut Context<SolutionOverviewPanel>) -> Statefu
                 .child("+ add solution")
                 .test_text("+ add solution"),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    // 显式导入, 不用 `use super::*` —— 顶层 `gpui_kit::*` 会把 `#[test]`
+    // 宏遮蔽掉 (launcher/mod.rs、app.rs 同款教训)。
+    use super::project_row;
+    use agent_service::contract::{SessionId, SessionInfo, SessionStatus, SessionView};
+    use solution_service::{ProjectDesc, ProjectNode, WorktreeNode};
+
+    fn mk_session(id: u64, name: &str, root: &std::path::Path) -> SessionInfo {
+        SessionInfo {
+            id: SessionId(id),
+            name: name.into(),
+            project_root: root.to_path_buf(),
+            status: SessionStatus::Running,
+        }
+    }
+
+    /// change agent-worktree-sessions 1.2 (spec 场景: Worktree session
+    /// renders under its worktree row): 会话按 root 分行 —— wt 会话落
+    /// wt 行, project 会话留 project 行, 互不串行。
+    #[test]
+    fn worktree_sessions_group_under_their_worktree_row() {
+        let proj = std::path::Path::new("/ws/foo");
+        let wt = std::path::Path::new("/ws/.balabala.worktrees/feat");
+        let ws = crate::workspace::Workspace::new(std::path::PathBuf::from("/ws"));
+        let p = ProjectNode {
+            desc: ProjectDesc {
+                name: "foo".into(),
+                root: proj.to_path_buf(),
+                is_git: true,
+            },
+            worktrees: std::sync::Arc::from(vec![WorktreeNode {
+                path: wt.to_path_buf(),
+                branch: Some("feat".into()),
+                actions: solution_service::worktree_actions(),
+            }]),
+            actions: solution_service::project_actions(&[]),
+        };
+        let sessions = Some(&SessionView {
+            sessions: std::sync::Arc::from(vec![
+                mk_session(1, "foo/pi-1", proj),
+                mk_session(2, "feat/pi-1", wt),
+            ]),
+            active: None,
+        });
+
+        let row = project_row(&p, &ws, sessions);
+        assert_eq!(row.agents.len(), 1, "project 行只收 project 根会话");
+        assert_eq!(row.agents[0].name, "foo/pi-1");
+        assert_eq!(row.worktrees.len(), 1);
+        let wtr = &row.worktrees[0];
+        assert_eq!(wtr.agents.len(), 1, "wt 行只收 wt 根会话 (不串行)");
+        assert_eq!(wtr.agents[0].name, "feat/pi-1");
+        assert_eq!(wtr.agents[0].id, SessionId(2));
+
+        // project 折叠 → 两层会话行都不入树 (既有折叠语义覆盖 wt 层)
+        let mut ws_collapsed = crate::workspace::Workspace::new(std::path::PathBuf::from("/ws"));
+        ws_collapsed.collapsed_projects.insert(proj.to_path_buf());
+        let row = project_row(&p, &ws_collapsed, sessions);
+        assert!(row.agents.is_empty() && row.worktrees.is_empty());
+    }
 }
