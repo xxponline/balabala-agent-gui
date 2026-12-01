@@ -1189,7 +1189,7 @@
         // 加 solution (工作区外项目) → 增量注册, 无重启 (5.2: create ask)
         let p2 = temp_ws("chain-p2");
         std::fs::write(p2.join("second.rs"), "x").unwrap();
-        app.update(cx, |app, cx| app.request_create_solution(p2.clone(), cx));
+        app.update(cx, |app, cx| app.request_create_solution(p2.clone(), true, true, cx));
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
             cx.run_until_parked();

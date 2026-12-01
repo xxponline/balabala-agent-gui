@@ -471,8 +471,14 @@ pub struct GetTreeReq;
 ///
 /// 不带 `workspace_dir` — 落盘目标由服务持有的绑定决定（design D5），
 /// 而非每个请求重申一遍。
+///
+/// 两个 `Option<bool>` 与 [`ConfigureReq`] 同形（change solution-create-flags
+/// design D1）：`None` = 未指定 → 服务端按 enabled 落地（与文件缺省口径
+/// 一致），显式值原样写入 item。
 pub struct CreateReq {
     pub path: PathBuf,
+    pub register_to_asset_manager: Option<bool>,
+    pub git_enabled: Option<bool>,
 }
 
 /// 配置 solution（`None` 字段 = 不改；同值重放 = no-op，spec: idempotent）。

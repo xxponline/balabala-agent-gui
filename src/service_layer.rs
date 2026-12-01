@@ -1977,7 +1977,11 @@ mod tests {
             .submit_action(
                 ACTION_CREATE,
                 None,
-                Some(Payload::new(CreateReq { path: proj.clone() })),
+                Some(Payload::new(CreateReq {
+                    path: proj.clone(),
+                    register_to_asset_manager: None,
+                    git_enabled: None,
+                })),
                 "创建 solution",
             )
             .expect("submit create");

@@ -334,6 +334,58 @@ fn precheck_rows_gate_submit(cx: &mut TestAppContext) {
     assert!(texts.iter().any(|t| t.contains("unique solution: ok")), "{texts:?}");
 }
 
+// ---------- change solution-create-flags 3.1: 两个创建 flag 勾选框 ----------
+
+#[gpui_kit::test]
+fn flag_checkboxes_render_checked_by_default(cx: &mut TestAppContext) {
+    let (handle, app) = open_app(cx);
+    cx.run_until_parked();
+    seed_and_open(cx, &app, "flags");
+    open_entry_in(cx, handle, &app);
+
+    // 默认勾选 (D4: 硬编码旧值 = 文件缺省口径)
+    assert!(
+        cx.update(|cx| {
+            let a = app.read(cx);
+            let p = a.sol_config_panel.as_ref().expect("签在场");
+            let pr = p.read(cx);
+            pr.register_to_asset_manager && pr.git_enabled
+        }),
+        "两 flag 默认勾选"
+    );
+    let texts = render_texts(handle, cx);
+    assert!(
+        texts.iter().any(|t| t.contains("[x] 注册到资产树")),
+        "注册勾选框应渲染: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t.contains("[x] git 管理")),
+        "git 勾选框应渲染: {texts:?}"
+    );
+
+    // 点击 → 局部状态翻转 + 文案变 [ ] (另一 flag 不受影响)
+    cx.update_window(handle, |_, window, cx| {
+        window.click("solution-config-flag-register".to_string(), cx);
+    })
+    .expect("click flag");
+    assert!(
+        cx.update(|cx| {
+            let a = app.read(cx);
+            !a.sol_config_panel.as_ref().unwrap().read(cx).register_to_asset_manager
+        }),
+        "点击取消勾选"
+    );
+    let texts = render_texts(handle, cx);
+    assert!(
+        texts.iter().any(|t| t.contains("[ ] 注册到资产树")),
+        "取消后文案: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t.contains("[x] git 管理")),
+        "另一 flag 不受影响: {texts:?}"
+    );
+}
+
 // ---------- 3.3: 提交成功 → 自关 + 追加 item（外部 root 接受） ----------
 
 #[gpui_kit::test]
@@ -398,7 +450,7 @@ fn duplicate_root_blocks_second_submit(cx: &mut TestAppContext) {
     let root = temp_dir("dup-root");
 
     // 先经既有缝建一次 (项目在树)
-    app.update(cx, |app, cx| app.request_create_solution(root.clone(), cx));
+    app.update(cx, |app, cx| app.request_create_solution(root.clone(), true, true, cx));
     wait_for(
         cx,
         &app,
@@ -439,6 +491,162 @@ fn duplicate_root_blocks_second_submit(cx: &mut TestAppContext) {
         .and_then(|v| v.as_str())
         .unwrap_or_default();
     assert_eq!(Path::new(p), root.as_path(), "唯一条目应是该 root: {json}");
+}
+
+// ---------- change solution-create-flags 3.2: 提交透传勾选值 ----------
+
+#[gpui_kit::test]
+fn submit_passes_checkbox_values(cx: &mut TestAppContext) {
+    let (handle, app) = open_app(cx);
+    cx.run_until_parked();
+    let ws = seed_and_open(cx, &app, "flags-submit");
+    let flags = |items: &[serde_json::Value], i: usize| {
+        (
+            items[i].get("register_to_asset_manager").and_then(|v| v.as_bool()),
+            items[i].get("git_enabled").and_then(|v| v.as_bool()),
+        )
+    };
+
+    // (a) 默认勾选提交 → 两 flag 皆 Some(true)
+    let root_a = temp_dir("flags-root-a");
+    open_entry_in(cx, handle, &app);
+    set_path_in(cx, handle, &app, &root_a);
+    let panel = cx.update(|cx| app.read(cx).sol_config_panel.clone().unwrap());
+    panel.update(cx, |panel, cx| panel.submit(cx));
+    wait_for(
+        cx,
+        &app,
+        |a| {
+            a.service_layer
+                .tree_view()
+                .is_some_and(|t| t.solutions.len() == 1)
+        },
+        "默认勾选提交落定",
+    );
+    let items: Vec<serde_json::Value> = serde_json::from_str(&solutions_json(&ws))
+        .unwrap_or_else(|e| panic!("合法 JSON: {e}"));
+    assert_eq!(items.len(), 1, "一条 item");
+    assert_eq!(flags(&items, 0), (Some(true), Some(true)), "默认 → 双 true");
+    wait_for(
+        cx,
+        &app,
+        |a| !a.open_tabs.contains_key(SOLUTION_CONFIG_TAB_KEY),
+        "成功自关",
+    );
+
+    // (b) 取消注册勾选 → register Some(false), git 不动
+    let root_b = temp_dir("flags-root-b");
+    open_entry_in(cx, handle, &app);
+    set_path_in(cx, handle, &app, &root_b);
+    render_texts(handle, cx); // 框架落帧, 观测口可用
+    cx.update_window(handle, |_, window, cx| {
+        window.click("solution-config-flag-register".to_string(), cx);
+    })
+    .expect("click register flag");
+    let panel = cx.update(|cx| app.read(cx).sol_config_panel.clone().unwrap());
+    panel.update(cx, |panel, cx| panel.submit(cx));
+    wait_for(
+        cx,
+        &app,
+        |a| {
+            a.service_layer
+                .tree_view()
+                .is_some_and(|t| t.solutions.len() == 2)
+        },
+        "取消勾选后提交落定",
+    );
+    let items: Vec<serde_json::Value> = serde_json::from_str(&solutions_json(&ws))
+        .unwrap_or_else(|e| panic!("合法 JSON: {e}"));
+    assert_eq!(items.len(), 2, "两条 item");
+    assert_eq!(
+        flags(&items, 1),
+        (Some(false), Some(true)),
+        "取消注册 → false, git 未动 → true"
+    );
+}
+
+// ---------- change solution-create-flags 3.3: 规格场景端到端 ----------
+
+/// spec delta 场景: Unchecking registration keeps the project out of the
+/// asset tree — 左槽两行照常出现, 资产侧不注册; 尾部正对照证明资产
+/// 管道本身在本 harness 里是通的 (防空洞断言)。
+#[gpui_kit::test]
+fn unchecking_registration_keeps_project_out_of_asset_tree(cx: &mut TestAppContext) {
+    use asset_service::contract::AssetState;
+
+    let (handle, app) = open_app(cx);
+    cx.run_until_parked();
+    let _ws = seed_and_open(cx, &app, "e2e-noreg");
+    let root = temp_dir("e2e-noreg-root");
+    let canon = fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
+
+    open_entry_in(cx, handle, &app);
+    set_path_in(cx, handle, &app, &root);
+    render_texts(handle, cx); // 落帧, 观测口可用
+    cx.update_window(handle, |_, window, cx| {
+        window.click("solution-config-flag-register".to_string(), cx);
+    })
+    .expect("click register flag");
+    let panel = cx.update(|cx| app.read(cx).sol_config_panel.clone().unwrap());
+    panel.update(cx, |panel, cx| panel.submit(cx));
+
+    // solution 行 + project 行出现在左槽 (mirror 落定)
+    wait_for(
+        cx,
+        &app,
+        |a| {
+            a.service_layer
+                .tree_view()
+                .is_some_and(|t| t.tree().projects.iter().any(|p| p.root == canon))
+        },
+        "create 落定",
+    );
+    let rows = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            (
+                window
+                    .try_find(format!("solution-name-solution://{}", canon.display()))
+                    .is_some(),
+                window
+                    .try_find(format!("project-name-{}", canon.display()))
+                    .is_some(),
+            )
+        })
+        .expect("render");
+    assert!(rows.0, "左槽 solution 行出现");
+    assert!(rows.1, "左槽 project 行出现");
+
+    // 泵若干轮 → 资产侧始终无该项目 (不注册)
+    for _ in 0..5 {
+        pump(cx, &app);
+    }
+    cx.update(|cx| {
+        let a = app.read(cx);
+        match a.service_layer.asset_view().map(|s| s.state.clone()) {
+            None | Some(AssetState::Empty) => {}
+            Some(AssetState::Forest { nodes }) => {
+                panic!("未注册却落树: {nodes:?}")
+            }
+            Some(other) => panic!("未注册却进入 {other:?}"),
+        }
+    });
+
+    // 正对照: 默认勾选创建的第二项照常注册 → 管道通, 上面的空态非空洞
+    let root2 = temp_dir("e2e-reg-root");
+    app.update(cx, |app, cx| {
+        app.request_create_solution(root2.clone(), true, true, cx)
+    });
+    wait_for(
+        cx,
+        &app,
+        |a| {
+            a.service_layer
+                .asset_view()
+                .is_some_and(|s| matches!(s.state, AssetState::Forest { .. }))
+        },
+        "对照项照常注册落树",
+    );
 }
 
 // ---------- 3.3: 未提交关闭 → 零写入 ----------

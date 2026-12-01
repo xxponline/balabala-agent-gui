@@ -874,8 +874,10 @@ impl SolutionService {
         };
         self.items.push(SolutionItem::Simple {
             path,
-            register_to_asset_manager: true,
-            git_enabled: true,
+            // 请求值原样落地, `None` = 未指定 → enabled (design D1, 与
+            // 文件缺省口径一致)
+            register_to_asset_manager: create_req.register_to_asset_manager.unwrap_or(true),
+            git_enabled: create_req.git_enabled.unwrap_or(true),
         });
         let snap = self.snapshot().await;
         match loader::save_items(&ws_dir, &self.items) {
@@ -1030,12 +1032,26 @@ mod tests {
     /// 写入口单点后的 create 信封（design D6）：`KIND_ACTION` + `args`，
     /// `node = None`（workspace 级动作, design D4）。
     fn create_env(path: PathBuf) -> service_core::Envelope {
+        create_env_with(path, None, None)
+    }
+
+    /// 带 flag 的 create 信封（change solution-create-flags design D1：
+    /// `None` = 未指定 → enabled）。
+    fn create_env_with(
+        path: PathBuf,
+        register_to_asset_manager: Option<bool>,
+        git_enabled: Option<bool>,
+    ) -> service_core::Envelope {
         ask_env(
             KIND_ACTION,
             ActionInvoke {
                 node: None,
                 action_id: ACTION_CREATE.to_string(),
-                args: Some(Payload::new(CreateReq { path })),
+                args: Some(Payload::new(CreateReq {
+                    path,
+                    register_to_asset_manager,
+                    git_enabled,
+                })),
             },
         )
     }
@@ -1240,6 +1256,90 @@ mod tests {
         let on_disk = loader::load_items(&ws).expect("落盘可读");
         assert_eq!(on_disk.len(), 1, "create 应写进绑定的目录");
         assert_eq!(on_disk[0].path(), foo.as_path());
+    }
+
+    /// change solution-create-flags 1.2: create 请求的两个 flag 原样落盘;
+    /// `None` = 未指定 → enabled (design D1, 与文件缺省口径一致)。
+    #[test]
+    fn create_persists_requested_flags() {
+        let ws = temp_ws("create-flags");
+        let alpha = make_project(&ws, "alpha");
+        let beta = make_project(&ws, "beta");
+        let (ctx, msg) = test_ctx(10);
+        let mut svc = SolutionService::new(ctx);
+        drive(
+            &mut svc,
+            ask_env(KIND_LOAD, LoadReq {
+                workspace_dir: ws.clone(),
+            }),
+        );
+        assert!(last_reply(&msg).is_ok(), "空 solutions load 成功");
+
+        // 显式 register=false、git 未指定 → false / true
+        drive(&mut svc, create_env_with(alpha, Some(false), None));
+        assert!(last_reply(&msg).is_ok(), "带 flag create 成功");
+        // 两个都未指定 → 双 enabled (兼容硬编码时代的旧口径)
+        drive(&mut svc, create_env_with(beta, None, None));
+        assert!(last_reply(&msg).is_ok(), "未指定 create 成功");
+
+        let on_disk = loader::load_items(&ws).expect("落盘可读");
+        assert_eq!(on_disk.len(), 2, "两条 item");
+        let flags = |i: &SolutionItem| match i {
+            SolutionItem::Simple {
+                register_to_asset_manager,
+                git_enabled,
+                ..
+            } => (*register_to_asset_manager, *git_enabled),
+        };
+        assert_eq!(
+            flags(&on_disk[0]),
+            (false, true),
+            "显式 false 原样落地, None → enabled"
+        );
+        assert_eq!(flags(&on_disk[1]), (true, true), "None/None → 双 enabled");
+    }
+
+    /// change solution-create-flags 1.3: 创建时 register=false → project
+    /// 进 solution 树但不进交树 (spec delta 场景: Unchecking registration
+    /// keeps the project out of the asset tree); 默认创建则照常交树。
+    #[test]
+    fn create_with_register_false_keeps_project_out_of_handoff() {
+        let ws = temp_ws("create-noreg");
+        let alpha = make_project(&ws, "alpha");
+        let beta = make_project(&ws, "beta");
+        let (ctx, msg) = test_ctx(10);
+        let mut svc = SolutionService::new(ctx);
+        drive(
+            &mut svc,
+            ask_env(KIND_LOAD, LoadReq {
+                workspace_dir: ws.clone(),
+            }),
+        );
+        assert!(last_reply(&msg).is_ok(), "空 solutions load 成功");
+
+        // register=false 创建 → 树有、交树无
+        drive(&mut svc, create_env_with(alpha, Some(false), Some(true)));
+        let snap = last_reply(&msg).unwrap();
+        assert_eq!(
+            snap.tree().projects.len(),
+            1,
+            "solution 树含新建 project"
+        );
+        assert!(
+            snap.handoff().projects.is_empty(),
+            "未注册 project 不进交树"
+        );
+
+        // 对照：未指定（enabled）创建 → 照常交树
+        drive(&mut svc, create_env_with(beta, None, None));
+        let snap = last_reply(&msg).unwrap();
+        assert_eq!(snap.tree().projects.len(), 2, "两 project 都在树");
+        assert_eq!(
+            snap.handoff().projects.len(),
+            1,
+            "注册开启的才进交树"
+        );
+        assert_eq!(snap.handoff().projects[0].name, "beta");
     }
 
     /// 2.3 + 2.4: 三层错误归属 (design D4/D6, 实施期定案 C) —

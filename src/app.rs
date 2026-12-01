@@ -702,7 +702,16 @@ impl TerminalApp {
     /// ValidChecker（design D6）: 同 path 已存在 → 原样不变。提交入信箱
     /// 即置 `sol_config_inflight`（回执成败由 `poll_sessions` 消费 → 行内
     /// 错误 / 成功自关, specs/project-model delta 结果分支）。
-    pub(crate) fn request_create_solution(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+    ///
+    /// 两个 flag = 创建时指定的配置（change solution-create-flags D1）:
+    /// 表单勾选原样透传, `None` 语义在服务端（未指定 → enabled）。
+    pub(crate) fn request_create_solution(
+        &mut self,
+        path: PathBuf,
+        register_to_asset_manager: bool,
+        git_enabled: bool,
+        cx: &mut Context<Self>,
+    ) {
         // 落盘目标由服务持有的绑定给出 (design D5) — 这里只需确认有工作区。
         if self.workspace.is_none() {
             return;
@@ -719,7 +728,11 @@ impl TerminalApp {
         let result = self.service_layer.submit_action(
             SOL_ACTION_CREATE,
             None,
-            Some(Payload::new(SolCreateReq { path })),
+            Some(Payload::new(SolCreateReq {
+                path,
+                register_to_asset_manager: Some(register_to_asset_manager),
+                git_enabled: Some(git_enabled),
+            })),
             "添加 solution",
         );
         match result {
@@ -3915,7 +3928,7 @@ pub(crate) mod tests {
         wait_sol_settled(cx, &app_entity, |app| app.workspace.is_some(), "打开落定");
 
         // 成功支: create p1 → 镜像 1 项, 无红条无 notice
-        app_entity.update(cx, |app, cx| app.request_create_solution(p1.clone(), cx));
+        app_entity.update(cx, |app, cx| app.request_create_solution(p1.clone(), true, true, cx));
         wait_sol_settled(
             cx,
             &app_entity,
@@ -3939,7 +3952,7 @@ pub(crate) mod tests {
         //  已不再影响写入位置 — 只能从绑定的目标下手)
         break_persist(&ws);
         app_entity.update(cx, |app, cx| {
-            app.request_create_solution(p2.clone(), cx);
+            app.request_create_solution(p2.clone(), true, true, cx);
         });
         wait_sol_settled(cx, &app_entity, |app| app.notice.is_some(), "写失败 notice");
         cx.update(|cx| {
@@ -3955,6 +3968,50 @@ pub(crate) mod tests {
             let t = app.service_layer.tree_view().unwrap();
             assert_eq!(t.tree().projects.len(), 2, "写失败仍进内存 (spec)");
             assert!(t.tree().projects.iter().any(|p| p.root == p2));
+        });
+    }
+
+    /// change solution-create-flags 2.2: 提交缝透传 flag — 创建时指定
+    /// register=false → 树快照里该 solution 的 item 值为 false (design D1)。
+    #[gpui_kit::test]
+    fn create_seam_passes_register_flag(cx: &mut TestAppContext) {
+        let history = fresh_history_path();
+        let (_handle, app_entity) = open_app(cx, history, None);
+        let ws = temp_dir("sol-flags");
+        fs::create_dir_all(&ws).unwrap();
+        project_model::create_workspace_files(&ws).unwrap();
+        let p1 = ws.join("noreg");
+        fs::create_dir_all(&p1).unwrap();
+        app_entity.update(cx, |app, cx| app.begin_open(ws.clone(), cx));
+        wait_sol_settled(cx, &app_entity, |app| app.workspace.is_some(), "打开落定");
+
+        // 创建时指定 register=false, git 未动 (true)
+        app_entity.update(cx, |app, cx| {
+            app.request_create_solution(p1.clone(), false, true, cx)
+        });
+        wait_sol_settled(
+            cx,
+            &app_entity,
+            |app| {
+                app.service_layer
+                    .tree_view()
+                    .is_some_and(|t| !t.solutions.is_empty())
+            },
+            "create 落定",
+        );
+        cx.update(|cx| {
+            let app = app_entity.read(cx);
+            let t = app.service_layer.tree_view().unwrap();
+            match &t.solutions[0] {
+                solution_service::SolutionItem::Simple {
+                    register_to_asset_manager,
+                    git_enabled,
+                    ..
+                } => {
+                    assert!(!*register_to_asset_manager, "register=false 原样进快照");
+                    assert!(*git_enabled, "git 未指定 → enabled");
+                }
+            }
         });
     }
 
@@ -3982,7 +4039,11 @@ pub(crate) mod tests {
                 .submit_action(
                     SOL_ACTION_CREATE,
                     None,
-                    Some(Payload::new(SolCreateReq { path })),
+                    Some(Payload::new(SolCreateReq {
+                        path,
+                        register_to_asset_manager: None,
+                        git_enabled: None,
+                    })),
                     "ZZZ-unrelated-wording",
                 )
                 .expect("submit create");
@@ -4033,7 +4094,11 @@ pub(crate) mod tests {
                 .submit_action(
                     SOL_ACTION_CREATE,
                     None,
-                    Some(Payload::new(SolCreateReq { path: target })),
+                    Some(Payload::new(SolCreateReq {
+                        path: target,
+                        register_to_asset_manager: None,
+                        git_enabled: None,
+                    })),
                     "ZZZ-unrelated-wording",
                 )
                 .expect("submit create");
@@ -4271,7 +4336,7 @@ pub(crate) mod tests {
 
         // 提交 — 走 request_create_solution → `ActionInvoke` 单点 (design D6)
         app_entity.update(cx, |app, cx| {
-            app.request_create_solution(target.clone(), cx)
+            app.request_create_solution(target.clone(), true, true, cx)
         });
         wait_sol_settled(
             cx,
@@ -4292,7 +4357,7 @@ pub(crate) mod tests {
 
         // create_is_noop 前置检 (design D6: view 与 Server 同一 ValidChecker)
         app_entity.update(cx, |app, cx| {
-            app.request_create_solution(target.clone(), cx)
+            app.request_create_solution(target.clone(), true, true, cx)
         });
         cx.run_until_parked();
         cx.update(|cx| {
@@ -4873,7 +4938,10 @@ pub(crate) mod tests {
             &a, &wt_parent, "feat",
         ))
         .expect("wt 注册");
-        let wt = wt_parent.join("feat");
+        // 归一到 canonical: 树里 worktree 行的路径来自 git 枚举 (realpath,
+        // macOS 上 temp_dir 的 /var 是 /private/var 的 symlink) — 不归一则
+        // 键对不上行, Linux CI 无 symlink 所以一直绿 (存量 macOS 测试 bug)。
+        let wt = fs::canonicalize(wt_parent.join("feat")).expect("wt 路径归一");
         let items = serde_json::json!([
             {"type": "simple", "path": a.display().to_string()},
             {"type": "simple", "path": b.display().to_string()}
@@ -5224,7 +5292,7 @@ pub(crate) mod tests {
         // add-solution (5.2: create ask + 镜像/注册同步)
         let project_dir = ws.join("bar");
         fs::create_dir_all(&project_dir).unwrap();
-        app_entity.update(cx, |app, cx| app.request_create_solution(project_dir.clone(), cx));
+        app_entity.update(cx, |app, cx| app.request_create_solution(project_dir.clone(), true, true, cx));
         wait_sol_settled(
             cx,
             &app_entity,
@@ -5588,7 +5656,7 @@ pub(crate) mod tests {
         fs::create_dir_all(&pdir).unwrap();
         fs::write(pdir.join("main.rs"), "x").unwrap();
         // 5.2: create 走 ask (picker 之后的发送点), 回执/树变更经泵消费
-        app_entity.update(cx, |app, cx| app.request_create_solution(pdir.clone(), cx));
+        app_entity.update(cx, |app, cx| app.request_create_solution(pdir.clone(), true, true, cx));
         wait_sol_settled(
             cx,
             &app_entity,

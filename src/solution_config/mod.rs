@@ -77,6 +77,11 @@ impl Prechecks {
 pub struct SolutionConfigPanel {
     /// path 输入（焦点即签焦点 — spec: Keystrokes follow the active tab）。
     pub(crate) input: Entity<InputState>,
+    /// 创建时指定的两个 flag（change solution-create-flags D4）：默认
+    /// 勾选 = 硬编码旧值 = 文件缺省口径；面板局部状态（fresh 签回默认，
+    /// 创建前无既有 item 可读）。
+    pub(crate) register_to_asset_manager: bool,
+    pub(crate) git_enabled: bool,
     /// tab 标题（`title()` 直读, 测试经此断言）。
     pub(crate) title: SharedString,
     /// 弱引用 app：读树快照预检 + 提交走 app 缝。
@@ -100,6 +105,8 @@ impl SolutionConfigPanel {
         let _input_sub = cx.observe(&watched, |_, _, cx| cx.notify());
         Self {
             input,
+            register_to_asset_manager: true,
+            git_enabled: true,
             title: SOLUTION_CONFIG_TAB_KEY.into(),
             app,
             panel_id: PanelId::from(cx.entity_id()),
@@ -137,6 +144,7 @@ impl SolutionConfigPanel {
     }
 
     /// 提交（click 监听器与测试共用缝; 走 app 缝 → Create ask, design D3）。
+    /// 两个勾选值原样透传（change solution-create-flags 3.2）。
     pub(crate) fn submit(&mut self, cx: &mut Context<Self>) {
         if !self.can_submit(cx) {
             return; // spec: submission is disabled … failing precheck shown
@@ -144,8 +152,10 @@ impl SolutionConfigPanel {
         let raw = self.path_value(cx);
         // canonicalize 与旧 picker 流一致（存在性已由预检把门, 失败兜底原值）。
         let path = std::fs::canonicalize(&raw).unwrap_or_else(|_| PathBuf::from(raw));
+        let register = self.register_to_asset_manager;
+        let git = self.git_enabled;
         let app = self.app.clone();
-        app.update(cx, |app, cx| app.request_create_solution(path, cx))
+        app.update(cx, |app, cx| app.request_create_solution(path, register, git, cx))
             .ok();
     }
 }
@@ -238,6 +248,34 @@ impl Render for SolutionConfigPanel {
             this.submit(cx);
         }));
 
+        // 创建时指定的两个 flag（change solution-create-flags D4）：面板
+        // 局部状态, 默认勾选；文案与右键菜单同词 (D3 — 同概念同说法)。
+        // id 挂测试观测/点击口 (同 error 行款: 按 id 断言, 不按文案)。
+        let on_toggle_register: ClickListener =
+            Box::new(cx.listener(move |this, _ev, _window, cx| {
+                this.register_to_asset_manager = !this.register_to_asset_manager;
+                cx.notify();
+            }));
+        let on_toggle_git: ClickListener = Box::new(cx.listener(move |this, _ev, _window, cx| {
+            this.git_enabled = !this.git_enabled;
+            cx.notify();
+        }));
+        let flag_row = |id: &'static str, label: &'static str, on: bool, click: ClickListener| {
+            let text = format!("[{}] {label}", if on { "x" } else { " " });
+            div()
+                .id(id)
+                .test_support() // 观测注册: 点击/断言按 id (error 行同款)
+                .cursor_pointer()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .text_xs()
+                .text_color(theme_muted)
+                .on_click(click)
+                .child(div().child(text.clone()).test_text(text))
+        };
+
         let row = |label: &str, ok: bool| -> String {
             format!("{label}: {}", status(ok))
         };
@@ -295,12 +333,24 @@ impl Render for SolutionConfigPanel {
                                     .child(div().child("browse…").test_text("browse…")),
                             ),
                     )
-                    // 右栏: 三预检 + 提交 + 行内错误
+                    // 右栏: 两个创建 flag + 三预检 + 提交 + 行内错误
                     .child(
                         div()
                             .flex()
                             .flex_col()
                             .gap_2()
+                            .child(flag_row(
+                                "solution-config-flag-register",
+                                "注册到资产树",
+                                self.register_to_asset_manager,
+                                on_toggle_register,
+                            ))
+                            .child(flag_row(
+                                "solution-config-flag-git",
+                                "git 管理",
+                                self.git_enabled,
+                                on_toggle_git,
+                            ))
                             .child(div().child(row_empty.clone()).test_text(row_empty))
                             .child(div().child(row_uniq.clone()).test_text(row_uniq))
                             .child(div().child(row_dir.clone()).test_text(row_dir))
