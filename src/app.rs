@@ -2238,8 +2238,19 @@ pub(crate) mod tests {
         std::thread::sleep(Duration::from_millis(300)); // 补全类异步往返落定
         let base_ids = identities(cx);
         assert_eq!(base_ids.len(), 2, "双组件在场");
-        let base_state = state_of(cx, a);
-        assert!(base_state.contains("swA-2"), "A 状态底料: {base_state}");
+        // 尾部 reduce (end → flush → transcript 条目) 由后台线程投递, 而 sleep
+        // 不泵执行器 → 盲断言会读到 0 条 (时序竞态, 排查 2026-12-01: 单跑
+        // 连红, sleep 后补一次泵即绿)。轮询到条目落定, 与本文件其它 wait 同款。
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let base_state = loop {
+            cx.run_until_parked();
+            let st = state_of(cx, a);
+            if st.contains("swA-2") {
+                break st;
+            }
+            assert!(Instant::now() < deadline, "A 状态底料: {st}");
+            std::thread::sleep(Duration::from_millis(20));
+        };
         let log_lines = |cx: &mut TestAppContext| -> usize {
             let _ = cx;
             roots
