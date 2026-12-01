@@ -456,6 +456,14 @@ impl SolutionService {
             ))));
             return;
         }
+        // 归一到与 git 枚举同口径 (design D1): 树里 worktree 行的路径来自
+        // git 自己的枚举 (realpath), 绑定 ws_dir 可能含 symlink — 不归一则
+        // 新行徽标键与行路径对不上, 绿标永远落不到行上; Windows 的
+        // canonicalize 带 `\\?\` 前缀, 过 strip_verbatim_prefix 与 on_create
+        // 同款。归一失败兜底原文 (不劣于现状)。
+        let parent = std::fs::canonicalize(&parent)
+            .map(|p| loader::strip_verbatim_prefix(&p))
+            .unwrap_or(parent);
         // 秒回 accepted = 操作前快照 (层级真变由完成后的 TreeChanged 送达)
         let snap = self.snapshot().await;
         self.reply_to(env, Ok(snap));
@@ -2426,6 +2434,68 @@ mod tests {
         // 不逃出 worktrees 目录
         drive(&mut svc, create_wt_env(&git_p, ".."));
         assert!(matches!(last_reply(&msg), Err(OpError::Git(_))), "`..` 应拒");
+    }
+
+    /// fix-worktree-badge-canonical-path 1.2: create 完成事件回传的徽标
+    /// path 必须与 git 枚举出的行路径同口径 —— 工作区经 symlink 别名绑定
+    /// 时 (macOS /var、自建软链), 两形态不等则新行徽标键对不上行, 恒灰。
+    /// unix-only: 需要真 symlink 制造两形态差异 (Windows 无此形态,
+    /// `\\?\\` 前缀由 strip_verbatim_prefix 单测覆盖)。
+    #[cfg(unix)]
+    #[test]
+    fn create_worktree_badge_path_matches_git_enumeration_via_symlink() {
+        use crate::contract::{WatchReq, KIND_GIT_OP_FINISHED, KIND_WATCH};
+
+        let real = temp_ws("wt-sym");
+        let git_p = make_git_project(&real, "gitproj");
+        std::fs::write(
+            loader::solutions_path(&real),
+            serde_json::json!([{"type": "simple", "path": git_p}]).to_string(),
+        )
+        .unwrap();
+
+        // symlink 别名: load 绑定走别名, git 枚举返回实体路径
+        let link = real.with_file_name(format!(
+            "{}-link",
+            real.file_name().unwrap().to_string_lossy()
+        ));
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+
+        let (ctx, msg) = test_ctx(10);
+        let mut svc = SolutionService::new(ctx);
+        drive(&mut svc, ask_env(KIND_WATCH, WatchReq));
+        drive(
+            &mut svc,
+            ask_env(KIND_LOAD, LoadReq {
+                workspace_dir: link.clone(),
+            }),
+        );
+        assert!(last_reply(&msg).is_ok(), "经 symlink 别名 load 成功");
+
+        drive(&mut svc, create_wt_env(&git_p, "symwt"));
+        assert!(last_reply(&msg).is_ok(), "create 应 accepted");
+        drive_bg(&mut svc, &msg, 10);
+
+        // git 枚举口径: TreeChanged 快照里的行路径
+        let snap = last_tree_changed(&msg);
+        let layer = wt_layer(&snap, &git_p);
+        assert_eq!(layer.len(), 1, "行应在快照");
+        let row = layer[0].path.display().to_string();
+
+        // 徽标口径: 完成事件 statuses[].path
+        let fin = msg
+            .sent()
+            .into_iter()
+            .filter(|e| e.kind == KIND_GIT_OP_FINISHED)
+            .filter_map(|e| e.downcast::<crate::contract::GitOpFinished>().ok().cloned())
+            .find(|d| d.action_id == crate::contract::ACTION_CREATE_WORKTREE)
+            .expect("create 完成事件");
+        assert_eq!(fin.statuses.len(), 1, "create 成功 → 单条状态");
+        assert_eq!(
+            fin.statuses[0].path, row,
+            "徽标 path 必须与 git 枚举行同口径 (否则新行徽标恒灰)"
+        );
     }
 
     /// change solution-git-worktree 4.2 验证：脏树被 git 拒且目录原封、
