@@ -1216,7 +1216,7 @@ impl TerminalApp {
                         .await;
                     if let Ok(data) = data {
                         let _ = weak.update(cx, |term, cx| {
-                            term.restore_messages(&data);
+                            term.restore_messages(&data, cx);
                             cx.notify(); // 状态整体重建 → 重绘（否则实体不脏, render 复用旧树）
                         });
                     }
