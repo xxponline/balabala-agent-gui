@@ -13,14 +13,18 @@
 //! R3 外壳：`TerminalApp::render` 的外层容器承载本模块产出的 DockArea，
 //! 未来 titlebar/状态栏/覆盖层挂同一容器。
 
+use gpui_kit::base::dock::PanelId;
 use gpui_kit::component::dock::{panel_handle, DockArea, DockLayout, DockPlacement, DockSkin};
 use gpui_kit::*;
+use service_manager::Payload;
 
 use crate::app::TerminalApp;
 use crate::solution_overview::SolutionOverviewPanel;
 use std::sync::Arc;
 use asset_service::contract::{AssetKind, TreeSnapshot};
 use asset_service::panel::{AssetHost, AssetOverview};
+use tickets_service::contract::TicketSnapshot;
+use tickets_service::panel::{TicketHost, TicketsPanel};
 use crate::property_detail_manager::OpenObject;
 use std::path::PathBuf;
 
@@ -77,6 +81,113 @@ impl AssetHost for AppAssetHost {
         self.app
             .update(cx, |app, cx| app.close_right_dock(window, cx))
             .ok();
+    }
+}
+
+/// `TicketsPanel` 出站窄缝的 GUI 实现（change add-tickets-service task 4.4；
+/// 形态对齐上方 `AppAssetHost` —— 面板只表达语义，读镜像/关坞全经此处）。
+struct AppTicketHost {
+    app: WeakEntity<TerminalApp>,
+}
+
+impl AppTicketHost {
+    fn new(app: WeakEntity<TerminalApp>) -> Arc<Self> {
+        Arc::new(Self { app })
+    }
+}
+
+impl TicketHost for AppTicketHost {
+    fn right_dock_open(&self, cx: &App) -> bool {
+        self.app.upgrade().is_some_and(|app| {
+            app.read(cx)
+                .dock_area
+                .read(cx)
+                .is_dock_open(DockPlacement::Right)
+        })
+    }
+
+    fn ticket_view(&self, cx: &App) -> Option<TicketSnapshot> {
+        self.app
+            .upgrade()?
+            .read(cx)
+            .service_layer
+            .ticket_view()
+            .cloned()
+    }
+
+    fn focus_active_center_panel(&self, window: &mut Window, cx: &mut App) {
+        self.app
+            .update(cx, |app, cx| app.focus_active_center_panel(window, cx))
+            .ok();
+    }
+
+    fn close_right_dock(&self, window: &mut Window, cx: &mut App) {
+        self.app
+            .update(cx, |app, cx| app.close_right_dock(window, cx))
+            .ok();
+    }
+}
+
+/// change add-tickets-service 6.2: `tickets` debug section 的宿主窄缝。
+/// **cfg 门控**：view 模块是 debug-only（release 无消费方）。
+#[cfg(debug_assertions)]
+pub struct AppTicketsDebugHost {
+    app: WeakEntity<TerminalApp>,
+}
+
+#[cfg(debug_assertions)]
+impl AppTicketsDebugHost {
+    pub fn new(app: WeakEntity<TerminalApp>) -> Arc<Self> {
+        Arc::new(Self { app })
+    }
+}
+
+#[cfg(debug_assertions)]
+impl tickets_service::TicketsDebugHost for AppTicketsDebugHost {
+    fn snapshot(&self, cx: &App) -> Option<TicketSnapshot> {
+        self.app
+            .upgrade()?
+            .read(cx)
+            .service_layer
+            .ticket_view()
+            .cloned()
+    }
+
+    fn dispatch(
+        &self,
+        request: tickets_service::ops::ParsedRequest,
+        cx: &mut App,
+    ) -> Result<(), String> {
+        use tickets_service::contract::{
+            KIND_CLAIM, KIND_COMPLETE, KIND_CREATE, KIND_DELETE, KIND_FINALIZE, KIND_UPDATE,
+        };
+        use tickets_service::ops::ParsedRequest;
+        let (kind, payload) = match request {
+            ParsedRequest::Create(req) => (KIND_CREATE, Payload::new(req)),
+            ParsedRequest::Update(req) => (KIND_UPDATE, Payload::new(req)),
+            ParsedRequest::Claim(req) => (KIND_CLAIM, Payload::new(req)),
+            ParsedRequest::Complete(req) => (KIND_COMPLETE, Payload::new(req)),
+            ParsedRequest::Finalize(req) => (KIND_FINALIZE, Payload::new(req)),
+            ParsedRequest::Delete(req) => (KIND_DELETE, Payload::new(req)),
+        };
+        // 服务拒绝经回执通道回到视图（spec: visible error）；同步发送失败
+        // （服务未装载/离线）直接作为可见错误返回。
+        self.app
+            .update(cx, |app, _| {
+                app.service_layer
+                    .submit_ticket_op(kind, payload)
+                    .map(|_| ())
+            })
+            .map_err(|_| "app unavailable".to_string())?
+            .map_err(|e| e.to_string())
+    }
+
+    fn result(&self, cx: &App) -> Option<(u64, tickets_service::contract::OpResult)> {
+        self.app
+            .upgrade()?
+            .read(cx)
+            .service_layer
+            .ticket_debug_result()
     }
 }
 
@@ -255,6 +366,9 @@ pub struct ShellParts {
     /// 改名 `asset_view` → `asset_overview`（task 5.3：与镜像字段
     /// `service_layer.asset_view` 区分开 —— 那个才是数据）。
     pub asset_overview: Entity<AssetOverview>,
+    /// 票券面板（change add-tickets-service task 4.4/5.2）：右槽 tab group
+    /// 的第二签，读 service_layer 票券镜像。
+    pub tickets_panel: Entity<TicketsPanel>,
 }
 
 /// 在 `TerminalApp::new(window, cx, None)` 内调用。
@@ -281,6 +395,11 @@ pub fn build(
     let right = cx.new(|cx| {
         AssetOverview::new(AppAssetHost::new(weak_app.clone()), cx)
     });
+    // change add-tickets-service 5.2: 第二签进同一右槽 tab group（gpui-base
+    // `add_panel_inner` 的 first_tab_group → InsertTarget::Tabs）。
+    let tickets = cx.new(|cx| {
+        TicketsPanel::new(AppTicketHost::new(weak_app.clone()), cx)
+    });
 
     dock_area.update(cx, |area, cx| {
         // 必须 panel_handle 包装（spike §10.5）；先 add 建 dock,
@@ -299,6 +418,17 @@ pub fn build(
             window,
             cx,
         );
+        // add_panel_inner 的第二签默认 activate —— 显式选回资产签
+        // （dock-layout spec: asset-overview tab active on startup）。
+        let asset_panel_id = PanelId::from(right.entity_id());
+        area.add_panel_view(
+            panel_handle(tickets.clone()),
+            DockPlacement::Right,
+            Some(px(240.)),
+            window,
+            cx,
+        );
+        area.select_panel(asset_panel_id, window, cx);
         // D5: 左 dock 是 spec 固定家具（+ new workspace / [+ agent] 必须可达）
         area.set_dock_collapsible(DockPlacement::Left, false, window, cx);
         // R5: 中心主面板 = DockLayout 单 pane（未来分屏用 h_split()）
@@ -314,6 +444,7 @@ pub fn build(
         solution_overview,
         console_surface,
         asset_overview: right,
+        tickets_panel: tickets,
     }
 }
 
@@ -323,3 +454,9 @@ pub fn build(
 #[cfg(test)]
 #[path = "asset_overview_tests.rs"]
 mod asset_overview_tests;
+
+// 票券面板/右槽 tab group 的 bin 侧集成测试（change add-tickets-service
+// 4.4/5.2/5.3）：驱动 TerminalApp + 真实票券服务。
+#[cfg(test)]
+#[path = "tickets_tests.rs"]
+mod tickets_tests;

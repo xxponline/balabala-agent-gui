@@ -1,0 +1,40 @@
+[package]
+name = "tickets-service"
+version = "0.1.0"
+edition.workspace = true
+description = "票券域总线服务 (change add-tickets-service): 记录/状态机/因果链 + SQLite 持久化 + 右槽票券面板 + debug 结构化调用"
+
+[dependencies]
+# design D1 依赖边: tickets-service -> service-core (对齐 agent/asset/solution
+# —— 骨架侧职责不进服务 crate)。
+service-core = { path = "../service-core" }
+# design D1: 结构化操作词汇 (OpSpec / 字段级校验) —— 中立 crate, 不依赖
+# schemars; debug 视图与未来 agent 工具共享同一份规格与校验器。
+op-schema = { path = "../op-schema" }
+# design D8: 请求类型的 JSON Schema 由持有类型的本 crate 派生 —— 规格与
+# 类型同源, 不会漂移。
+schemars = "1.2.3"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+# design D4: 同步 SQLite 实现。**新的下载面** (bundled SQLite) —— 全仓
+# 唯一新增依赖; 无 runtime、无连接池, 与 handler 线程无耦合 (handler 侧
+# 一律经 spawn_blocking, design D5)。
+rusqlite = { version = "0.43", features = ["bundled"] }
+# 同步 I/O 必须走阻塞池 (asset-service 同款): runtime 是 worker_threads(1),
+# 协作式 spawn_task 扛不住同步 SQLite。
+# **features 与 asset-service / agent-service / service-manager 完全一致**
+# (同一编译单元; 否则 TypeId 分叉)。
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"] }
+# design D10: 票券面板住本 crate (asset-overview 形态) —— 仅 panel 用,
+# 服务核心不碰 GPUI。
+gpui-kit = "0.9.0"
+
+[dev-dependencies]
+# 实例态测试驱动 Service::handle 返回的 future (executor-agnostic)。
+futures = "0.3"
+# debug 视图渲染行测试 (task 6.3): 无头窗口 + ElementSnapshot (GUI 同款)。
+gpui-kit = { version = "0.9.0", features = ["test-support"] }
+
+# add-core-logging 3.3: 采纳 workspace print 守门
+[lints]
+workspace = true

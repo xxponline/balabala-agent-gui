@@ -113,6 +113,23 @@ pub fn register_builtin() {
             .into()
         },
     });
+    // change add-tickets-service 6.2: tickets section — 结构化调用 (操作
+    // 选择 + 手写 JSON 经 op-schema 校验 → 总线 ask)。view 住 crate,
+    // 经窄缝 `TicketsDebugHost` 读镜像 / 分发 / 取回执 (lua 同款接线)。
+    register(DebugSection {
+        id: "tickets",
+        title: "tickets",
+        factory: |_, cx| {
+            let app = cx.weak_entity();
+            cx.new(|cx| {
+                tickets_service::TicketsDebugView::new(
+                    cx,
+                    crate::shell::AppTicketsDebugHost::new(app),
+                )
+            })
+            .into()
+        },
+    });
 }
 
 /// 菜单项 action (task 6.2 产出 section 项 / 6.3 分发接线): 点击 Debug
@@ -259,6 +276,22 @@ mod tests {
         assert_eq!(sec.title, "lua-index", "标题与 spec 的节名一致");
         assert!(
             section_by_id("lua-index").is_some(),
+            "section_by_id 可查 (开签入口消费)"
+        );
+    }
+
+    /// change add-tickets-service 6.2: 装配期注册含 `tickets` section
+    /// (spec: debug-console 票券 section)。
+    #[test]
+    fn register_builtin_includes_tickets_section() {
+        register_builtin();
+        let sec = sections()
+            .into_iter()
+            .find(|s| s.id == "tickets")
+            .expect("register_builtin 须登记 tickets");
+        assert_eq!(sec.title, "tickets", "标题与 spec 的节名一致");
+        assert!(
+            section_by_id("tickets").is_some(),
             "section_by_id 可查 (开签入口消费)"
         );
     }

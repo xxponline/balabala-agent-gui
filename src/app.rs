@@ -32,6 +32,7 @@ use pi_shell_rs::gpui_agent::terminal::GPUIAgentTerminal;
 use crate::property_detail_manager::{OpenObject, active_center_panel_id, handler_for};
 use crate::shell;
 use asset_service::panel::AssetOverview;
+use tickets_service::panel::TicketsPanel;
 use crate::project_model::{self, MarkerStatus};
 use crate::solution_overview::{SolutionOverviewEvent, SolutionOverviewPanel};
 use crate::workspace::history::History;
@@ -49,6 +50,17 @@ use crate::property_detail_manager::md_panel::ToggleMdView;
 /// 初值取 28px: 菜单项是 `Button::small()` = `size_6` = 24px, `AppMenu`
 /// 又叠 `.py_0p5()` (design D5 Open Question — 真机目视后可调)。
 pub const MENU_BAR_HEIGHT: f32 = 28.;
+
+/// View > Assets（change add-tickets-service 5.3）：打开右槽并选资产签；
+/// dock 已关时先重开（dock-layout spec: in-session reopen）。
+#[derive(Clone, PartialEq, gpui_kit::Action)]
+#[action(namespace = app_menu, no_json)]
+pub struct ShowAssetsPanel;
+
+/// View > Tickets（同 change）：打开右槽并选票券签。
+#[derive(Clone, PartialEq, gpui_kit::Action)]
+#[action(namespace = app_menu, no_json)]
+pub struct ShowTicketsPanel;
 
 pub struct TerminalApp {
     /// 当前打开的工作区 (单实例, spec: Startup workspace restore;
@@ -94,6 +106,9 @@ pub struct TerminalApp {
     /// 资产树面板实体 `asset-overview` (原右槽文件树, right-dock-file-tree;
     /// notify 转发名单成员) —— change asset-service 5.1/5.3 改名
     pub asset_overview: Entity<AssetOverview>,
+    /// 票券面板实体（change add-tickets-service 4.4/5.2；右槽第二签，
+    /// notify 转发名单成员）。
+    pub tickets_panel: Entity<TicketsPanel>,
     /// 服务总线接入 (service-management-framework 6.1): GUI = 拉模式参与
     /// 者 (自己的 Route + mailbox), 50ms 泵 poll; 无回调 (D9)
     pub service_layer: crate::service_layer::ServiceLayer,
@@ -242,6 +257,7 @@ impl TerminalApp {
             solution_overview,
             console_surface,
             asset_overview,
+            tickets_panel,
         } = shell::build(weak_app, window, cx);
         // 初始 console 面板 = 容器（embed group4：旧终端已删，容器即中槽）
         let console_panel = PanelId::from(console_surface.entity_id());
@@ -294,6 +310,7 @@ impl TerminalApp {
             copy_enabled: false, // 装配期必无选区 (任务 3.2: 首帧即灰显)
             solution_overview,
             asset_overview,
+            tickets_panel,
             service_layer,
         };
         // Launcher 交棒的 path → 异步打开 (design D2/A1); `None` = 不启动
@@ -614,6 +631,7 @@ impl TerminalApp {
                 // GUI 不持本地副本); 资产注册经装配单点 (handoff 交树)
                 self.workspace = Some(Workspace::new(path.clone()));
                 self.sync_asset_registration(cx);
+                self.sync_ticket_workspace();
             }
         }
         cx.notify();
@@ -808,6 +826,55 @@ impl TerminalApp {
         focus.focus(window, cx);
     }
 
+    /// 把当前工作区交给票券服务（存储 = `<ws>/.balabala.tickets.db`）。
+    ///
+    /// 同值零动作；服务尚未 Available 时 tell 失败且**不记状态** ⇒ 下个
+    /// pump 周期自动重试（asset 注册同款自愈纪律）。
+    fn sync_ticket_workspace(&mut self) {
+        let Some(path) = self.workspace.as_ref().map(|w| w.path.clone()) else {
+            return;
+        };
+        let _ = self.service_layer.submit_ticket_set_workspace(path);
+    }
+
+    /// View > Assets：重开右 dock（若关）并选资产签。
+    pub fn show_assets_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let panel = PanelId::from(self.asset_overview.entity_id());
+        self.show_right_slot_panel(panel, window, cx);
+    }
+
+    /// View > Tickets：重开右 dock（若关）并选票券签。
+    pub fn show_tickets_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let panel = PanelId::from(self.tickets_panel.entity_id());
+        self.show_right_slot_panel(panel, window, cx);
+    }
+
+    /// 右槽面板选择单点（spec: open-or-focus，不重复建签）。
+    fn show_right_slot_panel(
+        &mut self,
+        panel: PanelId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let open = self
+            .dock_area
+            .read(cx)
+            .is_dock_open(DockPlacement::Right);
+        if !open {
+            // toggle_dock 只切 open（面板状态保留）。
+            self.dock_area.update(cx, |area, cx| {
+                area.toggle_dock(DockPlacement::Right, window, cx);
+            });
+        }
+        // 选签（不新增面板 ⇒ 不产生重复签/第二 tab group）。
+        self.dock_area
+            .update(cx, |area, cx| area.select_panel(panel, window, cx));
+        // 右键入口不抢键盘：焦点交回 active center tab（dock 交互纪律）。
+        self.focus_active_center_panel(window, cx);
+        cx.notify();
+        self.notify_panels(cx);
+    }
+
     /// 默认打开系统统一后端 (center-slot-multi-tab, design D1)。
     ///
     /// 接受数据源封装的 [`OpenObject`] → 查 dedup: 命中 `select_panel`
@@ -928,6 +995,7 @@ impl TerminalApp {
         let panel = self.solution_overview.clone();
         let console = self.console_surface.clone();
         let asset_overview = self.asset_overview.clone();
+        let tickets_panel = self.tickets_panel.clone();
         // 表单签: 预检读树镜像/行内错误读 app — 变更须随轮询重绘
         // (solution-config-tab 3.1/3.3)
         let sol_config = self.sol_config_panel.clone();
@@ -936,6 +1004,7 @@ impl TerminalApp {
             console.update(cx, |_, cx| cx.notify());
             // 树面板不是裸 notify: 要走"根比对→按需重扫→同步 TreeState"
             asset_overview.update(cx, |panel, cx| panel.on_data_changed(cx));
+            tickets_panel.update(cx, |panel, cx| panel.on_data_changed(cx));
             if let Some(panel) = sol_config {
                 panel.update(cx, |_, cx| cx.notify());
             }
@@ -1024,6 +1093,8 @@ impl TerminalApp {
         }
         // 树镜像变更 → 资产注册同步 (5.2/5.4 装配单点: handoff 交树)
         self.sync_asset_registration(cx);
+        // 票券存储随工作区绑定（服务未就绪时下次 pump 自愈重试）。
+        self.sync_ticket_workspace();
         // 控制成功回执 → 中央切回 console (成功才切 — spec delta: 失败不切)
         let successes = self.service_layer.take_successes();
         if !successes.is_empty() {

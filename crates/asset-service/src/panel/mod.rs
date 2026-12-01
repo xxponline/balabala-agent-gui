@@ -22,6 +22,7 @@
 use std::collections::HashSet;
 use std::rc::Rc;
 
+use gpui_kit::base::TestTextExt;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::dock::{BasePanel, Panel, PanelEvent};
 use gpui_kit::component::list::ListItem;
@@ -379,6 +380,10 @@ impl BasePanel for AssetOverview {
 }
 
 impl Panel for AssetOverview {
+    /// 右槽 tab 显示名（默认实现是 "Unnamed"；与 header 标题一致）。
+    fn title(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div().text_sm().child("文件树").test_text("文件树")
+    }
     fn title_bar(&self, _: &App) -> bool {
         false // D8: 自带 header chrome
     }

@@ -1,0 +1,464 @@
+//! SQLite 实现（`rusqlite`，bundled SQLite —— design D4）。
+//!
+//! schema 版本走 `PRAGMA user_version`：打开时低于当前版本就跑迁移；迁移
+//! 只增不改，后续版本续写分支。所有列都是原样文本/整数存储 —— `from.id` /
+//! `to.id` 从不解析（opaque），`prev` 只存前驱 id。
+
+use std::path::Path;
+use std::time::Duration;
+
+use rusqlite::{Connection, OptionalExtension, params};
+
+use super::{NewTicket, StoreError, Ticket, TicketPatch, TicketStore, now_ms};
+use crate::contract::{Actor, ActorType, Status};
+
+/// 当前 schema 版本（`PRAGMA user_version`）。
+const SCHEMA_VERSION: i64 = 1;
+
+/// v1 表结构：票券全字段 + `prev` 索引（后继查询 / 级联删除的行走面）。
+const SCHEMA_V1: &str = r#"
+CREATE TABLE IF NOT EXISTS tickets (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    title       TEXT    NOT NULL,
+    content     TEXT    NOT NULL,
+    from_kind   TEXT    NOT NULL,
+    from_id     TEXT    NOT NULL,
+    to_kind     TEXT    NOT NULL,
+    to_id       TEXT    NOT NULL,
+    status      TEXT    NOT NULL,
+    solution    TEXT,
+    project     TEXT,
+    prev        INTEGER,
+    created_at  INTEGER NOT NULL,
+    updated_at  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_tickets_prev ON tickets(prev);
+"#;
+
+/// SQLite 后端的存储句柄（同步；由服务在阻塞池内驱动）。
+pub struct SqliteStore {
+    conn: Connection,
+}
+
+impl SqliteStore {
+    /// 打开（必要时创建）数据库并跑迁移。
+    ///
+    /// 功能：建立连接、设置 busy timeout、按 `PRAGMA user_version` 升级。
+    /// 输入：`path` — 数据库文件路径。
+    /// 输出：可用的 store；失败为 [`StoreError`]。
+    pub fn open(path: &Path) -> Result<Self, StoreError> {
+        let conn = Connection::open(path).map_err(StoreError::from)?;
+        // 单 worker + 阻塞池可能短暂并发：给写锁留等待窗口。
+        conn.busy_timeout(Duration::from_secs(5))
+            .map_err(StoreError::from)?;
+        let mut store = Self { conn };
+        store.migrate()?;
+        Ok(store)
+    }
+
+    /// 内存库（测试用；语义与文件库一致）。
+    pub fn open_in_memory() -> Result<Self, StoreError> {
+        let conn = Connection::open_in_memory().map_err(StoreError::from)?;
+        let mut store = Self { conn };
+        store.migrate()?;
+        Ok(store)
+    }
+
+    fn migrate(&mut self) -> Result<(), StoreError> {
+        loop {
+            let version: i64 = self
+                .conn
+                .pragma_query_value(None, "user_version", |row| row.get(0))
+                .map_err(StoreError::from)?;
+            if version >= SCHEMA_VERSION {
+                return Ok(());
+            }
+            if version < 1 {
+                self.conn
+                    .execute_batch(SCHEMA_V1)
+                    .map_err(StoreError::from)?;
+            }
+            self.conn
+                .pragma_update(None, "user_version", SCHEMA_VERSION)
+                .map_err(StoreError::from)?;
+        }
+    }
+
+    fn read_ticket(row: &rusqlite::Row<'_>) -> rusqlite::Result<Ticket> {
+        let from_kind: String = row.get(3)?;
+        let from_id: String = row.get(4)?;
+        let to_kind: String = row.get(5)?;
+        let to_id: String = row.get(6)?;
+        let status: String = row.get(7)?;
+        Ok(Ticket {
+            id: row.get(0)?,
+            title: row.get(1)?,
+            content: row.get(2)?,
+            from: Actor {
+                kind: actor_kind_from_db(&from_kind)?,
+                id: from_id,
+            },
+            to: Actor {
+                kind: actor_kind_from_db(&to_kind)?,
+                id: to_id,
+            },
+            // 未知状态文本属于库损坏：交给错误而不是静默降级。
+            status: status_from_db(&status)?,
+            solution: row.get(8)?,
+            project: row.get(9)?,
+            prev: row.get(10)?,
+            created_at: row.get(11)?,
+            updated_at: row.get(12)?,
+        })
+    }
+
+    /// 按状态条件列票券（id 升序）—— 活跃面/历史面共用。
+    fn list_where(&mut self, condition: &str) -> Result<Vec<Ticket>, StoreError> {
+        let sql = format!("SELECT {SELECT_COLUMNS} FROM tickets WHERE {condition} ORDER BY id");
+        let mut stmt = self.conn.prepare(&sql).map_err(StoreError::from)?;
+        let rows = stmt
+            .query_map([], Self::read_ticket)
+            .map_err(StoreError::from)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(StoreError::from)?);
+        }
+        Ok(out)
+    }
+
+    fn get_inner(&mut self, id: i64) -> Result<Option<Ticket>, StoreError> {
+        self.conn
+            .query_row(SELECT_ALL_BY_ID, params![id], Self::read_ticket)
+            .optional()
+            .map_err(StoreError::from)
+    }
+}
+
+const SELECT_COLUMNS: &str = "id, title, content, from_kind, from_id, to_kind, to_id, \
+     status, solution, project, prev, created_at, updated_at";
+
+const SELECT_ALL_BY_ID: &str = "SELECT id, title, content, from_kind, from_id, to_kind, \
+     to_id, status, solution, project, prev, created_at, updated_at \
+     FROM tickets WHERE id = ?1";
+
+impl TicketStore for SqliteStore {
+    fn create(&mut self, ticket: NewTicket) -> Result<Ticket, StoreError> {
+        let now = now_ms();
+        self.conn
+            .execute(
+                "INSERT INTO tickets
+                 (title, content, from_kind, from_id, to_kind, to_id, status,
+                  solution, project, prev, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11)",
+                params![
+                    ticket.title,
+                    ticket.content,
+                    actor_kind_to_db(ticket.from.kind),
+                    ticket.from.id,
+                    actor_kind_to_db(ticket.to.kind),
+                    ticket.to.id,
+                    status_to_db(Status::New),
+                    ticket.solution,
+                    ticket.project,
+                    ticket.prev,
+                    now,
+                ],
+            )
+            .map_err(StoreError::from)?;
+        let id = self.conn.last_insert_rowid();
+        self.get_inner(id)?
+            .ok_or_else(|| StoreError(format!("created ticket {id} vanished")))
+    }
+
+    fn get(&mut self, id: i64) -> Result<Option<Ticket>, StoreError> {
+        self.get_inner(id)
+    }
+
+    fn list_active(&mut self) -> Result<Vec<Ticket>, StoreError> {
+        self.list_where("status IN ('new', 'processing')")
+    }
+
+    fn list_finished(&mut self) -> Result<Vec<Ticket>, StoreError> {
+        self.list_where("status IN ('PhaseDone', 'Done')")
+    }
+
+    fn update(&mut self, id: i64, patch: TicketPatch) -> Result<Option<Ticket>, StoreError> {
+        let Some(mut current) = self.get_inner(id)? else {
+            return Ok(None);
+        };
+        if patch.is_empty() {
+            return Ok(Some(current));
+        }
+        if let Some(title) = patch.title {
+            current.title = title;
+        }
+        if let Some(content) = patch.content {
+            current.content = content;
+        }
+        if let Some(from) = patch.from {
+            current.from = from;
+        }
+        if let Some(to) = patch.to {
+            current.to = to;
+        }
+        if let Some(solution) = patch.solution {
+            current.solution = Some(solution);
+        }
+        if let Some(project) = patch.project {
+            current.project = Some(project);
+        }
+        current.updated_at = now_ms();
+        self.conn
+            .execute(
+                "UPDATE tickets SET title = ?2, content = ?3, from_kind = ?4, from_id = ?5, \
+                 to_kind = ?6, to_id = ?7, solution = ?8, project = ?9, updated_at = ?10 \
+                 WHERE id = ?1",
+                params![
+                    id,
+                    current.title,
+                    current.content,
+                    actor_kind_to_db(current.from.kind),
+                    current.from.id,
+                    actor_kind_to_db(current.to.kind),
+                    current.to.id,
+                    current.solution,
+                    current.project,
+                    current.updated_at,
+                ],
+            )
+            .map_err(StoreError::from)?;
+        self.get_inner(id)
+    }
+
+    fn set_status(&mut self, id: i64, to: Status) -> Result<(), StoreError> {
+        self.conn
+            .execute(
+                "UPDATE tickets SET status = ?2, updated_at = ?3 WHERE id = ?1",
+                params![id, status_to_db(to), now_ms()],
+            )
+            .map_err(StoreError::from)?;
+        Ok(())
+    }
+
+    fn successor_of(&mut self, id: i64) -> Result<Option<i64>, StoreError> {
+        self.conn
+            .query_row(
+                "SELECT id FROM tickets WHERE prev = ?1 ORDER BY id LIMIT 1",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(StoreError::from)
+    }
+
+    fn delete_chain(&mut self, tail: i64) -> Result<usize, StoreError> {
+        // 递归 CTE 沿 prev 向上收整条链，一次事务删除（design D4/D5：
+        // 在途链短，单次删除足够；即使很长也不阻塞 handler —— 它在阻塞池）。
+        let tx = self.conn.transaction().map_err(StoreError::from)?;
+        let removed = tx
+            .execute(
+                "WITH RECURSIVE chain(id) AS (
+                     SELECT id FROM tickets WHERE id = ?1
+                     UNION
+                     SELECT t.prev FROM tickets t JOIN chain c ON t.id = c.id
+                     WHERE t.prev IS NOT NULL
+                 )
+                 DELETE FROM tickets WHERE id IN (SELECT id FROM chain)",
+                params![tail],
+            )
+            .map_err(StoreError::from)?;
+        tx.commit().map_err(StoreError::from)?;
+        Ok(removed)
+    }
+}
+
+fn status_to_db(status: Status) -> &'static str {
+    match status {
+        Status::New => "new",
+        Status::Processing => "processing",
+        Status::PhaseDone => "PhaseDone",
+        Status::Done => "Done",
+    }
+}
+
+fn status_from_db(text: &str) -> rusqlite::Result<Status> {
+    match text {
+        "new" => Ok(Status::New),
+        "processing" => Ok(Status::Processing),
+        "PhaseDone" => Ok(Status::PhaseDone),
+        "Done" => Ok(Status::Done),
+        other => Err(rusqlite::Error::InvalidParameterName(format!(
+            "unknown ticket status: {other}"
+        ))),
+    }
+}
+
+fn actor_kind_to_db(kind: ActorType) -> &'static str {
+    match kind {
+        ActorType::Agent => "agent",
+        ActorType::User => "user",
+    }
+}
+
+fn actor_kind_from_db(text: &str) -> rusqlite::Result<ActorType> {
+    match text {
+        "agent" => Ok(ActorType::Agent),
+        "user" => Ok(ActorType::User),
+        other => Err(rusqlite::Error::InvalidParameterName(format!(
+            "unknown actor type: {other}"
+        ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::TicketPatch;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    fn temp_db(tag: &str) -> PathBuf {
+        static SEQ: AtomicU32 = AtomicU32::new(0);
+        let n = SEQ.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir().join(format!("tickets-{tag}-{}-{n}.db", std::process::id()))
+    }
+
+    fn actor(kind: ActorType, id: &str) -> Actor {
+        Actor {
+            kind,
+            id: id.to_string(),
+        }
+    }
+
+    fn new_ticket(title: &str, prev: Option<i64>) -> NewTicket {
+        NewTicket {
+            title: title.to_string(),
+            content: format!("content of {title}"),
+            from: actor(ActorType::Agent, "agent-7"),
+            to: actor(ActorType::User, "opaque / id"),
+            solution: Some("solution:///tmp/s".into()),
+            project: Some("project:///tmp/p".into()),
+            prev,
+        }
+    }
+
+    /// 2.3: 全字段 round-trip + 默认 new 状态 + 时间戳。
+    #[test]
+    fn round_trips_all_fields() {
+        let mut store = SqliteStore::open_in_memory().expect("open");
+        let created = store.create(new_ticket("first", None)).expect("create");
+        assert_eq!(created.status, Status::New);
+        assert_eq!(created.from.id, "agent-7");
+        assert_eq!(created.to.id, "opaque / id", "opaque id stored verbatim");
+        assert_eq!(created.solution.as_deref(), Some("solution:///tmp/s"));
+        assert_eq!(created.prev, None);
+        assert!(created.created_at > 0);
+        assert_eq!(created.created_at, created.updated_at);
+
+        let read = store.get(created.id).expect("get").expect("present");
+        assert_eq!(read, created, "all fields survive the round trip");
+    }
+
+    /// 2.3: 重开同一文件 → 数据仍在（持久化真值）。
+    #[test]
+    fn data_survives_reopen() {
+        let path = temp_db("reopen");
+        let id = {
+            let mut store = SqliteStore::open(&path).expect("open");
+            store
+                .create(new_ticket("persisted", None))
+                .expect("create")
+                .id
+        };
+        let mut reopened = SqliteStore::open(&path).expect("reopen");
+        let ticket = reopened.get(id).expect("get").expect("present");
+        assert_eq!(ticket.title, "persisted");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// 2.3: `delete_chain` 一次事务删除尾 + 全部前驱。
+    #[test]
+    fn delete_chain_removes_tail_and_predecessors() {
+        let mut store = SqliteStore::open_in_memory().expect("open");
+        let a = store.create(new_ticket("a", None)).expect("a").id;
+        let b = store.create(new_ticket("b", Some(a))).expect("b").id;
+        let c = store.create(new_ticket("c", Some(b))).expect("c").id;
+        let removed = store.delete_chain(c).expect("delete");
+        assert_eq!(removed, 3, "tail + two predecessors");
+        assert_eq!(store.get(a).expect("get"), None);
+        assert_eq!(store.get(b).expect("get"), None);
+        assert_eq!(store.get(c).expect("get"), None);
+    }
+
+    /// 2.3: 可见视图只含 new/processing，按 id 升序。
+    #[test]
+    fn list_active_excludes_finished() {
+        let mut store = SqliteStore::open_in_memory().expect("open");
+        let a = store.create(new_ticket("a", None)).expect("a").id;
+        let b = store.create(new_ticket("b", None)).expect("b").id;
+        let c = store.create(new_ticket("c", None)).expect("c").id;
+        store.set_status(b, Status::Processing).expect("claim");
+        store.set_status(c, Status::PhaseDone).expect("complete");
+        let active: Vec<i64> = store
+            .list_active()
+            .expect("list")
+            .into_iter()
+            .map(|t| t.id)
+            .collect();
+        assert_eq!(active, vec![a, b], "PhaseDone hidden, ids ascending");
+    }
+
+    /// 2.3/8.x: 历史面只含 PhaseDone/Done（面板"显示已完成"的数据源）。
+    #[test]
+    fn list_finished_contains_completed_statuses() {
+        let mut store = SqliteStore::open_in_memory().expect("open");
+        let a = store.create(new_ticket("a", None)).expect("a").id;
+        let b = store.create(new_ticket("b", None)).expect("b").id;
+        let c = store.create(new_ticket("c", None)).expect("c").id;
+        store.set_status(a, Status::PhaseDone).expect("phase done");
+        store.set_status(b, Status::Done).expect("done");
+        let finished: Vec<i64> = store
+            .list_finished()
+            .expect("finished")
+            .into_iter()
+            .map(|t| t.id)
+            .collect();
+        assert_eq!(finished, vec![a, b], "PhaseDone + Done, ids ascending");
+        let active: Vec<i64> = store
+            .list_active()
+            .expect("active")
+            .into_iter()
+            .map(|t| t.id)
+            .collect();
+        assert_eq!(active, vec![c], "finished excluded from the active set");
+    }
+
+    /// 2.3: 内容补丁只改给出字段并推进 updated_at。
+    #[test]
+    fn update_applies_patch_fields() {
+        let mut store = SqliteStore::open_in_memory().expect("open");
+        let created = store.create(new_ticket("before", None)).expect("create");
+        let patch = TicketPatch {
+            title: Some("after".into()),
+            ..Default::default()
+        };
+        let updated = store
+            .update(created.id, patch)
+            .expect("update")
+            .expect("present");
+        assert_eq!(updated.title, "after");
+        assert_eq!(updated.content, created.content, "untouched field kept");
+        assert_eq!(updated.status, Status::New, "status untouched");
+    }
+
+    /// 2.3: 后继查询（线性链）。
+    #[test]
+    fn successor_lookup() {
+        let mut store = SqliteStore::open_in_memory().expect("open");
+        let a = store.create(new_ticket("a", None)).expect("a").id;
+        assert_eq!(store.successor_of(a).expect("none"), None);
+        let b = store.create(new_ticket("b", Some(a))).expect("b").id;
+        assert_eq!(store.successor_of(a).expect("some"), Some(b));
+        assert_eq!(store.successor_of(b).expect("none"), None);
+    }
+}

@@ -59,6 +59,14 @@ use cpp_language_service::contract::{
 use cpp_language_service::cpp_service_factory;
 use cpp_language_service::contract::CppContract;
 use cpp_language_service::SymbolHit as CppSymbolHit;
+// change add-tickets-service task 4.1/4.2: 票券域服务 (design D1/D2/D5).
+use tickets_service::contract::{
+    OpResult as TicketOpResult, SetWorkspaceReq as TicketSetWorkspaceReq, TicketContract,
+    TicketSnapshot, TicketsChanged, KIND_CHANGED as KIND_TICKET_CHANGED,
+    KIND_OP_REPLY as KIND_TICKET_REPLY, KIND_SET_WORKSPACE as KIND_TICKET_SET_WORKSPACE,
+    KIND_WATCH as KIND_TICKET_WATCH, WatchReq as TicketWatchReq,
+};
+use tickets_service::ticket_service_factory;
 use std::any::Any;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -274,6 +282,21 @@ pub struct ServiceLayer {
     /// cpp search ask 台账: corr -> query（**独立于 lua** — 两会话互不
     /// 清账, 各自按 corr 配对丢陈旧）。
     pending_cpp_search: HashMap<Corr, String>,
+    /// 票券域服务实例 id（task 4.1；工作区绑定/watch/ask 路由目标）。
+    pub ticket_id: InstanceId,
+    /// 票券 watch 握手已发出（lua/cpp 同款 loading 规避时序）。
+    ticket_watch_sent: bool,
+    /// 票券视图镜像（`ticket.changed` 落点；`TicketsPanel` 唯一渲染源）。
+    ticket_view: Option<TicketSnapshot>,
+    /// 已绑定到服务的工作区（同值不再重复发；成功才记 ⇒ 服务未就绪时
+    /// 下个 pump 自愈重试）。
+    ticket_workspace: Option<PathBuf>,
+    /// debug 结构化调用台账：在途 corr（回执/route error 配对到 debug 结果）。
+    pending_ticket_debug: Option<Corr>,
+    /// debug 结构化调用的最近回执（序号 + 结果）—— 视图按序号消费。
+    ticket_debug_result: Option<(u64, TicketOpResult)>,
+    /// debug 回执序号（每次落地 +1）。
+    ticket_debug_seq: u64,
     /// search ask 台账: corr -> query（新 submit 覆盖清理；回执/失败按
     /// corr 配对, 未入账 = 陈旧 → 静默, spec: no error is shown）。
     pending_search: HashMap<Corr, String>,
@@ -409,6 +432,19 @@ impl ServiceLayer {
         let cpp_id = manager
             .load(&"cpp".into())
             .map_err(|e| format!("load cpp: {e}"))?;
+        // change add-tickets-service task 4.1: 票券域服务 (design D1) ——
+        // 存储随工作区绑定惰性打开, 注册/装载与其它内部服务同流程。
+        manager.register_contract("tickets", ContractId::of::<TicketContract>());
+        manager
+            .register_internal(
+                "tickets",
+                ticket_service_factory,
+                ContractId::of::<TicketContract>(),
+            )
+            .map_err(|e| format!("register tickets: {e}"))?;
+        let ticket_id = manager
+            .load(&"tickets".into())
+            .map_err(|e| format!("load tickets: {e}"))?;
         // GUI = 普通参与者: 自己的 mailbox + 订阅 (= 往路由表加规则, D7/D9)
         // watch 握手不在这里发: 刚 load 的实例仍 loading, tell 会被 fail-fast
         // 拒 (target not available) — 由 pump 见 agent Available 事件时补发。
@@ -419,6 +455,7 @@ impl ServiceLayer {
         manager.subscribe_state(asset_id, &listener);
         manager.subscribe_state(lua_id, &listener);
         manager.subscribe_state(cpp_id, &listener);
+        manager.subscribe_state(ticket_id, &listener);
         // 订阅时序补给 (竞态修复): driver 的 InitOk 翻转是异步任务, 可能抢在
         // subscribe_state 之前发布 — 订阅表还空, 启动状态事件被静默丢弃
         // (实测: 高负载并行下 watch 握手因此断链, 会话投影永不产生)。
@@ -431,6 +468,7 @@ impl ServiceLayer {
             (asset_id, "asset"),
             (lua_id, "lua"),
             (cpp_id, "cpp"),
+            (ticket_id, "tickets"),
         ] {
             let Some(state) = manager.supervisor().state_of(id) else {
                 continue; // 未装载: 不可能 (上文刚 load)
@@ -490,6 +528,13 @@ impl ServiceLayer {
             cpp_view: None,
             cpp_hits: None,
             pending_cpp_search: HashMap::new(),
+            ticket_id,
+            ticket_watch_sent: false,
+            ticket_view: None,
+            ticket_workspace: None,
+            pending_ticket_debug: None,
+            ticket_debug_result: None,
+            ticket_debug_seq: 0,
             pending_search: HashMap::new(),
             tree_view: None,
             asset_view: None,
@@ -627,6 +672,22 @@ impl ServiceLayer {
                                 self.cpp_watch_sent = true;
                             }
                         }
+                        // change add-tickets-service 4.1: tickets watch
+                        // 握手同款时序（Available 后补发, 一次性守卫）。
+                        if !self.ticket_watch_sent
+                            && change.instance == self.ticket_id
+                            && change.to == ServiceState::Available
+                        {
+                            let watch = Envelope::new(
+                                Route::Instance(self.ticket_id),
+                                watch_from.clone(),
+                                KIND_TICKET_WATCH,
+                                Payload::new(TicketWatchReq),
+                            );
+                            if self.manager.tell(watch).is_ok() {
+                                self.ticket_watch_sent = true;
+                            }
+                        }
                     }
                     self.events_seen += 1;
                 }
@@ -637,6 +698,16 @@ impl ServiceLayer {
                         .downcast::<service_manager::RouteError>()
                         .map(|e| e.to_string())
                         .unwrap_or_else(|_| "route error".to_string());
+                    // debug 票券调用: 路由失败同样成为可见回执（视图展示）。
+                    if env.corr.is_some() && env.corr == self.pending_ticket_debug {
+                        self.pending_ticket_debug = None;
+                        self.ticket_debug_seq += 1;
+                        self.ticket_debug_result = Some((
+                            self.ticket_debug_seq,
+                            Err(tickets_service::contract::OpError::Store(msg)),
+                        ));
+                        continue;
+                    }
                     match env.corr.and_then(|c| self.pending_ops.remove(&c)) {
                         Some((op, label)) => {
                             if matches!(op, CtrlOp::Attach) {
@@ -755,6 +826,25 @@ impl ServiceLayer {
                                 None,
                                 format!("{label}失败: 回执类型不匹配"),
                             ),
+                        }
+                    }
+                }
+                // ---- change add-tickets-service 4.2: 票券镜像与 debug 回执 ----
+                KIND_TICKET_CHANGED => {
+                    self.events_seen += 1;
+                    if let Ok(changed) = env.downcast::<TicketsChanged>() {
+                        self.ticket_view = Some(changed.0.clone());
+                    }
+                }
+                KIND_TICKET_REPLY => {
+                    self.events_seen += 1;
+                    // 只有 debug 视图发起的 ask 会入账；其它来源的回执静默
+                    // 丢弃（本期票券面板只读）。
+                    if env.corr.is_some() && env.corr == self.pending_ticket_debug {
+                        self.pending_ticket_debug = None;
+                        if let Ok(result) = env.downcast::<TicketOpResult>() {
+                            self.ticket_debug_seq += 1;
+                            self.ticket_debug_result = Some((self.ticket_debug_seq, result.clone()));
                         }
                     }
                 }
@@ -1140,6 +1230,56 @@ impl ServiceLayer {
         }
     }
 
+    /// 票券视图镜像（`ticket.changed` 落点；`TicketsPanel` 渲染源）。
+    pub fn ticket_view(&self) -> Option<&TicketSnapshot> {
+        self.ticket_view.as_ref()
+    }
+
+    /// 绑定/切换票券服务的工作区（tell）。
+    ///
+    /// **成功才记** —— 服务尚未 Available 时 tell 会被 fail-fast 拒，
+    /// 调用方（pump 周期）下次自愈重试（asset 注册同款纪律）。
+    pub fn submit_ticket_set_workspace(
+        &mut self,
+        workspace_dir: PathBuf,
+    ) -> Result<(), service_manager::RouteError> {
+        if self.ticket_workspace.as_deref() == Some(workspace_dir.as_path()) {
+            return Ok(());
+        }
+        let env = Envelope::new(
+            Route::Service("tickets".into()),
+            self.listener.address().clone(),
+            KIND_TICKET_SET_WORKSPACE,
+            Payload::new(TicketSetWorkspaceReq {
+                workspace_dir: workspace_dir.clone(),
+            }),
+        );
+        self.manager.tell(env)?;
+        self.ticket_workspace = Some(workspace_dir);
+        Ok(())
+    }
+
+    /// debug 结构化调用的 ask 通道（唯一票券写入口；本期只有 debug 消费）。
+    ///
+    /// 在途 corr 入账 `pending_ticket_debug` —— 回执 / 路由失败都落
+    /// `ticket_debug_result` 供视图按序号消费（spec: 服务拒绝可见）。
+    pub fn submit_ticket_op(
+        &mut self,
+        kind: &'static str,
+        payload: Payload,
+    ) -> Result<Corr, service_manager::RouteError> {
+        let corr = self
+            .listener
+            .submit(Route::Service("tickets".into()), kind, payload)?;
+        self.pending_ticket_debug = Some(corr);
+        Ok(corr)
+    }
+
+    /// debug 视图消费的最近回执 `(序号, 结果)`。
+    pub fn ticket_debug_result(&self) -> Option<(u64, TicketOpResult)> {
+        self.ticket_debug_result.clone()
+    }
+
     /// lua 索引快照镜像（`lua.index_changed` 落点；`AppLuaHost` 读取源）。
     pub fn lua_view(&self) -> Option<&IndexSnapshot> {
         self.lua_view.as_ref()
@@ -1394,8 +1534,8 @@ mod tests {
         assert!(layer.manager.has_service(&"asset".into()), "Catalog 登记 asset");
         assert_eq!(
             layer.manager.instance_count(),
-            6,
-            "core.fake + agent + solution + asset + lua + cpp 均已装载"
+            7,
+            "core.fake + agent + solution + asset + lua + cpp + tickets 均已装载"
         );
 
         // init 完成 (loading → available 事件应达订阅者)
@@ -1428,8 +1568,8 @@ mod tests {
         assert!(layer.manager.has_service(&"asset".into()), "Catalog 登记 asset");
         assert_eq!(
             layer.manager.instance_count(),
-            6,
-            "core.fake + agent + solution + asset + lua + cpp 均已装载"
+            7,
+            "core.fake + agent + solution + asset + lua + cpp + tickets 均已装载"
         );
         assert!(
             wait_until(
@@ -1455,8 +1595,8 @@ mod tests {
         assert!(layer.manager.has_service(&"lua".into()), "Catalog 登记 lua");
         assert_eq!(
             layer.manager.instance_count(),
-            6,
-            "core.fake + agent + solution + asset + lua + cpp 均已装载"
+            7,
+            "core.fake + agent + solution + asset + lua + cpp + tickets 均已装载"
         );
         assert!(
             wait_until(
@@ -1468,6 +1608,99 @@ mod tests {
             ),
             "lua 状态翻转经订阅到达 GUI mailbox: {:?}",
             layer.states
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// change add-tickets-service task 4.1: 票券服务注册/装载 + 状态翻转到达
+    /// pump（与 asset/lua/cpp 同流程）。
+    #[test]
+    fn ticket_service_loads_and_reports_state() {
+        let dir = temp_scan("tickets-boot");
+        let mut layer = ServiceLayer::bootstrap(&dir).expect("bootstrap");
+
+        assert!(
+            layer.manager.has_service(&"tickets".into()),
+            "Catalog 登记 tickets"
+        );
+        assert!(
+            wait_until(
+                || {
+                    layer.pump();
+                    layer.states.get(&layer.ticket_id) == Some(&ServiceState::Available)
+                },
+                Duration::from_secs(3)
+            ),
+            "tickets 状态翻转经订阅到达 GUI mailbox: {:?}",
+            layer.states
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// change add-tickets-service task 4.2: `ticket.changed` 收包 → 镜像可读
+    /// （**端到端**：真实服务真落 SQLite、经 watch 推达）。
+    #[test]
+    fn ticket_changed_fills_the_mirror() {
+        use tickets_service::contract::{CreateReq, Actor, ActorType, KIND_CREATE};
+
+        let dir = temp_scan("tickets-mirror");
+        let mut layer = ServiceLayer::bootstrap(&dir).expect("bootstrap");
+        assert!(
+            wait_until(
+                || {
+                    layer.pump();
+                    layer.states.get(&layer.ticket_id) == Some(&ServiceState::Available)
+                },
+                Duration::from_secs(3)
+            ),
+            "tickets 服务应可用"
+        );
+        // 绑定工作区（tell）→ 服务在阻塞池内开库（给足落地时间）。
+        layer
+            .submit_ticket_set_workspace(dir.clone())
+            .expect("bind workspace");
+        let _ = wait_until(
+            || {
+                layer.pump();
+                false
+            },
+            Duration::from_millis(300),
+        );
+        layer
+            .listener
+            .submit(
+                Route::Service("tickets".into()),
+                KIND_CREATE,
+                Payload::new(CreateReq {
+                    title: "mirror ticket".into(),
+                    content: "c".into(),
+                    from: Actor {
+                        kind: ActorType::Agent,
+                        id: "agent-1".into(),
+                    },
+                    to: Actor {
+                        kind: ActorType::User,
+                        id: "operator".into(),
+                    },
+                    solution: None,
+                    project: None,
+                    prev: None,
+                }),
+            )
+            .expect("create submit");
+
+        assert!(
+            wait_until(
+                || {
+                    layer.pump();
+                    layer
+                        .ticket_view()
+                        .is_some_and(|v| v.tickets.iter().any(|t| t.title == "mirror ticket"))
+                },
+                Duration::from_secs(5)
+            ),
+            "创建落地后镜像应可读, 当前 = {:?}",
+            layer.ticket_view()
         );
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -1897,8 +2130,8 @@ mod tests {
         assert!(layer.manager.has_service(&"agent".into()), "Catalog 登记 agent");
         assert_eq!(
             layer.manager.instance_count(),
-            6,
-            "core.fake + agent + solution + asset + lua + cpp"
+            7,
+            "core.fake + agent + solution + asset + lua + cpp + tickets"
         );
         assert_ne!(layer.agent_id, layer.core_id, "实例 id 独立分配");
 
@@ -1934,8 +2167,8 @@ mod tests {
         );
         assert_eq!(
             layer.manager.instance_count(),
-            6,
-            "core.fake + agent + solution + asset + lua + cpp"
+            7,
+            "core.fake + agent + solution + asset + lua + cpp + tickets"
         );
 
         // solution Available + watch 握手 → 首推全量快照进镜像

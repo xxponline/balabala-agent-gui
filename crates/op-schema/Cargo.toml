@@ -1,0 +1,15 @@
+[package]
+name = "op-schema"
+version = "0.1.0"
+edition.workspace = true
+description = "中立结构化操作层 (change add-tickets-service D1): OpSpec + 字段级 JSON 校验 — 只有 serde, 不进 contracts/service-core 的零依赖面"
+
+[dependencies]
+# D1: 只带 schema 数据与校验所需的最小依赖 — schemars 派生留在持有
+# 请求类型的服务 crate, 本 crate 不认识任何具体操作。
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+# add-core-logging 3.3: 采纳 workspace print 守门
+[lints]
+workspace = true

@@ -1206,6 +1206,41 @@ fn register_then_rebuild_shows_section_in_debug_menu(cx: &mut TestAppContext) {
     );
 }
 
+/// change add-tickets-service 5.3 (specs/app-menu-bar delta): View 菜单含
+/// Assets / Tickets 项（release 常驻；Launcher 期无 View 菜单）。
+#[test]
+fn view_menu_carries_right_slot_items() {
+    use crate::theme_preference::ThemePreference;
+
+    let menus: Vec<OwnedMenu> = super::build(false, ThemePreference::System)
+        .into_iter()
+        .map(|m| m.owned())
+        .collect();
+    let view = menus
+        .iter()
+        .find(|m| m.name.as_str() == "View")
+        .expect("View 菜单在场");
+    for expected in ["Assets", "Tickets"] {
+        assert!(
+            view.items.iter().any(|i| {
+                matches!(i, OwnedMenuItem::Action { name, .. } if name.as_str() == expected)
+            }),
+            "View 菜单含 {expected} 项 (spec: right-slot panel items)"
+        );
+    }
+    // 与既有条目共存（Theme / Settings… / Logs 不被替换）。
+    for expected in ["Theme", "Settings…", "Logs"] {
+        assert!(
+            view.items.iter().any(|i| match i {
+                OwnedMenuItem::Action { name, .. } => name.as_str() == expected,
+                OwnedMenuItem::Submenu(sub) => sub.name.as_str() == expected,
+                _ => false,
+            }),
+            "既有 View 条目 {expected} 仍在场"
+        );
+    }
+}
+
 /// add-core-logging 4.4 (specs/app-menu-bar delta): View 菜单含 Logs 项 —
 /// 机制非 debug 专属 (release 常驻), 纯构建直测; Launcher 期无 View 菜单
 /// (spec: waits for the main window)。

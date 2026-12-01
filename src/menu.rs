@@ -80,6 +80,11 @@ pub fn build(copy_enabled: bool, theme_preference: ThemePreference) -> Vec<Menu>
                 )
                 .checked(theme_preference == ThemePreference::Dark),
             ])),
+            // change add-tickets-service 5.3 (specs/app-menu-bar delta):
+            // Assets / Tickets 打开或聚焦右槽面板；dock 关闭时先重开
+            // （dock-layout: in-session reopen）。**release 常驻**。
+            MenuItem::action("Assets", crate::app::ShowAssetsPanel),
+            MenuItem::action("Tickets", crate::app::ShowTicketsPanel),
             settings_submenu(&crate::settings::sections()),
             // View > Logs (add-core-logging specs/app-menu-bar delta): 项常驻
             // release (机制非 debug 专属); 选中 → 开签/聚焦单实例 (dedup 在
@@ -223,6 +228,38 @@ pub fn install(
                 let _ = handle.update(cx, |_, window, cx| {
                     let _ = weak.update(cx, |app, cx| {
                         app.set_theme_mode(mode, window, cx);
+                    });
+                });
+            });
+        });
+    }
+    // change add-tickets-service 5.3: View > Assets/Tickets → defer（菜单
+    // 派发在窗口 update lease 内）→ 重开/选签入口。**不随 debug 门控**。
+    {
+        let weak = cx.weak_entity();
+        let app: &mut gpui_kit::App = cx;
+        app.on_action::<crate::app::ShowAssetsPanel>(move |_action, cx| {
+            let Some(handle) = cx.active_window() else { return };
+            let weak = weak.clone();
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |_, window, cx| {
+                    let _ = weak.update(cx, |app, cx| {
+                        app.show_assets_panel(window, cx);
+                    });
+                });
+            });
+        });
+    }
+    {
+        let weak = cx.weak_entity();
+        let app: &mut gpui_kit::App = cx;
+        app.on_action::<crate::app::ShowTicketsPanel>(move |_action, cx| {
+            let Some(handle) = cx.active_window() else { return };
+            let weak = weak.clone();
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |_, window, cx| {
+                    let _ = weak.update(cx, |app, cx| {
+                        app.show_tickets_panel(window, cx);
                     });
                 });
             });

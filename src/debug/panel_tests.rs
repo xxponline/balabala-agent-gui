@@ -390,3 +390,32 @@ fn section_tab_is_closable_and_console_stays_first(cx: &mut TestAppContext) {
         "关后 console 恒第一签且为唯一签 (spec: console 恒第一签不变)"
     );
 }
+
+/// change add-tickets-service 6.2: 内置 `tickets` section 作为中槽签打开
+/// （spec: debug-console 票券 section；结构见 view 的行测试）。
+#[gpui_kit::test]
+fn tickets_section_opens_as_a_center_tab(cx: &mut TestAppContext) {
+    let (handle, app) = open_app(cx);
+    // TerminalApp::new 装配期已 register_builtin（tickets 在册）。
+    open_section_in(cx, handle, &app, "tickets");
+
+    let (tabs, active) = center_tabs(cx, &app);
+    assert_eq!(tabs.len(), 2, "console + tickets 两签");
+    assert_eq!(tabs[0], console_id(cx, &app), "console 恒 index 0");
+    assert_eq!(active, 1, "新开 section active");
+
+    let texts = render_texts(handle, cx);
+    // 操作选择器（来自 OpSpec 表）+ 校验调用按钮 + 空视图计数。
+    for expect in [
+        "ticket.create",
+        "ticket.finalize",
+        "validate & call",
+        "active=0",
+        "no call yet",
+    ] {
+        assert!(
+            texts.iter().any(|t| t.contains(expect)),
+            "tickets section 须含 {expect:?}: {texts:?}"
+        );
+    }
+}
