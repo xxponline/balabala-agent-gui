@@ -1,0 +1,40 @@
+# 打印守门（change restore-print-lint-gate 6.1/6.2）。
+#
+# 本工作流只做一件事：让 spec `logging` 的 "A lint gate SHALL prevent
+# reintroduction" 有一个自动执行场所。它**不是**回归测试工作流：
+#   - 不跑 `cargo test`（三平台测试矩阵是待决事项，见
+#     Docs/pending-decisions.md）
+#   - 不加 `-D warnings`（工作区另有 109 条历史告警，同见该文档）
+# 因此一次绿色运行只代表"没有新的原始 stdout/stderr 写入"，不代表行为正确。
+#
+# macOS 而非 ubuntu：gpui/gpui-kit 的 build script 会探测系统库
+# （X11/wayland/alsa），runner 上需要先装依赖；macOS 与开发机/主目标一致，
+# 首个工作流不该从"补系统依赖"开始（design D5）。
+#
+# 依赖用 https 匿名可读（pi-shell-rs 已从 ssh:// 改为 https + 显式 rev），
+# 故这里不需要任何 deploy key 或 secret。
+#
+# 首次运行会从零编译 gpui 栈（约十几分钟）；需要缩短时再加缓存，先保持最小。
+
+name: lint
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  print-gate:
+    name: print gate (clippy, workspace + all targets)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      # 不钉 toolchain 版本：仓库没有 rust-toolchain 文件，钉死会与本地漂移；
+      # 这也正是本 job 不加 `-D warnings` 的原因之一。
+      - name: Ensure clippy is available
+        run: rustup component add clippy
+
+      - name: cargo clippy --workspace --all-targets
+        # `--locked` 安全的前提是它排在 pin 切换之后（design D5 / 迁移步骤 5）：
+        # 若在 Cargo.lock 有意重写之前加入，这一步会失败。
+        run: cargo clippy --workspace --all-targets --locked

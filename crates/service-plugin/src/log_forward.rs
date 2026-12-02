@@ -59,8 +59,13 @@ fn ensure_with(sink: LogSinkFn, src: String) {
         if log::set_logger(&FORWARDER).is_err() {
             // 镜像已有 logger (插件自带): log 单设语义防双设——显式告警,
             // Forwarder 未接管, 插件日志走其自带 logger (spec 不覆盖)。
-            #[allow(clippy::print_stderr)] // 脚手架自举诊断, 无日志系统可用
-            eprintln!("[service-plugin] 镜像 logger 已被占用, Forwarder 未接管 (插件自带 logger?)");
+            // 出口 = service_core::bootstrap_warn (全工作区唯一 stderr 豁免,
+            // change restore-print-lint-gate D1): 本分支的定义就是“没有可用的
+            // 镜像 logger”, 故不存在 leveled 通道可走。
+            service_core::bootstrap_warn(
+                "service-plugin",
+                "镜像 logger 已被占用, Forwarder 未接管 (插件自带 logger?)",
+            );
         }
         // 闸2: 镜像放开到 Trace (过滤下沉宿主; 闸1 STATIC 在 release 仍封顶 Info)
         log::set_max_level(log::LevelFilter::Trace);
@@ -126,5 +131,96 @@ mod tests {
         let (_, src2, _, _, _, msg2) = captured_for("debug 也转发");
         assert_eq!(msg2, "debug 也转发");
         assert_eq!(src2, "plugin:test-plugin");
+    }
+
+    // ------------------------------------------------------------------
+    // task 3.2: “槽已被占用” 分支。
+    //
+    // 该分支要求 `log::set_logger` 先失败——只能在一个**尚未调用过
+    // `ensure_with`** 的进程里验证（`Once` 防双设）。故用自执行子进程：
+    // 子进程先自占 log 槽（模拟插件自带 logger），再让宿主注入 sink。
+    // ------------------------------------------------------------------
+
+    static OWN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    struct OwnLogger;
+    static OWN_LOGGER: OwnLogger = OwnLogger;
+
+    impl log::Log for OwnLogger {
+        fn enabled(&self, _: &log::Metadata<'_>) -> bool {
+            true
+        }
+        fn log(&self, record: &log::Record<'_>) {
+            OWN.lock().unwrap().push(record.args().to_string());
+        }
+        fn flush(&self) {}
+    }
+
+    const OWNED_CHILD: &str = "PLUGIN_FORWARDER_OWNED_CHILD";
+    const OWNED_TEST: &str = "slot_already_owned_keeps_plugin_logger_and_warns_once";
+
+    /// libtest 在 **lib 单元测试** 二进制里的用例名带模块路径
+    /// (`log_forward::tests::<name>`)，不带 crate 名前置——`--exact` 必须用全名，
+    /// 否则子进程跑 0 个用例却以 0 退出（空洞通过）。
+    fn libtest_name() -> String {
+        let mp = module_path!();
+        let path = mp.split_once("::").map_or(mp, |(_, rest)| rest);
+        format!("{path}::{OWNED_TEST}")
+    }
+
+    #[test]
+    fn slot_already_owned_keeps_plugin_logger_and_warns_once() {
+        // ---- 子进程：先占槽，再让宿主注入 ----
+        if std::env::var(OWNED_CHILD).is_ok() {
+            log::set_logger(&OWN_LOGGER).expect("子进程首设 logger 应成功");
+            log::set_max_level(log::LevelFilter::Trace);
+
+            ensure_with(capture, "plugin:owned".into());
+
+            log::info!(target: "plugin.own", "自带 logger 仍接管");
+            assert!(
+                OWN.lock().unwrap().iter().any(|m| m == "自带 logger 仍接管"),
+                "Forwarder 不得抡走已占用的 log 槽（插件自带 logger 仍在位）"
+            );
+            assert!(
+                CAPTURED.lock().unwrap().is_empty(),
+                "未接管时不得有记录流向宿主 sink（无二次上报/无递归）"
+            );
+            return;
+        }
+
+        // ---- 父进程：收集 stderr，断言恰一行 ------------
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &libtest_name(), "--nocapture", "--test-threads=1"])
+            .env(OWNED_CHILD, "1")
+            .output()
+            .expect("自执行子进程可启动");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success(),
+            "子进程断言失败: {:?}\n{stderr}",
+            out.status
+        );
+        assert!(
+            stdout.contains("1 passed"),
+            "子进程必须真的跑到那个用例（否则是空洞通过）: full name = {}\nstdout:\n{stdout}",
+            libtest_name()
+        );
+
+        let warns: Vec<&str> = stderr
+            .lines()
+            .filter(|l| l.starts_with("[service-plugin] "))
+            .collect();
+        assert_eq!(
+            warns.len(),
+            1,
+            "`Once` 守卫下每镜像至多一条告警: {warns:?}\n完整 stderr:\n{stderr}"
+        );
+        assert!(
+            warns[0].contains("已被占用") && warns[0].contains("未接管"),
+            "告警须说明 Forwarder 未接管: {}",
+            warns[0]
+        );
     }
 }

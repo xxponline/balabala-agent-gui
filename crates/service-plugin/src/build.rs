@@ -1,9 +1,15 @@
 //! 构建指纹嵌入（task 3.2，design D8/D12 路线甲）。
 //!
-//! 插件的 `build.rs` 只需：
+//! 插件的 `build.rs`（**真正的 build-script 单元**）负责打印 `cargo:` 协议
+//! 指令；本 crate 只算/写文件（change `restore-print-lint-gate` D3：
+//! print 守门只豁免 build-script 单元里的 `cargo:` 字面量，本模块是 lib 单元、
+//! 不享受豁免）：
 //!
 //! ```ignore
 //! fn main() {
+//!     if let Some(src) = service_plugin::build::contract_source() {
+//!         println!("cargo:rerun-if-changed={}", src.display());
+//!     }
 //!     service_plugin::build::emit_fingerprint();
 //!     service_plugin::build::emit_contract_name("demo");
 //! }
@@ -27,18 +33,38 @@ pub const FINGERPRINT_RS: &str = "service_fingerprint.rs";
 /// 契约名生成文件名（change `singleton-per-contract` design D2）。
 pub const CONTRACT_RS: &str = "service_contract_name.rs";
 
+/// 供插件 build.rs 调用：定位契约源目录（`crates/contracts/src`）。
+///
+/// 功能：把 `CARGO_MANIFEST_DIR` 交给 [`service_core::fingerprint::contract_src_from`]
+/// 向上查找；返回 `None` 表示本插件不在 workspace 内（无契约源可比对）。
+/// 输出：副作用无——**由调用方**（真正的 build.rs）打印
+/// `cargo:rerun-if-changed`，因为只有 build-script 单元的 `cargo:` 字面量
+/// 才被 print 守门豁免（change `restore-print-lint-gate` D3）。
+pub fn contract_source() -> Option<PathBuf> {
+    let manifest = PathBuf::from(
+        std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR available to build.rs"),
+    );
+    contract_source_at(&manifest)
+}
+
+/// [`contract_source`] 的纯函数核心（单测入口：不改环境变量、不依赖
+/// `CARGO_MANIFEST_DIR`，避免并发测试互扰）。
+fn contract_source_at(manifest: &Path) -> Option<PathBuf> {
+    fingerprint::contract_src_from(manifest)
+}
+
 /// 供插件 build.rs 调用：计算插件指纹、写 `$OUT_DIR/service_fingerprint.rs`
-/// （含 `#[unsafe(no_mangle)] SERVICE_CONTRACT_FINGERPRINT` 导出符号）、打印
-/// `rerun-if-changed`。返回计算出的指纹（方便构建日志）。
+/// （含 `#[unsafe(no_mangle)] SERVICE_CONTRACT_FINGERPRINT` 导出符号）。
+/// 返回计算出的指纹（方便构建日志，或由调用方 `cargo:warning=` 输出）。
+///
+/// 不打印指令：`cargo:rerun-if-changed` 由调用方用 [`contract_source`] 自行
+/// 打印（change `restore-print-lint-gate` D3）。
 pub fn emit_fingerprint() -> String {
     let manifest = PathBuf::from(
         std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR available to build.rs"),
     );
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR available to build.rs"));
     let contract_src = fingerprint::contract_src_from(&manifest);
-    if let Some(src) = &contract_src {
-        println!("cargo:rerun-if-changed={}", src.display());
-    }
     let version = fingerprint::rustc_version().expect("rustc --version");
     write_fingerprint(&version, contract_src.as_deref(), &out)
         .expect("write service_fingerprint.rs")
@@ -124,6 +150,29 @@ mod tests {
         let host_fp = fingerprint::compute("rustc 9.9.9", None).unwrap();
         fingerprint::verify(&plugin_fp, &host_fp).expect("同输入同指纹");
         std::fs::remove_dir_all(&out).ok();
+    }
+
+    /// 4.2: `contract_source()` 在 workspace 内插件上必须找到契约源目录——
+    /// 这条断言的是**真实** `CARGO_MANIFEST_DIR` 路径（不需要改环境变量）。
+    #[test]
+    fn contract_source_finds_contracts_src_in_workspace() {
+        let found = contract_source().expect("本 crate 在 workspace 内, 应向上找到 contracts/src");
+        assert!(found.is_dir(), "返回目录必须存在: {}", found.display());
+        assert!(
+            found.ends_with("contracts/src") || found.ends_with("contracts\\src"),
+            "应为 crates/contracts/src, 实得 {}",
+            found.display()
+        );
+    }
+
+    /// 4.2: 不在 workspace 内的 manifest（临时目录向上无 `crates/contracts/src`）
+    /// 返回 `None`——插件自有构建树时不应假装有契约源可比对。
+    #[test]
+    fn contract_source_is_none_outside_workspace() {
+        let base = std::env::temp_dir().join(format!("smf-no-contracts-{}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        assert_eq!(contract_source_at(&base), None);
+        std::fs::remove_dir_all(&base).ok();
     }
 
     /// 2.1: 契约名生成文件含约定符号且与 `service_core::CONTRACT_NAME_SYMBOL`

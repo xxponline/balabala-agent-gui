@@ -11,10 +11,13 @@
 //!   NoSuchRoute / TypeMismatch / AmbiguousAddress）。
 //! - [`contract_id`]：契约身份 [`ContractId`]（change singleton-per-contract
 //!   的类判据——宿主侧 marker `TypeId` 铸造，每契约恰一实例）。
+//! - [`bootstrap`]：自举诊断出口 [`bootstrap_warn`]——全工作区唯一允许直写
+//!   stderr 的函数（此刻日志系统按定义不可用）。
 //!
 //! service-manager 对外 `pub use` 本 crate 的词汇（宿主侧只经 manager 引用），
 //! 保持 D11 的依赖边：GUI -> contracts + manager；manager -> core。
 
+pub mod bootstrap;
 pub mod contract_id;
 pub mod envelope;
 pub mod error;
@@ -24,6 +27,7 @@ pub mod route;
 pub mod service;
 pub mod state;
 
+pub use bootstrap::bootstrap_warn;
 pub use contract_id::ContractId;
 pub use envelope::{Envelope, Payload};
 pub use error::{DeadLetterReason, RouteError};

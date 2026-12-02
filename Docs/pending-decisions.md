@@ -2,10 +2,17 @@
 
 记录当前 demo 阶段先简化、但未来需要重新评估的设计权衡。
 
+最近一次对齐: 2026-12-02 (change `restore-print-lint-gate` 落地): print 门
+**已转绿** —— `cargo clippy --workspace --all-targets --locked` exit 0, 加
+`.github/workflows/lint.yml` (只跑 print 门, 不带 `-D warnings`),
+pi-shell-rs pin 改 https + 显式 rev。下面「已定路线」节保留作设计参考。
+最近一次对齐: 2026-12-02 (探索: print 挂账定路线 C-1/C-2/C-3; C-4/C-5 转入
+本节) —— 原节三处措辞按 clippy 实测规则修正, 并新增两节 (CI 三平台测试
+矩阵、clippy 既有告警 109 条)。
 最近一次对齐: 2026-12-02 (change `rename-tickets-to-missive` 7.1 挂帐): 生产
 运行时散落 println!/print! 清理 —— workspace `print_stdout/print_stderr =
-"deny"` 的两处基线违规 (service-plugin), 使 `cargo clippy --workspace
---all-targets` 在 HEAD 即 exit 101。
+"deny"` 的两处基线违规 (service-plugin), 当时使 `cargo clippy --workspace
+--all-targets` 在 HEAD 即 exit 101 (该基线已由 `restore-print-lint-gate` 消除)。
 最近一次对齐: 2026-11-30 (change `embed-gpui-agent-terminal` 落地后) ——
 渲染层换代波及节逐节重写/改述, 受影响条款对照 `openspec/specs/agent-shell`。
 上一次: 2026-11-19 (change `agent-service` 落地后), 对照 `openspec/specs/`
@@ -14,14 +21,64 @@
 
 ## 生产运行时散落的 println!/print! 清理
 
-**状态**: 待立项 (2026-12-02, change `rename-tickets-to-missive` 7.1 挂帐)。
+**状态**: **已落地** (2026-12-02, change `restore-print-lint-gate`)。
+原挂账 (2026-12-02, change `rename-tickets-to-missive` 7.1) 的两处违规事实
+成立, 但其中三处措辞被本轮实测推翻, 已就地修正 (依据见「clippy 豁免的真实
+规则」)。下面的路线/规则/真值表**作为参考保留**; 「落地结果」记录实际做法与
+规划期的两处偏差。
 
-**当前选择**: workspace `[workspace.lints.clippy] print_stdout/print_stderr
-= "deny"` (Cargo.toml, 来自 change `add-core-logging` 3.3: 原始 stdout/stderr
-禁入生产路径, 生产输出走 logging 系统; 测试与 build.rs 局部豁免
-`#[allow]`/文件头)。但 HEAD 基线本身有两处违规, `cargo clippy --workspace
---all-targets` exit 101 (已用 `git stash` 在纯 HEAD 复现, 与任何未合入
-change 无关):
+**落地结果 (2026-12-02, 用于回溯)**
+- `cargo clippy --workspace --all-targets --locked` **exit 0**, 全仓
+  `#[allow(clippy::print_*)]` 数量未增 (新增的那一处就是
+  `service_core::bootstrap_warn`, 另外删掉了 `log_forward.rs:62` 的失效
+  allow)。
+- 实测复现确认 HEAD 原有的 exit 101 **只**由那 2 条 deny error 决定 ——
+  已在 `git stash` 的纯 HEAD 状态复现 (exit 101, service-plugin 2 errors)。
+  该基线现已消除, 本节后续提到的 "门恒红" 均为**历史描述**。
+- **规划期偏差 1**: C-2 原以为 pi-shell-rs 只有一处声明。实际
+  `crates/agent-service/Cargo.toml:19` 也声明了同一个 git 依赖 (仍是
+  `ssh://`), 只改根 `Cargo.toml` 会让 `Cargo.lock` 出现**两个** pi-shell-rs
+  条目、ssh 那条继续生效 → CI 仍需部署密钥。两处必须同改 (https + 同一个
+  显式 `rev`)。改完 `Cargo.lock` 差异恰为**一行** `source =`。
+- **规划期偏差 2**: 上游 pin 原本**没有 `rev`**。只换 URL scheme 会让
+  cargo 重新解析到 master 最新提交 (规划期 master 动过三次), 故 https 与
+  `rev = "7dc431ea…"` 必须在同一次改动里落下。
+- 验收口径用 **exit code + 差异**, 不用 grep "没有 println": 正确说法是
+  "原始写入只存在于那一个被豁免的函数里", 这一点由
+  `tests/log_guards.rs` 的 `bootstrap_outlet_is_the_only_raw_stderr_exemption`
+  作为可执行断言守住 (含负控: 临时加一处 allow/println 会红)。
+- **CI 实操两点 (2026-12-02 实测, 加 job 前请知道)**:
+  - 首次 push 的 run **没上 runner 就被 cancel** (排队 15 分钟超时,
+    "cancelled" 而非 "failure")。同一个 commit 之后再触发就跑上了。所以
+    "门红" 要分清是 **clippy 红** 还是 **macOS runner 排队超时** ——
+    后者会误报成失败。
+  - GitHub 的 annotation **只有** "Process completed with exit code 101":
+    纯 `cargo clippy` 不发 `::error` workflow command, 文件/行号只在 step
+    日志里。想要真正的行内 annotation, 需要 `--message-format=json` 或
+    rust problem matcher —— 目前 spec 只要求"报出文件与行号", 日志已满足。
+
+**已定路线 (2026-12-02, 前提: 无第三方插件开发者, 插件侧 API 可自由改)**:
+- **C-1** print 合规修复: 自举出口下沉 `service_core::bootstrap_warn`
+  (全仓唯一 sanctioned stderr 旁路, 宿主/插件共用) +
+  `service-plugin/src/build.rs` 拆 API, 把 `cargo:` 打印搬回真 build script
+  单元 → **零新增 `#[allow]`**;
+- **C-2** `Cargo.toml` 的 pi-shell-rs pin 由 `ssh://` 改 `https://`
+  (C-3 的前置, 见下「pin」条);
+- **C-3** 加一个 clippy lint job (`cargo clippy --workspace --all-targets`,
+  **不带 `-D warnings`**) —— 让 spec "A lint gate SHALL prevent
+  reintroduction" 有执行机关 (今天这道门只存在于"本地有人手跑")。
+- **C-4** 三平台测试矩阵 / **C-5** 存量 109 告警 → 显式拆出, 见本节末两条
+  新挂账。
+- 配套 `logging` **spec delta** 两条: ① 自举失败走 stderr 的 scenario
+  (代码里早已如此, 规格没写); ② "build scripts are exempt" 的措辞按门
+  实际语义精确化 (见下「第二道口径差」)。
+
+**当时的基线 (已被 change `restore-print-lint-gate` 修掉, 保留作历史)**:
+workspace `[workspace.lints.clippy] print_stdout/print_stderr = "deny"`
+(Cargo.toml, 来自 change `add-core-logging` 3.3: 原始 stdout/stderr 禁入生产
+路径, 生产输出走 logging 系统)。16 个成员**全部** `[lints] workspace = true`
+—— 门是真生效的。但当时的 HEAD 基线本身有两处违规, `cargo clippy
+--workspace --all-targets` exit 101 (已用 `git stash` 在纯 HEAD 复现):
 
 - `crates/service-plugin/src/log_forward.rs:63` — `eprintln!` 镜像 logger
   自举诊断 (插件自带 logger 时 Forwarder 未接管的告警)。已有
@@ -34,31 +91,228 @@ change 无关):
 - `crates/service-plugin/src/build.rs:40` — `println!("cargo:rerun-if-changed=…")`。
   这是**构建期**输出 (插件 `build.rs` 调 `service_plugin::build::emit_*`),
   语义与 service-manager/build.rs 同类, 但代码住在 lib 的 `src/build.rs`
-  模块里, 与 lib 一起被 clippy lint 到, 没有豁免。
+  模块里 —— clippy 的豁免看**编译单元**不看文件名/内容, 故与 lib 一起被
+  lint 到、不获豁免 (规则见「clippy 豁免的真实规则」)。
 
 **为什么暂时容忍**: 两处都是脚手架自举/构建期语义, 不是业务路径的散落
 打印; 修它们超出改名 change 范围, 先挂帐。
 
-**未来需要重新评估的信号**:
-- `cargo clippy --workspace --all-targets` 想进 CI (exit 101 挡路)
-- service-plugin 接入 logging 系统后, 自举诊断有正规出口
+**clippy 豁免的真实规则** (2026-12-02 于 /tmp 独立 crate 实测, 五组对照):
 
-**要做的事 (若立项)**:
-- `log_forward.rs:63`: 把现有失效的语句级 allow 改为**块级**包
-  `{ eprintln!(...) }` (已验证生效), 或上提到 enclosing fn/closure 级;
-  修后同时消掉 `unused_attributes` 警告。若该时点已有日志系统可用,
-  优先换日志调用 (诊断语义不变)
-- `build.rs:40`: 按 `add-core-logging` 的 build.rs 豁免先例加
-  `#[allow(clippy::print_stdout)]` (fn 级或块级, 勿贴宏调用), 语义即
-  构建期输出
-- 验收: `cargo clippy --workspace --all-targets` exit 0; 顺带清 workspace
-  clippy 其余既有告警 (solution-service 10 / service-manager 7 /
-  lua 4 / cpp 3 / bin 7 等, HEAD 基线即有)
-- 注意: `build.rs` 根脚本 (service-manager/build.rs、插件侧) 的 println
-  是 cargo 协议必需, 不在清理范围; `src/app.rs` 与 `instance_tests.rs` /
-  `logging/funnel.rs` 的 `#[allow]` 是有意豁免, 保持
-- gotcha: `#[allow(clippy::print_*)]` 贴宏调用语句无效 (rustc 必然忽略),
-  须放 fn/crate 级或用块 `{ }` 包裹
+豁免条件是**双**的: 「编译单元是包的 build script」 **AND** 「格式字面量以
+`cargo:` 开头」——缺一不可。
+
+| 单元 | 内容 | 判违规? |
+|---|---|---|
+| 真 build script | `println!("cargo:rerun-if-changed=build.rs")` | 否 |
+| 真 build script | `println!("cargo:rustc-env=V={}", x)` | 否 (带参数也豁免) |
+| 真 build script | `eprintln!("构建噪声")` | **是** |
+| lib.rs | `println!("cargo:rerun-if-changed=x")` | **是** |
+| `src/build.rs` (lib 模块) | `println!("cargo:rerun-if-changed=x")` | **是** ← 本处 |
+
+仓内三个现场全部吻合: `crates/service-manager/build.rs` 的 3 处 println
+(11/16/17 行) **全带 `cargo:` 前缀**所以零报错 —— 不是"根脚本不在 lint 面";
+`crates/example-plugin/build.rs` 自己不打印所以零报错。
+
+**第二道口径差 (spec 比门宽, 尚未触发)**: `logging` spec 写 "Test code and
+**build scripts are exempt** and retain their direct output", 但门只豁免
+`cargo:` 前缀 —— 谁在真 build.rs 里写一句人读的构建诊断 (非 `cargo:`), 门
+就红, 而 spec 说他不该红。今天没炸只因两个根 build script 恰好只有协议
+输出。故 C-1 带 spec delta ②。
+
+**pin (C-2 依据)**: `Cargo.toml` 注记 "Cargo 需要 ssh:// 形式 (scp 风格
+git@host:path 不被 URL 解析器接受)" 成立, 但与 https 无关 —— 实测
+`git ls-remote https://github.com/xxponline/pi-shell-rs.git` 匿名可读,
+且其 Cargo.toml 依赖全在 crates.io (无私有传递 git 依赖)。改 https 后 CI
+**无需 deploy key**; `Cargo.lock` 的 `source = "git+ssh://…"` 行随之变, rev
+不动。
+
+**gotcha 1 — `#[allow(clippy::print_*)]` 落点真值表** (2026-12-02 实测,
+含本处"闭包内"真实形状):
+
+| 形态 | print 违规 | unused_attributes |
+|---|---|---|
+| 贴宏调用语句 (`#[allow] println!(…)`) | **仍有** | 新增 1 条 |
+| 贴块 `#[allow] { println!(…) }` | 无 | 无 |
+| 贴 fn | 无 | 无 |
+| 闭包内贴块 | 无 | 无 |
+| 闭包内贴宏 | 仍有 | 新增 1 条 |
+
+即: 现状那处 `log_forward.rs:62` 的 allow 是**两头坏** —— 既没豁免, 又自己
+生产了一条 `unused attribute` 告警。仓内既有先例都是生效款式: fn 级
+(`crates/logging/src/funnel.rs:139/157`、`src/app.rs:1430`)、文件级
+(`crates/cpp-language-service/src/instance_tests.rs:8`)。
+
+**gotcha 2 — 门恒红 = 门不存在**: 101 只由那 2 条 deny error 决定, 109 条
+warning **不影响退出码**。基线既已恒红, "clippy 红" 就成了常态, 新增的散落
+print 分辨不出来 —— 所以这不是卫生问题, 是 spec 承诺的机制失效。
+
+**未来需要重新评估的信号**:
+- ~~`cargo clippy --workspace --all-targets` 想进 CI (exit 101 挡路)~~ →
+  **已触发** (2026-12-02: 随 C-3 加 lint job; 见上「门恒红 = 门不存在」)
+- ~~service-plugin 接入 logging 系统后, 自举诊断有正规出口~~ →
+  **结构性不可达**: 该分支的定义就是 `log::set_logger(&FORWARDER)` 失败
+  (logger 归插件自带), 此刻 `log::` 宏不落任何 sink; 且 design D11 只许
+  `plugin → contracts + core`, 不依赖 `logging` (其 `bootstrap_warn` 又是
+  `pub(crate)`)。**自举期出口只有 stderr**, 原列"优先换日志调用"作废 ——
+  它永远不会成立, 因为那条分支的存在前提就是"我们没有 logger"。
+
+**要做的事 (C-1/C-2/C-3 落地清单)**:
+- `service-core` 新增 `bootstrap_warn(tag, msg)` (零依赖, 只做
+  `writeln!(std::io::stderr().lock(), …)`, **fn 级** `#[allow]` + 一句
+  "此处按定义无 logger 可用"): core 是 `logging` 与 `service-plugin` 的共同
+  下界 (两者都已依赖它、都已进门), 一处 allow 替掉多处各自辩解。代价:
+  `service-core` 自述需从"服务框架词汇表"扩一句"含日志自举旁路出口"
+- `logging::funnel::bootstrap_warn` (`pub(crate)`, 硬编码 `[logging] ` 前缀)
+  改为转调 core (前缀即 tag 参数), 或删掉直接用 core 的
+- `log_forward.rs:63` 换成 `service_core::bootstrap_warn("service-plugin",
+  …)`; 顺带消掉 :62 失效 allow 生产的 `unused attribute`
+- `service-plugin/src/build.rs`: `emit_*` 只写文件 + 返回数据、**不打印**;
+  打印搬回调用方 `crates/example-plugin/build.rs`。**陷阱**: 必须写
+  `println!("cargo:rerun-if-changed={}", …)` 这种**字面量带 `cargo:` 前缀**
+  的形式; `println!("{d}")` 转发返回的指令串**仍会判违规** (字面量不是
+  `cargo:` 开头)。同步改 `build.rs:7-8` 的样板文档注释 (那是插件作者抄的
+  模板)
+- C-2: pin 改 https (Cargo.toml 1 行 + Cargo.lock source 行 + 注记改写)
+- C-3: 加 lint job, **不带 `-D warnings`** —— 带了就变成 C-5 的硬前置,
+  本次范围会涨一个数量级
+- 验收: `cargo clippy --workspace --all-targets` exit 0, 且**不新增**任何
+  `#[allow(clippy::print_*)]`
+- 保持不动: `src/app.rs:1430`、`crates/logging/src/funnel.rs:139/157`、
+  `instance_tests.rs:8` 的既有豁免是有意款式; 两个根 build script 的
+  `cargo:` 输出由 clippy 自身豁免, 无需处理
+
+## CI 三平台测试矩阵 (跑测试那一刀)
+
+**状态**: 待立项 (2026-12-02 从 print 挂账拆出; 本次 print change 只含
+lint job, 不含跑测试)。
+
+**当前选择**: 仓里目前**没有任何 workflow** (`.github/` 不存在), 全量回归靠
+本机 `cargo test --workspace` (上次基线 485/0)。C-3 拟加的 lint job 不跑
+测试, 只钉 print 回归。
+
+**未来需要重新评估的信号**:
+- 要发版 / 多人接手, 需要"改动即全量回归"的红绿可见性
+- Windows 基线再次漂移 (先例: `fix-windows-test-baseline` 20 红、
+  `fix-nonmacos-embed-test-compile`、假 pi 夹具跨平台移植 12 红)
+
+**要做的事 (立项前须先 spike 定死三件事)**:
+- macOS runner 上 `gpui-kit` `test-support` 的无头窗口能否起 (Metal 可用性)
+  —— 这是整个矩阵的咽喉, 5 分钟可见分晓
+- Linux: 需要哪些系统库 / 是否要 xvfb, 无头窗口与 X11 的关系
+- 墙钟预算: 485 条测试 × 三平台, 加 gpui 全量编译时长 (target 缓存 or
+  sccache 策略); `target/` 下已有 `x86_64-pc-windows-msvc` /
+  `x86_64-unknown-linux-gnu` 说明交叉构建已在做
+
+**备选方案**:
+- A: 只 macOS 跑测试 + 三平台跑 clippy (最省, 覆盖大部分回归面)
+- B: 三平台全量矩阵
+- C: 不做矩阵, 发版前手工三平台冒烟 (现状)
+
+## clippy 既有告警 109 条 / 是否走 `-D warnings`
+
+**状态**: 待立项 (2026-12-02 从 print 挂账显式拆出)。
+
+**当前选择**: print change **不动**这 109 条。实测 HEAD 基线 = 2 error +
+109 warning; 清掉 2 error 即 exit 0 —— 存量告警与门绿不绿无关, 只有当 C-3
+升级成 `-- -D warnings` 时才变硬前置。
+
+**成分** (按 `cargo clippy --workspace --all-targets` 归类):
+
+| 告警 | 条数 | 性质 |
+|---|---|---|
+| let-binding has unit value | 35 | 测试里 `let x = …()` 返回 () |
+| `if` 可折叠 | 19 | 机械 |
+| 多余引用 (立即被解绑) | 8 | 机械 |
+| `AnyWindowHandle` 同型转换 | 5 | 机械 |
+| `assert_eq!` 比字面 bool / clone 造 slice / 复杂类型 / 未用 `cx` / **non-binding `let` on a future** / Default 后字段赋值 / doc 列表缩进 | 4/4/3/3/**3**/3/3 | 长尾 |
+
+分布: `balabala-agent-gui` bin 测试目标 64 (**大头在测试码**) ·
+solution-service 18+10 · service-manager 8+7 · lua 4+4 · cpp 4+3 ·
+agent-service 3 · logging 1+1 · asset 2 · service-plugin 3+2。
+
+**未来需要重新评估的信号**:
+- lint job 想升级成 `-- -D warnings` (那一刻本条变硬前置)
+- 某类告警开始掩盖真问题 —— 尤其 **non-binding `let` on a future (3 条)**:
+  `let _ = async { … }` 不 await 是潜在行为 bug 而非风格问题, 建议不论是否
+  立项都**优先单看**
+
+**要做的事**:
+- 先 `cargo clippy --fix --workspace --all-targets` 吃机械的 (--fix 自报
+  可修: bin 测试 53 / bin 7 / solution-service 9+7 / cpp 3 / manager 3 /
+  lua 2 / asset 2 / logging 1+1 …), 余下手改
+- 每类一个 commit, 不与行为改动混; **改完必须全量跑** —— 大头落在刚归档
+  change 留下的守卫测试里
+
+**备选方案**:
+- A: 一次性清全 109 (diff 95% 是鸡毛蒜皮, 会淹没真修复 —— 不推荐合进 print
+  change)
+- B: 只清非测试目标 (lib/bin 侧 ~40 条), 测试侧留着随各 change 顺手清
+- C: 逐类清, `-D` 按类分批加 (最稳, 但需要 CI 先在)
+
+## 日志管线的两处规格偏差 (JSONL 空行 / 依赖记录空 tag)
+
+**状态**: 待立项 (2026-12-02 探索发现; 与 print 清理不同议题, 故单独挂账)。
+
+两处都是**翻真实落盘文件**时撞见的, 数据源
+`~/Library/Application Support/com.balabala.balabala-agent-gui/logs/`。
+
+### 偏差一: 每条记录后跟一个空行
+
+- **证据**: 文件尾字节 `... 227d 0a0a` (`}\n\n`); 单文件 4 条记录 / 8 行
+  (其中 4 行是空行)
+- **根因 (已定位)**: `flexi_logger/src/util.rs:169` 的 `write_buffered()` 在
+  调完我们的 `format` 回调后**总是**再 `write_all(b"\n")`; 而
+  `crates/logging/src/funnel.rs` 的 `json_format()` 自己已 `line.push('\n')`
+  → 双换行 (递归日志那条分支 :191 同样如此)
+- **↔ spec**: "Every record is a structured JSON object" —
+  "SHALL be **exactly one line** containing a JSON object"
+- **影响面**: ring 不受波及 (存 `LogEntry` 对象, 不经换行); 查看器无感;
+  `jq` 容忍空行, 但严格 JSONL 逐行 `json.loads` 的外部工具会踩
+- **修法**: 一行 —— `json_format()` 不 `push('\n')`, 交回 flexi 追加;
+  验收加一条守卫: 文件行数 == 记录数
+- **为什么不顺手修**: 与 print 清理不同议题; 且它需要的是**新守卫测试**
+  (行数 == 记录数), 那属于 logging capability 的 testable 行为, 应随
+  本项自己的 spec 补强一起走
+
+### 偏差二: 依赖记录 `tag:""` / `target:""`
+
+- **证据**: 全目录 15 条, 每个会话文件恰好 1 条, 全为 gpui 的
+  "handling active status change for window WindowId(Nv1): window not
+  found" (`file` 指向 `gpui-pre-0.3.11/src/window.rs:2202`)
+- **根因 (在上游, 已读到源码)**: `gpui-pre-util-0.3.11/src/lib.rs:306`
+  `log_error_with_caller()` 用**调用点文件路径**推 target ——
+  `file.split_once("crates/")` 再 `split_once("/src/")`; 其注释自述
+  "In this codebase all crates reside in a `crates` directory"。而注册表
+  构建路径 (`.../index.crates.io-*/gpui-pre-0.3.11/src/window.rs`) **没有
+  `crates/` 段** → None → target = ""。即: 上游的路径推定假设只对其自己的
+  workspace 布局成立, 发布给 crates.io 后静默失效。
+- **我们只是顺从**: `tag_for("")` = "" (`crates/logging/src/entry.rs`);
+  漏斗无需错 —— 但 spec 要求在我们这侧失守
+- **↔ spec**: "DisplayTag identifies the emitting crate" —
+  "Each record's `tag` SHALL identify the crate that emitted it"
+- **备选方案**:
+  - A: `entry_from` 加**回退链** —— target 空且 file 有 → 从路径提 crate 段
+    (注册表形态 `<name>-<semver>/src/`, workspace 形态 `crates/<name>/src/`)
+    → tag = `gpui-pre`; 再退 → `unknown`。十行内, 且让**所有**空 target
+    依赖受益 (不只 gpui)
+  - B: 只退常量 `unknown` / `dependency` (诚实但丢信息)
+  - C: 改 spec 措辞, 承认 tag 是 "best effort from target" (把限制写进去)
+  - D: 向上游提 issue: 路径推定应加注册表形态回退 (治本, 但在别人仓里)
+  - **倾向 A + D**: A 是我们的义务 (规格由我们守), D 是源头。注: 上游 pin
+    会跟进, A 的回退链在上游修后仍无害 (target 非空即不走)
+- **未来需要重新评估的信号**:
+  - 日志查看器想做"按 tag 分组/过滤" (空 tag 会成为最大的一组噪声)
+  - 上报类 ERROR 变多, 需要按来源自动开书信 (missive) —— 那要 tag 可靠
+
+### 附带发现 (与本项同数据源, 但属另一议题)
+
+那 15 条 `window not found` 的时间戳 **不在启动瞬间**: 六个会话文件里
+分别在 `init` 之后 14s / 31s / 70s / 2m05s / 3m38s / 20m12s, 每文件恰好
+1 条。即它**不是**
+change `launcher-startup` "交棒延迟一拍摘窗" 修的那一类 (11-30 记 4.2 冒烟
+通过), 而是运行中窗口失焦/关闭时再来一发。若立项排查, 先看这条时间线;
+本项只记录不归类。
 
 ## 多 agent 的 IO 调度
 

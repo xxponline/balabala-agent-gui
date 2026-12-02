@@ -136,9 +136,12 @@ fn build_writer(dir: &PathBuf, max_size: u64, keep: usize) -> Option<FileLogWrit
 }
 
 /// 启动早期的自举警告：此时日志系统尚未接管，直写 stderr 是唯一通道。
-#[allow(clippy::print_stderr)] // 本 crate 即日志系统; 控制台镜像同理
+///
+/// 出口在 [`service_core::bootstrap_warn`]（全工作区唯一豁免点，change
+/// `restore-print-lint-gate` D1/D2）；本 crate 只补上 `logging` 标签，不另持
+/// `#[allow]`。
 pub(crate) fn bootstrap_warn(msg: &str) {
-    let _ = writeln!(std::io::stderr().lock(), "[logging] {msg}");
+    service_core::bootstrap_warn("logging", msg);
 }
 
 /// JSONL 序列化（文件路径唯一格式器；ring 条目经同一 [`entry_from`] 同源）。

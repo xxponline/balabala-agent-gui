@@ -1,5 +1,10 @@
-# pi-shell-rs 走 ssh:// git 依赖；libgit2 的 ssh-agent 认证在本机（ssh-agent 无密钥）会失败，
-# 交给 git CLI（直接读 ~/.ssh 默认密钥）。
+# 本机便利项（非 CI 必需）：git 依赖交给 git CLI 执行，避免 libgit2 在本机上
+# 因 ssh-agent 无密钥而失败。
+#
+# change restore-print-lint-gate 5.2：pi-shell-rs 已改 https 匿名可读，**不再**
+# 依赖 ssh-agent；这一行对匿名 https 无影响，保留只为少改一行本机行为。
+# CI 不设此项也不影响拉取。
+#
 # 仅想本机生效可把这行移到 ~/.cargo/config.toml。
 [net]
 git-fetch-with-cli = true
