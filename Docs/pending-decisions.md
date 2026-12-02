@@ -2,11 +2,63 @@
 
 记录当前 demo 阶段先简化、但未来需要重新评估的设计权衡。
 
+最近一次对齐: 2026-12-02 (change `rename-tickets-to-missive` 7.1 挂帐): 生产
+运行时散落 println!/print! 清理 —— workspace `print_stdout/print_stderr =
+"deny"` 的两处基线违规 (service-plugin), 使 `cargo clippy --workspace
+--all-targets` 在 HEAD 即 exit 101。
 最近一次对齐: 2026-11-30 (change `embed-gpui-agent-terminal` 落地后) ——
 渲染层换代波及节逐节重写/改述, 受影响条款对照 `openspec/specs/agent-shell`。
 上一次: 2026-11-19 (change `agent-service` 落地后), 对照 `openspec/specs/`
 七份主 spec (原五份 + service-lifecycle / service-routing)。
 再上一次: 2026-11-15 (embed-pi-shell 换代)。
+
+## 生产运行时散落的 println!/print! 清理
+
+**状态**: 待立项 (2026-12-02, change `rename-tickets-to-missive` 7.1 挂帐)。
+
+**当前选择**: workspace `[workspace.lints.clippy] print_stdout/print_stderr
+= "deny"` (Cargo.toml, 来自 change `add-core-logging` 3.3: 原始 stdout/stderr
+禁入生产路径, 生产输出走 logging 系统; 测试与 build.rs 局部豁免
+`#[allow]`/文件头)。但 HEAD 基线本身有两处违规, `cargo clippy --workspace
+--all-targets` exit 101 (已用 `git stash` 在纯 HEAD 复现, 与任何未合入
+change 无关):
+
+- `crates/service-plugin/src/log_forward.rs:63` — `eprintln!` 镜像 logger
+  自举诊断 (插件自带 logger 时 Forwarder 未接管的告警)。已有
+  `#[allow(clippy::print_stderr)]` 但**不生效**: 该属性直接贴在
+  `eprintln!` 宏调用语句上, rustc `unused_attributes` 明确报 "the
+  built-in attribute `allow` will be ignored, since it's applied to the
+  macro invocation `eprintln`" — 宏调用上的语句级 allow 被忽略 (最小
+  复现于 rustc 1.99/clippy 1.99 确认: 语句级贴宏 → 忽略+报错;
+  fn 级 / crate 级 / 块级包 `{ }` → 均生效)。
+- `crates/service-plugin/src/build.rs:40` — `println!("cargo:rerun-if-changed=…")`。
+  这是**构建期**输出 (插件 `build.rs` 调 `service_plugin::build::emit_*`),
+  语义与 service-manager/build.rs 同类, 但代码住在 lib 的 `src/build.rs`
+  模块里, 与 lib 一起被 clippy lint 到, 没有豁免。
+
+**为什么暂时容忍**: 两处都是脚手架自举/构建期语义, 不是业务路径的散落
+打印; 修它们超出改名 change 范围, 先挂帐。
+
+**未来需要重新评估的信号**:
+- `cargo clippy --workspace --all-targets` 想进 CI (exit 101 挡路)
+- service-plugin 接入 logging 系统后, 自举诊断有正规出口
+
+**要做的事 (若立项)**:
+- `log_forward.rs:63`: 把现有失效的语句级 allow 改为**块级**包
+  `{ eprintln!(...) }` (已验证生效), 或上提到 enclosing fn/closure 级;
+  修后同时消掉 `unused_attributes` 警告。若该时点已有日志系统可用,
+  优先换日志调用 (诊断语义不变)
+- `build.rs:40`: 按 `add-core-logging` 的 build.rs 豁免先例加
+  `#[allow(clippy::print_stdout)]` (fn 级或块级, 勿贴宏调用), 语义即
+  构建期输出
+- 验收: `cargo clippy --workspace --all-targets` exit 0; 顺带清 workspace
+  clippy 其余既有告警 (solution-service 10 / service-manager 7 /
+  lua 4 / cpp 3 / bin 7 等, HEAD 基线即有)
+- 注意: `build.rs` 根脚本 (service-manager/build.rs、插件侧) 的 println
+  是 cargo 协议必需, 不在清理范围; `src/app.rs` 与 `instance_tests.rs` /
+  `logging/funnel.rs` 的 `#[allow]` 是有意豁免, 保持
+- gotcha: `#[allow(clippy::print_*)]` 贴宏调用语句无效 (rustc 必然忽略),
+  须放 fn/crate 级或用块 `{ }` 包裹
 
 ## 多 agent 的 IO 调度
 

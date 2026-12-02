@@ -129,11 +129,7 @@ fn theme_checkmark_tracks_preference() {
             vec!["Follow System", "Light", "Dark"],
             "项序固定 (pref={pref:?})"
         );
-        let checked: Vec<&str> = checks
-            .iter()
-            .filter(|(_, c)| *c)
-            .map(|(n, _)| *n)
-            .collect();
+        let checked: Vec<&str> = checks.iter().filter(|(_, c)| *c).map(|(n, _)| *n).collect();
         assert_eq!(
             checked,
             vec![expected],
@@ -149,7 +145,9 @@ fn theme_checkmark_tracks_preference() {
 fn installed_menu_carries_theme_checkmark(cx: &mut TestAppContext) {
     let (_handle, _app) = open_app(cx);
 
-    let menus = cx.update(|cx| cx.get_menus()).expect("菜单已安装 (装配期 set_menus)");
+    let menus = cx
+        .update(|cx| cx.get_menus())
+        .expect("菜单已安装 (装配期 set_menus)");
     let view = menus
         .iter()
         .find(|m| m.name.as_str() == "View")
@@ -166,7 +164,11 @@ fn installed_menu_carries_theme_checkmark(cx: &mut TestAppContext) {
         .items
         .iter()
         .filter_map(|i| match i {
-            OwnedMenuItem::Action { name, checked: true, .. } => Some(name.as_str()),
+            OwnedMenuItem::Action {
+                name,
+                checked: true,
+                ..
+            } => Some(name.as_str()),
             _ => None,
         })
         .collect();
@@ -219,11 +221,7 @@ fn settings_submenu_lists_panels_in_registration_order() {
             _ => None,
         })
         .collect();
-    assert_eq!(
-        titles,
-        vec!["Cfg Alpha", "Cfg Beta"],
-        "子菜单标题按注册序"
-    );
+    assert_eq!(titles, vec!["Cfg Alpha", "Cfg Beta"], "子菜单标题按注册序");
 }
 
 /// task 3.1 (pure): 空注册表 → Settings… 在场但零子项 (spec: No registered
@@ -279,7 +277,9 @@ fn menu_bar_has_edit_copy(cx: &mut TestAppContext) {
 
     let (_handle, _app) = open_app(cx);
 
-    let menus = cx.update(|cx| cx.get_menus()).expect("菜单已安装 (装配期 set_menus)");
+    let menus = cx
+        .update(|cx| cx.get_menus())
+        .expect("菜单已安装 (装配期 set_menus)");
     let edit = menus
         .iter()
         .find(|m| m.name.as_str() == "Edit")
@@ -427,7 +427,8 @@ mod dispatch_tests {
             let tree = area.layout(DockPlacement::Center).expect("center 槽在场");
             let mut panels = Vec::new();
             tree.root().walk(&mut |node| {
-                if let gpui_kit::base::dock::layout::PaneRef::Tabs { panels: ps, .. } = node.kind() {
+                if let gpui_kit::base::dock::layout::PaneRef::Tabs { panels: ps, .. } = node.kind()
+                {
                     if panels.is_empty() {
                         panels = ps.to_vec();
                     }
@@ -470,7 +471,10 @@ mod dispatch_tests {
                 .expect("菜单项 action → 开签入口命中")
         });
         let panels = center_tabs(cx, &app);
-        assert!(panels.contains(&section_panel), "section 签应在中心槽 (签打开)");
+        assert!(
+            panels.contains(&section_panel),
+            "section 签应在中心槽 (签打开)"
+        );
     }
 
     /// task 8.1: 装配期注册 (design D11) — debug 构建启动后 Debug 菜单
@@ -506,14 +510,10 @@ mod dispatch_tests {
         let mut opened = Vec::new();
         // embed group4：term-rate section 随网格层删除
         let id = "threads-pipeline";
-        cx.update(|cx| {
-            cx.dispatch_action(&crate::debug::OpenDebugSection { id: id.to_string() })
-        });
+        cx.update(|cx| cx.dispatch_action(&crate::debug::OpenDebugSection { id: id.to_string() }));
         cx.run_until_parked();
         let _ = render(handle, cx); // 泵帧: defer flush + 新签渲染
-        opened.push(
-            cx.update(|cx| *app.read(cx).debug_tabs.get(id).expect("开签命中 dedup 表")),
-        );
+        opened.push(cx.update(|cx| *app.read(cx).debug_tabs.get(id).expect("开签命中 dedup 表")));
 
         // 中心槽 = [console, threads] — 依次尾插且顺序正确
         let console = cx.update(|cx| PanelId::from(app.read(cx).console_surface.entity_id()));
@@ -638,10 +638,7 @@ fn menu_items<'a>(s: &'a [(String, Vec<String>)], name: &str) -> &'a [String] {
 #[gpui_kit::test]
 fn rebuild_menus_updates_content_then_keeps_order(cx: &mut TestAppContext) {
     /// 只建菜单、不打开 section — 本测试不碰视图工厂
-    fn probe_factory(
-        _: &'static str,
-        _: &mut gpui_kit::Context<TerminalApp>,
-    ) -> gpui_kit::AnyView {
+    fn probe_factory(_: &'static str, _: &mut gpui_kit::Context<TerminalApp>) -> gpui_kit::AnyView {
         unimplemented!("本测试只重建菜单, 不打开 section")
     }
 
@@ -689,14 +686,15 @@ fn rebuild_menus_updates_content_then_keeps_order(cx: &mut TestAppContext) {
     );
 }
 
-
 /// 打开下标 ix 的菜单（popup 未开时点击 menu-bar 项 + 泵帧）。
 /// `cfg(not(macos))`: 窗口内 popup 仅非 macOS 存在 (macOS 走原生
 /// set_menus) — 调用方全部同门控, 避免 macOS never-used 警告 (D3)。
 #[cfg(not(target_os = "macos"))]
 fn open_menu_at(cx: &mut TestAppContext, handle: AnyWindowHandle, ix: usize) {
     let is_open = cx
-        .update_window(handle, |_, window, _cx| window.try_find("popup-menu").is_some())
+        .update_window(handle, |_, window, _cx| {
+            window.try_find("popup-menu").is_some()
+        })
         .expect("query popup");
     if !is_open {
         cx.update_window(handle, |_, window, cx| window.within(ix).click("menu", cx))
@@ -859,10 +857,7 @@ fn copy_disabled_follows_selection(cx: &mut TestAppContext) {
             cx,
         );
         for k in [0.5f32, 1.0] {
-            let mid = point(
-                from.x + (to.x - from.x) * k,
-                from.y + (to.y - from.y) * k,
-            );
+            let mid = point(from.x + (to.x - from.x) * k, from.y + (to.y - from.y) * k);
             let _ = window.dispatch_event(
                 PlatformInput::MouseMove(MouseMoveEvent {
                     position: mid,
@@ -1108,8 +1103,7 @@ fn focus_outside_console_does_not_disable_copy(cx: &mut TestAppContext) {
     );
 
     // ③ 焦点移至 solution-overview 面板 (程序化 — 不经鼠标, console 不收焦)
-    let overview_focus =
-        cx.update(|cx| app.read(cx).solution_overview.read(cx).focus_handle(cx));
+    let overview_focus = cx.update(|cx| app.read(cx).solution_overview.read(cx).focus_handle(cx));
     cx.update_window(handle, |_, window, cx| overview_focus.focus(window, cx))
         .expect("focus solution-overview");
     let _ = render(handle, cx);
@@ -1140,10 +1134,7 @@ fn focus_outside_console_does_not_disable_copy(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn register_then_rebuild_shows_section_in_debug_menu(cx: &mut TestAppContext) {
     /// 只建菜单、不打开 section — 本测试不碰视图工厂
-    fn never_opened(
-        _: &'static str,
-        _: &mut gpui_kit::Context<TerminalApp>,
-    ) -> gpui_kit::AnyView {
+    fn never_opened(_: &'static str, _: &mut gpui_kit::Context<TerminalApp>) -> gpui_kit::AnyView {
         unimplemented!("本测试只重建菜单, 不打开 section")
     }
 
@@ -1170,7 +1161,9 @@ fn register_then_rebuild_shows_section_in_debug_menu(cx: &mut TestAppContext) {
     // (menu 栏序: Edit=0, View=1, Debug=2 — add-theme-preference 3.1)
     open_menu_at(cx, handle, 2);
     assert!(
-        cx.update_window(handle, |_, window, _| window.try_find_by_label(TITLE).is_none())
+        cx.update_window(handle, |_, window, _| window
+            .try_find_by_label(TITLE)
+            .is_none())
             .expect("query"),
         "未 rebuild 时 popup 不应含新 section (AppMenu 缓存 reload 时刻快照)"
     );
@@ -1179,7 +1172,9 @@ fn register_then_rebuild_shows_section_in_debug_menu(cx: &mut TestAppContext) {
     app.update(cx, |app, cx| app.rebuild_menus(cx));
     render(handle, cx);
     assert!(
-        cx.update_window(handle, |_, window, _| window.try_find("popup-menu").is_none())
+        cx.update_window(handle, |_, window, _| window
+            .try_find("popup-menu")
+            .is_none())
             .expect("query"),
         "rebuild 应经 reload() 关掉开着的 popup (design D3)"
     );
@@ -1187,18 +1182,16 @@ fn register_then_rebuild_shows_section_in_debug_menu(cx: &mut TestAppContext) {
     // 正向: 重开 Debug 菜单 → 新 section 帧级可见 (Debug = index 2)
     open_menu_at(cx, handle, 2);
     assert!(
-        cx.update_window(handle, |_, window, _| window.try_find_by_label(TITLE).is_some())
+        cx.update_window(handle, |_, window, _| window
+            .try_find_by_label(TITLE)
+            .is_some())
             .expect("query"),
         "重建后 Debug 菜单应列出新 section (spec: Registered section appears in the menu)"
     );
 
     // 菜单顺序不变 (spec: Rebuild preserves unchanged items)
     let last = global_menus(cx);
-    assert_eq!(
-        menu_names(&last).to_vec(),
-        baseline,
-        "重建不得改变菜单序列"
-    );
+    assert_eq!(menu_names(&last).to_vec(), baseline, "重建不得改变菜单序列");
     assert_eq!(
         menu_items(&last, "View"),
         menu_items(&first, "View"),
@@ -1206,8 +1199,8 @@ fn register_then_rebuild_shows_section_in_debug_menu(cx: &mut TestAppContext) {
     );
 }
 
-/// change add-tickets-service 5.3 (specs/app-menu-bar delta): View 菜单含
-/// Assets / Tickets 项（release 常驻；Launcher 期无 View 菜单）。
+/// change add-missive-service 5.3 (specs/app-menu-bar delta): View 菜单含
+/// Assets / Missives 项（release 常驻；Launcher 期无 View 菜单）。
 #[test]
 fn view_menu_carries_right_slot_items() {
     use crate::theme_preference::ThemePreference;
@@ -1220,7 +1213,7 @@ fn view_menu_carries_right_slot_items() {
         .iter()
         .find(|m| m.name.as_str() == "View")
         .expect("View 菜单在场");
-    for expected in ["Assets", "Tickets"] {
+    for expected in ["Assets", "Missives"] {
         assert!(
             view.items.iter().any(|i| {
                 matches!(i, OwnedMenuItem::Action { name, .. } if name.as_str() == expected)
@@ -1256,9 +1249,10 @@ fn view_menu_carries_logs_item() {
         .iter()
         .find(|m| m.name.as_str() == "View")
         .expect("View 菜单在场");
-    let has_logs = view.items.iter().any(|i| {
-        matches!(i, OwnedMenuItem::Action { name, .. } if name.as_str() == "Logs")
-    });
+    let has_logs = view
+        .items
+        .iter()
+        .any(|i| matches!(i, OwnedMenuItem::Action { name, .. } if name.as_str() == "Logs"));
     assert!(has_logs, "View 菜单含 Logs 项 (spec: carry a Logs item)");
 
     let launcher: Vec<OwnedMenu> = crate::menu::build_launcher()

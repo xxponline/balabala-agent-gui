@@ -14,20 +14,19 @@
 //! 未来 titlebar/状态栏/覆盖层挂同一容器。
 
 use gpui_kit::base::dock::PanelId;
-use gpui_kit::component::dock::{panel_handle, DockArea, DockLayout, DockPlacement, DockSkin};
+use gpui_kit::component::dock::{DockArea, DockLayout, DockPlacement, DockSkin, panel_handle};
 use gpui_kit::*;
 use service_manager::Payload;
 
 use crate::app::TerminalApp;
+use crate::property_detail_manager::OpenObject;
 use crate::solution_overview::SolutionOverviewPanel;
-use std::sync::Arc;
 use asset_service::contract::{AssetKind, TreeSnapshot};
 use asset_service::panel::{AssetHost, AssetOverview};
-use tickets_service::contract::TicketSnapshot;
-use tickets_service::panel::{TicketHost, TicketsPanel};
-use crate::property_detail_manager::OpenObject;
+use missive_service::contract::MissiveSnapshot;
+use missive_service::panel::{MissiveHost, MissivesPanel};
 use std::path::PathBuf;
-
+use std::sync::Arc;
 
 /// `AssetOverview` 出站窄缝的 GUI 实现 (change asset-service 5.1;
 /// 窄缝原则: 面板只表达语义, 不直触 `TerminalApp`)。
@@ -84,19 +83,19 @@ impl AssetHost for AppAssetHost {
     }
 }
 
-/// `TicketsPanel` 出站窄缝的 GUI 实现（change add-tickets-service task 4.4；
+/// `MissivesPanel` 出站窄缝的 GUI 实现（change add-missive-service task 4.4；
 /// 形态对齐上方 `AppAssetHost` —— 面板只表达语义，读镜像/关坞全经此处）。
-struct AppTicketHost {
+struct AppMissiveHost {
     app: WeakEntity<TerminalApp>,
 }
 
-impl AppTicketHost {
+impl AppMissiveHost {
     fn new(app: WeakEntity<TerminalApp>) -> Arc<Self> {
         Arc::new(Self { app })
     }
 }
 
-impl TicketHost for AppTicketHost {
+impl MissiveHost for AppMissiveHost {
     fn right_dock_open(&self, cx: &App) -> bool {
         self.app.upgrade().is_some_and(|app| {
             app.read(cx)
@@ -106,12 +105,12 @@ impl TicketHost for AppTicketHost {
         })
     }
 
-    fn ticket_view(&self, cx: &App) -> Option<TicketSnapshot> {
+    fn missive_view(&self, cx: &App) -> Option<MissiveSnapshot> {
         self.app
             .upgrade()?
             .read(cx)
             .service_layer
-            .ticket_view()
+            .missive_view()
             .cloned()
     }
 
@@ -128,40 +127,40 @@ impl TicketHost for AppTicketHost {
     }
 }
 
-/// change add-tickets-service 6.2: `tickets` debug section 的宿主窄缝。
+/// change add-missive-service 6.2: `missives` debug section 的宿主窄缝。
 /// **cfg 门控**：view 模块是 debug-only（release 无消费方）。
 #[cfg(debug_assertions)]
-pub struct AppTicketsDebugHost {
+pub struct AppMissivesDebugHost {
     app: WeakEntity<TerminalApp>,
 }
 
 #[cfg(debug_assertions)]
-impl AppTicketsDebugHost {
+impl AppMissivesDebugHost {
     pub fn new(app: WeakEntity<TerminalApp>) -> Arc<Self> {
         Arc::new(Self { app })
     }
 }
 
 #[cfg(debug_assertions)]
-impl tickets_service::TicketsDebugHost for AppTicketsDebugHost {
-    fn snapshot(&self, cx: &App) -> Option<TicketSnapshot> {
+impl missive_service::MissivesDebugHost for AppMissivesDebugHost {
+    fn snapshot(&self, cx: &App) -> Option<MissiveSnapshot> {
         self.app
             .upgrade()?
             .read(cx)
             .service_layer
-            .ticket_view()
+            .missive_view()
             .cloned()
     }
 
     fn dispatch(
         &self,
-        request: tickets_service::ops::ParsedRequest,
+        request: missive_service::ops::ParsedRequest,
         cx: &mut App,
     ) -> Result<(), String> {
-        use tickets_service::contract::{
+        use missive_service::contract::{
             KIND_CLAIM, KIND_COMPLETE, KIND_CREATE, KIND_DELETE, KIND_FINALIZE, KIND_UPDATE,
         };
-        use tickets_service::ops::ParsedRequest;
+        use missive_service::ops::ParsedRequest;
         let (kind, payload) = match request {
             ParsedRequest::Create(req) => (KIND_CREATE, Payload::new(req)),
             ParsedRequest::Update(req) => (KIND_UPDATE, Payload::new(req)),
@@ -175,19 +174,19 @@ impl tickets_service::TicketsDebugHost for AppTicketsDebugHost {
         self.app
             .update(cx, |app, _| {
                 app.service_layer
-                    .submit_ticket_op(kind, payload)
+                    .submit_missive_op(kind, payload)
                     .map(|_| ())
             })
             .map_err(|_| "app unavailable".to_string())?
             .map_err(|e| e.to_string())
     }
 
-    fn result(&self, cx: &App) -> Option<(u64, tickets_service::contract::OpResult)> {
+    fn result(&self, cx: &App) -> Option<(u64, missive_service::contract::OpResult)> {
         self.app
             .upgrade()?
             .read(cx)
             .service_layer
-            .ticket_debug_result()
+            .missive_debug_result()
     }
 }
 
@@ -287,9 +286,9 @@ impl cpp_language_service::CppHost for AppCppHost {
             .app
             .upgrade()
             .and_then(|a| a.read(cx).workspace.as_ref().map(|w| w.path.clone()));
-        let _ = self
-            .app
-            .update(cx, |app, _| app.service_layer.submit_cpp_set_roots(roots, ws));
+        let _ = self.app.update(cx, |app, _| {
+            app.service_layer.submit_cpp_set_roots(roots, ws)
+        });
     }
 
     fn search(&self, query: String, cx: &mut App) {
@@ -346,13 +345,10 @@ impl cpp_language_service::ClangdConfigHost for AppClangdHost {
             .and_then(|a| a.read(cx).workspace.as_ref().map(|w| w.path.clone()))
             .unwrap_or_default();
         let _ = self.app.update(cx, |app, _| {
-            let _ = app
-                .service_layer
-                .submit_cpp_set_clangd_path(ws, clangd_dir);
+            let _ = app.service_layer.submit_cpp_set_clangd_path(ws, clangd_dir);
         });
     }
 }
-
 
 /// `shell::build` 的产出；TerminalApp 保存实体句柄
 /// （solution-overview 用于 notify 转发，console 容器用于一步切焦点/关闭右 dock 后回焦点）。
@@ -366,9 +362,9 @@ pub struct ShellParts {
     /// 改名 `asset_view` → `asset_overview`（task 5.3：与镜像字段
     /// `service_layer.asset_view` 区分开 —— 那个才是数据）。
     pub asset_overview: Entity<AssetOverview>,
-    /// 票券面板（change add-tickets-service task 4.4/5.2）：右槽 tab group
-    /// 的第二签，读 service_layer 票券镜像。
-    pub tickets_panel: Entity<TicketsPanel>,
+    /// 书信面板（change add-missive-service task 4.4/5.2）：右槽 tab group
+    /// 的第二签，读 service_layer 书信镜像。
+    pub missives_panel: Entity<MissivesPanel>,
 }
 
 /// 在 `TerminalApp::new(window, cx, None)` 内调用。
@@ -389,17 +385,12 @@ pub fn build(
     skin.set_close_button_visible(true, cx);
 
     let solution_overview = cx.new(|cx| SolutionOverviewPanel::new(weak_app.clone(), cx));
-    let console_surface = cx.new(|cx| {
-        crate::console_surface::ConsoleSurface::new(weak_app.clone(), cx)
-    });
-    let right = cx.new(|cx| {
-        AssetOverview::new(AppAssetHost::new(weak_app.clone()), cx)
-    });
-    // change add-tickets-service 5.2: 第二签进同一右槽 tab group（gpui-base
+    let console_surface =
+        cx.new(|cx| crate::console_surface::ConsoleSurface::new(weak_app.clone(), cx));
+    let right = cx.new(|cx| AssetOverview::new(AppAssetHost::new(weak_app.clone()), cx));
+    // change add-missive-service 5.2: 第二签进同一右槽 tab group（gpui-base
     // `add_panel_inner` 的 first_tab_group → InsertTarget::Tabs）。
-    let tickets = cx.new(|cx| {
-        TicketsPanel::new(AppTicketHost::new(weak_app.clone()), cx)
-    });
+    let missives = cx.new(|cx| MissivesPanel::new(AppMissiveHost::new(weak_app.clone()), cx));
 
     dock_area.update(cx, |area, cx| {
         // 必须 panel_handle 包装（spike §10.5）；先 add 建 dock,
@@ -422,7 +413,7 @@ pub fn build(
         // （dock-layout spec: asset-overview tab active on startup）。
         let asset_panel_id = PanelId::from(right.entity_id());
         area.add_panel_view(
-            panel_handle(tickets.clone()),
+            panel_handle(missives.clone()),
             DockPlacement::Right,
             Some(px(240.)),
             window,
@@ -444,7 +435,7 @@ pub fn build(
         solution_overview,
         console_surface,
         asset_overview: right,
-        tickets_panel: tickets,
+        missives_panel: missives,
     }
 }
 
@@ -455,8 +446,8 @@ pub fn build(
 #[path = "asset_overview_tests.rs"]
 mod asset_overview_tests;
 
-// 票券面板/右槽 tab group 的 bin 侧集成测试（change add-tickets-service
-// 4.4/5.2/5.3）：驱动 TerminalApp + 真实票券服务。
+// 书信面板/右槽 tab group 的 bin 侧集成测试（change add-missive-service
+// 4.4/5.2/5.3）：驱动 TerminalApp + 真实书信服务。
 #[cfg(test)]
-#[path = "tickets_tests.rs"]
-mod tickets_tests;
+#[path = "missives_tests.rs"]
+mod missives_tests;

@@ -1,4 +1,4 @@
-//! `op-schema` — 中立结构化操作层 (change add-tickets-service design D1).
+//! `op-schema` — 中立结构化操作层 (change add-missive-service design D1).
 //!
 //! 每个可被结构化调用的操作由一份 [`OpSpec`] 描述：稳定操作 id、人类可读
 //! 描述、以及从请求类型派生出的 JSON Schema 文档。手写 JSON 经
@@ -19,7 +19,7 @@ use serde_json::Value;
 /// 一个可结构化调用的操作规格。
 #[derive(Clone, Debug, PartialEq)]
 pub struct OpSpec {
-    /// 稳定操作 id（例如 `ticket.create`）。
+    /// 稳定操作 id（例如 `missive.create`）。
     pub op: &'static str,
     /// 菜单/帮助显示的操作说明。
     pub description: &'static str,

@@ -40,7 +40,7 @@ remain reachable at all times.
 ### Requirement: Right dock renders by default
 
 On startup the right dock SHALL be visible and render a tab group carrying
-the asset-overview panel and the ticket-view panel, with the asset-overview
+the asset-overview panel and the missive-view panel, with the asset-overview
 tab active. Each panel SHALL keep its own header chrome (panel title plus
 its controls, such as the asset refresh control) and its empty or populated
 body. Both panels SHALL register through the dock's standard panel path so
@@ -50,7 +50,7 @@ resize and close mechanics apply to them unchanged.
 
 - **WHEN** the application window opens for the first time in a session
 - **THEN** the right dock occupies its slot at the window's right edge
-  showing a tab group whose tabs are the asset-overview and ticket-view
+  showing a tab group whose tabs are the asset-overview and missive-view
   panels, with asset-overview active
 
 #### Scenario: Header chrome present

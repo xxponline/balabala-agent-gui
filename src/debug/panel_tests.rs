@@ -9,10 +9,10 @@
 
 use std::path::PathBuf;
 
+use gpui_kit::base::TestTextExt;
 use gpui_kit::base::dock::PanelId;
 use gpui_kit::component::dock::{BasePanel, DockPlacement, PanelHandle};
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::base::TestTextExt;
 use gpui_kit::{
     AnyView, AnyWindowHandle, AppContext, Bounds, Context, Entity, Focusable, IntoElement,
     ParentElement, Point, Render, TestAppContext, Window, WindowBounds, WindowOptions, div, px,
@@ -20,10 +20,10 @@ use gpui_kit::{
 };
 
 use crate::app::TerminalApp;
-use asset_service::contract::AssetKind;
 use crate::debug::panel::DebugSectionPanel;
 use crate::debug::{DebugSection, register};
 use crate::property_detail_manager::OpenObject;
+use asset_service::contract::AssetKind;
 
 // ---------- 测试替身 ----------
 
@@ -33,7 +33,9 @@ struct StubSection;
 impl Render for StubSection {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         // texts() 只收录 test_text (pane/tree 同款观测口)
-        div().child("stub-section-body").test_text("stub-section-body")
+        div()
+            .child("stub-section-body")
+            .test_text("stub-section-body")
     }
 }
 
@@ -75,19 +77,14 @@ fn open_app(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<TerminalApp>) {
 }
 
 /// 中心 tab 组 (panels 预序, active_ix) — 签序断言的观测口。
-fn center_tabs(
-    cx: &mut TestAppContext,
-    app: &Entity<TerminalApp>,
-) -> (Vec<PanelId>, usize) {
+fn center_tabs(cx: &mut TestAppContext, app: &Entity<TerminalApp>) -> (Vec<PanelId>, usize) {
     cx.update(|cx| {
         let app = app.read(cx);
         let area = app.dock_area.read(cx);
         let tree = area.layout(DockPlacement::Center).expect("center 槽在场");
         let mut found = (Vec::new(), 0usize);
         tree.root().walk(&mut |node| {
-            if let gpui_kit::base::dock::layout::PaneRef::Tabs { panels, active_ix } =
-                node.kind()
-            {
+            if let gpui_kit::base::dock::layout::PaneRef::Tabs { panels, active_ix } = node.kind() {
                 if found.0.is_empty() {
                     found = (panels.to_vec(), active_ix);
                 }
@@ -125,7 +122,12 @@ fn open_object_in(
 // ---------- debug section 专用 helper ----------
 
 /// 走平行入口开一个 section (真实调用链: update_window → app.update)。
-fn open_section_in(cx: &mut TestAppContext, handle: AnyWindowHandle, app: &Entity<TerminalApp>, id: &str) {
+fn open_section_in(
+    cx: &mut TestAppContext,
+    handle: AnyWindowHandle,
+    app: &Entity<TerminalApp>,
+    id: &str,
+) {
     cx.update_window(handle, |_, window, cx| {
         app.update(cx, |app, cx| app.open_debug_section(id, window, cx));
     })
@@ -270,11 +272,7 @@ fn second_open_focuses_without_duplicate(cx: &mut TestAppContext) {
     let focused = cx
         .update_window(handle, |_, window, cx| window.focused(cx))
         .expect("focused");
-    assert_eq!(
-        focused,
-        Some(section_focus),
-        "二次打开把焦点拉回 section"
-    );
+    assert_eq!(focused, Some(section_focus), "二次打开把焦点拉回 section");
 }
 
 #[gpui_kit::test]
@@ -311,7 +309,11 @@ fn closed_section_can_be_reopened(cx: &mut TestAppContext) {
             .expect("重开后 dedup 重登记")
     });
     let (tabs2, active) = center_tabs(cx, &app);
-    assert_eq!(tabs2.len(), 2, "重开成签 (spec: Reopen after close creates a fresh tab)");
+    assert_eq!(
+        tabs2.len(),
+        2,
+        "重开成签 (spec: Reopen after close creates a fresh tab)"
+    );
     assert_ne!(second_id, first_id, "重开 = 全新 PanelId");
     assert_eq!(active, 1, "重开签 active");
 }
@@ -355,10 +357,7 @@ fn section_id_independent_of_file_path_identity(cx: &mut TestAppContext) {
     });
     let file_panel = file_panel.expect("文件 dedup 登记");
     let section_panel = section_panel.expect("section dedup 登记");
-    assert_ne!(
-        file_panel, section_panel,
-        "同字符串两套身份 → 不同 PanelId"
-    );
+    assert_ne!(file_panel, section_panel, "同字符串两套身份 → 不同 PanelId");
     assert!(
         tabs.contains(&file_panel) && tabs.contains(&section_panel),
         "两签都在 dock 中"
@@ -391,31 +390,31 @@ fn section_tab_is_closable_and_console_stays_first(cx: &mut TestAppContext) {
     );
 }
 
-/// change add-tickets-service 6.2: 内置 `tickets` section 作为中槽签打开
-/// （spec: debug-console 票券 section；结构见 view 的行测试）。
+/// change add-missive-service 6.2: 内置 `missives` section 作为中槽签打开
+/// （spec: debug-console 书信 section；结构见 view 的行测试）。
 #[gpui_kit::test]
-fn tickets_section_opens_as_a_center_tab(cx: &mut TestAppContext) {
+fn missives_section_opens_as_a_center_tab(cx: &mut TestAppContext) {
     let (handle, app) = open_app(cx);
-    // TerminalApp::new 装配期已 register_builtin（tickets 在册）。
-    open_section_in(cx, handle, &app, "tickets");
+    // TerminalApp::new 装配期已 register_builtin（missives 在册）。
+    open_section_in(cx, handle, &app, "missives");
 
     let (tabs, active) = center_tabs(cx, &app);
-    assert_eq!(tabs.len(), 2, "console + tickets 两签");
+    assert_eq!(tabs.len(), 2, "console + missives 两签");
     assert_eq!(tabs[0], console_id(cx, &app), "console 恒 index 0");
     assert_eq!(active, 1, "新开 section active");
 
     let texts = render_texts(handle, cx);
     // 操作选择器（来自 OpSpec 表）+ 校验调用按钮 + 空视图计数。
     for expect in [
-        "ticket.create",
-        "ticket.finalize",
+        "missive.create",
+        "missive.finalize",
         "validate & call",
         "active=0",
         "no call yet",
     ] {
         assert!(
             texts.iter().any(|t| t.contains(expect)),
-            "tickets section 须含 {expect:?}: {texts:?}"
+            "missives section 须含 {expect:?}: {texts:?}"
         );
     }
 }

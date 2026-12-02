@@ -10,16 +10,16 @@ errors before anything is dispatched.
 
 ## Requirements
 
-### Requirement: Operations are described by a published spec
+### Requirement: Each operation has a published spec
 
 Each operation SHALL be described by an operation spec carrying a stable
 operation id, a human-readable description, and a JSON Schema document
 derived from the operation's request type. The spec SHALL be obtainable
 without invoking the operation.
 
-#### Scenario: Ticket operations have specs
+#### Scenario: Missive operations have specs
 
-- **WHEN** a consumer requests the specs of the ticket operations
+- **WHEN** a consumer requests the specs of the missive operations
 - **THEN** a spec exists for each exposed operation with its id,
   description, and JSON Schema document
 
@@ -58,5 +58,7 @@ explicit error surfaced back to the caller.
 
 - **WHEN** a structurally valid create request names a predecessor in
   `new`, passes schema validation, and is dispatched
-- **THEN** the service rejects it with an explicit error and no ticket is
+- **THEN** the service rejects it with an explicit error and no missive is
   stored
+
+

@@ -57,34 +57,36 @@ pub fn build(copy_enabled: bool, theme_preference: ThemePreference) -> Vec<Menu>
     // 不重叠 (design D7 对账)。空注册表 → 零子项 (spec: inert entry)。
     menus.push(
         Menu::new("View").items([
-            MenuItem::submenu(Menu::new("Theme").items([
-                MenuItem::action(
-                    "Follow System",
-                    SetThemeMode {
-                        mode: ThemePreference::System,
-                    },
-                )
-                .checked(theme_preference == ThemePreference::System),
-                MenuItem::action(
-                    "Light",
-                    SetThemeMode {
-                        mode: ThemePreference::Light,
-                    },
-                )
-                .checked(theme_preference == ThemePreference::Light),
-                MenuItem::action(
-                    "Dark",
-                    SetThemeMode {
-                        mode: ThemePreference::Dark,
-                    },
-                )
-                .checked(theme_preference == ThemePreference::Dark),
-            ])),
-            // change add-tickets-service 5.3 (specs/app-menu-bar delta):
-            // Assets / Tickets 打开或聚焦右槽面板；dock 关闭时先重开
+            MenuItem::submenu(
+                Menu::new("Theme").items([
+                    MenuItem::action(
+                        "Follow System",
+                        SetThemeMode {
+                            mode: ThemePreference::System,
+                        },
+                    )
+                    .checked(theme_preference == ThemePreference::System),
+                    MenuItem::action(
+                        "Light",
+                        SetThemeMode {
+                            mode: ThemePreference::Light,
+                        },
+                    )
+                    .checked(theme_preference == ThemePreference::Light),
+                    MenuItem::action(
+                        "Dark",
+                        SetThemeMode {
+                            mode: ThemePreference::Dark,
+                        },
+                    )
+                    .checked(theme_preference == ThemePreference::Dark),
+                ]),
+            ),
+            // change add-missive-service 5.3 (specs/app-menu-bar delta):
+            // Assets / Missives 打开或聚焦右槽面板；dock 关闭时先重开
             // （dock-layout: in-session reopen）。**release 常驻**。
             MenuItem::action("Assets", crate::app::ShowAssetsPanel),
-            MenuItem::action("Tickets", crate::app::ShowTicketsPanel),
+            MenuItem::action("Missives", crate::app::ShowMissivesPanel),
             settings_submenu(&crate::settings::sections()),
             // View > Logs (add-core-logging specs/app-menu-bar delta): 项常驻
             // release (机制非 debug 专属); 选中 → 开签/聚焦单实例 (dedup 在
@@ -142,18 +144,13 @@ fn settings_submenu(panels: &[crate::settings::ConfigPanel]) -> MenuItem {
 ///
 /// `copy_enabled` 透传给 [`build`] (design D3 的灰显来源, task 3.2);
 /// `theme_preference` 透传给 [`build`] (add-theme-preference 3.1 的勾选来源)。
-pub fn feed_global(
-    cx: &mut gpui_kit::App,
-    copy_enabled: bool,
-    theme_preference: ThemePreference,
-) {
-    gpui_kit::base::GlobalState::global_mut(cx)
-        .set_app_menus(
-            build(copy_enabled, theme_preference)
-                .into_iter()
-                .map(|m| m.owned())
-                .collect(),
-        );
+pub fn feed_global(cx: &mut gpui_kit::App, copy_enabled: bool, theme_preference: ThemePreference) {
+    gpui_kit::base::GlobalState::global_mut(cx).set_app_menus(
+        build(copy_enabled, theme_preference)
+            .into_iter()
+            .map(|m| m.owned())
+            .collect(),
+    );
 }
 
 /// 装配期安装: set_menus (task 6.1) + 窗口内菜单栏 (win-in-window-app-menu-bar
@@ -198,7 +195,9 @@ pub fn install(
         // §spike: 焦点窗口 action 树或全局监听)。
         let app: &mut gpui_kit::App = cx;
         app.on_action::<crate::debug::OpenDebugSection>(move |action, cx| {
-            let Some(handle) = cx.active_window() else { return };
+            let Some(handle) = cx.active_window() else {
+                return;
+            };
             let id = action.id.clone();
             let weak = weak.clone(); // 监听是 Fn, 每次调用 clone 句柄
             // 必须 defer (notify_panels 同款): 菜单 action 派发运行在窗口
@@ -221,7 +220,9 @@ pub fn install(
         let weak = cx.weak_entity();
         let app: &mut gpui_kit::App = cx;
         app.on_action::<SetThemeMode>(move |action, cx| {
-            let Some(handle) = cx.active_window() else { return };
+            let Some(handle) = cx.active_window() else {
+                return;
+            };
             let mode = action.mode;
             let weak = weak.clone(); // 监听是 Fn, 每次调用 clone 句柄
             cx.defer(move |cx| {
@@ -233,13 +234,15 @@ pub fn install(
             });
         });
     }
-    // change add-tickets-service 5.3: View > Assets/Tickets → defer（菜单
+    // change add-missive-service 5.3: View > Assets/Missives → defer（菜单
     // 派发在窗口 update lease 内）→ 重开/选签入口。**不随 debug 门控**。
     {
         let weak = cx.weak_entity();
         let app: &mut gpui_kit::App = cx;
         app.on_action::<crate::app::ShowAssetsPanel>(move |_action, cx| {
-            let Some(handle) = cx.active_window() else { return };
+            let Some(handle) = cx.active_window() else {
+                return;
+            };
             let weak = weak.clone();
             cx.defer(move |cx| {
                 let _ = handle.update(cx, |_, window, cx| {
@@ -253,13 +256,15 @@ pub fn install(
     {
         let weak = cx.weak_entity();
         let app: &mut gpui_kit::App = cx;
-        app.on_action::<crate::app::ShowTicketsPanel>(move |_action, cx| {
-            let Some(handle) = cx.active_window() else { return };
+        app.on_action::<crate::app::ShowMissivesPanel>(move |_action, cx| {
+            let Some(handle) = cx.active_window() else {
+                return;
+            };
             let weak = weak.clone();
             cx.defer(move |cx| {
                 let _ = handle.update(cx, |_, window, cx| {
                     let _ = weak.update(cx, |app, cx| {
-                        app.show_tickets_panel(window, cx);
+                        app.show_missives_panel(window, cx);
                     });
                 });
             });
@@ -272,7 +277,9 @@ pub fn install(
         let weak = cx.weak_entity();
         let app: &mut gpui_kit::App = cx;
         app.on_action::<crate::settings::OpenConfigPanel>(move |action, cx| {
-            let Some(handle) = cx.active_window() else { return };
+            let Some(handle) = cx.active_window() else {
+                return;
+            };
             let id = action.id.clone();
             let weak = weak.clone(); // 监听是 Fn, 每次调用 clone 句柄
             cx.defer(move |cx| {
@@ -291,7 +298,9 @@ pub fn install(
         let weak = cx.weak_entity();
         let app: &mut gpui_kit::App = cx;
         app.on_action::<crate::log_viewer::OpenLogViewer>(move |_action, cx| {
-            let Some(handle) = cx.active_window() else { return };
+            let Some(handle) = cx.active_window() else {
+                return;
+            };
             let weak = weak.clone(); // 监听是 Fn, 每次调用 clone 句柄
             cx.defer(move |cx| {
                 let _ = handle.update(cx, |_, window, cx| {

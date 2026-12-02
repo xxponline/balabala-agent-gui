@@ -48,9 +48,9 @@ solution-service = { path = "crates/solution-service" }
 # change asset-service task 2.2: GUI -> asset-service —— 资产枚举/过滤域
 # 已迁入, GUI 侧 Project 构建 filter 集并注入 Module (design D1/D3)
 asset-service = { path = "crates/asset-service" }
-# change add-tickets-service task 4.1: 票券域总线服务 + 右槽面板 + debug
+# change add-missive-service task 4.1: 书信域总线服务 + 右槽面板 + debug
 # 视图 (crate 持面板/view, 主 crate 只接线 — lua/asset 同款形态)。
-tickets-service = { path = "crates/tickets-service" }
+missive-service = { path = "crates/missive-service" }
 # change add-lua-language-service: lua 索引薄壳 (design D1 — crate 持 view,
 # 主 crate 只在 register_builtin 里 3 行接线)。
 lua-language-service = { path = "crates/lua-language-service" }

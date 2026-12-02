@@ -92,10 +92,7 @@ pub fn register_builtin() {
         factory: |_, cx| {
             let app = cx.weak_entity();
             cx.new(|cx| {
-                lua_language_service::LuaIndexView::new(
-                    cx,
-                    crate::shell::AppLuaHost::new(app),
-                )
+                lua_language_service::LuaIndexView::new(cx, crate::shell::AppLuaHost::new(app))
             })
             .into()
         },
@@ -113,18 +110,18 @@ pub fn register_builtin() {
             .into()
         },
     });
-    // change add-tickets-service 6.2: tickets section — 结构化调用 (操作
+    // change add-missive-service 6.2: missives section — 结构化调用 (操作
     // 选择 + 手写 JSON 经 op-schema 校验 → 总线 ask)。view 住 crate,
-    // 经窄缝 `TicketsDebugHost` 读镜像 / 分发 / 取回执 (lua 同款接线)。
+    // 经窄缝 `MissivesDebugHost` 读镜像 / 分发 / 取回执 (lua 同款接线)。
     register(DebugSection {
-        id: "tickets",
-        title: "tickets",
+        id: "missives",
+        title: "missives",
         factory: |_, cx| {
             let app = cx.weak_entity();
             cx.new(|cx| {
-                tickets_service::TicketsDebugView::new(
+                missive_service::MissivesDebugView::new(
                     cx,
-                    crate::shell::AppTicketsDebugHost::new(app),
+                    crate::shell::AppMissivesDebugHost::new(app),
                 )
             })
             .into()
@@ -156,12 +153,7 @@ impl TerminalApp {
     /// 命中 `select_panel` 聚焦既有签; 未命中查注册表建签尾插
     /// (`add_panel_view(Center)` 尾插, console 恒 index 0);
     /// 未登记 id → no-op (与 unclaimed object 同语义)。
-    pub fn open_debug_section(
-        &mut self,
-        id: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn open_debug_section(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(&panel) = self.debug_tabs.get(id) {
             self.dock_area
                 .update(cx, |area, cx| area.select_panel(panel, window, cx));
@@ -174,22 +166,11 @@ impl TerminalApp {
         };
         let view = (section.factory)(section.id, cx);
         let app = cx.weak_entity();
-        let panel = cx.new(|cx| panel::DebugSectionPanel::new(
-            section.title,
-            view,
-            app,
-            cx,
-        ));
+        let panel = cx.new(|cx| panel::DebugSectionPanel::new(section.title, view, app, cx));
         let panel_id = PanelId::from(panel.entity_id());
         self.dock_area.update(cx, |area, cx| {
             // 尾插 + activate (InsertTarget::Tabs{ix:None}) — console 保 index 0
-            area.add_panel_view(
-                panel_handle(panel),
-                DockPlacement::Center,
-                None,
-                window,
-                cx,
-            );
+            area.add_panel_view(panel_handle(panel), DockPlacement::Center, None, window, cx);
         });
         self.debug_tabs.insert(id.to_string(), panel_id);
         self.focus_active_center_panel(window, cx);
@@ -259,8 +240,14 @@ mod tests {
     #[test]
     fn section_by_id_finds_registered_section() {
         register(sec("test::lookup"));
-        assert_eq!(section_by_id("test::lookup").map(|s| s.title), Some("test::lookup"));
-        assert!(section_by_id("test::definitely-missing").is_none(), "未登记 → None");
+        assert_eq!(
+            section_by_id("test::lookup").map(|s| s.title),
+            Some("test::lookup")
+        );
+        assert!(
+            section_by_id("test::definitely-missing").is_none(),
+            "未登记 → None"
+        );
     }
 
     /// change add-lua-language-service 3.2: 装配期注册含 `lua-index`
@@ -280,18 +267,18 @@ mod tests {
         );
     }
 
-    /// change add-tickets-service 6.2: 装配期注册含 `tickets` section
-    /// (spec: debug-console 票券 section)。
+    /// change add-missive-service 6.2: 装配期注册含 `missives` section
+    /// (spec: debug-console 书信 section)。
     #[test]
-    fn register_builtin_includes_tickets_section() {
+    fn register_builtin_includes_missives_section() {
         register_builtin();
         let sec = sections()
             .into_iter()
-            .find(|s| s.id == "tickets")
-            .expect("register_builtin 须登记 tickets");
-        assert_eq!(sec.title, "tickets", "标题与 spec 的节名一致");
+            .find(|s| s.id == "missives")
+            .expect("register_builtin 须登记 missives");
+        assert_eq!(sec.title, "missives", "标题与 spec 的节名一致");
         assert!(
-            section_by_id("tickets").is_some(),
+            section_by_id("missives").is_some(),
             "section_by_id 可查 (开签入口消费)"
         );
     }

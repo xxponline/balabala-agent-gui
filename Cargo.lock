@@ -638,6 +638,7 @@ dependencies = [
  "log",
  "logging",
  "lua-language-service",
+ "missive-service",
  "pi-shell-rs",
  "rfd",
  "serde",
@@ -645,7 +646,6 @@ dependencies = [
  "service-config",
  "service-manager",
  "solution-service",
- "tickets-service",
  "tokio",
  "tracing",
  "two-face",
@@ -5106,6 +5106,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "missive-service"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "gpui-kit",
+ "op-schema",
+ "rusqlite",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "service-core",
+ "tokio",
+]
+
+[[package]]
 name = "moxcms"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8585,21 +8600,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
-]
-
-[[package]]
-name = "tickets-service"
-version = "0.1.0"
-dependencies = [
- "futures",
- "gpui-kit",
- "op-schema",
- "rusqlite",
- "schemars 1.2.3",
- "serde",
- "serde_json",
- "service-core",
- "tokio",
 ]
 
 [[package]]

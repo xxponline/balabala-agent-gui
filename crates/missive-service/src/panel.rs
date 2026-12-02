@@ -1,0 +1,355 @@
+//! 右槽书信面板（change add-missive-service design D10；形态对齐
+//! `asset_service::panel::AssetOverview`）。
+//!
+//! 面板只做**显示**：读服务推来的视图镜像（`missive.changed` → service_layer
+//! 镜像），把中立 DTO 适配成 gpui 元素。数据语义（状态机、因果链、持久化）
+//! 全在服务端 —— 本模块零业务规则。
+//!
+//! chrome（dock-layout spec 修订）：header = 标题 + 计数 + `×`；body = 空态 /
+//! 书信行（标题 + 发送方→接收方 + 状态）。
+//!
+//! **无过滤控件**：视图显示当前工作区全部 `new` / `processing` 书信
+//! （spec: missive-view / View is scoped to the workspace with no filtering）。
+
+use std::sync::Arc;
+
+use gpui_kit::base::TestTextExt;
+use gpui_kit::component::ActiveTheme;
+use gpui_kit::component::dock::{BasePanel, Panel, PanelEvent};
+use gpui_kit::*;
+
+use crate::contract::{MissiveInfo, MissiveSnapshot, Status};
+
+/// 面板 → GUI 宿主的**窄缝**（形态对齐 `AssetHost` / `LuaHost`）：
+/// 面板只表达语义，不触 `TerminalApp` 类型 —— 因此可以住在库 crate 里。
+pub trait MissiveHost: Send + Sync + 'static {
+    /// 右 dock 是否开着 —— 未渲染时跳过同步工作。
+    fn right_dock_open(&self, cx: &App) -> bool;
+
+    /// 书信视图镜像（`missive.changed` 推来的纯数据快照）。
+    fn missive_view(&self, cx: &App) -> Option<MissiveSnapshot>;
+
+    /// 把键盘焦点交回当前中心面板。
+    fn focus_active_center_panel(&self, window: &mut Window, cx: &mut App);
+
+    /// 关闭右 dock。
+    fn close_right_dock(&self, window: &mut Window, cx: &mut App);
+}
+
+/// 右槽书信面板实体。
+pub struct MissivesPanel {
+    host: Arc<dyn MissiveHost>,
+    /// `Focusable` 契约要求（dock 交互会聚焦此 handle）。
+    focus: FocusHandle,
+    /// 最近同步的视图代数（观测/测试用；相等 = 零工作）。
+    pub last_generation: Option<u64>,
+    /// 观测面：真正同步过镜像的次数（未渲染期间不推进）。
+    pub view_pulls: usize,
+    /// 是否显示已完成书信（`PhaseDone` / `Done` 历史面）。
+    ///
+    /// 视图本地状态：默认关闭（行动面优先）；这是**可见性模式**，不是按
+    /// solution/project/sender 的过滤（spec: no filtering）。
+    pub show_finished: bool,
+}
+
+impl MissivesPanel {
+    /// 构造面板。
+    pub fn new(host: Arc<dyn MissiveHost>, cx: &mut Context<Self>) -> Self {
+        Self {
+            host,
+            focus: cx.focus_handle(),
+            last_generation: None,
+            view_pulls: 0,
+            show_finished: false,
+        }
+    }
+
+    /// 切换"显示已完成"（header 按钮与测试共用缝）。
+    pub fn toggle_finished(&mut self, cx: &mut Context<Self>) {
+        self.show_finished = !self.show_finished;
+        cx.notify();
+    }
+
+    /// 镜像读取（无镜像 = 空视图）。
+    fn snapshot(&self, cx: &App) -> Option<MissiveSnapshot> {
+        self.host.missive_view(cx)
+    }
+
+    /// 数据变化入口（`notify_panels` 转发）：dock 关闭 = 面板未渲染 →
+    /// 跳过同步工作；开着则按代数做 O(1) 失效检测后重绘。
+    pub fn on_data_changed(&mut self, cx: &mut Context<Self>) {
+        if !self.host.right_dock_open(cx) {
+            return;
+        }
+        self.sync_generation(cx);
+        cx.notify();
+    }
+
+    /// 代数同步：代数变化才记为一次视图拉取。
+    fn sync_generation(&mut self, cx: &App) {
+        let Some(snapshot) = self.snapshot(cx) else {
+            return;
+        };
+        if self.last_generation == Some(snapshot.generation) {
+            return;
+        }
+        self.last_generation = Some(snapshot.generation);
+        self.view_pulls += 1;
+    }
+}
+
+impl BasePanel for MissivesPanel {
+    fn panel_name(&self) -> &'static str {
+        "missive-view"
+    }
+    fn closable(&self, _: &App) -> bool {
+        false // 关的是 dock 不是 panel
+    }
+    fn zoomable(&self, _: &App) -> bool {
+        false
+    }
+}
+
+impl Panel for MissivesPanel {
+    /// 右槽 tab 显示名（默认实现是 "Unnamed"）。
+    fn title(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div().text_sm().child("书信").test_text("书信")
+    }
+    fn title_bar(&self, _: &App) -> bool {
+        false // 自带 header chrome
+    }
+    fn inner_padding(&self, _: &App) -> bool {
+        false
+    }
+}
+
+impl EventEmitter<PanelEvent> for MissivesPanel {}
+
+impl Focusable for MissivesPanel {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for MissivesPanel {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // 渲染路径惰性补同步（隐藏期间错过的失效在重开时补齐）。
+        self.sync_generation(cx);
+        let host_refocus = self.host.clone();
+        let snapshot = self.snapshot(cx).unwrap_or_default();
+        let muted = cx.theme().muted_foreground;
+        let danger = cx.theme().danger;
+        let border = cx.theme().border;
+        let accent = cx.theme().accent;
+        let count = snapshot.missives.len();
+        let show_finished = self.show_finished;
+        let finished_count = snapshot.finished.len();
+
+        let body =
+            if snapshot.missives.is_empty() && !(show_finished && !snapshot.finished.is_empty()) {
+                div()
+                    .id("missives-empty")
+                    .test_support()
+                    .flex_1()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap_1()
+                    .text_sm()
+                    .text_color(muted)
+                    .child("no active missives")
+                    .test_text("no active missives")
+                    .child("新建的书信会出现在这里")
+                    .into_any_element()
+            } else {
+                let mut rows: Vec<AnyElement> = snapshot
+                    .missives
+                    .iter()
+                    .map(|missive| missive_row(missive, muted, accent))
+                    .collect();
+                if show_finished && !snapshot.finished.is_empty() {
+                    rows.push(
+                        div()
+                            .id("missives-finished-header")
+                            .test_support()
+                            .w_full()
+                            .px_3()
+                            .py_1()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(format!("已完成 ({finished_count})"))
+                            .test_text(format!("已完成 ({finished_count})"))
+                            .into_any_element(),
+                    );
+                    rows.extend(
+                        snapshot
+                            .finished
+                            .iter()
+                            .map(|missive| missive_row(missive, muted, accent)),
+                    );
+                }
+                div()
+                    .id("missives-list")
+                    .test_support()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .overflow_y_scroll()
+                    .children(rows)
+                    .into_any_element()
+            };
+
+        div()
+            .id("missives-root")
+            .test_support()
+            .size_full()
+            .flex()
+            .flex_col()
+            // 点击冒泡：把键盘交回 active center tab（asset 面板同款纪律）。
+            .on_click(cx.listener(move |_, _event: &ClickEvent, window, cx| {
+                host_refocus.focus_active_center_panel(window, cx);
+            }))
+            .child(
+                div()
+                    .id("missives-header")
+                    .test_support()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px_3()
+                    .py_1()
+                    .border_b_1()
+                    .border_color(border)
+                    .child(
+                        div()
+                            .id("missives-title")
+                            .test_support()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .text_sm()
+                            .child("书信")
+                            .test_text("书信")
+                            .child(
+                                div()
+                                    .id("missives-count")
+                                    .test_support()
+                                    .text_xs()
+                                    .text_color(muted)
+                                    .child(format!("{count}"))
+                                    .test_text(format!("{count}")),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("missives-actions")
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .id("missives-toggle-finished")
+                                    .test_support()
+                                    .cursor_pointer()
+                                    .px_1()
+                                    .text_xs()
+                                    .text_color(if show_finished { accent } else { muted })
+                                    .child(if show_finished {
+                                        "隐藏已完成"
+                                    } else {
+                                        "显示已完成"
+                                    })
+                                    .test_text(if show_finished {
+                                        "隐藏已完成"
+                                    } else {
+                                        "显示已完成"
+                                    })
+                                    .on_click(cx.listener(
+                                        |this, _event: &ClickEvent, _window, cx| {
+                                            this.toggle_finished(cx);
+                                        },
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .id("missives-close")
+                                    .test_support()
+                                    .cursor_pointer()
+                                    .px_1()
+                                    .text_sm()
+                                    .hover(|style| style.text_color(danger))
+                                    .child("×")
+                                    .on_click(cx.listener(
+                                        |this, _event: &ClickEvent, window, cx| {
+                                            this.host.close_right_dock(window, cx);
+                                        },
+                                    )),
+                            ),
+                    ),
+            )
+            .child(body)
+    }
+}
+
+/// 单行：标题 + `from → to` + 状态。
+fn missive_row(missive: &MissiveInfo, muted: gpui_kit::Hsla, accent: gpui_kit::Hsla) -> AnyElement {
+    let status_color = match missive.status {
+        Status::New => accent,
+        Status::Processing => accent,
+        // 面板只显示活跃书信；PhaseDone/Done 不会到达（防御性同色）。
+        Status::PhaseDone | Status::Done => muted,
+    };
+    div()
+        .id(format!("missive-row-{}", missive.id))
+        .test_support()
+        .w_full()
+        .px_3()
+        .py_2()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .border_b_1()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .id(format!("missive-title-{}", missive.id))
+                        .test_support()
+                        .text_sm()
+                        .child(missive.title.clone())
+                        .test_text(missive.title.clone()),
+                )
+                .child(
+                    div()
+                        .id(format!("missive-status-{}", missive.id))
+                        .test_support()
+                        .text_xs()
+                        .text_color(status_color)
+                        .child(missive.status.to_string())
+                        .test_text(missive.status.to_string()),
+                ),
+        )
+        .child(
+            div()
+                .id(format!("missive-meta-{}", missive.id))
+                .test_support()
+                .text_xs()
+                .text_color(muted)
+                .child(format!("{} → {}", missive.from.id, missive.to.id))
+                .test_text(format!("{} → {}", missive.from.id, missive.to.id)),
+        )
+        .into_any_element()
+}
+
+#[cfg(test)]
+#[path = "panel_tests.rs"]
+mod tests;

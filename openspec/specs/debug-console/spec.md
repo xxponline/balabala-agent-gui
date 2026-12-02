@@ -276,10 +276,10 @@ more are pending rather than blocking interaction.
 - **WHEN** clangd is still parsing a large workspace
 - **THEN** the injection control and search input remain responsive
 
-### Requirement: Ticket section validates input before dispatch
+### Requirement: Missive section validates input before dispatch
 
-The debug builds' ticket section SHALL offer structured invocation: the
-user picks a ticket operation, writes its parameters as raw JSON in a
+The debug builds' missive section SHALL offer structured invocation: the
+user picks a missive operation, writes its parameters as raw JSON in a
 textbox, and triggers validation-and-call. The input SHALL be validated
 against the operation's schema first; on validation failure the section
 SHALL display the field-level errors inline and dispatch nothing.
@@ -289,19 +289,19 @@ SHALL display the field-level errors inline and dispatch nothing.
 - **WHEN** the user submits JSON missing a required field for the chosen
   operation
 - **THEN** field-level errors appear in the section and no request reaches
-  the ticket service
+  the missive service
 
 #### Scenario: Valid input passes validation
 
 - **WHEN** the user submits JSON that satisfies the chosen operation's
   schema
 - **THEN** validation succeeds and the request is dispatched to the
-  corresponding ticket verb
+  corresponding missive verb
 
-### Requirement: Ticket section surfaces service rejections
+### Requirement: Missive section surfaces service rejections
 
 After a successful validation the section SHALL dispatch the typed request
-to the corresponding ticket verb through the same interface other callers
+to the corresponding missive verb through the same interface other callers
 use. A service rejection (for example a violated invariant) SHALL be
 surfaced as a visible error in the section.
 
@@ -310,7 +310,7 @@ surfaced as a visible error in the section.
 - **WHEN** the user submits a structurally valid create naming a
   predecessor in `new`
 - **THEN** the service rejects it with an explicit error shown in the
-  section, and no ticket is created
+  section, and no missive is created
 
 #### Scenario: Success leaves no error
 
@@ -319,8 +319,8 @@ surfaced as a visible error in the section.
 
 ### Requirement: Section refreshes when async replies arrive
 
-The ticket section SHALL reflect a dispatched operation's reply without the
-user switching focus or otherwise forcing a redraw, and SHALL likewise
+The missive section SHALL reflect a dispatched operation's reply without
+the user switching focus or otherwise forcing a redraw, and SHALL likewise
 reflect changes the service publishes while the section is open.
 
 #### Scenario: Reply appears without an extra interaction
@@ -332,26 +332,27 @@ reflect changes the service publishes while the section is open.
 
 #### Scenario: Published view stays current while open
 
-- **WHEN** the ticket service publishes a new view while the section is open
+- **WHEN** the missive service publishes a new view while the section is open
 - **THEN** the section's published-view rows update without a redraw trigger
 
-### Requirement: Ticket section manages tickets through validated verbs
 
-The ticket section SHALL let the user create, modify, and delete tickets,
+### Requirement: Missive section manages missives through validated verbs
+
+The missive section SHALL let the user create, modify, and delete missives,
 and finalize a chain, exclusively through schema-validated dispatch of the
-corresponding verbs; the section SHALL NOT mutate ticket state through any
-other path. After a successful dispatch the affected tickets SHALL be
+corresponding verbs; the section SHALL NOT mutate missive state through any
+other path. After a successful dispatch the affected missives SHALL be
 reflected in the service's published view without restarting the
 application.
 
-#### Scenario: Created ticket appears in the published view
+#### Scenario: Created missive appears in the published view
 
-- **WHEN** the user creates a ticket through the section
-- **THEN** the new ticket appears in the published view (and in the
-  ticket-view panel) without a restart
+- **WHEN** the user creates a missive through the section
+- **THEN** the new missive appears in the published view (and in the
+  missive-view panel) without a restart
 
 #### Scenario: Delete cascades through the section
 
-- **WHEN** the user deletes a `Done` tail ticket through the section
-- **THEN** the ticket and all its predecessors are removed from the
+- **WHEN** the user deletes a `Done` tail missive through the section
+- **THEN** the missive and all its predecessors are removed from the
   published view

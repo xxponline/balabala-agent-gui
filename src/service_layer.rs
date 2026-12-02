@@ -12,61 +12,57 @@
 //! 任何现有模块。
 
 use agent_service::contract::{
-    AgentContract, AttachOk, AttachReq, CloseOk, ControlResult, CreateOk, SelectOk,
-    SessionId, SessionView,
-    SessionsChanged, WatchReq, KIND_CONTROL_REPLY, KIND_SESSIONS_CHANGED,
-    KIND_WATCH,
+    AgentContract, AttachOk, AttachReq, CloseOk, ControlResult, CreateOk, KIND_CONTROL_REPLY,
+    KIND_SESSIONS_CHANGED, KIND_WATCH, SelectOk, SessionId, SessionView, SessionsChanged, WatchReq,
 };
 use service_manager::{
-    ContractId, Corr, Envelope, InstanceId, Listener, Payload, Route, Service, ServiceCtx,
-    ServiceFuture, ServiceManager, ServiceState, StateChange, KIND_ROUTE_ERROR, KIND_STATE_CHANGE,
+    ContractId, Corr, Envelope, InstanceId, KIND_ROUTE_ERROR, KIND_STATE_CHANGE, Listener, Payload,
+    Route, Service, ServiceCtx, ServiceFuture, ServiceManager, ServiceState, StateChange,
 };
 // change solution-service task 2.2: Solution/Project 域服务接入（design D1）。
 use solution_service::contract::{
-    ActionInvoke, GitOpFinished, OpError as SolOpError, OpResult as SolOpResult, RepoState,
-    SolutionContract, TreeChanged as SolTreeChanged, TreeSnapshot, WatchReq as SolWatchReq,
-    KIND_ACTION as KIND_SOL_ACTION, KIND_GIT_OP_FINISHED, KIND_LOAD,
+    ActionInvoke, GitOpFinished, KIND_ACTION as KIND_SOL_ACTION, KIND_GIT_OP_FINISHED, KIND_LOAD,
     KIND_OP_REPLY as KIND_SOLUTION_REPLY, KIND_TREE_CHANGED as KIND_SOLUTION_CHANGED,
-    KIND_WATCH as KIND_SOLUTION_WATCH,
+    KIND_WATCH as KIND_SOLUTION_WATCH, OpError as SolOpError, OpResult as SolOpResult, RepoState,
+    SolutionContract, TreeChanged as SolTreeChanged, TreeSnapshot, WatchReq as SolWatchReq,
 };
 use solution_service::service::solution_service_factory;
 // change asset-service task 3.4: 右槽资产域服务 (design D1)。
 use asset_service::contract::{
-    AssetContract, AssetRegistration, RefreshReq as AssetRefreshReq,
-    TreeChanged as AstTreeChanged, TreeSnapshot as AstTreeSnapshot,
-    WatchReq as AssetWatchReq, KIND_REFRESH as KIND_ASSET_REFRESH,
-    KIND_ACTION as KIND_ASSET_ACTION, KIND_REGISTER as KIND_ASSET_REGISTER, KIND_TREE_CHANGED as KIND_ASSET_CHANGED,
-    KIND_WATCH as KIND_ASSET_WATCH,
+    AssetContract, AssetRegistration, KIND_ACTION as KIND_ASSET_ACTION,
+    KIND_REFRESH as KIND_ASSET_REFRESH, KIND_REGISTER as KIND_ASSET_REGISTER,
+    KIND_TREE_CHANGED as KIND_ASSET_CHANGED, KIND_WATCH as KIND_ASSET_WATCH,
+    RefreshReq as AssetRefreshReq, TreeChanged as AstTreeChanged, TreeSnapshot as AstTreeSnapshot,
+    WatchReq as AssetWatchReq,
 };
 use asset_service::service::asset_service_factory;
 // change lua-language-service-bus task 2.1–2.4: Lua 索引域服务 (design D1/D6/D7)。
+use lua_language_service::SymbolHit;
 use lua_language_service::contract::{
     IndexSnapshot, KIND_LUA_INDEX_CHANGED, KIND_LUA_OP_REPLY, KIND_LUA_SEARCH,
     KIND_LUA_SEARCH_REPLY, KIND_LUA_SET_ROOTS, KIND_LUA_WATCH, LuaContract,
     OpResult as LuaOpResult, SearchHits, SearchReq, SetRootsReq, WatchReq as LuaWatchReq,
 };
 use lua_language_service::lua_service_factory;
-use lua_language_service::SymbolHit;
 // change cpp-language-service task 4.1: C++ 索引域服务接入 (design D7 —
 // GUI 侧字段对齐 lua 模板: cpp_id / 镜像 / pending 台账 / watch 握手)。
+use cpp_language_service::SymbolHit as CppSymbolHit;
+use cpp_language_service::contract::CppContract;
 use cpp_language_service::contract::{
-    KIND_CPP_INDEX_CHANGED, KIND_CPP_OP_REPLY, KIND_CPP_SEARCH, KIND_CPP_SEARCH_REPLY,
-    KIND_CPP_SET_CLANGD_PATH, KIND_CPP_SET_ROOTS, KIND_CPP_WATCH,
-    IndexSnapshot as CppIndexSnapshot, OpResult as CppOpResult, SearchHits as CppSearchHits,
-    SearchReq as CppSearchReq, SetClangdPathReq, SetRootsReq as CppSetRootsReq,
-    WatchReq as CppWatchReq,
+    IndexSnapshot as CppIndexSnapshot, KIND_CPP_INDEX_CHANGED, KIND_CPP_OP_REPLY, KIND_CPP_SEARCH,
+    KIND_CPP_SEARCH_REPLY, KIND_CPP_SET_CLANGD_PATH, KIND_CPP_SET_ROOTS, KIND_CPP_WATCH,
+    OpResult as CppOpResult, SearchHits as CppSearchHits, SearchReq as CppSearchReq,
+    SetClangdPathReq, SetRootsReq as CppSetRootsReq, WatchReq as CppWatchReq,
 };
 use cpp_language_service::cpp_service_factory;
-use cpp_language_service::contract::CppContract;
-use cpp_language_service::SymbolHit as CppSymbolHit;
-// change add-tickets-service task 4.1/4.2: 票券域服务 (design D1/D2/D5).
-use tickets_service::contract::{
-    OpResult as TicketOpResult, SetWorkspaceReq as TicketSetWorkspaceReq, TicketContract,
-    TicketSnapshot, TicketsChanged, KIND_CHANGED as KIND_TICKET_CHANGED,
-    KIND_OP_REPLY as KIND_TICKET_REPLY, KIND_SET_WORKSPACE as KIND_TICKET_SET_WORKSPACE,
-    KIND_WATCH as KIND_TICKET_WATCH, WatchReq as TicketWatchReq,
+// change add-missive-service task 4.1/4.2: 书信域服务 (design D1/D2/D5).
+use missive_service::contract::{
+    KIND_CHANGED as KIND_MISSIVE_CHANGED, KIND_OP_REPLY as KIND_MISSIVE_REPLY,
+    KIND_SET_WORKSPACE as KIND_MISSIVE_SET_WORKSPACE, KIND_WATCH as KIND_MISSIVE_WATCH,
+    MissiveContract, MissiveSnapshot, MissivesChanged, OpResult as MissiveOpResult,
+    SetWorkspaceReq as MissiveSetWorkspaceReq, WatchReq as MissiveWatchReq,
 };
-use tickets_service::ticket_service_factory;
+use missive_service::missive_service_factory;
 use std::any::Any;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -77,11 +73,7 @@ use std::path::{Path, PathBuf};
 /// **自由函数而非 `&mut self` 方法**：调用点在 `pump` 的
 /// `self.listener.drain()` 循环内 — `&mut self` 方法会与 listener 的可变
 /// 借用冲突；借用**单个字段** `notices` 则与 `listener` 不相交，合法。
-fn push_notice(
-    notices: &mut Vec<(Option<String>, String)>,
-    action: Option<&str>,
-    text: String,
-) {
+fn push_notice(notices: &mut Vec<(Option<String>, String)>, action: Option<&str>, text: String) {
     notices.push((action.map(str::to_string), text));
 }
 
@@ -282,21 +274,21 @@ pub struct ServiceLayer {
     /// cpp search ask 台账: corr -> query（**独立于 lua** — 两会话互不
     /// 清账, 各自按 corr 配对丢陈旧）。
     pending_cpp_search: HashMap<Corr, String>,
-    /// 票券域服务实例 id（task 4.1；工作区绑定/watch/ask 路由目标）。
-    pub ticket_id: InstanceId,
-    /// 票券 watch 握手已发出（lua/cpp 同款 loading 规避时序）。
-    ticket_watch_sent: bool,
-    /// 票券视图镜像（`ticket.changed` 落点；`TicketsPanel` 唯一渲染源）。
-    ticket_view: Option<TicketSnapshot>,
+    /// 书信域服务实例 id（task 4.1；工作区绑定/watch/ask 路由目标）。
+    pub missive_id: InstanceId,
+    /// 书信 watch 握手已发出（lua/cpp 同款 loading 规避时序）。
+    missive_watch_sent: bool,
+    /// 书信视图镜像（`missive.changed` 落点；`MissivesPanel` 唯一渲染源）。
+    missive_view: Option<MissiveSnapshot>,
     /// 已绑定到服务的工作区（同值不再重复发；成功才记 ⇒ 服务未就绪时
     /// 下个 pump 自愈重试）。
-    ticket_workspace: Option<PathBuf>,
+    missive_workspace: Option<PathBuf>,
     /// debug 结构化调用台账：在途 corr（回执/route error 配对到 debug 结果）。
-    pending_ticket_debug: Option<Corr>,
+    pending_missive_debug: Option<Corr>,
     /// debug 结构化调用的最近回执（序号 + 结果）—— 视图按序号消费。
-    ticket_debug_result: Option<(u64, TicketOpResult)>,
+    missive_debug_result: Option<(u64, MissiveOpResult)>,
     /// debug 回执序号（每次落地 +1）。
-    ticket_debug_seq: u64,
+    missive_debug_seq: u64,
     /// search ask 台账: corr -> query（新 submit 覆盖清理；回执/失败按
     /// corr 配对, 未入账 = 陈旧 → 静默, spec: no error is shown）。
     pending_search: HashMap<Corr, String>,
@@ -414,11 +406,7 @@ impl ServiceLayer {
         // (design D6: 注册不门控 — release 常驻 idle 实例, 零线程)。
         manager.register_contract("lua", ContractId::of::<LuaContract>());
         manager
-            .register_internal(
-                "lua",
-                lua_service_factory,
-                ContractId::of::<LuaContract>(),
-            )
+            .register_internal("lua", lua_service_factory, ContractId::of::<LuaContract>())
             .map_err(|e| format!("register lua: {e}"))?;
         let lua_id = manager
             .load(&"lua".into())
@@ -432,19 +420,19 @@ impl ServiceLayer {
         let cpp_id = manager
             .load(&"cpp".into())
             .map_err(|e| format!("load cpp: {e}"))?;
-        // change add-tickets-service task 4.1: 票券域服务 (design D1) ——
+        // change add-missive-service task 4.1: 书信域服务 (design D1) ——
         // 存储随工作区绑定惰性打开, 注册/装载与其它内部服务同流程。
-        manager.register_contract("tickets", ContractId::of::<TicketContract>());
+        manager.register_contract("missive", ContractId::of::<MissiveContract>());
         manager
             .register_internal(
-                "tickets",
-                ticket_service_factory,
-                ContractId::of::<TicketContract>(),
+                "missive",
+                missive_service_factory,
+                ContractId::of::<MissiveContract>(),
             )
-            .map_err(|e| format!("register tickets: {e}"))?;
-        let ticket_id = manager
-            .load(&"tickets".into())
-            .map_err(|e| format!("load tickets: {e}"))?;
+            .map_err(|e| format!("register missives: {e}"))?;
+        let missive_id = manager
+            .load(&"missive".into())
+            .map_err(|e| format!("load missives: {e}"))?;
         // GUI = 普通参与者: 自己的 mailbox + 订阅 (= 往路由表加规则, D7/D9)
         // watch 握手不在这里发: 刚 load 的实例仍 loading, tell 会被 fail-fast
         // 拒 (target not available) — 由 pump 见 agent Available 事件时补发。
@@ -455,7 +443,7 @@ impl ServiceLayer {
         manager.subscribe_state(asset_id, &listener);
         manager.subscribe_state(lua_id, &listener);
         manager.subscribe_state(cpp_id, &listener);
-        manager.subscribe_state(ticket_id, &listener);
+        manager.subscribe_state(missive_id, &listener);
         // 订阅时序补给 (竞态修复): driver 的 InitOk 翻转是异步任务, 可能抢在
         // subscribe_state 之前发布 — 订阅表还空, 启动状态事件被静默丢弃
         // (实测: 高负载并行下 watch 握手因此断链, 会话投影永不产生)。
@@ -468,7 +456,7 @@ impl ServiceLayer {
             (asset_id, "asset"),
             (lua_id, "lua"),
             (cpp_id, "cpp"),
-            (ticket_id, "tickets"),
+            (missive_id, "missive"),
         ] {
             let Some(state) = manager.supervisor().state_of(id) else {
                 continue; // 未装载: 不可能 (上文刚 load)
@@ -528,13 +516,13 @@ impl ServiceLayer {
             cpp_view: None,
             cpp_hits: None,
             pending_cpp_search: HashMap::new(),
-            ticket_id,
-            ticket_watch_sent: false,
-            ticket_view: None,
-            ticket_workspace: None,
-            pending_ticket_debug: None,
-            ticket_debug_result: None,
-            ticket_debug_seq: 0,
+            missive_id,
+            missive_watch_sent: false,
+            missive_view: None,
+            missive_workspace: None,
+            pending_missive_debug: None,
+            missive_debug_result: None,
+            missive_debug_seq: 0,
             pending_search: HashMap::new(),
             tree_view: None,
             asset_view: None,
@@ -565,9 +553,7 @@ impl ServiceLayer {
             // 配对 pending_config 点名)。受理 (Ok) 零噪音 — 服务已落盘,
             // 结果经快照推送推进。
             if env.kind != KIND_ROUTE_ERROR {
-                let config_label = env
-                    .corr
-                    .and_then(|c| self.pending_config.remove(&c));
+                let config_label = env.corr.and_then(|c| self.pending_config.remove(&c));
                 if let Some(label) = config_label {
                     self.events_seen += 1;
                     match env.downcast::<ConfigOpResult>() {
@@ -672,20 +658,20 @@ impl ServiceLayer {
                                 self.cpp_watch_sent = true;
                             }
                         }
-                        // change add-tickets-service 4.1: tickets watch
+                        // change add-missive-service 4.1: missives watch
                         // 握手同款时序（Available 后补发, 一次性守卫）。
-                        if !self.ticket_watch_sent
-                            && change.instance == self.ticket_id
+                        if !self.missive_watch_sent
+                            && change.instance == self.missive_id
                             && change.to == ServiceState::Available
                         {
                             let watch = Envelope::new(
-                                Route::Instance(self.ticket_id),
+                                Route::Instance(self.missive_id),
                                 watch_from.clone(),
-                                KIND_TICKET_WATCH,
-                                Payload::new(TicketWatchReq),
+                                KIND_MISSIVE_WATCH,
+                                Payload::new(MissiveWatchReq),
                             );
                             if self.manager.tell(watch).is_ok() {
-                                self.ticket_watch_sent = true;
+                                self.missive_watch_sent = true;
                             }
                         }
                     }
@@ -698,13 +684,13 @@ impl ServiceLayer {
                         .downcast::<service_manager::RouteError>()
                         .map(|e| e.to_string())
                         .unwrap_or_else(|_| "route error".to_string());
-                    // debug 票券调用: 路由失败同样成为可见回执（视图展示）。
-                    if env.corr.is_some() && env.corr == self.pending_ticket_debug {
-                        self.pending_ticket_debug = None;
-                        self.ticket_debug_seq += 1;
-                        self.ticket_debug_result = Some((
-                            self.ticket_debug_seq,
-                            Err(tickets_service::contract::OpError::Store(msg)),
+                    // debug 书信调用: 路由失败同样成为可见回执（视图展示）。
+                    if env.corr.is_some() && env.corr == self.pending_missive_debug {
+                        self.pending_missive_debug = None;
+                        self.missive_debug_seq += 1;
+                        self.missive_debug_result = Some((
+                            self.missive_debug_seq,
+                            Err(missive_service::contract::OpError::Store(msg)),
                         ));
                         continue;
                     }
@@ -717,11 +703,7 @@ impl ServiceLayer {
                                 }
                                 log::warn!("attach 路由失败: {msg}");
                             } else {
-                                push_notice(
-                                    &mut self.notices,
-                                    None,
-                                    format!("{label}失败: {msg}"),
-                                );
+                                push_notice(&mut self.notices, None, format!("{label}失败: {msg}"));
                             }
                         }
                         None => {
@@ -747,7 +729,9 @@ impl ServiceLayer {
                             {
                                 // search 失败: 静默——spec: no error is shown;
                                 // 空列表由视图按"无回执"呈现 (design D3)。
-                            } else if let Some(c) = env.corr.filter(|c| self.pending_loads.remove(c)) {
+                            } else if let Some(c) =
+                                env.corr.filter(|c| self.pending_loads.remove(c))
+                            {
                                 // load 链路: 路由失败也进回执队列 (打开流程统一收口)
                                 self.load_results.push((
                                     c,
@@ -756,7 +740,11 @@ impl ServiceLayer {
                                     ))),
                                 ));
                             } else {
-                                push_notice(&mut self.notices, None, format!("服务请求失败: {msg}"));
+                                push_notice(
+                                    &mut self.notices,
+                                    None,
+                                    format!("服务请求失败: {msg}"),
+                                );
                             }
                         }
                     }
@@ -829,22 +817,23 @@ impl ServiceLayer {
                         }
                     }
                 }
-                // ---- change add-tickets-service 4.2: 票券镜像与 debug 回执 ----
-                KIND_TICKET_CHANGED => {
+                // ---- change add-missive-service 4.2: 书信镜像与 debug 回执 ----
+                KIND_MISSIVE_CHANGED => {
                     self.events_seen += 1;
-                    if let Ok(changed) = env.downcast::<TicketsChanged>() {
-                        self.ticket_view = Some(changed.0.clone());
+                    if let Ok(changed) = env.downcast::<MissivesChanged>() {
+                        self.missive_view = Some(changed.0.clone());
                     }
                 }
-                KIND_TICKET_REPLY => {
+                KIND_MISSIVE_REPLY => {
                     self.events_seen += 1;
                     // 只有 debug 视图发起的 ask 会入账；其它来源的回执静默
-                    // 丢弃（本期票券面板只读）。
-                    if env.corr.is_some() && env.corr == self.pending_ticket_debug {
-                        self.pending_ticket_debug = None;
-                        if let Ok(result) = env.downcast::<TicketOpResult>() {
-                            self.ticket_debug_seq += 1;
-                            self.ticket_debug_result = Some((self.ticket_debug_seq, result.clone()));
+                    // 丢弃（本期书信面板只读）。
+                    if env.corr.is_some() && env.corr == self.pending_missive_debug {
+                        self.pending_missive_debug = None;
+                        if let Ok(result) = env.downcast::<MissiveOpResult>() {
+                            self.missive_debug_seq += 1;
+                            self.missive_debug_result =
+                                Some((self.missive_debug_seq, result.clone()));
                         }
                     }
                 }
@@ -896,8 +885,7 @@ impl ServiceLayer {
                                 // 方法调用会整体借用 —— 字段级分散借用方可）
                                 match op {
                                     CtrlOp::Create => {
-                                        if let Ok(r) =
-                                            env.downcast::<ControlResult<CreateOk>>()
+                                        if let Ok(r) = env.downcast::<ControlResult<CreateOk>>()
                                             && let Ok(CreateOk(id)) = r
                                         {
                                             self.created.push(*id);
@@ -906,8 +894,7 @@ impl ServiceLayer {
                                     CtrlOp::Attach => {
                                         if let Some(c) = env.corr
                                             && let Some(id) = self.pending_attach.remove(&c)
-                                            && let Ok(r) =
-                                                env.downcast::<ControlResult<AttachOk>>()
+                                            && let Ok(r) = env.downcast::<ControlResult<AttachOk>>()
                                             && let Ok(ok) = r
                                         {
                                             self.attach_results.push((id, ok.clone()));
@@ -954,7 +941,11 @@ impl ServiceLayer {
                             } else if let Err(e) = &res {
                                 if let Some((action_id, label)) = &paired {
                                     // 路由键 = action_id, label 只进文案 (D7)
-                                    push_notice(&mut self.notices, Some(action_id.as_str()), format!("{label}失败: {e}"));
+                                    push_notice(
+                                        &mut self.notices,
+                                        Some(action_id.as_str()),
+                                        format!("{label}失败: {e}"),
+                                    );
                                 }
                             } else if let Some((action_id, _)) = &paired {
                                 // 非 load 的 Ok 配对 → 成功队列 (表单签自关)
@@ -982,10 +973,8 @@ impl ServiceLayer {
                         // 行徽标数据 (solution-git-sync D4): 本次运行检视过
                         // 的每个仓 → path→state (键经 badge_key 归一)
                         for st in &done.statuses {
-                            self.repo_status.insert(
-                                solution_service::contract::badge_key(&st.path),
-                                st.state,
-                            );
+                            self.repo_status
+                                .insert(solution_service::contract::badge_key(&st.path), st.state);
                         }
                         // 文案用 label (solution-git-sync D5, 未知 id 回退裸
                         // id); 成功且带 detail（merge 摘要）→ 一并上屏
@@ -1148,9 +1137,7 @@ impl ServiceLayer {
     }
 
     /// 显式刷新 ask（⟳；supersede 在途、重读 filter 源）。
-    pub fn submit_asset_refresh(
-        &mut self,
-    ) -> Result<Corr, service_manager::RouteError> {
+    pub fn submit_asset_refresh(&mut self) -> Result<Corr, service_manager::RouteError> {
         #[cfg(test)]
         {
             self.asset_refresh_sends += 1;
@@ -1184,8 +1171,6 @@ impl ServiceLayer {
         )
     }
 
-
-
     /// lua 符号搜索 ask（实时搜索 = 每次输入变化一发；task 2.4）。**新
     /// submit 覆盖清理旧 corr** — 旧回执/旧失败按陈旧处理（静默）。
     pub fn submit_lua_search(
@@ -1217,8 +1202,7 @@ impl ServiceLayer {
             Payload::new(SetRootsReq { roots }),
         ) {
             Ok(corr) => {
-                self.pending_ops
-                    .insert(corr, (CtrlOp::LuaSetRoots, "注入"));
+                self.pending_ops.insert(corr, (CtrlOp::LuaSetRoots, "注入"));
                 Ok(corr)
             }
             Err(e) => {
@@ -1230,54 +1214,54 @@ impl ServiceLayer {
         }
     }
 
-    /// 票券视图镜像（`ticket.changed` 落点；`TicketsPanel` 渲染源）。
-    pub fn ticket_view(&self) -> Option<&TicketSnapshot> {
-        self.ticket_view.as_ref()
+    /// 书信视图镜像（`missive.changed` 落点；`MissivesPanel` 渲染源）。
+    pub fn missive_view(&self) -> Option<&MissiveSnapshot> {
+        self.missive_view.as_ref()
     }
 
-    /// 绑定/切换票券服务的工作区（tell）。
+    /// 绑定/切换书信服务的工作区（tell）。
     ///
     /// **成功才记** —— 服务尚未 Available 时 tell 会被 fail-fast 拒，
     /// 调用方（pump 周期）下次自愈重试（asset 注册同款纪律）。
-    pub fn submit_ticket_set_workspace(
+    pub fn submit_missive_set_workspace(
         &mut self,
         workspace_dir: PathBuf,
     ) -> Result<(), service_manager::RouteError> {
-        if self.ticket_workspace.as_deref() == Some(workspace_dir.as_path()) {
+        if self.missive_workspace.as_deref() == Some(workspace_dir.as_path()) {
             return Ok(());
         }
         let env = Envelope::new(
-            Route::Service("tickets".into()),
+            Route::Service("missive".into()),
             self.listener.address().clone(),
-            KIND_TICKET_SET_WORKSPACE,
-            Payload::new(TicketSetWorkspaceReq {
+            KIND_MISSIVE_SET_WORKSPACE,
+            Payload::new(MissiveSetWorkspaceReq {
                 workspace_dir: workspace_dir.clone(),
             }),
         );
         self.manager.tell(env)?;
-        self.ticket_workspace = Some(workspace_dir);
+        self.missive_workspace = Some(workspace_dir);
         Ok(())
     }
 
-    /// debug 结构化调用的 ask 通道（唯一票券写入口；本期只有 debug 消费）。
+    /// debug 结构化调用的 ask 通道（唯一书信写入口；本期只有 debug 消费）。
     ///
-    /// 在途 corr 入账 `pending_ticket_debug` —— 回执 / 路由失败都落
-    /// `ticket_debug_result` 供视图按序号消费（spec: 服务拒绝可见）。
-    pub fn submit_ticket_op(
+    /// 在途 corr 入账 `pending_missive_debug` —— 回执 / 路由失败都落
+    /// `missive_debug_result` 供视图按序号消费（spec: 服务拒绝可见）。
+    pub fn submit_missive_op(
         &mut self,
         kind: &'static str,
         payload: Payload,
     ) -> Result<Corr, service_manager::RouteError> {
         let corr = self
             .listener
-            .submit(Route::Service("tickets".into()), kind, payload)?;
-        self.pending_ticket_debug = Some(corr);
+            .submit(Route::Service("missive".into()), kind, payload)?;
+        self.pending_missive_debug = Some(corr);
         Ok(corr)
     }
 
     /// debug 视图消费的最近回执 `(序号, 结果)`。
-    pub fn ticket_debug_result(&self) -> Option<(u64, TicketOpResult)> {
-        self.ticket_debug_result.clone()
+    pub fn missive_debug_result(&self) -> Option<(u64, MissiveOpResult)> {
+        self.missive_debug_result.clone()
     }
 
     /// lua 索引快照镜像（`lua.index_changed` 落点；`AppLuaHost` 读取源）。
@@ -1435,8 +1419,6 @@ impl ServiceLayer {
         std::mem::take(&mut self.notices)
     }
 
-
-
     /// 取走控制成功回执（app 据此切 console tab；失败已入 notice）。
     pub fn take_successes(&mut self) -> Vec<CtrlOp> {
         std::mem::take(&mut self.successes)
@@ -1472,12 +1454,11 @@ impl ServiceLayer {
         let fut = self.manager.call(env); // 'static,急切分发 (D9)
         async move {
             let payload = fut.await?;
-            payload
-                .downcast::<CorePong>()
-                .copied()
-                .ok_or(service_manager::RouteError::TypeMismatch {
+            payload.downcast::<CorePong>().copied().ok_or(
+                service_manager::RouteError::TypeMismatch {
                     expected: "service_layer::CorePong",
-                })
+                },
+            )
         }
     }
 }
@@ -1530,12 +1511,18 @@ mod tests {
     fn bootstrap_loads_core_fake_and_subscribes() {
         let dir = temp_scan("boot");
         let mut layer = ServiceLayer::bootstrap(&dir).expect("bootstrap");
-        assert!(layer.manager.has_service(&"core.fake".into()), "Catalog 登记");
-        assert!(layer.manager.has_service(&"asset".into()), "Catalog 登记 asset");
+        assert!(
+            layer.manager.has_service(&"core.fake".into()),
+            "Catalog 登记"
+        );
+        assert!(
+            layer.manager.has_service(&"asset".into()),
+            "Catalog 登记 asset"
+        );
         assert_eq!(
             layer.manager.instance_count(),
             7,
-            "core.fake + agent + solution + asset + lua + cpp + tickets 均已装载"
+            "core.fake + agent + solution + asset + lua + cpp + missives 均已装载"
         );
 
         // init 完成 (loading → available 事件应达订阅者)
@@ -1565,11 +1552,14 @@ mod tests {
         let dir = temp_scan("asset-boot");
         let mut layer = ServiceLayer::bootstrap(&dir).expect("bootstrap");
 
-        assert!(layer.manager.has_service(&"asset".into()), "Catalog 登记 asset");
+        assert!(
+            layer.manager.has_service(&"asset".into()),
+            "Catalog 登记 asset"
+        );
         assert_eq!(
             layer.manager.instance_count(),
             7,
-            "core.fake + agent + solution + asset + lua + cpp + tickets 均已装载"
+            "core.fake + agent + solution + asset + lua + cpp + missives 均已装载"
         );
         assert!(
             wait_until(
@@ -1596,7 +1586,7 @@ mod tests {
         assert_eq!(
             layer.manager.instance_count(),
             7,
-            "core.fake + agent + solution + asset + lua + cpp + tickets 均已装载"
+            "core.fake + agent + solution + asset + lua + cpp + missives 均已装载"
         );
         assert!(
             wait_until(
@@ -1612,52 +1602,52 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// change add-tickets-service task 4.1: 票券服务注册/装载 + 状态翻转到达
+    /// change add-missive-service task 4.1: 书信服务注册/装载 + 状态翻转到达
     /// pump（与 asset/lua/cpp 同流程）。
     #[test]
-    fn ticket_service_loads_and_reports_state() {
-        let dir = temp_scan("tickets-boot");
+    fn missive_service_loads_and_reports_state() {
+        let dir = temp_scan("missives-boot");
         let mut layer = ServiceLayer::bootstrap(&dir).expect("bootstrap");
 
         assert!(
-            layer.manager.has_service(&"tickets".into()),
-            "Catalog 登记 tickets"
+            layer.manager.has_service(&"missive".into()),
+            "Catalog 登记 missives"
         );
         assert!(
             wait_until(
                 || {
                     layer.pump();
-                    layer.states.get(&layer.ticket_id) == Some(&ServiceState::Available)
+                    layer.states.get(&layer.missive_id) == Some(&ServiceState::Available)
                 },
                 Duration::from_secs(3)
             ),
-            "tickets 状态翻转经订阅到达 GUI mailbox: {:?}",
+            "missives 状态翻转经订阅到达 GUI mailbox: {:?}",
             layer.states
         );
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// change add-tickets-service task 4.2: `ticket.changed` 收包 → 镜像可读
+    /// change add-missive-service task 4.2: `missive.changed` 收包 → 镜像可读
     /// （**端到端**：真实服务真落 SQLite、经 watch 推达）。
     #[test]
-    fn ticket_changed_fills_the_mirror() {
-        use tickets_service::contract::{CreateReq, Actor, ActorType, KIND_CREATE};
+    fn missive_changed_fills_the_mirror() {
+        use missive_service::contract::{Actor, ActorType, CreateReq, KIND_CREATE};
 
-        let dir = temp_scan("tickets-mirror");
+        let dir = temp_scan("missives-mirror");
         let mut layer = ServiceLayer::bootstrap(&dir).expect("bootstrap");
         assert!(
             wait_until(
                 || {
                     layer.pump();
-                    layer.states.get(&layer.ticket_id) == Some(&ServiceState::Available)
+                    layer.states.get(&layer.missive_id) == Some(&ServiceState::Available)
                 },
                 Duration::from_secs(3)
             ),
-            "tickets 服务应可用"
+            "missives 服务应可用"
         );
         // 绑定工作区（tell）→ 服务在阻塞池内开库（给足落地时间）。
         layer
-            .submit_ticket_set_workspace(dir.clone())
+            .submit_missive_set_workspace(dir.clone())
             .expect("bind workspace");
         let _ = wait_until(
             || {
@@ -1669,10 +1659,10 @@ mod tests {
         layer
             .listener
             .submit(
-                Route::Service("tickets".into()),
+                Route::Service("missive".into()),
                 KIND_CREATE,
                 Payload::new(CreateReq {
-                    title: "mirror ticket".into(),
+                    title: "mirror missive".into(),
                     content: "c".into(),
                     from: Actor {
                         kind: ActorType::Agent,
@@ -1694,13 +1684,13 @@ mod tests {
                 || {
                     layer.pump();
                     layer
-                        .ticket_view()
-                        .is_some_and(|v| v.tickets.iter().any(|t| t.title == "mirror ticket"))
+                        .missive_view()
+                        .is_some_and(|v| v.missives.iter().any(|t| t.title == "mirror missive"))
                 },
                 Duration::from_secs(5)
             ),
             "创建落地后镜像应可读, 当前 = {:?}",
-            layer.ticket_view()
+            layer.missive_view()
         );
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -2022,8 +2012,8 @@ mod tests {
     #[test]
     fn asset_tree_changed_fills_the_mirror() {
         use asset_service::contract::{
-            AssetRegistration, AssetState, ModuleRegistration, ProjectRegistration, WatchReq,
-            KIND_WATCH,
+            AssetRegistration, AssetState, KIND_WATCH, ModuleRegistration, ProjectRegistration,
+            WatchReq,
         };
 
         let dir = temp_scan("asset-mirror");
@@ -2127,11 +2117,14 @@ mod tests {
     fn agent_service_loads_and_reports_state() {
         let dir = temp_scan("agent-boot");
         let mut layer = ServiceLayer::bootstrap(&dir).expect("bootstrap");
-        assert!(layer.manager.has_service(&"agent".into()), "Catalog 登记 agent");
+        assert!(
+            layer.manager.has_service(&"agent".into()),
+            "Catalog 登记 agent"
+        );
         assert_eq!(
             layer.manager.instance_count(),
             7,
-            "core.fake + agent + solution + asset + lua + cpp + tickets"
+            "core.fake + agent + solution + asset + lua + cpp + missives"
         );
         assert_ne!(layer.agent_id, layer.core_id, "实例 id 独立分配");
 
@@ -2156,7 +2149,7 @@ mod tests {
     #[test]
     fn solution_tree_changed_reaches_mirror() {
         use solution_service::contract::{
-            ConfigureReq, CreateReq, LoadReq, ACTION_CONFIGURE_REGISTER, ACTION_CREATE,
+            ACTION_CONFIGURE_REGISTER, ACTION_CREATE, ConfigureReq, CreateReq, LoadReq,
         };
 
         let dir = temp_scan("sol-mirror");
@@ -2168,7 +2161,7 @@ mod tests {
         assert_eq!(
             layer.manager.instance_count(),
             7,
-            "core.fake + agent + solution + asset + lua + cpp + tickets"
+            "core.fake + agent + solution + asset + lua + cpp + missives"
         );
 
         // solution Available + watch 握手 → 首推全量快照进镜像
@@ -2263,7 +2256,6 @@ mod tests {
         );
         std::fs::remove_dir_all(&dir).ok();
     }
-
 
     /// change agent-service task 3.1 (spec delta 场景 1 的 reply 路径):
     /// 控制回执 Err → notice 点名操作 + 台账清空无重复。
@@ -2551,7 +2543,6 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-
     /// change solution-git-worktree (route_error 配对补全): solution 动作在途
     /// 收到 `KIND_ROUTE_ERROR`（超时/路由失败/reject）→ 与回执同款按
     /// action_id 点名出 notice（不落笼统文案）且 `pending_sol_ops` 台账
@@ -2752,12 +2743,13 @@ mod tests {
         // 注册/装载测试配置服务 (与 bootstrap 各服务同流程)
         layer
             .manager
-            .register_internal("cfgtest", cfgtest_factory, ContractId::of::<CfgTestContract>())
+            .register_internal(
+                "cfgtest",
+                cfgtest_factory,
+                ContractId::of::<CfgTestContract>(),
+            )
             .expect("register cfgtest");
-        let id = layer
-            .manager
-            .load(&"cfgtest".into())
-            .expect("load cfgtest");
+        let id = layer.manager.load(&"cfgtest".into()).expect("load cfgtest");
         assert!(
             wait_until(
                 || {
@@ -2811,10 +2803,7 @@ mod tests {
         let notices = layer.take_notices();
         assert_eq!(notices.len(), 1, "拒绝恰好一条 notice: {notices:?}");
         let text = &notices[0].1;
-        assert!(
-            text.starts_with("配置修改失败"),
-            "notice 点名操作: {text}"
-        );
+        assert!(text.starts_with("配置修改失败"), "notice 点名操作: {text}");
         assert!(text.contains("非法值"), "带服务拒绝原因: {text}");
         assert_eq!(
             crate::settings::config_file::load::<String>(&file),
@@ -2825,10 +2814,9 @@ mod tests {
         // ---- 面板无写路径 (结构断言): 面板/注册表源码零写调用 ----
         // (落盘单点 = config_file::save, 只由服务调用)
         for rel in ["src/settings/panel.rs", "src/settings/mod.rs"] {
-            let src = std::fs::read_to_string(
-                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(rel),
-            )
-            .expect("读面板源码");
+            let src =
+                std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(rel))
+                    .expect("读面板源码");
             assert!(
                 !src.contains("config_file::save") && !src.contains("fs::write"),
                 "{rel} 不得有配置写路径 (服务是唯一写者)"
@@ -2890,10 +2878,9 @@ mod tests {
             wait_until(
                 || {
                     layer.pump();
-                    layer
-                        .cpp_view
-                        .as_ref()
-                        .is_some_and(|s| s.status.configured_dir.as_deref() == Some(cfg_dir.as_path()))
+                    layer.cpp_view.as_ref().is_some_and(|s| {
+                        s.status.configured_dir.as_deref() == Some(cfg_dir.as_path())
+                    })
                 },
                 Duration::from_secs(3)
             ),
@@ -2901,7 +2888,10 @@ mod tests {
             layer.cpp_view
         );
         assert_eq!(
-            layer.cpp_view.as_ref().and_then(|s| s.status.configured_dir.clone()),
+            layer
+                .cpp_view
+                .as_ref()
+                .and_then(|s| s.status.configured_dir.clone()),
             Some(cfg_dir.clone()),
             "快照携带配置目录 (spec: configured visible in status)"
         );
