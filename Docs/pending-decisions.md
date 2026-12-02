@@ -742,3 +742,60 @@ Finder with that file selected"), 跨平台化需同步改 spec。
 - 同步 file-tree spec 的左键场景 (其 "v1: rs" 措辞与 "README.md 无 handler"
   例已落后于 md handler — md 查看器上线后 `.md` 即被认领, 2026-11-15 发现)
 
+
+## 三条 GUI 测试的不确定性 (gpui 调度器 / 夹具同文) — 已消解
+
+**状态**: **已消解** (2026-12-02)。全量 `cargo test --workspace` 由
+540 passed / 3 failed 变为 **550 passed / 0 failed**
+(`app::tests` 连跑 5 次均 52/0), print 门仍 exit 0。
+
+三条挂测的表象都是"有时红有时绿", 但实测是**三个独立原因**:
+
+**1) `embed_attach_mounts_component` — 依赖方的 `cfg(test)` 是死代码 (必红)**
+
+上游 pi-shell-rs 用 `#[cfg(not(test))]` 想把**组件归约泵**排除出测试
+(`terminal.rs:601` pump / `:713` reduce_task), 注释明写"测试态不装泵, 改由
+`pump_ui_events` 手动拉取"。但 `cfg(test)` 只对**被 `cargo test` 直接构建
+的那个 crate** 成立; 依赖永远以非测试态编译 —— 我们测试拿到的正是生产态
+泵: `std 后台线程 → tokio → cx.spawn` 唤醒 gpui 前台任务。`TestScheduler`
+的 `assert_correct_thread` 把跨线程唤醒记为非确定性, 在 `end_test()` **所有
+断言都过了之后**才 panic。所以看到的是"测试全过但报 FAILED"。
+
+**修法**: 测试首行 `cx.executor().allow_parking()` —— 官方 I/O 测试语义
+(置 `parking_allowed_once` 后放行跨线程唤醒, 且 `block_until` 改真实等待)。
+`setup_selection_session` 早就这么做, 另外两条测试漏了。**必须在首个后台
+唤醒之前调用** (错误只在 end_test 报, 晚了已经记录)。
+
+**gotcha**: 依赖侧的 `#[cfg(test)]` / `cfg!(test)` 一律**不生效**。上游若
+想给依赖方留测试缝, 只能用特征位或运行期开关; 我们这边 `pump_ui_events`
+也不可达 (`fn` 非 `pub`), 只能走 `allow_parking`。
+
+**2) `worktree_button_click_creates_session_with_worktree_root` — 同一个
+原因 (2/3 概率红)**
+
+同 (1)。本机单跑常绿、全量并发跑才红 —— 与"后台唤醒有没有赶在 end_test
+之前"有关, 是典型的**并发负载相关**假阳性, 不是测试自身的时序窗口。
+
+**3) `unrelated_output_keeps_selection` — liveness 口径随上游语义失效 (必红)**
+
+失败不是断言不成立, 而是**等不到 turn2 落地** (`turn2 追加输出未落地`)。
+两层原因叠加:
+
+- 选择面夹具 (`tests/fixtures/fake_pi.rs` 的 `selection` 变体) 每轮吐**完全
+  相同**的文本 (`流式 in-flight-tail`), 渲染面无法区分"turn2 来了没有"。
+- 旧口径用 `session().entries().len() > 基线` 判落地, 但上游 `message_end`
+  走 `tail_is_current_turn_dup` / `ensure_assistant_entry` 的**复用**路径
+  (迟到收束): 流式内容可以写进**末条已存在的 assistant 条目**而不是新增,
+  条目数根本不随轮次增长 —— 实测连 turn1 都没让 `entries` 从 5 变 6。
+
+**修法**: 夹具改为**每轮唯一**标记 (轮次号进 delta/end 文本:
+`流式 in-flight-t{n}` / `流式 in-flight-tail-t{n}`), 测试等
+`流式 in-flight-tail-t2` 出现。`copy_selected` 旧断言用 `contains(...-tail)`
+前缀匹配, 不受影响。
+
+**教训**: 断言"新输出到了"要用**内容唯一标记**, 不要用条数/长度这类内部
+计数 —— 上游一旦引入原地复用/去重, 计数口径会静默失效 (测试变成永远超时,
+而不是变成失败)。
+
+**顺带清掉的警告**: 2 处 `unused variable: cx` + 1 处 `unused import:
+std::io::Write as _` (`src/app.rs`), 现在 `cargo test --no-run` 零 unused。

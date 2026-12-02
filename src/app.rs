@@ -1447,7 +1447,6 @@ pub(crate) mod tests {
         AppContext, Bounds, Point, TestAppContext, WindowBounds, WindowOptions, px, size,
     };
     use std::fs;
-    use std::io::Write as _;
     use std::path::{Path, PathBuf};
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -1975,6 +1974,14 @@ pub(crate) mod tests {
         use std::time::{Duration, Instant};
 
         cx.update(gpui_kit::init);
+        // 组件的归约泵是**后台线程 → tokio → gpui 前台任务**: 上游用
+        // `#[cfg(not(test))]` 想让它只在生产态生效, 但 `cfg(test)` 只对被
+        // 测 crate 自己成立——依赖方测试拿到的是生产态泵, 跨线程唤醒会被
+        // 测试调度器判为非确定性并在 end_test panic (断言已全过之后)。
+        // `allow_parking` 是官方 I/O 测试语义 (置 `parking_allowed_once`
+        // 后放行跨线程唤醒, 且 block_until 改真实等待), 必须在首个后台
+        // 唤醒之前调用。
+        cx.executor().allow_parking();
         let (handle, app_entity) = open_app(cx, fresh_history_path(), None);
 
         // 工作区 + `.rpc_bin` → 测试工厂出 RpcSession 后端（可 attach）
@@ -3460,33 +3467,25 @@ pub(crate) mod tests {
         cx.run_until_parked();
         cx.simulate_keystrokes(handle, "enter");
 
-        // 等 turn2 输出落地（条目数 > 拖选时基线 —— 文本去重口径不稳，
-        // 用 session entries 计数，copy_selected 同款）
-        let entries_now = || {
-            cx.update(|cx| {
-                app_entity.update(cx, |app, cx| {
-                    app.components
-                        .values()
-                        .next()
-                        .expect("组件在场")
-                        .read(cx)
-                        .state()
-                        .session()
-                        .entries()
-                        .len()
-                })
-            })
-        };
-        let e1 = entries_now();
-        let deadline = Instant::now() + Duration::from_secs(5);
+        // 等 turn2 输出落地：用 stub 的**轮次标记**（`-t2`）在渲染面判定，
+        // 不用 session entries 计数。两个原因（实测）：
+        // 1) stub 若每轮同文，"有没有新输出"根本无法区分；
+        // 2) 上游对迟到收束会**复用末条 assistant 条目**写入流式内容
+        //    （`ensure_assistant_entry`），所以条目数不随轮次增长 —— 旧
+        //    口径 `entries.len() > e1` 永远不成立（曾在此超时）。
+        let deadline = Instant::now() + Duration::from_secs(8);
         loop {
             cx.run_until_parked();
-            if entries_now() > e1 {
+            if render_texts(handle, cx)
+                .join("\n")
+                .contains("流式 in-flight-tail-t2")
+            {
                 break;
             }
             assert!(Instant::now() < deadline, "turn2 追加输出未落地");
             std::thread::sleep(Duration::from_millis(50));
         }
+        cx.run_until_parked(); // 收尾帧（改写真落定）
 
         let sel_after = cx
             .update_window(handle, |_, window, cx| {
@@ -5839,7 +5838,7 @@ pub(crate) mod tests {
         };
 
         // 树镜像: project 带一个 worktree 层 (门的属主解析源)
-        app_entity.update(cx, |app, cx| {
+        app_entity.update(cx, |app, _cx| {
             inject_test_workspace(app, "wt-gate");
             use solution_service::{
                 ProjectDesc, ProjectNode, SolutionItem, SolutionNode, TreeSnapshot, WorktreeNode,
@@ -6209,11 +6208,14 @@ pub(crate) mod tests {
     /// 中心 pane 切入，且 stub 真 spawn 的 pwd.txt 实证 cwd = wt 目录。
     #[gpui_kit::test]
     fn worktree_button_click_creates_session_with_worktree_root(cx: &mut TestAppContext) {
+        // 组件归约泵跨线程唤醒 gpui 前台任务（上游 `cfg(test)` 对依赖方不
+        // 生效）——官方 I/O 测试语义, 见 embed_attach_mounts_component 同注。
+        cx.executor().allow_parking();
         let history = fresh_history_path();
         let (handle, app_entity) = open_app(cx, history, None);
         cx.run_until_parked();
 
-        let full = app_entity.update(cx, |app, cx| inject_test_workspace(app, "wt-click"));
+        let full = app_entity.update(cx, |app, _cx| inject_test_workspace(app, "wt-click"));
         let proj_root = std::path::PathBuf::from(&full);
         let wt_dir = proj_root.join(".balabala.worktrees").join("feat");
         fs::create_dir_all(&wt_dir).unwrap();
@@ -6349,7 +6351,7 @@ pub(crate) mod tests {
         let (handle, app_entity) = open_app(cx, history, None);
         cx.run_until_parked();
 
-        let full = app_entity.update(cx, |app, cx| inject_test_workspace(app, "wt-count"));
+        let full = app_entity.update(cx, |app, _cx| inject_test_workspace(app, "wt-count"));
         let proj_root = std::path::PathBuf::from(&full);
         let wt_dir = proj_root.join(".balabala.worktrees").join("feat");
 

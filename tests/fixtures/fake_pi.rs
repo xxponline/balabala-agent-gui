@@ -80,6 +80,9 @@ fn rpc_main() {
         .open(cwd.join("pi-cmds.log"))
         .ok();
     let mut state_n: u32 = 0;
+    // 会话内 prompt 轮次（selection 变体用：每轮流式文本唯一，
+    // 测试才能用固定标记判定"本轮输出已落地"）。
+    let mut turn_n: u32 = 0;
     let stdin = std::io::stdin();
     for line in stdin.lock().lines() {
         let Ok(line) = line else { break };
@@ -131,15 +134,22 @@ fn rpc_main() {
                 "get_messages" => emit(&resp(&id, SELECTION_MSGS)),
                 "prompt" => {
                     // 原 sh: prompt 先回无 data 的 response 再开流
+                    //
+                    // 文本带轮次号（`-t{n}`）：同一会话的每轮流式内容互不相同，
+                    // 测试才能用固定标记判定"本轮输出已落地"。同文（历史实现）
+                    // 下无法区分，且上游对迟到收束会复用末条 assistant 条目，
+                    // 条目数不随轮次增长 —— 两种手段都会失效。
+                    turn_n += 1;
+                    let turn = turn_n;
                     emit(&format!(
                         r#"{{"type":"response","id":"{id}","success":true}}"#
                     ));
                     emit(START);
-                    emit(&update("流式 in-flight"));
+                    emit(&update(&format!("流式 in-flight-t{turn}")));
                     std::thread::spawn(move || {
                         std::thread::sleep(std::time::Duration::from_secs(1));
-                        emit(&update("-tail"));
-                        emit(&end("流式 in-flight-tail"));
+                        emit(&update(&format!("-tail-t{turn}")));
+                        emit(&end(&format!("流式 in-flight-tail-t{turn}")));
                     });
                 }
                 _ => emit(&resp(&id, "{}")),
