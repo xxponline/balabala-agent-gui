@@ -799,3 +799,10 @@ Finder with that file selected"), 跨平台化需同步改 spec。
 
 **顺带清掉的警告**: 2 处 `unused variable: cx` + 1 处 `unused import:
 std::io::Write as _` (`src/app.rs`), 现在 `cargo test --no-run` 零 unused。
+
+**上游挂账 (2026-12-02)**: 已在 `xxponline/pi-shell-rs` 记
+`Docs/embedder-testing-notes.md` (commit `2f9366c`, 并登记进其 `AGENTS.md`
+关键文档表) —— 现象特征、`cfg(test)` 对依赖方失效的根因 (含三处行号)、
+`allow_parking` 规避及其代价、建议修法 (运行期 `test_scheduler_created()` /
+`pump_ui_events` 去 cfg 并公开)。**只挂账不改码**, 我们的 pin 仍是 `7dc431e`
+不动。若上游日后根治, 本仓可把这些 `allow_parking` 换回确定性手动泵。
