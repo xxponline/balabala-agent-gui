@@ -409,5 +409,12 @@
   会连带摧毁已开的 viewer 签(design.md Risks 末段)。候选修法:定点替换,
   或取消换底这一步(`already_swapped` 分支可掎为换代残留)。→ 同步记
   `Docs/pending-decisions.md`。
-- 实施中需回来收口:`already_swapped` 是否残留、`TabKind` 要不要加
-  `steals_focus` 位(D22 预留)。
+- 实施中需回来收口(✅ 2026-12-03 已收):
+  - `already_swapped` **不是残留** —— 首次换底的在途守卫(dispatch 时点
+    快照, 拦 `set_center` 与 `console_panel` 回写两处), 候选修法 2 落地后
+    才可删;
+  - `TabKind::steals_focus` 位 (D22 预留) **决定不加** —— 焦点移交是挂载点
+    的显式一步焦点 (D10, 动作), 不是签的固有属性; 加成数据反要维护
+    "字段 ↔ 实际动作"一致性。
+  - `set_center` 整槽置换挂账 → `Docs/pending-decisions.md` 新节(含两条
+    候选修法与验收口径)。

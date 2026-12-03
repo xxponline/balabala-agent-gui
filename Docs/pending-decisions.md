@@ -825,3 +825,37 @@ pi_shell_rs::rpc::client::ClientEvent`(逐消息 trace 走 INFO 级)。后果:
 或对齐"数据面豁免"(design D7)把数据面 trace 统一降级。
 **验收**:启动一次,日志行数从 ~1200 降到 <100,ERROR 级一条不丢。
 
+## 首次挂载的 `set_center` 换底是整槽置换, 会摧毁已开的 viewer 签
+
+**状态**: **挂账不修** (change `introduce-view-model-layer` 归档前记入)。
+
+**现象**: console 容器首次挂进中槽时走 `DockArea::set_center`,而
+`set_center` 是**整槽置换** —— 连树端掉旧面板。若用户在首个会话 attach
+**之前**就打开了 viewer 签 (日志/配置/编辑器…), 换底会把它们一并清掉。
+`mount_attached` 里的 `already_swapped` 守卫只保证**第二次及以后**的
+attach 不再换底, 挡不住首次。
+
+**为何本 change 不修**: 提案承诺"用户可见行为不变"; 定点替换 `set_center`
+属 dock 层行为改动, 且要处理"旧底摘除闭包不再执行"(task 3.5 注)的
+site 双表重绑 —— 是独立一票工作, 与 view-model 层正交。
+
+**候选修法**:
+1. **定点替换** —— 只换"同成员键"的面板 (task 3.5 的 D20 换底语义下沉到
+   dock 层), 不动其它签;
+2. **取消换底这一步** —— console 容器在 boot 时就作为中槽初始面板挂上
+   (`shell::build` 已建容器), attach 只补组件不换底;
+   `already_swapped` 分支随之可删 (换代残留)。
+
+**验收**: 开两个 viewer 签 → 创建并 attach 会话 → 两签仍在、console
+激活; 二次 attach 不再有任何 dock 变动。
+
+**顺带收口 (2026-12-03)**:
+- `already_swapped` **不是残留** —— 它是"首次换底已发生"的在途守卫,
+  在 dispatch 时点快照 (异步 get_state 期间可能已有别的 attach 换过底),
+  `mount_attached` 两处 (`set_center` 前 / `console_panel` 回写前) 都靠它
+  拦。候选修法 2 落地后才可删。
+- `TabKind::steals_focus` 位 (D22 预留) **决定不加** —— 焦点移交是挂载点的
+  **显式一步焦点** (D10: `input_focus().focus(window, cx)`), 是动作不是签的
+  固有属性; 加成数据反而要维护"字段 ↔ 实际动作"的一致性, 且当前唯一会抢
+  焦点的签 (console 换底) 已在代码里点名。
+
