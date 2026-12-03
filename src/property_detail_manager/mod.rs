@@ -1,10 +1,16 @@
 //! 默认打开系统（change: center-slot-multi-tab, design D1）。
 //!
 //! 统一后端接口：任意槽（当前=右槽 asset-overview）把**中立封装对象**
-//! [`OpenObject`] 交给 [`TerminalApp::open_object`]，由静态 handler
-//! 注册表 [`HANDLERS`] 按序认领，未命中 no-op；命中则查 dedup 表
-//! （key = 绝对路径字符串，与 `AssetNode.id` 同一身份体系）：
+//! [`OpenObject`] 交给 [`TerminalApp::open_object`]，由**签族注册表**
+//! (`crate::center::registry::TabRegistry`, task 3.1/D8) 按序认领，
+//! 未命中 no-op；命中则查 dedup 表（key = 绝对路径字符串，与
+//! `AssetNode.id` 同一身份体系；3.5 起由 TabsVM 账本取代）：
 //! 已有 → 聚焦既有签，没有 → `add_panel_view(Center)` 尾插新签。
+//!
+//! task 3.1 退役: `static HANDLERS` / `OpenHandler` trait / 三个 handler
+//! 结构体 —— 认领并入 `claims_file`, 建面并入 `build_file` (扩展名分支
+//! 逐字同今三 impl)。本目录剩余住户 (editor_panel/md_panel) 随 3.9 迁
+//! `src/center/`。
 //!
 //! console 恒为第一签：尾插天然保位 + `AgentTerminal::closable()=false`
 //! （specs/center-tabs: Console is the permanent first center tab）。
@@ -12,17 +18,10 @@
 pub mod editor_panel;
 pub mod md_panel;
 
-use std::sync::Arc;
 
-use gpui_kit::base::dock::{DockArea, PanelId, PanelView};
+use gpui_kit::base::dock::{DockArea, PanelId};
 use gpui_kit::component::dock::DockPlacement;
-use gpui_kit::{Context, Window};
-
-use crate::app::TerminalApp;
 use asset_service::contract::AssetKind;
-use editor_panel::{LuaViewerHandler, RustViewerHandler};
-use md_panel::MarkdownViewerHandler;
-
 /// 待打开对象的中立封装——不含 gpui 类型，可跨插件边界
 /// （design D2; `kind` 由镜像视图 `find_kind` 给出 —— change asset-service 4.4）。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -31,31 +30,6 @@ pub struct OpenObject {
     pub path: std::path::PathBuf,
     /// 对象种类（Dir 在认领阶段被天然拒绝）。
     pub kind: AssetKind,
-}
-
-/// 打开处理器契约（dyn-safe, design D1）。
-///
-/// v1 静态注册表 [`HANDLERS`]；未来热插拔只换注册表构造方式。
-pub trait OpenHandler: Send + Sync + 'static {
-    /// 是否认领该对象（按序第一个 true 胜出）。
-    fn claims(&self, obj: &OpenObject) -> bool;
-
-    /// 为认领的对象创建面板（handler 负责自己的 `on_removed` 摘 dedup）。
-    fn create_panel(
-        &self,
-        obj: &OpenObject,
-        window: &mut Window,
-        cx: &mut Context<TerminalApp>,
-    ) -> Arc<dyn PanelView>;
-}
-
-/// 静态 handler 注册表（按序第一个认领者胜出; `.rs` / `.lua` / `.md` 只读查看器）。
-static HANDLERS: &[&dyn OpenHandler] =
-    &[&RustViewerHandler, &LuaViewerHandler, &MarkdownViewerHandler];
-
-/// 按注册顺序取第一个认领 `obj` 的 handler。
-pub(crate) fn handler_for(obj: &OpenObject) -> Option<&'static dyn OpenHandler> {
-    HANDLERS.iter().copied().find(|h| h.claims(obj))
 }
 
 /// 当前中心槽 active tab 的面板 id（焦点交回目标, design D6-3）。

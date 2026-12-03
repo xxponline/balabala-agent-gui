@@ -11,6 +11,7 @@ mod app;
 mod debug;
 
 mod menu;
+mod center; // 签族注册表 + 中槽面板 (D11/D8, task 3.1 起)
 mod host; // 宿主能力区 (D25 第四区, task 2.10 成形)
 mod project_model;
 mod service_layer;

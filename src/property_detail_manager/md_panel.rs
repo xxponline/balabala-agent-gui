@@ -9,8 +9,7 @@
 
 use std::path::Path;
 
-use gpui_kit::base::dock::{PanelEvent, PanelId, PanelView};
-use gpui_kit::component::dock::panel_handle;
+use gpui_kit::base::dock::{PanelEvent, PanelId};
 use gpui_kit::component::dock::BasePanel;
 use gpui_kit::component::dock::Panel as ComponentPanel;
 use gpui_kit::component::ActiveTheme;
@@ -23,8 +22,7 @@ use gpui_kit::{
 };
 
 use crate::app::TerminalApp;
-use crate::property_detail_manager::{OpenHandler, OpenObject};
-use asset_service::contract::AssetKind;
+use crate::property_detail_manager::OpenObject;
 
 /// 查看模式（design D1; 默认 Rendered — proposal 定案, 不记忆）。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -97,39 +95,12 @@ impl MdPanel {
     }
 }
 
-/// md 认领（proposal: default-open 认领表扩展 `md`）。
-fn claims_markdown(obj: &OpenObject) -> bool {
-    obj.kind == AssetKind::File
-        && obj.path.extension().is_some_and(|ext| ext == "md")
-}
-
 /// tab 标题 = 文件名（无文件名时退回 lossy 全路径）。
 fn file_title(path: &Path) -> SharedString {
     path.file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| path.to_string_lossy().into_owned())
         .into()
-}
-
-/// md handler: `.md` → [`MdPanel`]（specs/center-tabs: Read-only markdown
-/// viewer handler）。
-pub struct MarkdownViewerHandler;
-
-impl OpenHandler for MarkdownViewerHandler {
-    fn claims(&self, obj: &OpenObject) -> bool {
-        claims_markdown(obj)
-    }
-
-    fn create_panel(
-        &self,
-        obj: &OpenObject,
-        window: &mut Window,
-        cx: &mut Context<TerminalApp>,
-    ) -> std::sync::Arc<dyn PanelView> {
-        let app = cx.weak_entity();
-        let panel = cx.new(|cx| MdPanel::new(obj, app, window, cx));
-        panel_handle(panel)
-    }
 }
 
 impl BasePanel for MdPanel {

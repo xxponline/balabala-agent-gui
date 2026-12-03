@@ -61,7 +61,7 @@ pub mod project;
 
 pub use domains::{
     AssetVM, BusHealthVM, ConfigVM, CppVM, LoadResolved, LoadState, LuaVM, MissiveVM, SessionsVM,
-    SolutionVM, Workspace, WorkspaceVM,
+    SolutionVM, Slot, SlotLedger, TabKey, TabKind, TabsVM, Workspace, WorkspaceVM,
 };
 pub use domains::solution::worktree_gate;
 pub use domains::theme_pref::{Appearance, ThemePreference, ThemePrefVM};
@@ -221,6 +221,9 @@ pub struct ViewModelRoot {
     /// GUI 域（task 1.2 补建；填充分别在 2.6 / 1.2 / 5.5）。
     pub workspace: WorkspaceVM,
     pub config: ConfigVM,
+    /// 签账本域（task 3.2, D8/D19/D20）：四槽分区成员账本，一个实体
+    /// 三格 surface 共订阅。
+    pub tabs: TabsVM,
     /// 主题偏好域（task 2.10, D16 修正）：mode + 已应用位 + 存失败回灌。
     pub theme_pref: ThemePrefVM,
     pub bus_health: BusHealthVM,
@@ -380,6 +383,7 @@ impl ViewModelRoot {
             missive: MissiveVM::default(),
             workspace: WorkspaceVM::default(),
             config: ConfigVM::default(),
+            tabs: TabsVM::default(),
             theme_pref: ThemePrefVM::default(),
             bus_health: BusHealthVM::default(),
         })

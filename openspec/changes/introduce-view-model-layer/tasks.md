@@ -119,20 +119,31 @@
 
 ## 3. 签族注册表、SlotLedger 与对齐
 
-- [ ] 3.1 签族注册表(shell 侧,取代 `static HANDLERS`):`TabKind` 枚举 +
+- [x] 3.1 签族注册表(shell 侧,取代 `static HANDLERS`):`TabKind` 枚举 +
       `KindMeta { kind, slot, pinned, claims, build }`;启动期注册八族
       (File / DebugSection / ConfigPanel / LogViewer / SolutionForm /
       AssetTree / Missives / **Console = pinned**);`pinned` 的三重含义
       必须写进注释(建槽时安装 + `closable()=false` + 排首);注册表为
       **实体字段**非 static(测试可注入,避免互串);验证:`cargo build` 通过,
       handler 认领顺序与今天一致,`cargo grep property_detail_manager` 零命中。
-- [ ] 3.2 `Slot` 枚举 + 分区账本(D19/D8):VM 侧
+      —— **注(3.1)**:`src/center/registry.rs` 落 `KindMeta{kind,slot,
+      pinned,claims,build}` + `TabRegistry::builtin()`(Console 唯一 pinned,
+      三重含义写死注释;Builder 双通道形参 `&mut TerminalApp + &mut Context`
+      —— `Context` 的 Deref 指向 App,句柄回挂须实体通道);`open_object`
+      改查实体表,static `HANDLERS`/`OpenHandler`/三 handler 结构体已删
+      (认领并入 `claims_file`,建面并入 `build_file`,判定逐字同今)。
+      pdm 目录字面零命中门随 3.9 整目录退役兑现;本任务摘掉静态注册表本体。
+- [x] 3.2 `Slot` 枚举 + 分区账本(D19/D8):VM 侧
       `enum Slot { Center, Left, Bottom, Right }` **四值镜像库的
       `DockPlacement`**(`From` 一对一;当前无签族指向 `Bottom`)与 per-slot
       `SlotLedger { members: IndexSet<TabKey> }`;**TabsVM 仍是一个实体**,
       三个 surface 共订阅它;`TabKey { kind, key }` 不含槽位、不含句柄;
       验证:新增无头测试断"族间同串不撞、族内去重、跨槽同键不重复"、
       以及"无关槽位差集为空 → 零 dock 调用"(center-tabs 场景)。
+      —— **注(3.2)**:`domains/tabs.rs` 落 `Slot/TabKind/TabKey/SlotLedger/
+      TabsVM`(indexmap 入 VM 依赖;`reconcile` 幂等破"remove→on_removed→
+      回写"递归);无头 3 条:族间同串不撞·族内去重·跨槽同键拒·回边只摘
+      不在场者·关签两次无害的数据面。零 dock 调用面在 3.3/3.4 接线后补。
 - [ ] 3.3 纯 `plan(members, &PaneTree) -> Vec<TabEdit>` 与 dumb `apply`
       (D21):`plan` 零 window 零 gpui;`apply` 只调库的四个公开操作
       (`add_panel_view`/`remove_panel`/`move_panel`/`select_panel`);

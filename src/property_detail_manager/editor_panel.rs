@@ -7,10 +7,9 @@
 
 use std::path::Path;
 
-use gpui_kit::base::dock::{PanelEvent, PanelId, PanelView};
+use gpui_kit::base::dock::{PanelEvent, PanelId};
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::input::{Editor, EditorState};
-use gpui_kit::component::dock::panel_handle;
 use gpui_kit::{
     App, AppContext, Context, Entity, EventEmitter, Focusable, FocusHandle, InteractiveElement,
     IntoElement, ParentElement, Render, SharedString, Styled, TestSupportExt, WeakEntity, Window,
@@ -18,8 +17,7 @@ use gpui_kit::{
 };
 
 use crate::app::TerminalApp;
-use crate::property_detail_manager::{OpenHandler, OpenObject};
-use asset_service::contract::AssetKind;
+use crate::property_detail_manager::OpenObject;
 use gpui_kit::component::dock::BasePanel;
 use gpui_kit::component::dock::Panel as ComponentPanel;
 
@@ -67,19 +65,6 @@ impl EditorPanel {
     }
 }
 
-/// v1: 仅 `rs` 认领（proposal 定案; 放宽 = predicate 一行改）。
-fn claims_rust(obj: &OpenObject) -> bool {
-    obj.kind == AssetKind::File
-        && obj.path.extension().is_some_and(|ext| ext == "rs")
-}
-
-/// change add-lua-language-service 4.1: `lua` 认领（spec: Read-only Lua
-/// viewer handler — 复用 `EditorPanel` 只读管线, 仅扩展名不同）。
-fn claims_lua(obj: &OpenObject) -> bool {
-    obj.kind == AssetKind::File
-        && obj.path.extension().is_some_and(|ext| ext == "lua")
-}
-
 /// Editor 语言名（与认领表同步扩展: rust + lua; syntect 默认语法集内置
 /// Lua — `gpui-component` highlighter 自测断言 `find_syntax("lua")` 在场）。
 fn language_for(path: &Path) -> &'static str {
@@ -96,48 +81,6 @@ fn file_title(path: &Path) -> SharedString {
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| path.to_string_lossy().into_owned())
         .into()
-}
-
-/// 首个 handler: `.rs` → [`EditorPanel`]（specs/center-tabs 首个 handler）。
-pub struct RustViewerHandler;
-
-impl OpenHandler for RustViewerHandler {
-    fn claims(&self, obj: &OpenObject) -> bool {
-        claims_rust(obj)
-    }
-
-    fn create_panel(
-        &self,
-        obj: &OpenObject,
-        window: &mut Window,
-        cx: &mut Context<TerminalApp>,
-    ) -> std::sync::Arc<dyn PanelView> {
-        let app = cx.weak_entity();
-        let panel = cx.new(|cx| EditorPanel::new(obj, app, window, cx));
-        panel_handle(panel)
-    }
-}
-
-/// change add-lua-language-service 4.1: `.lua` → [`EditorPanel`]
-/// （spec: Read-only Lua viewer handler — 与 Rust handler 同管线同断言,
-/// 只读 / 标题=文件名 / syntect Lua 高亮 / dedup 由 EditorPanel on_removed 摘）。
-pub struct LuaViewerHandler;
-
-impl OpenHandler for LuaViewerHandler {
-    fn claims(&self, obj: &OpenObject) -> bool {
-        claims_lua(obj)
-    }
-
-    fn create_panel(
-        &self,
-        obj: &OpenObject,
-        window: &mut Window,
-        cx: &mut Context<TerminalApp>,
-    ) -> std::sync::Arc<dyn PanelView> {
-        let app = cx.weak_entity();
-        let panel = cx.new(|cx| EditorPanel::new(obj, app, window, cx));
-        panel_handle(panel)
-    }
 }
 
 impl BasePanel for EditorPanel {

@@ -28,7 +28,7 @@ use solution_service::contract::{
 };
 
 use crate::project_model::{self, MarkerStatus};
-use crate::property_detail_manager::{OpenObject, active_center_panel_id, handler_for};
+use crate::property_detail_manager::{OpenObject, active_center_panel_id};
 use crate::service_layer::CtrlOp;
 use crate::shell;
 use crate::solution_overview::{SolutionOverviewEvent, SolutionOverviewPanel};
@@ -121,6 +121,9 @@ pub struct TerminalApp {
     /// 默认打开系统的 dedup 表 (center-slot-multi-tab, design D1):
     /// key = 对象绝对路径字符串 (与 AssetNode.id 同一身份体系),
     /// value = 已开面板的 PanelId; 签关闭时经 `open_tab_removed` 摘除。
+    /// 签族注册表 (task 3.1, D8): 实体字段非 static —— 测试可注入,
+    /// 八族的槽位/钉死/认领/建面单点。
+    pub(crate) tab_registry: crate::center::registry::TabRegistry,
     pub(crate) open_tabs: HashMap<String, PanelId>,
     /// SolutionConfig 表单签的面板实体（成功自关用 — dedup 真值仍以
     /// `open_tabs` 为准, 此处只存 Entity 供 `remove_panel` 调用）。
@@ -288,6 +291,7 @@ impl TerminalApp {
             // 循环体 update 返回后 lease 外 surface_fatal (D8)。
             open_fatal: None,
             _appearance_subscription: appearance_subscription,
+            tab_registry: crate::center::registry::TabRegistry::builtin(),
             open_tabs: HashMap::new(),
             sol_config_panel: None,
             sol_config_inflight: false,
@@ -872,10 +876,15 @@ impl TerminalApp {
             self.focus_active_center_panel(window, cx);
             return;
         }
-        let Some(handler) = handler_for(&obj) else {
+        // task 3.1 (D8): 认领/建面改查实体注册表 (static HANDLERS 退役) —
+        // dedup 表暂时保留, 3.5 起由 TabsVM 账本 + 对齐整条取代。
+        let Some(meta) = self.tab_registry.claim(&obj) else {
             return; // 无认领者: 不可见 (spec: Unclaimed object opens nothing)
         };
-        let panel = handler.create_panel(&obj, window, cx);
+        let spec = view_model_layer::TabKey::new(meta.kind, key.clone());
+        let Some(panel) = (meta.build)(&spec, window, self, cx) else {
+            return; // 族在但建不出 (扩展名分支落空) — 同 no-op
+        };
         let panel_id = panel.panel_id(cx);
         self.dock_area.update(cx, |area, cx| {
             // 尾插 + activate (InsertTarget::Tabs{ix:None}) — console 保 index 0
