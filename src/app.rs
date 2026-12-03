@@ -431,7 +431,7 @@ impl TerminalApp {
         );
         match result {
             Ok(_) => self.kick_input_drain(cx), // 快泵: 回执尽快达
-            Err(e) => self.service_layer.bus_health.notice = Some(format!("创建会话失败: {e}")),
+            Err(e) => self.service_layer.with_bus_health_mut(Some(&mut *cx), |vm| vm.notice = Some(format!("创建会话失败: {e}"))),
         }
     }
 
@@ -447,7 +447,7 @@ impl TerminalApp {
         );
         match result {
             Ok(_) => self.kick_input_drain(cx),
-            Err(e) => self.service_layer.bus_health.notice = Some(format!("关闭会话失败: {e}")),
+            Err(e) => self.service_layer.with_bus_health_mut(Some(&mut *cx), |vm| vm.notice = Some(format!("关闭会话失败: {e}"))),
         }
     }
 
@@ -658,7 +658,9 @@ impl TerminalApp {
                     // 裸 `manager.tell` 已收敛进门面方法 (task 1.0, D24)。
                     self.service_layer.close_all_sessions(Some(&mut *cx));
                 }
-                self.service_layer.bus_health.notice = None;
+                self.service_layer.with_bus_health_mut(Some(&mut *cx), |vm| {
+                    vm.notice = None;
+                });
                 // 历史置顶 (便利数据: 失败仅日志, 不红条 — 非 workspace 配置)。
                 // task 2.10 (D15 修正 2): 判决在 VM `push_history`, 写盘走宿主
                 // `History::save_recent_at` (保留 version/legacy_seeded)。
@@ -703,7 +705,9 @@ impl TerminalApp {
         // 服务端只跑 git 自己的干净门（D2）, 两门各司其职。
         if action_id == view_model_layer::types::solution::ACTION_DELETE_WORKTREE {
             if let Some(reason) = self.worktree_delete_blocked(cx, node) {
-                self.service_layer.bus_health.notice = Some(format!("{label}失败: {reason}"));
+                self.service_layer.with_bus_health_mut(Some(&mut *cx), |vm| {
+                    vm.notice = Some(format!("{label}失败: {reason}"));
+                });
                 cx.notify();
                 self.notify_panels(cx);
                 return;
@@ -721,7 +725,7 @@ impl TerminalApp {
                 let msg = format!("{label}失败: {e}");
                 // 冒烟可复制: 失败文案同步落日志 (debug 控制台镜像 + 文件)
                 log::info!("[notice] {msg}");
-                self.service_layer.bus_health.notice = Some(msg);
+                self.service_layer.with_bus_health_mut(Some(&mut *cx), |vm| { vm.notice = Some(msg); })
             }
         }
         cx.notify();
@@ -813,7 +817,7 @@ impl TerminalApp {
             Err(e) => {
                 self.sol_config_inflight = false;
                 self.sol_config_error = Some(format!("添加 solution 失败: {e}"));
-                self.service_layer.bus_health.notice = Some(format!("添加 solution 失败: {e}"));
+                self.service_layer.with_bus_health_mut(Some(&mut *cx), |vm| { vm.notice = Some(format!("添加 solution 失败: {e}")); })
             }
         }
     }
@@ -1163,7 +1167,7 @@ impl TerminalApp {
                             .with_sessions_mut(Some(cx), |vm| vm.pending_select = Some(id));
                         self.kick_input_drain(cx);
                     }
-                    Err(e) => self.service_layer.bus_health.notice = Some(format!("切换会话失败: {e}")),
+                    Err(e) => self.service_layer.with_bus_health_mut(Some(&mut *cx), |vm| vm.notice = Some(format!("切换会话失败: {e}"))),
                 }
             }
             SolutionOverviewEvent::CloseAgent(id) => self.close_agent(id, cx),
@@ -1423,7 +1427,7 @@ impl TerminalApp {
         // 途且动作是 create → 同步行内错误 (spec delta: failure → error
         // shown in the tab, 签保留)。
         // **路由按 action_id, 不按文案** (design D7) — 改 label 不改行为。
-        if let Some((action, text)) = self.service_layer.take_notices().pop() {
+        if let Some((action, text)) = self.service_layer.take_notices(Some(&mut *cx)).pop() {
             // 冒烟可复制: 通知 (失败点名 / git 完成事件) 同步落日志
             // (debug 控制台镜像; release 落文件——旧 eprintln 在 GUI 子系统下丢失)。
             log::info!("[notice] {text}");
@@ -1431,7 +1435,9 @@ impl TerminalApp {
                 self.sol_config_inflight = false;
                 self.sol_config_error = Some(text.clone());
             }
-            self.service_layer.bus_health.notice = Some(text);
+            self.service_layer.with_bus_health_mut(Some(&mut *cx), |vm| {
+                vm.notice = Some(text);
+            });
             changed = true;
         }
         // 镜像同步进面板 (design D7 入站: set_view) — active/id 清单不再

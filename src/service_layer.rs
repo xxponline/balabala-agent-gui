@@ -67,7 +67,8 @@ use view_model_layer::types::missive::contract::{
 // change introduce-view-model-layer task 1.1/1.2: transport 骨架、core.fake
 // 契约类型与 CtrlOp (控制台账值类型) 迁 view-model-layer (模型区, 零 gpui)。
 use view_model_layer::{
-    AssetVM, CorePing, CorePong, CppVM, InboundBatch, LuaVM, MissiveVM, RouteErr, SessionsVM,
+    AssetVM, BusHealthVM, CorePing, CorePong, CppVM, InboundBatch, LuaVM, MissiveVM, RouteErr,
+    SessionsVM,
     SinkRef, SolutionVM, ThemePrefVM, ViewModelRoot, WorkspaceVM, push_notice,
 };
 use gpui_kit::App;
@@ -207,6 +208,11 @@ pub struct ServiceLayer {
     pub workspace: Entity<WorkspaceVM>,
     #[cfg(test)]
     pub workspace: WorkspaceVM,
+    /// 总线健康域（task 5.5, design D14）：采样 + 脏门 + notice 两件套。
+    #[cfg(not(test))]
+    pub bus_health: Entity<BusHealthVM>,
+    #[cfg(test)]
+    pub bus_health: BusHealthVM,
 }
 
 // task 1.2 薄壳转发：字段直读经 Deref 落到 root（过渡期 API 面，4.5 随
@@ -533,6 +539,42 @@ impl ServiceLayer {
         }
     }
 
+    /// `bus_health` 域读口（共享借用）。
+    pub fn bus_health_of<'a>(&'a self, cx: Option<&'a App>) -> &'a BusHealthVM {
+        #[cfg(not(test))]
+        {
+            self.bus_health.read(cx.expect("生产侧读 bus_health 域必须带 cx"))
+        }
+        #[cfg(test)]
+        {
+            let _ = cx;
+            &self.bus_health
+        }
+    }
+
+    /// `bus_health` 域写口（独占借用）。
+    pub fn with_bus_health_mut<R>(
+        &mut self,
+        cx: Option<&mut App>,
+        f: impl FnOnce(&mut BusHealthVM) -> R,
+    ) -> R {
+        #[cfg(not(test))]
+        {
+            // R4: 翻转才 notify 本域订阅者 (采样脏门在 VM 内, 同值不进这)。
+            self.bus_health
+                .update(cx.expect("生产侧写 bus_health 域必须带 cx"), |vm, cx| {
+                    let out = f(vm);
+                    cx.notify();
+                    out
+                })
+        }
+        #[cfg(test)]
+        {
+            let _ = cx;
+            f(&mut self.bus_health)
+        }
+    }
+
     /// 启动接线：扫描 `scan_dir`（= 设计中的 `plugins/` 落点）建 Catalog，
     /// 注册并装载核心假服务，注册 GUI mailbox、订阅其状态翻转。
     /// `cx`：生产传 `Some(cx)`（六域在此升格为**实体壳**），测试无窗口
@@ -586,6 +628,10 @@ impl ServiceLayer {
             workspace: cx.new(|_| WorkspaceVM::default()),
             #[cfg(test)]
             workspace: WorkspaceVM::default(),
+            #[cfg(not(test))]
+            bus_health: cx.new(|_| BusHealthVM::default()),
+            #[cfg(test)]
+            bus_health: BusHealthVM::default(),
             #[cfg(test)]
             missive: MissiveVM::default(),
             #[cfg(test)]
@@ -678,7 +724,9 @@ impl ServiceLayer {
         }
         // notice 回灌总线健康域 (5.5 迁实体后改为该域的 update)。
         for (action, text) in notices.drain(..) {
-            push_notice(&mut self.root.bus_health.queue, action.as_deref(), text);
+            self.with_bus_health_mut(cx.as_deref_mut(), |vm| {
+                push_notice(&mut vm.queue, action.as_deref(), text);
+            });
         }
         Vec::new()
     }
@@ -768,6 +816,7 @@ impl ServiceLayer {
     #[allow(dead_code)] // 首个调用方: change cpp-language-service 面板
     pub fn submit_config(
         &mut self,
+        cx: Option<&mut App>,
         route: Route,
         kind: &'static str,
         payload: Payload,
@@ -779,7 +828,9 @@ impl ServiceLayer {
                 Ok(corr)
             }
             Err(e) => {
-                push_notice(&mut self.root.bus_health.queue, None, format!("{label}失败: {e}"));
+                self.with_bus_health_mut(cx, |vm| {
+                    push_notice(&mut vm.queue, None, format!("{label}失败: {e}"));
+                });
                 Err(e)
             }
         }
@@ -942,7 +993,9 @@ impl ServiceLayer {
             Err(e) => {
                 // 同步失败 (loading/未装载/离线): 立即点名 — spec scenario
                 // "Injection while the service is unavailable"。
-                push_notice(&mut self.root.bus_health.queue, None, format!("注入失败: {e}"));
+                self.with_bus_health_mut(cx.as_deref_mut(), |vm| {
+                    push_notice(&mut vm.queue, None, format!("注入失败: {e}"));
+                });
                 Err(e)
             }
         }
@@ -1034,7 +1087,9 @@ impl ServiceLayer {
                 Ok(corr)
             }
             Err(e) => {
-                push_notice(&mut self.root.bus_health.queue, None, format!("C++ 注入失败: {e}"));
+                self.with_bus_health_mut(cx.as_deref_mut(), |vm| {
+                    push_notice(&mut vm.queue, None, format!("C++ 注入失败: {e}"));
+                });
                 Err(e)
             }
         }
@@ -1089,7 +1144,9 @@ impl ServiceLayer {
                 Ok(corr)
             }
             Err(e) => {
-                push_notice(&mut self.root.bus_health.queue, None, format!("clangd 配置失败: {e}"));
+                self.with_bus_health_mut(cx.as_deref_mut(), |vm| {
+                    push_notice(&mut vm.queue, None, format!("clangd 配置失败: {e}"));
+                });
                 Err(e)
             }
         }
@@ -1174,8 +1231,8 @@ impl ServiceLayer {
     /// 取走失败 notice `(action_id, 文案)`（app 消费 → `app.service_layer.bus_health.notice`;
     /// action_id 供表单签行内错误路由 — design D7）。
     #[allow(dead_code)] // task 3.2 app.service_layer.bus_health.notice 接线
-    pub fn take_notices(&mut self) -> Vec<(Option<String>, String)> {
-        std::mem::take(&mut self.root.bus_health.queue)
+    pub fn take_notices(&mut self, cx: Option<&mut App>) -> Vec<(Option<String>, String)> {
+        self.with_bus_health_mut(cx, |vm| std::mem::take(&mut vm.queue))
     }
 
     /// 取走控制成功回执（app 据此切 console tab；失败已入 notice）。
@@ -1591,7 +1648,7 @@ mod tests {
             "诊断定位到坏文件: {:?}",
             snap.diagnostics[0]
         );
-        assert!(layer.take_notices().is_empty(), "成功路径零噪音");
+        assert!(layer.take_notices(None).is_empty(), "成功路径零噪音");
 
         // 搜索回执落镜像 (query 回显 + 命中)。
         layer
@@ -1675,7 +1732,7 @@ mod tests {
         )
         .expect("c1 仍在 Router pending — 回执可达 GUI");
         assert!(layer.lua.lua_hits.is_none(), "陈旧回执不得落镜像");
-        assert!(layer.take_notices().is_empty(), "陈旧回执零噪音");
+        assert!(layer.take_notices(None).is_empty(), "陈旧回执零噪音");
 
         // 当前 corr 回执 → 落。
         craft_and_pump(
@@ -1750,7 +1807,7 @@ mod tests {
         )
         .expect("route error 经 pending 销账可达 GUI");
         assert!(
-            layer.take_notices().is_empty(),
+            layer.take_notices(None).is_empty(),
             "search 失败零 notice (spec: no error is shown)"
         );
         assert!(layer.lua.lua_hits.is_none(), "失败不落镜像");
@@ -1780,7 +1837,7 @@ mod tests {
         layer
             .submit_lua_set_roots(None, vec![PathBuf::from("/tmp")])
             .expect_err("离线目标应同步失败");
-        let notices = layer.take_notices();
+        let notices = layer.take_notices(None);
         assert_eq!(notices.len(), 1, "点名一条失败 notice: {notices:?}");
         assert!(
             notices[0].1.contains("注入失败"),
@@ -2076,7 +2133,7 @@ mod tests {
             "失败回执必须产生 notice"
         );
 
-        let notices = layer.take_notices();
+        let notices = layer.take_notices(None);
         assert!(
             notices[0].1.contains("切换会话"),
             "notice 点名操作: {notices:?}"
@@ -2088,7 +2145,7 @@ mod tests {
 
         // 台账已清: 后续 pump 无重复 notice
         layer.pump();
-        assert!(layer.take_notices().is_empty(), "无重复 notice");
+        assert!(layer.take_notices(None).is_empty(), "无重复 notice");
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -2210,7 +2267,7 @@ mod tests {
             ),
             "成功事件应出 notice"
         );
-        let (action, text) = layer.take_notices().pop().expect("notice 在场");
+        let (action, text) = layer.take_notices(None).pop().expect("notice 在场");
         assert_eq!(action.as_deref(), Some("git.pull"), "路由键 = action_id");
         assert!(
             text.starts_with("拉取完成") && text.contains("/ws/proj"),
@@ -2238,7 +2295,7 @@ mod tests {
             ),
             "带 detail 的成功事件应出 notice"
         );
-        let (_, text) = layer.take_notices().pop().expect("notice 在场");
+        let (_, text) = layer.take_notices(None).pop().expect("notice 在场");
         assert!(text.contains("Fast-forward"), "成功 detail 上屏: {text}");
 
         // 未知 id → 回退裸 id（未来新动作不崩文案）
@@ -2262,7 +2319,7 @@ mod tests {
             ),
             "未知 id 事件应出 notice"
         );
-        let (_, text) = layer.take_notices().pop().expect("notice 在场");
+        let (_, text) = layer.take_notices(None).pop().expect("notice 在场");
         assert!(
             text.starts_with("git.future_op失败"),
             "未知 id 回退裸 id: {text}"
@@ -2289,7 +2346,7 @@ mod tests {
             ),
             "失败事件应出 notice"
         );
-        let (action, text) = layer.take_notices().pop().expect("notice 在场");
+        let (action, text) = layer.take_notices(None).pop().expect("notice 在场");
         assert_eq!(action.as_deref(), Some("git.push"));
         assert!(
             text.starts_with("推送失败") && text.contains("non-fast-forward"),
@@ -2318,7 +2375,7 @@ mod tests {
             ),
             "重复事件照常出 notice"
         );
-        layer.take_notices();
+        layer.take_notices(None);
         assert_eq!(
             layer.manager.dead_letters().len(),
             dead_before,
@@ -2351,7 +2408,7 @@ mod tests {
             ),
             "solution 服务应可用"
         );
-        layer.take_notices();
+        layer.take_notices(None);
 
         let ask = |layer: &mut ServiceLayer, kind: &'static str| -> Corr {
             layer
@@ -2393,7 +2450,7 @@ mod tests {
             ),
             "route_error 应出点名 notice"
         );
-        let (action, text) = layer.take_notices().pop().expect("notice 在场");
+        let (action, text) = layer.take_notices(None).pop().expect("notice 在场");
         assert_eq!(
             action.as_deref(),
             Some("git.pull"),
@@ -2423,7 +2480,7 @@ mod tests {
             ),
             "load 链路 route_error 应进回执队列"
         );
-        assert!(layer.take_notices().is_empty(), "load 支不出 notice");
+        assert!(layer.take_notices(None).is_empty(), "load 支不出 notice");
         match layer.take_load_result(None, load_corr) {
             Some(Err(SolOpError::Persist(t))) => {
                 assert!(t.contains("solution 服务请求失败"), "{t}")
@@ -2443,7 +2500,7 @@ mod tests {
             ),
             "无 corr route_error 应出兜底 notice"
         );
-        let (action, text) = layer.take_notices().pop().expect("notice 在场");
+        let (action, text) = layer.take_notices(None).pop().expect("notice 在场");
         assert_eq!(action, None, "无 corr 无路由键");
         assert!(text.starts_with("服务请求失败"), "{text}");
 
@@ -2507,7 +2564,7 @@ mod tests {
         layer: &mut ServiceLayer,
         value: &str,
     ) -> Result<Corr, view_model_layer::types::RouteError> {
-        layer.submit_config(
+        layer.submit_config(None,
             Route::Service("cfgtest".into()),
             "cfgtest.set",
             Payload::new(CfgSetReq {
@@ -2544,7 +2601,7 @@ mod tests {
             ),
             "cfgtest Available"
         );
-        layer.take_notices(); // 排干启动期噪音, 下述断言只看本链路
+        layer.take_notices(None); // 排干启动期噪音, 下述断言只看本链路
 
         let file = cfgtest_file();
         let _ = std::fs::remove_file(&file);
@@ -2563,7 +2620,7 @@ mod tests {
             "回执按 corr 配对销账"
         );
         assert!(
-            layer.take_notices().is_empty(),
+            layer.take_notices(None).is_empty(),
             "受理 (Ok) 零噪音 — 服务已落盘"
         );
         assert_eq!(
@@ -2584,7 +2641,7 @@ mod tests {
             ),
             "拒绝回执同样配对销账"
         );
-        let notices = layer.take_notices();
+        let notices = layer.take_notices(None);
         assert_eq!(notices.len(), 1, "拒绝恰好一条 notice: {notices:?}");
         let text = &notices[0].1;
         assert!(text.starts_with("配置修改失败"), "notice 点名操作: {text}");
@@ -2644,7 +2701,7 @@ mod tests {
             layer.pump();
         }
         assert_eq!(watch_count(&layer), 1, "Available 后握手恰好一次");
-        layer.take_notices();
+        layer.take_notices(None);
 
         // 面板绑定路径 (D10): 先落一份配置文件, watch 带 ws → 服务重载
         // 配置并即推 — 快照携带 configured_dir (面板预填源)。
@@ -2699,7 +2756,7 @@ mod tests {
             ),
             "回执按 corr 配对销账"
         );
-        let notices = layer.take_notices();
+        let notices = layer.take_notices(None);
         assert_eq!(notices.len(), 1, "恰好一条 notice: {notices:?}");
         assert!(
             notices[0].1.starts_with("clangd 配置失败"),
@@ -2756,7 +2813,7 @@ mod tests {
             ),
             "cpp Available"
         );
-        layer.take_notices();
+        layer.take_notices(None);
 
         // 桩 (test-support feature — 单一桩写入器) + fixture + workspace。
         let tag = format!("w41-{}", std::process::id());
@@ -2781,7 +2838,7 @@ mod tests {
             ),
             "配置回执配对"
         );
-        assert!(layer.take_notices().is_empty(), "受理零噪音");
+        assert!(layer.take_notices(None).is_empty(), "受理零噪音");
 
         // 注入 → cpp_view 镜像落点 (Idle + Configured 来源)。
         layer
@@ -2824,7 +2881,7 @@ mod tests {
             "诊断落镜像: {:?}",
             layer.cpp.cpp_view
         );
-        assert!(layer.take_notices().is_empty(), "成功路径零噪音");
+        assert!(layer.take_notices(None).is_empty(), "成功路径零噪音");
 
         // 搜索 → cpp_hits 落镜像 (query 回显)。
         layer.submit_cpp_search(None, "stub".into()).expect("search ask");
@@ -2882,7 +2939,7 @@ mod tests {
         )
         .expect("c1 仍在 Router pending — 回执可达 GUI");
         assert_eq!(layer.cpp.cpp_hits, before, "陈旧回执不得落镜像");
-        assert!(layer.take_notices().is_empty(), "陈旧回执零噪音");
+        assert!(layer.take_notices(None).is_empty(), "陈旧回执零噪音");
 
         // 当前 corr 回执 → 落。
         craft_cpp_and_pump(

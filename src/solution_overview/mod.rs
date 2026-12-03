@@ -324,7 +324,7 @@ fn snapshot(app: &TerminalApp, cx: &App) -> SidebarSnapshot {
     });
     SidebarSnapshot {
         save_error: app.service_layer.workspace_of(Some(cx)).save_error.clone(),
-        notice: app.service_layer.bus_health.notice.clone(),
+        notice: app.service_layer.bus_health_of(Some(cx)).notice.clone(),
         ws,
     }
 }

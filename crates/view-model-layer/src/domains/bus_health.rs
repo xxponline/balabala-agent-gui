@@ -1,12 +1,22 @@
-//! bus_health 域（总线健康采样，design D14）。
+//! bus_health 域（总线健康采样，design D14，task 5.5 落地）。
 
-/// bus_health 域（task 1.2 只补建实体；采样与脏门在 task 2.5）。
+use std::collections::HashMap;
+
+use service_manager::{InstanceId, ServiceState};
+
+/// bus_health 域 —— **debug/console 的采样快照**（task 5.5, design D14）。
 ///
-/// 迁入计划（task 2.5）：每拍泵采样 `{pending, listener_backlog, states}`
-/// 成 VM 状态并**加脏门**（值未变不 notify —— notify 的同轮去重只吃同拍
-/// 重复，不吃跨拍）；`threads_pipeline` 的 transport 直读改读注入句柄。
-/// 现存的 `states` / `events_seen` 两字段暂留 `ViewModelRoot` 传输层
-/// （外部测试直读面零改动），随 2.5 一并归位。
+/// 两类拍，同一个脏门：
+/// - **总线拍** `sample_bus`：每拍泵采 `{pending, listener_backlog, states}`
+///   （spec *Debug introspection also goes through a view-model*：面板读
+///   VM 快照，不持 transport/listener 句柄）；
+/// - **环境拍** `sample_env`：`threads` / `dropped_frames` / `sessions`，
+///   由 threads-pipeline section **可见时**回灌（spec *sampled only while
+///   the section is visible* —— OS 查询留在 section 的 1s 任务里，不进泵）。
+///
+/// **脏门**：与上拍逐项同值 → 返回 `false`，调用方据此**不 notify**。
+/// notify 的同轮去重只吃"同拍重复"，不吃"跨拍同值"—— 脏门补的正是后者
+/// （D14）。值一律由调用方查好后作**参数**传入（D27: VM 零 IO）。
 #[derive(Default)]
 pub struct BusHealthVM {
     /// 失败 notice 入站队列 (task 3.8 自 `ViewModelRoot.notices` 归位:
@@ -17,4 +27,88 @@ pub struct BusHealthVM {
     /// D6 "状态不归位、不走队列" —— 这是**状态**, 由 View 经 notify
     /// 通道读; 写入点照常 cx.notify(), 不新增第三驱动者)。
     pub notice: Option<String>,
+    /// router 在途请求数（泵采样）。
+    pub pending: usize,
+    /// GUI mailbox 积压（泵采样）。
+    pub listener_backlog: usize,
+    /// 各实例最新状态快照（泵采样；真源仍在 transport 层 `root.states`，
+    /// 这里是给 debug 面板的只读副本）。
+    pub states: HashMap<InstanceId, ServiceState>,
+    /// OS 线程数（section 可见时采；None = 平台查询失败 → 行文 unavailable）。
+    pub threads: Option<u32>,
+    /// 进程级丢帧累计（agent-service 只读暴露）。
+    pub dropped_frames: u64,
+    /// 当前会话数（sessions 镜像折算）。
+    pub sessions: usize,
+}
+
+impl BusHealthVM {
+    /// 总线拍（每拍泵）。逐项同值 = 未翻转 → `false`（不 notify）。
+    pub fn sample_bus(
+        &mut self,
+        pending: usize,
+        listener_backlog: usize,
+        states: &HashMap<InstanceId, ServiceState>,
+    ) -> bool {
+        if self.pending == pending
+            && self.listener_backlog == listener_backlog
+            && &self.states == states
+        {
+            return false;
+        }
+        self.pending = pending;
+        self.listener_backlog = listener_backlog;
+        self.states = states.clone();
+        true
+    }
+
+    /// 环境拍（section 可见时）。同脏门。
+    pub fn sample_env(
+        &mut self,
+        threads: Option<u32>,
+        dropped_frames: u64,
+        sessions: usize,
+    ) -> bool {
+        if self.threads == threads
+            && self.dropped_frames == dropped_frames
+            && self.sessions == sessions
+        {
+            return false;
+        }
+        self.threads = threads;
+        self.dropped_frames = dropped_frames;
+        self.sessions = sessions;
+        true
+    }
+}
+
+#[cfg(test)]
+mod dirty_gate_tests {
+    use super::BusHealthVM;
+    use service_manager::{InstanceId, ServiceState};
+
+    fn states() -> std::collections::HashMap<InstanceId, ServiceState> {
+        let mut m = std::collections::HashMap::new();
+        m.insert(InstanceId(1), ServiceState::Available);
+        m
+    }
+
+    /// task 5.5 验收原文: 连续两拍采样值相同 → 观察者只被唤醒一次
+    /// —— 即第二拍 `sample_*` 返回 `false`, 调用方据此跳过 notify。
+    #[test]
+    fn identical_consecutive_samples_do_not_wake() {
+        let mut vm = BusHealthVM::default();
+        let s = states();
+        assert!(vm.sample_bus(3, 7, &s), "首拍必翻转");
+        assert!(!vm.sample_bus(3, 7, &s), "同值第二拍不唤醒");
+        assert!(!vm.sample_bus(3, 7, &s), "同值第三拍仍不唤醒");
+        assert!(vm.sample_bus(4, 7, &s), "pending 变 → 唤醒");
+        assert!(vm.sample_bus(4, 8, &s), "backlog 变 → 唤醒");
+        assert!(vm.sample_bus(4, 8, &std::collections::HashMap::new()), "states 变 → 唤醒");
+
+        assert!(vm.sample_env(Some(42), 17, 23), "环境拍首拍必翻转");
+        assert!(!vm.sample_env(Some(42), 17, 23), "同值不唤醒");
+        assert!(vm.sample_env(Some(42), 17, 24), "sessions 变 → 唤醒");
+        assert!(!vm.sample_env(Some(42), 17, 24), "再同值 → 不唤醒");
+    }
 }

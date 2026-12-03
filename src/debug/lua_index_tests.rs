@@ -166,7 +166,7 @@ fn lua_index_section_open_dedup_and_render(cx: &mut TestAppContext) {
         "诊断定位到坏文件: {:?}",
         snap.diagnostics[0]
     );
-    let notices = app.update(cx, |app, _| app.service_layer.take_notices());
+    let notices = app.update(cx, |app, _| app.service_layer.take_notices(None));
     assert!(notices.is_empty(), "成功路径零噪音: {notices:?}");
 
     // ---- 1s tick → 视图重发空查询 → 回执落 hits 镜像 → 重渲染 ----
