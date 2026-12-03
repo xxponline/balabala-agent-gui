@@ -164,6 +164,8 @@ impl DomainHandles {
     }
 
     /// 书信 debug 调用的最近回执。
+    /// 消费方 (debug section 宿主) 是 debug-only —— release 无调用点。
+    #[cfg(debug_assertions)]
     pub fn missive_debug_result(
         &self,
         app: &TerminalApp,
@@ -187,6 +189,8 @@ impl DomainHandles {
     }
 
     /// Lua 索引快照。
+    /// 消费方 (debug section 宿主) 是 debug-only —— release 无调用点。
+    #[cfg(debug_assertions)]
     pub fn lua_view(
         &self,
         app: &TerminalApp,
@@ -210,6 +214,8 @@ impl DomainHandles {
     }
 
     /// Lua 搜索命中。
+    /// 消费方 (debug section 宿主) 是 debug-only —— release 无调用点。
+    #[cfg(debug_assertions)]
     pub fn lua_hits(
         &self,
         app: &TerminalApp,
@@ -256,6 +262,8 @@ impl DomainHandles {
     }
 
     /// C++ 搜索命中。
+    /// 消费方 (debug section 宿主) 是 debug-only —— release 无调用点。
+    #[cfg(debug_assertions)]
     pub fn cpp_hits(
         &self,
         app: &TerminalApp,

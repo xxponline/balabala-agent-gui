@@ -920,6 +920,8 @@ impl TerminalApp {
     // src/shell` 因此归零, 宿主也仍只认 app 的公开方法 (窄缝原则不变)。
 
     /// 书信操作 ask (debug section 分发口)。
+    /// 消费方 (`App*Host`) 是 debug-only section —— release 无调用点。
+    #[cfg(debug_assertions)]
     pub fn submit_missive_op(
         &mut self,
         cx: &mut Context<Self>,
@@ -930,6 +932,8 @@ impl TerminalApp {
     }
 
     /// Lua root 注入 ask。
+    /// 消费方 (`App*Host`) 是 debug-only section —— release 无调用点。
+    #[cfg(debug_assertions)]
     pub fn submit_lua_set_roots(
         &mut self,
         cx: &mut Context<Self>,
@@ -939,6 +943,8 @@ impl TerminalApp {
     }
 
     /// Lua 符号搜索 ask。
+    /// 消费方 (`App*Host`) 是 debug-only section —— release 无调用点。
+    #[cfg(debug_assertions)]
     pub fn submit_lua_search(
         &mut self,
         cx: &mut Context<Self>,
@@ -948,6 +954,8 @@ impl TerminalApp {
     }
 
     /// C++ root 注入 ask (ws 随 ask 携带)。
+    /// 消费方 (`App*Host`) 是 debug-only section —— release 无调用点。
+    #[cfg(debug_assertions)]
     pub fn submit_cpp_set_roots(
         &mut self,
         cx: &mut Context<Self>,
@@ -959,6 +967,8 @@ impl TerminalApp {
     }
 
     /// C++ 符号搜索 ask。
+    /// 消费方 (`App*Host`) 是 debug-only section —— release 无调用点。
+    #[cfg(debug_assertions)]
     pub fn submit_cpp_search(
         &mut self,
         cx: &mut Context<Self>,

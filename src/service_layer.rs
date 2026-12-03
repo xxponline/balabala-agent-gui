@@ -47,6 +47,8 @@ use view_model_layer::types::asset::contract::{
 // test-only: lua_hits 读口 (task 5.3 起生产走 DomainHandles)。
 #[cfg(test)]
 use view_model_layer::types::lua::SymbolHit;
+// 消费方 (submit_lua_*) 已随 debug-only 宿主一起 cfg(debug_assertions)。
+#[cfg(debug_assertions)]
 use view_model_layer::types::lua::contract::{
     KIND_LUA_SEARCH, KIND_LUA_SET_ROOTS, SearchReq, SetRootsReq,
 };
@@ -552,6 +554,9 @@ impl ServiceLayer {
     }
 
     /// `bus_health` 域读口（共享借用）。
+    /// 消费方 = threads-pipeline render (debug-only 模块) 与测试分支 ——
+    /// release 无调用点, 故 `cfg(debug_assertions)` 而非 `cfg(test)`。
+    #[cfg(debug_assertions)]
     pub fn bus_health_of<'a>(&'a self, cx: Option<&'a App>) -> &'a BusHealthVM {
         #[cfg(not(test))]
         {
@@ -619,6 +624,8 @@ impl ServiceLayer {
 
     /// 环境拍 (threads/dropped/sessions) —— 由 threads-pipeline section
     /// **可见时**回灌 (OS 查询按 spec 受可见性门控, 不进泵); 同脏门。
+    /// 消费方在 `#![cfg(debug_assertions)]` 的 debug 模块 —— release 无调用点。
+    #[cfg(debug_assertions)]
     pub fn sample_env(
         &mut self,
         cx: Option<&mut App>,
@@ -1023,6 +1030,8 @@ impl ServiceLayer {
 
     /// lua 符号搜索 ask（实时搜索 = 每次输入变化一发；task 2.4）。**新
     /// submit 覆盖清理旧 corr** — 旧回执/旧失败按陈旧处理（静默）。
+    /// 消费方在 `#![cfg(debug_assertions)]` 的 debug 模块 —— release 无调用点。
+    #[cfg(debug_assertions)]
     pub fn submit_lua_search(
         &mut self,
         cx: Option<&mut App>,
@@ -1046,6 +1055,8 @@ impl ServiceLayer {
     /// lua root 注入 ask（task 2.4；design D7）：用户操作一律 ask
     /// （spec: GUI user operations report failures）——同步 fail-fast 与
     /// 回执失败都点名进 notice；受理后索引经推送推进。
+    /// 消费方在 `#![cfg(debug_assertions)]` 的 debug 模块 —— release 无调用点。
+    #[cfg(debug_assertions)]
     pub fn submit_lua_set_roots(
         &mut self,
         cx: Option<&mut App>,
@@ -1112,6 +1123,8 @@ impl ServiceLayer {
     ///
     /// 在途 corr 入账 `pending_missive_debug` —— 回执 / 路由失败都落
     /// `missive_debug_result` 供视图按序号消费（spec: 服务拒绝可见）。
+    /// 消费方在 `#![cfg(debug_assertions)]` 的 debug 模块 —— release 无调用点。
+    #[cfg(debug_assertions)]
     pub fn submit_missive_op(
         &mut self,
         cx: Option<&mut App>,
