@@ -376,6 +376,7 @@ pub fn build(
     weak_app: WeakEntity<TerminalApp>,
     window: &mut Window,
     cx: &mut Context<TerminalApp>,
+    overview_handles: &crate::solution_overview::OverviewHandles,
 ) -> ShellParts {
     let (dock_area, skin) = DockSkin::dock_area("main", Some(1), window, cx);
     // Some(1) = 持久化 schema 版本 (D6: 本轮不 load/dump, 先占位)
@@ -384,7 +385,9 @@ pub fn build(
     // 仍是 `closable`, console (closable=false) 不会出 ×。
     skin.set_close_button_visible(true, cx);
 
-    let solution_overview = cx.new(|cx| SolutionOverviewPanel::new(weak_app.clone(), cx));
+    let solution_overview = cx.new(|cx| {
+        SolutionOverviewPanel::new(weak_app.clone(), overview_handles.clone(), cx)
+    });
     let console_surface =
         cx.new(|cx| crate::console_surface::ConsoleSurface::new(weak_app.clone(), cx));
     let right = cx.new(|cx| AssetOverview::new(AppAssetHost::new(weak_app.clone()), cx));

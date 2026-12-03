@@ -334,9 +334,15 @@
 > 现读)未动。
 > 编号已改 5.x(原 2.x)以消除校验告警;源码注释中的旧引用同步改写。
 
-- [ ] 5.1 `solution_overview` 改注入(原 2.1) SessionsVM/SolutionVM 句柄:删除渲染时
+- [x] 5.1 `solution_overview` 改注入(原 2.1) SessionsVM/SolutionVM 句柄:删除渲染时
       `app.service_layer.sessions_view()`/`repo_badge()` 现读;验证:
       solution-overview 既有行为测试(行点击折叠、徽标跟随 git 结果)全绿。
+      —— **过检(2026-12-03)**:新增 `OverviewHandles { sessions, solution }`
+      构造期注入, `snapshot()` 与徽标回填改走 `handles.sessions_view` /
+      `handles.repo_badge`;两口**两态同签名** —— 生产读注入实体, 测试构建
+      读 shell 组合(纯值字段), cfg 收口在 `TerminalApp::new` 一处装配点
+      (与 ServiceLayer 的两态字段同款裁定)。`ServiceLayer::repo_badge`
+      随之降为 `#[cfg(test)]`(生产渲染不再经门面现读)。行为测试全绿。
 - [ ] 5.2 `solution_config` 表单签改注入(原 2.2) SolutionVM:删除 `tree_view()` 直读;
       inflight/error 乐观态迁为 VM 状态;验证:panel_tests 表单流测试全绿。
 - [ ] 5.3 **六条**宿主缝重接(原 2.3) VM 句柄(D9):Asset / Missive / MissivesDebug /

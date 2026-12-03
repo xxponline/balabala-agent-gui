@@ -29,9 +29,11 @@ use view_model_layer::types::agent::contract::AgentContract;
 use view_model_layer::types::{ContractId, ServiceFuture};
 // change solution-service task 2.2: Solution/Project 域服务接入（design D1）。
 use view_model_layer::types::solution::contract::{
-    ActionInvoke, KIND_ACTION as KIND_SOL_ACTION, KIND_LOAD, OpResult as SolOpResult, RepoState,
-    TreeSnapshot,
+    ActionInvoke, KIND_ACTION as KIND_SOL_ACTION, KIND_LOAD, OpResult as SolOpResult, TreeSnapshot,
 };
+// test-only: repo_badge (task 5.1 起生产渲染走注入句柄)。
+#[cfg(test)]
+use view_model_layer::types::solution::contract::RepoState;
 // test-only: 回执错误配对断言 (git 完成用例在函数内自带 use)。
 #[cfg(test)]
 use view_model_layer::types::solution::contract::OpError as SolOpError;
@@ -939,6 +941,9 @@ impl ServiceLayer {
     }
 
     /// 某仓的行徽标状态（None = 未观测 → 视图渲染未知灰）。
+    /// task 5.1 起**仅测试构建**：生产渲染走注入的 `SolutionVM` 句柄
+    /// （`OverviewHandles::repo_badge`），不再经本门面现读。
+    #[cfg(test)]
     pub fn repo_badge(&self, cx: Option<&App>, path: &str) -> Option<RepoState> {
         self.solution_of(cx)
             .repo_status
