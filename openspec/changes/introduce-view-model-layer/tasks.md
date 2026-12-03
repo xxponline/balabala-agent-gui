@@ -279,6 +279,14 @@
       viewer→missive 收发;确认无 double-lease panic、无半帧闪烁、
       无签序被改回、表单输入焦点不被抢;验证:人工过检 +
       `log_viewer`/debug 控制台无新增 error 级日志。
+      —— **脚手架已备 (2026-12-03, 待人工过检)**:`Docs/acceptance-4.6.md`
+      为逐条清单 (A 启动关卡 / B 打开编排 / C 签行为含**拖拽不被搬回**
+      与**关签重开** / D agent+attach 含决策 14 的【旧账】标注 /
+      E 主题含钉住态对齐不回跳 / F 右槽 / G 焦点专项三坑复现 /
+      H 自动体检);`scripts/acceptance-check.sh` 扫日志硬失败面
+      (panic / double-lease → 退出码 1;window not found / ERROR /
+      attach 失败 → 人工确认)。脚本以合成日志双路自测过。
+      本任务**由人执行**, 勾选权在验收者。
 
 ## 5. 推迟批次(裁示 B′, 2026-12-02)
 
