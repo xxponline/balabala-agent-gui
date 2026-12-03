@@ -254,8 +254,6 @@ pub struct ViewModelRoot {
     /// 签账本域（task 3.2, D8/D19/D20）：四槽分区成员账本，一个实体
     /// 三格 surface 共订阅。
     pub tabs: TabsVM,
-    /// 主题偏好域（task 2.10, D16 修正）：mode + 已应用位 + 存失败回灌。
-    pub theme_pref: ThemePrefVM,
     pub bus_health: BusHealthVM,
 }
 
@@ -408,7 +406,6 @@ impl ViewModelRoot {
             workspace: WorkspaceVM::default(),
             config: ConfigVM::default(),
             tabs: TabsVM::default(),
-            theme_pref: ThemePrefVM::default(),
             bus_health: BusHealthVM::default(),
         })
     }

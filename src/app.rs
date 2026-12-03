@@ -300,11 +300,11 @@ impl TerminalApp {
         // 的预 apply 叠加时同值即跳过, 幂等口径不变。外观订阅门控与菜单
         // 勾选的读源一律改 `service_layer.theme_pref`。
         let theme_mode = crate::theme_preference::load_at(&theme_preference_path);
-        service_layer.theme_pref.note_loaded(theme_mode);
+        service_layer.with_theme_pref_mut(Some(cx), |vm| vm.note_loaded(theme_mode));
         let appearance = crate::theme_preference::appearance_of(window.appearance());
-        if let Some(target) = service_layer.theme_pref.should_apply(appearance) {
+        if let Some(target) = service_layer.theme_pref_of(Some(cx)).should_apply(appearance) {
             crate::theme_preference::apply_theme_preference(theme_mode, Some(window), cx);
-            service_layer.theme_pref.note_applied(target);
+            service_layer.with_theme_pref_mut(Some(cx), |vm| vm.note_applied(target));
         }
         // 历史列表回灌 (D15 修正 2): 读盘归宿主, 置顶/去重判决在 VM ——
         // `commit_open` 的写侧用 `push_history` 返回整表交壳落盘。
@@ -382,7 +382,8 @@ impl TerminalApp {
         // bind_keys 在前 — macOS 建菜单项时读 keymap 出快捷键提示 (⌘C)。
         // win-in-window-app-menu-bar design D1: install 内先 set_app_menus
         // 再建 AppMenuBar, 返回值存入字段 (macOS 恒 None)。
-        app.menu_bar = crate::menu::install(cx, app.copy_enabled, app.service_layer.theme_pref.mode);
+        let theme_mode = app.service_layer.theme_pref_of(Some(&*cx)).mode;
+        app.menu_bar = crate::menu::install(cx, app.copy_enabled, theme_mode);
         Ok(app)
     }
 
@@ -462,18 +463,19 @@ impl TerminalApp {
         // task 2.10 (D16 修正): 判决与状态入 ThemePrefVM —— set_mode 返回
         // false = 同值重选, 三板斧 (apply/save/rebuild) 整段跳过; 写盘仍是
         // 宿主能力, 失败以参数回灌成 VM 状态 (save_error, 今天只进日志)。
-        if !self.service_layer.theme_pref.set_mode(mode) {
+        if !self.service_layer.with_theme_pref_mut(Some(&mut *cx), |vm| vm.set_mode(mode)) {
             return;
         }
         crate::theme_preference::apply_theme_preference(mode, Some(window), cx);
+        let target = mode.target(crate::theme_preference::appearance_of(window.appearance()));
         self.service_layer
-            .theme_pref
-            .note_applied(mode.target(crate::theme_preference::appearance_of(window.appearance())));
+            .with_theme_pref_mut(Some(&mut *cx), |vm| vm.note_applied(target));
         match crate::theme_preference::save_at(mode, &self.theme_preference_path) {
-            Ok(()) => self.service_layer.theme_pref.note_save_err(None),
+            Ok(()) => self.service_layer.with_theme_pref_mut(Some(cx), |vm| vm.note_save_err(None)),
             Err(e) => {
                 log::warn!("theme preference save failed: {e}"); // 便利数据: 不红条
-                self.service_layer.theme_pref.note_save_err(Some(e));
+                self.service_layer
+                    .with_theme_pref_mut(Some(cx), |vm| vm.note_save_err(Some(e)));
             }
         }
         self.rebuild_menus(cx);
@@ -490,12 +492,13 @@ impl TerminalApp {
         // (spec: System follows appearance; 已应用位只记不拦)。
         // 钉住态忽略系统翻转 (spec: Pinned preference holds against
         // system changes)。窗口事实折算成 `Appearance` 作参数进 VM (D25)。
-        if self.service_layer.theme_pref.mode != ThemePreference::System {
+        if self.service_layer.theme_pref_of(Some(cx)).mode != ThemePreference::System {
             return; // 钉住态: 系统外观变化不生效
         }
         let appearance = crate::theme_preference::appearance_of(window.appearance());
         gpui_kit::component::theme::Theme::sync_system_appearance(Some(window), cx);
-        self.service_layer.theme_pref.note_applied(appearance);
+        self.service_layer
+            .with_theme_pref_mut(Some(cx), |vm| vm.note_applied(appearance));
         // embed group4：TuiTheme 服务注入退役 —— 组件随框架全局 Theme 热切换
         // (spec: Theme change updates live sessions — 不重启、不丢 scrollback)
     }
@@ -1176,7 +1179,7 @@ impl TerminalApp {
     pub(crate) fn rebuild_menus(&self, cx: &mut Context<Self>) {
         let bar = self.menu_bar.clone(); // `self` 借用到此为止
         let copy_enabled = self.copy_enabled;
-        let theme_preference = self.service_layer.theme_pref.mode;
+        let theme_preference = self.service_layer.theme_pref_of(Some(cx)).mode;
         crate::menu::feed_global(cx, copy_enabled, theme_preference);
         if let Some(bar) = bar {
             bar.update(cx, |bar, cx| bar.reload(cx));

@@ -68,7 +68,7 @@ use view_model_layer::types::missive::contract::{
 // 契约类型与 CtrlOp (控制台账值类型) 迁 view-model-layer (模型区, 零 gpui)。
 use view_model_layer::{
     AssetVM, CorePing, CorePong, CppVM, InboundBatch, LuaVM, MissiveVM, RouteErr, SessionsVM,
-    SinkRef, SolutionVM, ViewModelRoot, push_notice,
+    SinkRef, SolutionVM, ThemePrefVM, ViewModelRoot, push_notice,
 };
 use gpui_kit::App;
 #[cfg(not(test))]
@@ -197,6 +197,11 @@ pub struct ServiceLayer {
     pub missive: Entity<MissiveVM>,
     #[cfg(test)]
     pub missive: MissiveVM,
+    /// 主题偏好域（task 2.10, D16 修正）：mode + 已应用位 + 存失败回灌。
+    #[cfg(not(test))]
+    pub theme_pref: Entity<ThemePrefVM>,
+    #[cfg(test)]
+    pub theme_pref: ThemePrefVM,
 }
 
 // task 1.2 薄壳转发：字段直读经 Deref 落到 root（过渡期 API 面，4.5 随
@@ -451,6 +456,42 @@ impl ServiceLayer {
         }
     }
 
+    /// `theme_pref` 域读口（共享借用）。
+    pub fn theme_pref_of<'a>(&'a self, cx: Option<&'a App>) -> &'a ThemePrefVM {
+        #[cfg(not(test))]
+        {
+            self.theme_pref.read(cx.expect("生产侧读 theme_pref 域必须带 cx"))
+        }
+        #[cfg(test)]
+        {
+            let _ = cx;
+            &self.theme_pref
+        }
+    }
+
+    /// `theme_pref` 域写口（独占借用）。
+    pub fn with_theme_pref_mut<R>(
+        &mut self,
+        cx: Option<&mut App>,
+        f: impl FnOnce(&mut ThemePrefVM) -> R,
+    ) -> R {
+        #[cfg(not(test))]
+        {
+            // R4: 翻转才 notify 本域订阅者。
+            self.theme_pref
+                .update(cx.expect("生产侧写 theme_pref 域必须带 cx"), |vm, cx| {
+                    let out = f(vm);
+                    cx.notify();
+                    out
+                })
+        }
+        #[cfg(test)]
+        {
+            let _ = cx;
+            f(&mut self.theme_pref)
+        }
+    }
+
     /// 启动接线：扫描 `scan_dir`（= 设计中的 `plugins/` 落点）建 Catalog，
     /// 注册并装载核心假服务，注册 GUI mailbox、订阅其状态翻转。
     /// `cx`：生产传 `Some(cx)`（六域在此升格为**实体壳**），测试无窗口
@@ -496,6 +537,10 @@ impl ServiceLayer {
             cpp: CppVM::default(),
             #[cfg(not(test))]
             missive: cx.new(|_| MissiveVM::default()),
+            #[cfg(not(test))]
+            theme_pref: cx.new(|_| ThemePrefVM::default()),
+            #[cfg(test)]
+            theme_pref: ThemePrefVM::default(),
             #[cfg(test)]
             missive: MissiveVM::default(),
             #[cfg(test)]
