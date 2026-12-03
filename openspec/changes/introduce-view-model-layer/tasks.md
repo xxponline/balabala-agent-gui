@@ -243,9 +243,16 @@
       —— 九份 open_app 副本改一行委托 (menu_tests 曾被贪婪正则咬坏已
       回滚重做), app.rs 本体不动 (原始样板即其 tests)。测试行数净减
       ~180, 断言零改写; 593/0 零 unused 警告。
-- [ ] 4.3 真 dock 冒烟 3~5 条钉库语义:`InsertTarget::Tabs{ix: None}` 尾插、
+- [x] 4.3 真 dock 冒烟 3~5 条钉库语义:`InsertTarget::Tabs{ix: None}` 尾插、
       单签 + `title_bar()==false` 不画标题栏、关签回边落账;
       验证:这几条在无头层无法覆盖,须在 headed/`TestAppContext` 下绿。
+      —— **注(4.3)**:`src/center/dock_smoke_tests.rs` 落地 4 条最小
+      面板冒烟 (TestAppContext + 真 DockArea):①尾插保序且新签默认
+      activate ②单签 `title_bar()==false` 标题不进渲染树 / 第二签起
+      tab 条 ③remove 发 LayoutChanged 且摘中留序 + 二次 remove 不改
+      树 ④move 换序后尾插不改已搬位次 (拖拽不被打的库侧前提)。
+      Smoke 面板内容体与 tab 标题分离观测 (test_text 口径), 首轮就靠
+      这个区分出"标题来自条还是内容"的归因坑。
 - [x] 4.4 VM 生命周期 spec 场景测试:签关闭→在途回执仍配对、重开接续镜像
       不重拉(切换语义按 D13 不在本 change 验收);验证:`view-model-layer` 的
       "An in-flight operation outlives its originating view" 与
