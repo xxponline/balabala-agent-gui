@@ -174,7 +174,7 @@ pub fn create_session(
                         .filter(|t| t.kind == service_manager::KIND_STATE_CHANGE)
                         .count();
                     (
-                        app.notice.clone(),
+                        app.service_layer.bus_health.notice.clone(),
                         dead,
                         mgr.pending_count(),
                         create_trace,

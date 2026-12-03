@@ -36,6 +36,9 @@ pub struct SessionsVM {
     /// watch 握手已发出（bootstrap 时 agent 尚 loading 会被 fail-fast 拒 →
     /// 首个 Available 事件到达时补发，task 3.1）。
     pub watch_sent: bool,
+    /// Select 的在途目标 (D10 一步焦点竞态钉; task 3.8/D22: 自
+    /// `TerminalApp` 归位 —— 判决侧状态, 焦点执行仍归 surface)。
+    pub pending_select: Option<SessionId>,
     /// agent 就绪一次性信号 (pump 见 Available 置位; app 据此补推主题 —
     /// 服务快照默认深色, 宿主主题为准 — task 3.2)。
     pub agent_ready: bool,

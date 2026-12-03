@@ -278,7 +278,7 @@ impl ServiceLayer {
                 Ok(corr)
             }
             Err(e) => {
-                push_notice(&mut self.root.notices, None, format!("{label}失败: {e}"));
+                push_notice(&mut self.root.bus_health.queue, None, format!("{label}失败: {e}"));
                 Err(e)
             }
         }
@@ -429,7 +429,7 @@ impl ServiceLayer {
             Err(e) => {
                 // 同步失败 (loading/未装载/离线): 立即点名 — spec scenario
                 // "Injection while the service is unavailable"。
-                push_notice(&mut self.root.notices, None, format!("注入失败: {e}"));
+                push_notice(&mut self.root.bus_health.queue, None, format!("注入失败: {e}"));
                 Err(e)
             }
         }
@@ -513,7 +513,7 @@ impl ServiceLayer {
                 Ok(corr)
             }
             Err(e) => {
-                push_notice(&mut self.root.notices, None, format!("C++ 注入失败: {e}"));
+                push_notice(&mut self.root.bus_health.queue, None, format!("C++ 注入失败: {e}"));
                 Err(e)
             }
         }
@@ -560,7 +560,7 @@ impl ServiceLayer {
                 Ok(corr)
             }
             Err(e) => {
-                push_notice(&mut self.root.notices, None, format!("clangd 配置失败: {e}"));
+                push_notice(&mut self.root.bus_health.queue, None, format!("clangd 配置失败: {e}"));
                 Err(e)
             }
         }
@@ -633,11 +633,11 @@ impl ServiceLayer {
         self.root.solution.pending_loads.remove(&corr);
     }
 
-    /// 取走失败 notice `(action_id, 文案)`（app 消费 → `app.notice`;
+    /// 取走失败 notice `(action_id, 文案)`（app 消费 → `app.service_layer.bus_health.notice`;
     /// action_id 供表单签行内错误路由 — design D7）。
-    #[allow(dead_code)] // task 3.2 app.notice 接线
+    #[allow(dead_code)] // task 3.2 app.service_layer.bus_health.notice 接线
     pub fn take_notices(&mut self) -> Vec<(Option<String>, String)> {
-        std::mem::take(&mut self.root.notices)
+        std::mem::take(&mut self.root.bus_health.queue)
     }
 
     /// 取走控制成功回执（app 据此切 console tab；失败已入 notice）。
@@ -1529,7 +1529,7 @@ mod tests {
                     }
                     submitted && {
                         layer.pump();
-                        !layer.notices.is_empty()
+                        !layer.bus_health.queue.is_empty()
                     }
                 },
                 Duration::from_secs(3)
@@ -1665,7 +1665,7 @@ mod tests {
             wait_until(
                 || {
                     layer.pump();
-                    !layer.notices.is_empty()
+                    !layer.bus_health.queue.is_empty()
                 },
                 Duration::from_secs(3)
             ),
@@ -1693,7 +1693,7 @@ mod tests {
             wait_until(
                 || {
                     layer.pump();
-                    !layer.notices.is_empty()
+                    !layer.bus_health.queue.is_empty()
                 },
                 Duration::from_secs(3)
             ),
@@ -1717,7 +1717,7 @@ mod tests {
             wait_until(
                 || {
                     layer.pump();
-                    !layer.notices.is_empty()
+                    !layer.bus_health.queue.is_empty()
                 },
                 Duration::from_secs(3)
             ),
@@ -1744,7 +1744,7 @@ mod tests {
             wait_until(
                 || {
                     layer.pump();
-                    !layer.notices.is_empty()
+                    !layer.bus_health.queue.is_empty()
                 },
                 Duration::from_secs(3)
             ),
@@ -1773,7 +1773,7 @@ mod tests {
             wait_until(
                 || {
                     layer.pump();
-                    !layer.notices.is_empty()
+                    !layer.bus_health.queue.is_empty()
                 },
                 Duration::from_secs(3)
             ),
@@ -1848,7 +1848,7 @@ mod tests {
             wait_until(
                 || {
                     layer.pump();
-                    !layer.notices.is_empty()
+                    !layer.bus_health.queue.is_empty()
                 },
                 Duration::from_secs(3)
             ),
@@ -1898,7 +1898,7 @@ mod tests {
             wait_until(
                 || {
                     layer.pump();
-                    !layer.notices.is_empty()
+                    !layer.bus_health.queue.is_empty()
                 },
                 Duration::from_secs(3)
             ),

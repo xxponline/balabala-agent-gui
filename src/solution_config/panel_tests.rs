@@ -740,7 +740,7 @@ fn write_failure_shows_inline_and_tab_stays(cx: &mut TestAppContext) {
     });
     panel.update(cx, |panel, cx| panel.submit(cx));
 
-    wait_for(cx, &app, |a, _| a.notice.is_some(), "写失败 notice");
+    wait_for(cx, &app, |a, _| a.service_layer.bus_health.notice.is_some(), "写失败 notice");
     cx.update(|cx| {
         let a = app.read(cx);
         // 路由按 action_id (design D7) — 落签即证明, 不再匹配文案
@@ -793,13 +793,13 @@ fn failure_reply_after_close_still_surfaces_notice(cx: &mut TestAppContext) {
     // 回执到达前关签 (kick 的 8ms 快泵尚未让时 — 关在先, 回执晚到)
     close_tab_user_style(cx, handle, &app);
 
-    wait_for(cx, &app, |a, _| a.notice.is_some(), "关签后失败回执仍落 notice");
+    wait_for(cx, &app, |a, _| a.service_layer.bus_health.notice.is_some(), "关签后失败回执仍落 notice");
     cx.update(|cx| {
         let a = app.read(cx);
         assert!(
-            a.notice.is_some(),
+            a.service_layer.bus_health.notice.is_some(),
             "关签后 notice 不丢: {:?}",
-            a.notice
+            a.service_layer.bus_health.notice
         );
         // 路由按 action_id (design D7): 签虽已关, 行内错误仍按 id 落定
         assert!(

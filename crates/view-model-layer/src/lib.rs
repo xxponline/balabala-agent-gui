@@ -206,12 +206,6 @@ pub struct ViewModelRoot {
     /// 覆盖 core 的 Offline）— 断言/消费方一律按实例查表。
     /// task 1.2 暂留根级；5.5 随采样归 BusHealthVM(原 2.5)。
     pub states: HashMap<InstanceId, ServiceState>,
-    /// 失败 notice 队列（spec delta: 点名失败操作）。
-    ///
-    /// **(action_id, 显示文案)** — 路由用前者、显示用后者 (design D7)。
-    /// `action = None` = 非动作触发的通用通知（agent 控制回执、无配对的
-    /// route error）。跨域 GUI 队列——暂留根级，3.8 状态归位时随 notice 族定域。
-    pub notices: Vec<(Option<String>, String)>,
     /// 六服务域（task 1.2 五件套迁入；判据 design D21）。
     pub sessions: SessionsVM,
     pub solution: SolutionVM,
@@ -375,7 +369,6 @@ impl ViewModelRoot {
             missive_id,
             events_seen: 0,
             states: HashMap::new(),
-            notices: Vec::new(),
             sessions: SessionsVM::default(),
             solution: SolutionVM::default(),
             asset: AssetVM::default(),
@@ -459,11 +452,11 @@ impl ViewModelRoot {
                 match env.downcast::<ConfigOpResult>() {
                     Ok(Ok(())) => {}
                     Ok(Err(e)) => {
-                        push_notice(&mut self.notices, None, format!("{label}失败: {e}"));
+                        push_notice(&mut self.bus_health.queue, None, format!("{label}失败: {e}"));
                     }
                     Err(_) => {
                         push_notice(
-                            &mut self.notices,
+                            &mut self.bus_health.queue,
                             None,
                             format!("{label}失败: 回执类型不匹配"),
                         );
@@ -487,32 +480,32 @@ impl ViewModelRoot {
                 | KIND_CONTROL_REPLY
                 | KIND_LUA_OP_REPLY
                 | KIND_CPP_OP_REPLY => {
-                    self.sessions.on_event(&env, &mut self.notices);
+                    self.sessions.on_event(&env, &mut self.bus_health.queue);
                     batch.sessions.push(env);
                 }
                 // ---- solution: 树镜像 + 操作回执 + git 完成 ----
                 KIND_SOLUTION_CHANGED | KIND_SOLUTION_REPLY | KIND_GIT_OP_FINISHED => {
-                    self.solution.on_event(&env, &mut self.notices);
+                    self.solution.on_event(&env, &mut self.bus_health.queue);
                     batch.solution.push(env);
                 }
                 // ---- asset: 资产视图镜像 ----
                 KIND_ASSET_CHANGED => {
-                    self.asset.on_event(&env, &mut self.notices);
+                    self.asset.on_event(&env, &mut self.bus_health.queue);
                     batch.asset.push(env);
                 }
                 // ---- lua: 索引快照 + 搜索回执 (陈旧丢弃) ----
                 KIND_LUA_INDEX_CHANGED | KIND_LUA_SEARCH_REPLY => {
-                    self.lua.on_event(&env, &mut self.notices);
+                    self.lua.on_event(&env, &mut self.bus_health.queue);
                     batch.lua.push(env);
                 }
                 // ---- cpp: 索引快照 + 搜索回执 (陈旧丢弃) ----
                 KIND_CPP_INDEX_CHANGED | KIND_CPP_SEARCH_REPLY => {
-                    self.cpp.on_event(&env, &mut self.notices);
+                    self.cpp.on_event(&env, &mut self.bus_health.queue);
                     batch.cpp.push(env);
                 }
                 // ---- missive: 镜像 + debug 回执 ----
                 KIND_MISSIVE_CHANGED | KIND_MISSIVE_REPLY => {
-                    self.missive.on_event(&env, &mut self.notices);
+                    self.missive.on_event(&env, &mut self.bus_health.queue);
                     batch.missive.push(env);
                 }
                 _ => {
@@ -657,7 +650,7 @@ impl ViewModelRoot {
                     }
                     log::warn!("attach 路由失败: {msg}");
                 } else {
-                    push_notice(&mut self.notices, None, format!("{label}失败: {msg}"));
+                    push_notice(&mut self.bus_health.queue, None, format!("{label}失败: {msg}"));
                 }
             }
             None => {
@@ -668,7 +661,7 @@ impl ViewModelRoot {
                     env.corr.and_then(|c| self.solution.pending_sol_ops.remove(&c))
                 {
                     push_notice(
-                        &mut self.notices,
+                        &mut self.bus_health.queue,
                         Some(action_id.as_str()),
                         format!("{label}失败: {msg}"),
                     );
@@ -676,7 +669,7 @@ impl ViewModelRoot {
                     env.corr.and_then(|c| self.config.pending_config.remove(&c))
                 {
                     // 配置 ask 路由失败 (service-config D5): 同样点名操作
-                    push_notice(&mut self.notices, None, format!("{label}失败: {msg}"));
+                    push_notice(&mut self.bus_health.queue, None, format!("{label}失败: {msg}"));
                 } else if env
                     .corr
                     .is_some_and(|c| self.lua.pending_search.remove(&c).is_some())
@@ -695,7 +688,7 @@ impl ViewModelRoot {
                     ));
                 } else {
                     push_notice(
-                        &mut self.notices,
+                        &mut self.bus_health.queue,
                         None,
                         format!("服务请求失败: {msg}"),
                     );

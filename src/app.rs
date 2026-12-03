@@ -69,8 +69,8 @@ pub struct TerminalApp {
     /// 变了但交树没变时不该触发全量资产重枚举；同时省掉整份快照的两次
     /// clone。
     last_handoff: Option<(PathBuf, ProjectTree)>,
-    /// 切换门控提示 (spec: notice naming the count of active sessions)
-    pub notice: Option<String>,
+    // task 3.8 (D6): 红条显示位归 `service_layer.bus_health.notice`
+    // (状态不归窗口根; 写入点照常 cx.notify)。
     /// 历史文件路径 (测试缝: `new_inner` 注入; 正式 = 全局应用数据目录)
     pub history_path: PathBuf,
     /// 主题偏好文件路径 (测试缝: `new_inner` 注入; 正式 = 全局应用数据目录)
@@ -145,10 +145,8 @@ pub struct TerminalApp {
     pub(crate) console_surface: Entity<crate::console_surface::ConsoleSurface>,
     /// 中槽 console 当前面板：初始 = 旧 terminal，挂载换底后 = 容器。
     pub(crate) console_panel: PanelId,
-    /// Select 的在途目标（D10 一步焦点竞态钉）：ask 回执与
-    /// `sessions_changed` 投影走两条通道，回执先到时镜像 active 尚未
-    /// 翻转——焦点目标改用 dispatch 时已知的 id，免落给上一个会话。
-    pub(crate) pending_select: Option<SessionId>,
+    // task 3.8 (D22 注): pending_select 归 SessionsVM (判决侧 ——
+    // 回执/投影双通道竞态的 dispatch 已知目标, 不是现场焦点位)。
 }
 
 /// 按**平台主修饰键**绑一个键位 (task 4.1/4.2, spec: Copy selection with
@@ -323,7 +321,6 @@ impl TerminalApp {
         });
         let mut app = Self {
             last_handoff: None,
-            notice: None,
             history_path,
             theme_preference_path,
             _update_task: None,
@@ -343,7 +340,6 @@ impl TerminalApp {
             sol_config_error: None,
             console_surface,
             console_panel,
-            pending_select: None,
             dock_area,
             menu_bar: None,      // 装配尾部由 menu::install 填入 (design D1)
             copy_enabled: false, // 装配期必无选区 (任务 3.2: 首帧即灰显)
@@ -429,7 +425,7 @@ impl TerminalApp {
         );
         match result {
             Ok(_) => self.kick_input_drain(cx), // 快泵: 回执尽快达
-            Err(e) => self.notice = Some(format!("创建会话失败: {e}")),
+            Err(e) => self.service_layer.bus_health.notice = Some(format!("创建会话失败: {e}")),
         }
     }
 
@@ -445,7 +441,7 @@ impl TerminalApp {
         );
         match result {
             Ok(_) => self.kick_input_drain(cx),
-            Err(e) => self.notice = Some(format!("关闭会话失败: {e}")),
+            Err(e) => self.service_layer.bus_health.notice = Some(format!("关闭会话失败: {e}")),
         }
     }
 
@@ -634,7 +630,7 @@ impl TerminalApp {
                     // 裸 `manager.tell` 已收敛进门面方法 (task 1.0, D24)。
                     self.service_layer.close_all_sessions();
                 }
-                self.notice = None;
+                self.service_layer.bus_health.notice = None;
                 // 历史置顶 (便利数据: 失败仅日志, 不红条 — 非 workspace 配置)。
                 // task 2.10 (D15 修正 2): 判决在 VM `push_history`, 写盘走宿主
                 // `History::save_recent_at` (保留 version/legacy_seeded)。
@@ -675,7 +671,7 @@ impl TerminalApp {
         // 服务端只跑 git 自己的干净门（D2）, 两门各司其职。
         if action_id == solution_service::ACTION_DELETE_WORKTREE {
             if let Some(reason) = self.worktree_delete_blocked(node) {
-                self.notice = Some(format!("{label}失败: {reason}"));
+                self.service_layer.bus_health.notice = Some(format!("{label}失败: {reason}"));
                 cx.notify();
                 self.notify_panels(cx);
                 return;
@@ -693,7 +689,7 @@ impl TerminalApp {
                 let msg = format!("{label}失败: {e}");
                 // 冒烟可复制: 失败文案同步落日志 (debug 控制台镜像 + 文件)
                 log::info!("[notice] {msg}");
-                self.notice = Some(msg);
+                self.service_layer.bus_health.notice = Some(msg);
             }
         }
         cx.notify();
@@ -785,7 +781,7 @@ impl TerminalApp {
             Err(e) => {
                 self.sol_config_inflight = false;
                 self.sol_config_error = Some(format!("添加 solution 失败: {e}"));
-                self.notice = Some(format!("添加 solution 失败: {e}"));
+                self.service_layer.bus_health.notice = Some(format!("添加 solution 失败: {e}"));
             }
         }
     }
@@ -1119,10 +1115,10 @@ impl TerminalApp {
                 match result {
                     Ok(_) => {
                         // D10 一步焦点的目标钉在 dispatch 时点 (见 poll)
-                        self.pending_select = Some(id);
+                        self.service_layer.sessions.pending_select = Some(id);
                         self.kick_input_drain(cx);
                     }
-                    Err(e) => self.notice = Some(format!("切换会话失败: {e}")),
+                    Err(e) => self.service_layer.bus_health.notice = Some(format!("切换会话失败: {e}")),
                 }
             }
             SolutionOverviewEvent::CloseAgent(id) => self.close_agent(id, cx),
@@ -1271,7 +1267,7 @@ impl TerminalApp {
             // (回执与投影两通道无序, 按镜像取目标会把焦点落给上一个
             // 会话 —— embed_switch/background 测试钉住的竞态)。
             let target = if successes.contains(&CtrlOp::Select) {
-                self.pending_select.take()
+                self.service_layer.sessions.pending_select.take()
             } else {
                 None
             };
@@ -1390,7 +1386,7 @@ impl TerminalApp {
                 self.sol_config_inflight = false;
                 self.sol_config_error = Some(text.clone());
             }
-            self.notice = Some(text);
+            self.service_layer.bus_health.notice = Some(text);
             changed = true;
         }
         // 镜像同步进面板 (design D7 入站: set_view) — active/id 清单不再
@@ -4259,7 +4255,7 @@ pub(crate) mod tests {
             let t = app.service_layer.tree_view().unwrap();
             assert_eq!(t.tree().projects[0].root, p1);
             assert!(app.service_layer.workspace.save_error.is_none(), "成功写入无红条");
-            assert!(app.notice.is_none(), "成功无 notice");
+            assert!(app.service_layer.bus_health.notice.is_none(), "成功无 notice");
         });
 
         // 写失败支: 把 solutions 文件换成同名目录 → 服务落盘必败。
@@ -4269,10 +4265,10 @@ pub(crate) mod tests {
         app_entity.update(cx, |app, cx| {
             app.request_create_solution(p2.clone(), true, true, cx);
         });
-        wait_sol_settled(cx, &app_entity, |app| app.notice.is_some(), "写失败 notice");
+        wait_sol_settled(cx, &app_entity, |app| app.service_layer.bus_health.notice.is_some(), "写失败 notice");
         cx.update(|cx| {
             let app = app_entity.read(cx);
-            let n = app.notice.clone().unwrap();
+            let n = app.service_layer.bus_health.notice.clone().unwrap();
             assert!(!n.is_empty(), "失败产生 notice: {n}");
             // 路由按 action_id (design D7) — 落签即证明, 不再匹配文案
             assert!(
@@ -4908,7 +4904,7 @@ pub(crate) mod tests {
         // 服务端门拒 → reply 配对出**点名动作**的 notice (node-actions:
         // Failed action names itself)。若节点 id 少前缀 → 服务端 reject →
         // 路由错误只出笼统文案, 正好被本断言抦下。
-        app_entity.update(cx, |app, _cx| app.notice = None);
+        app_entity.update(cx, |app, _cx| app.service_layer.bus_health.notice = None);
         let pull_item = cx
             .update_window(handle, |_, window, _| {
                 window.find_all_by_role(Role::MenuItem)[0]
@@ -4926,10 +4922,10 @@ pub(crate) mod tests {
         wait_sol_settled(
             cx,
             &app_entity,
-            |a| a.notice.is_some(),
+            |a| a.service_layer.bus_health.notice.is_some(),
             "拉取被服务端拒 → notice",
         );
-        let notice = cx.update(|cx| app_entity.read(cx).notice.clone()).unwrap();
+        let notice = cx.update(|cx| app_entity.read(cx).service_layer.bus_health.notice.clone()).unwrap();
         assert!(
             notice.contains(&format!("{}失败", proj_expected[0])),
             "notice 点名首项动作 (label 取自声明): {notice}"
@@ -5204,7 +5200,7 @@ pub(crate) mod tests {
             cx,
             &app_entity,
             |a| {
-                a.notice.as_deref().is_some_and(|s| {
+                a.service_layer.bus_health.notice.as_deref().is_some_and(|s| {
                     s.contains("无可同步")
                         && (s.contains("project.sync_from_worktree") || s.contains(&sync_label))
                 })
@@ -5305,7 +5301,7 @@ pub(crate) mod tests {
         wait_sol_settled(
             cx,
             &app_entity,
-            |a| a.notice.as_deref().is_some_and(|s| s.contains("无可同步")),
+            |a| a.service_layer.bus_health.notice.as_deref().is_some_and(|s| s.contains("无可同步")),
             "equal 拒 notice",
         );
         cx.run_until_parked();
@@ -5698,7 +5694,7 @@ pub(crate) mod tests {
                 app_entity.update(cx, |app, cx| {
                     app.poll_sessions(cx);
                 });
-                let got = cx.update(|cx| app_entity.read(cx).notice.clone());
+                let got = cx.update(|cx| app_entity.read(cx).service_layer.bus_health.notice.clone());
                 if got.as_deref().is_some_and(|n| n.contains(needle)) {
                     break;
                 }
@@ -5710,7 +5706,7 @@ pub(crate) mod tests {
         // ---- 场景 2: 失败选 (未知 id) → notice 点名 + active 不变 + 键仍达原会话
         cx.update_window(handle, |_, window, cx| {
             app_entity.update(cx, |app, cx| {
-                app.notice = None;
+                app.service_layer.bus_health.notice = None;
                 app.on_solution_overview_event(
                     SolutionOverviewEvent::SelectAgent(SessionId(9999)),
                     window,
@@ -5729,7 +5725,7 @@ pub(crate) mod tests {
 
         // ---- 场景 1: 失败关 (未知 id) → 会话仍在清单 + active/签不变 + notice
         app_entity.update(cx, |app, cx| {
-            app.notice = None;
+            app.service_layer.bus_health.notice = None;
             app.close_agent(SessionId(9998), cx);
         });
         wait_notice(cx, "关闭会话失败");
@@ -5758,7 +5754,7 @@ pub(crate) mod tests {
         fs::create_dir_all(&bad_root).unwrap();
         fs::write(bad_root.join(".rpc_bin"), "/nonexistent/pi-binary-xyz").unwrap();
         app_entity.update(cx, |app, cx| {
-            app.notice = None;
+            app.service_layer.bus_health.notice = None;
             app.create_agent(&bad_root, cx);
         });
         wait_notice(cx, "创建会话失败");
@@ -6144,7 +6140,7 @@ pub(crate) mod tests {
         app_entity.update(cx, |app, cx| {
             app.service_layer.sessions.sessions_view =
                 Some(mk_sessions(&proj_root, "pi-1", SessionStatus::Running));
-            app.notice = None;
+            app.service_layer.bus_health.notice = None;
             app.invoke_solution_action(
                 &wt_path.to_string_lossy(),
                 ACTION_DELETE_WORKTREE,
@@ -6155,7 +6151,7 @@ pub(crate) mod tests {
         });
         cx.update(|cx| {
             let app = app_entity.read(cx);
-            let notice = app.notice.clone().expect("Running 应拦下并出 notice");
+            let notice = app.service_layer.bus_health.notice.clone().expect("Running 应拦下并出 notice");
             assert!(
                 notice.contains("删除 worktree"),
                 "notice 点名动作: {notice}"
@@ -6171,7 +6167,7 @@ pub(crate) mod tests {
         app_entity.update(cx, |app, cx| {
             app.service_layer.sessions.sessions_view =
                 Some(mk_sessions(&proj_root, "pi-1", SessionStatus::Exited));
-            app.notice = None;
+            app.service_layer.bus_health.notice = None;
             app.invoke_solution_action(
                 &wt_path.to_string_lossy(),
                 ACTION_DELETE_WORKTREE,
@@ -6182,7 +6178,7 @@ pub(crate) mod tests {
         });
         cx.update(|cx| {
             let app = app_entity.read(cx);
-            let notice = app.notice.clone().expect("project 根 Exited 也拦");
+            let notice = app.service_layer.bus_health.notice.clone().expect("project 根 Exited 也拦");
             assert!(notice.contains("pi-1"), "点名: {notice}");
             assert!(
                 !notice.contains("运行中"),
@@ -6195,7 +6191,7 @@ pub(crate) mod tests {
         app_entity.update(cx, |app, cx| {
             app.service_layer.sessions.sessions_view =
                 Some(mk_sessions(&wt_path, "feat/pi-1", SessionStatus::Exited));
-            app.notice = None;
+            app.service_layer.bus_health.notice = None;
             app.invoke_solution_action(
                 &wt_path.to_string_lossy(),
                 ACTION_DELETE_WORKTREE,
@@ -6206,7 +6202,7 @@ pub(crate) mod tests {
         });
         cx.update(|cx| {
             let app = app_entity.read(cx);
-            let notice = app.notice.clone().expect("wt 根 Exited 也拦");
+            let notice = app.service_layer.bus_health.notice.clone().expect("wt 根 Exited 也拦");
             assert!(notice.contains("feat/pi-1"), "点名 wt 会话: {notice}");
             assert_eq!(app.service_layer.sol_action_sends, 0, "wt 根同样零消息");
         });
@@ -6217,7 +6213,7 @@ pub(crate) mod tests {
                 sessions: std::sync::Arc::from(vec![]),
                 active: None,
             });
-            app.notice = None;
+            app.service_layer.bus_health.notice = None;
             app.invoke_solution_action(
                 &wt_path.to_string_lossy(),
                 ACTION_DELETE_WORKTREE,
@@ -6232,7 +6228,7 @@ pub(crate) mod tests {
                 app.service_layer.sol_action_sends, 1,
                 "无会话放行 → 消息发出"
             );
-            assert!(app.notice.is_none(), "放行路径不在 view 层出 notice");
+            assert!(app.service_layer.bus_health.notice.is_none(), "放行路径不在 view 层出 notice");
         });
     }
 

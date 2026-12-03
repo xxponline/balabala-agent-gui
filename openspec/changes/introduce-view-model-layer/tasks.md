@@ -196,12 +196,19 @@
       —— **注(3.7)**:`unrelated_align_keeps_form_input_focus` 落地并
       当场抓到"回边交焦跨槽抢焦"真 bug (修正记入 D22 实施补记);
       `applied_active` 基线在构造点采, 首见不交焦。
-- [ ] 3.8 状态归位(D6 收敛型):`notice` / `save_error` / repo 徽标等
+- [x] 3.8 状态归位(D6 收敛型):`notice` / `save_error` / repo 徽标等
       TerminalApp 字段迁对应 VM(状态不走队列);`theme_preference` 建
       ThemePrefVM,主题应用做"比对已应用值"翻转门;`copy_enabled` 按 D16
       留 shell 本地且菜单走 render 内派生重建;验证:红条、门控、Copy 灰显
       与主题热切既有测试全绿(`theme_switch_hot_redraws_console_without_restart`
       不得改断言)。
+      —— **注(3.8)**:`BusHealthVM { queue, notice }` 承接根级 notices
+      队列(根字段退役, pump/域 on_event 全指向 `bus_health.queue`)与
+      红条显示位(`TerminalApp.notice` 字段拆除);
+      `pending_select` 归 SessionsVM(D22 注兑现: 判决侧, 焦点执行仍在
+      surface);`save_error` 早在 2.6、ThemePrefVM 翻转门在 2.10、
+      repo 徽标本就是投影派生读、`copy_enabled` 按 D16 留 shell。
+      测试侧仅替换读路径, 断言零改写全绿。
 - [ ] 3.9 `src/property_detail_manager/` 拆分退役(D11):handler 注册表 +
       editor_panel / md_panel 迁 `src/center/`;开签编排入 SlotLedger;
       验证:`cargo grep property_detail_manager` 零命中,viewer 测试全绿。
