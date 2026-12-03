@@ -1304,6 +1304,13 @@ impl TerminalApp {
             self.service_layer.dispatch(Some(&mut *cx), &batch);
             changed = true;
         }
+        // task 5.5 (D14): 每拍采样总线三件 → BusHealthVM。脏门在 VM 内 ——
+        // 逐项同值不 notify (跨拍同值不唤醒观察者; 同拍重复由 gpui 合并)。
+        let pending = self.service_layer.root.manager.pending_count();
+        let backlog = self.service_layer.root.listener.len();
+        let states = self.service_layer.root.states.clone();
+        self.service_layer
+            .sample_bus(Some(&mut *cx), pending, backlog, &states);
         // task 2.8 (D23): 打开编排顺泵走一格 (回执同拍可见; 提交重试
         // 与超时按墙钟判, 与拍频解耦)。
         self.advance_open(cx);

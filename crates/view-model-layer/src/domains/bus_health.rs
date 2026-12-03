@@ -40,6 +40,9 @@ pub struct BusHealthVM {
     pub dropped_frames: u64,
     /// 当前会话数（sessions 镜像折算）。
     pub sessions: usize,
+    /// 环境拍是否落过（首拍前 section 渲染"等待采样…" —— 与注入无关的
+    /// 既有首屏口径，见 threads_pipeline render）。
+    pub env_sampled: bool,
 }
 
 impl BusHealthVM {
@@ -78,6 +81,7 @@ impl BusHealthVM {
         self.threads = threads;
         self.dropped_frames = dropped_frames;
         self.sessions = sessions;
+        self.env_sampled = true;
         true
     }
 }

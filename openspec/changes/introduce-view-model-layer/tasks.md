@@ -348,12 +348,26 @@
       service_layer 穿透 import;验证:`grep -l "service_layer" src/shell \
       src/solution_overview src/solution_config src/log_viewer src/settings \
       src/property_detail_manager` 非测试代码零命中。
-- [ ] 5.5 BusHealthVM(D14)(原 2.5):每拍泵采样 `{pending, listener_backlog, states}`
+- [x] 5.5 BusHealthVM(D14)(原 2.5):每拍泵采样 `{pending, listener_backlog, states}`
       成 VM 状态,**并加脏门**(值未变不 notify);
       `src/debug/threads_pipeline.rs:77-78` 的 `manager.pending_count()`/
       `listener.len()` 直读改读注入句柄,`#[cfg(test)] OVERRIDE` 注入缝退役
       为无头喂 root;验证:debug-console 的 pipeline/threads 测试全绿,
       新增断言:连续两拍采样值相同 → 观察者只被唤醒一次。
+      —— **过检(2026-12-03)**:①`sample_bus({pending, listener_backlog,
+      states})` 每拍在 `poll_sessions` 落位, 脏门在 VM 内 (逐项同值返回
+      false ⇒ 调用方不 notify) —— notify 的同轮去重只吃同拍重复, 不吃
+      跨拍同值, 脏门补的正是后者;②`threads_pipeline` 的
+      `manager.pending_count()`/`listener.len()` 直读**已删**, 五项真源
+      改 `BusHealthVM` 快照 (面板不持 transport/listener 句柄, 兑现
+      spec *Debug introspection also goes through a view-model*);
+      ③`cfg(test) OVERRIDE` 静态注入缝**退役**, 测试改 `feed()` 无头喂
+      VM (喂完立刻渲染, 中间不泵 —— 泵会用真值覆盖 pending/backlog);
+      ④新增 `identical_consecutive_samples_do_not_wake` 无头断言 (首拍
+      翻转 / 同值二三拍不唤醒 / 任一项变化即唤醒)。环境拍
+      (threads/dropped/sessions) 仍由 section **可见时**回灌 —— OS 查询
+      按 spec *sampled only while the section is visible* 不得进泵;
+      pipeline/threads 三阶段测试全绿。
 
 ## Workflow follow-up
 

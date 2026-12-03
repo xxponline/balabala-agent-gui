@@ -1,5 +1,5 @@
-//! threads/pipeline section 无头契约 (task 7.2): 注入已知五项 → 断言
-//! 渲染; `threads: None` → unavailable; **不可见即不采样** (OS 查询
+//! threads/pipeline section 无头契约 (task 7.2): 已知五项 → 断言渲染;
+//! `threads: None` → unavailable; **不可见即不采样** (OS 查询
 //! 调用计数探针: 可见时涨 / 切走冻结 / 关闭冻结)。
 //!
 //! 显式导入, 不用 glob — 防 `gpui_kit::*` 把 `#[test]` 解析到
@@ -10,11 +10,13 @@
 //! app 启动 = 一份 service 栈/tokio runtime — 高负载并行下多起 app 会
 //! 放大既有 pdm 时序 flake (HEAD c4b1365 同类), 合并控制负载。
 //!
-//! [`super::OVERRIDE`] 是进程级注入缝 → 用 `TEST_LOCK` 串行, 每阶段先
-//! 复位再按需注入; 探针 `os_query_calls` 是线程本地 (测试同步跑在本
-//! 线程), 只数本测试自己的 OS 查询。
+//! task 5.5 (design D14): 原 `cfg(test) OVERRIDE` 静态注入缝**退役** ——
+//! 五项真源是 `BusHealthVM`, 测试改为**无头喂 VM** ([`feed`])。喂完立刻
+//! 渲染一帧, 中间不泵 (泵会用真值覆盖 pending/backlog)。
+//!
+//! 探针 `os_query_calls` 是线程本地 (测试同步跑在本线程), 只数本测试
+//! 自己的 OS 查询。
 
-use std::sync::Mutex;
 use std::time::Duration;
 
 use gpui_kit::base::dock::PanelId;
@@ -28,14 +30,9 @@ use crate::debug::panel::DebugSectionPanel;
 use crate::debug::register;
 use crate::debug::thread_count::os_query_calls;
 
-use super::{OVERRIDE, Snapshot, factory, rows};
+use super::{Snapshot, factory, rows};
 
-/// 注入缝互斥 (DROP_LOCK 同款): 串行化本文件测试, 每阶段先复位注入。
-static TEST_LOCK: Mutex<()> = Mutex::new(());
-
-// ---------- cfg(test) 注入缝 ----------
-
-/// 已知五项 — 值互不为子串 (42/17/13/19/23), 断"值在场"即断字段渲染。
+/// 已知五项 — 值互不为子集 (42/17/13/19/23), 断"值在场"即断字段渲染。
 fn known_snapshot() -> Snapshot {
     Snapshot {
         threads: Some(42),
@@ -46,12 +43,20 @@ fn known_snapshot() -> Snapshot {
     }
 }
 
-fn inject(snapshot: Snapshot) {
-    *OVERRIDE.lock().unwrap_or_else(|p| p.into_inner()) = Some(snapshot);
-}
-
-fn clear_inject() {
-    *OVERRIDE.lock().unwrap_or_else(|p| p.into_inner()) = None;
+/// **无头喂 VM** (task 5.5: 注入缝退役) —— 五项真源 `BusHealthVM`,
+/// 直接 `sample_*` 写进去 (脏门: 与上拍不同值才翻转)。
+fn feed(cx: &mut TestAppContext, app: &Entity<TerminalApp>, s: &Snapshot) {
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.service_layer.sample_bus(
+                Some(cx),
+                s.pending,
+                s.listener_backlog,
+                &std::collections::HashMap::new(),
+            );
+            app.service_layer.sample_env(Some(cx), s.threads, s.dropped_frames, s.sessions);
+        });
+    });
 }
 
 // ---------- helper (panel_tests 同款副本) ----------
@@ -144,8 +149,6 @@ fn render_texts(handle: AnyWindowHandle, cx: &mut TestAppContext) -> Vec<String>
 /// (spec: sampled only while visible)。
 #[gpui_kit::test]
 fn renders_metrics_unavailable_and_invisible_stops_sampling(cx: &mut TestAppContext) {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-    clear_inject();
     let (handle, app) = open_app(cx);
     register(DebugSection {
         id: "test::threads/all",
@@ -153,13 +156,13 @@ fn renders_metrics_unavailable_and_invisible_stops_sampling(cx: &mut TestAppCont
         factory,
     });
 
-    // ---- 阶段 A: 注入五项 → 开签 → 推进首拍 (构造拍不可行, 见 factory
-    // 注) → 断言行文 + 五值 ----
+    // ---- 阶段 A: 开签 → 推进首拍 (构造拍不可行, 见 factory 注) →
+    // 无头喂五项 → 断言行文 + 五值 ----
     let known = known_snapshot();
-    inject(known.clone());
     open_section_in(cx, handle, &app, "test::threads/all");
     cx.executor().advance_clock(Duration::from_secs(2));
     cx.run_until_parked();
+    feed(cx, &app, &known); // 注入缝退役: 直接喂 VM, 喂完立刻渲染
 
     let texts = render_texts(handle, cx);
     for row in rows(&known) {
@@ -180,12 +183,11 @@ fn renders_metrics_unavailable_and_invisible_stops_sampling(cx: &mut TestAppCont
         assert!(joined.contains(&value), "字段值须渲染: {value}");
     }
 
-    // ---- 阶段 B: 注入 threads: None → 下一拍 → 行文 unavailable ----
+    // ---- 阶段 B: 喂 threads: None → 渲染一帧 → 行文 unavailable ----
+    // (不必等下一拍: 渲染直接读 VM 快照; 等拍会被真值覆盖)
     let mut unavailable = known_snapshot();
     unavailable.threads = None;
-    inject(unavailable.clone());
-    cx.executor().advance_clock(Duration::from_secs(2));
-    cx.run_until_parked();
+    feed(cx, &app, &unavailable);
     let texts = render_texts(handle, cx);
     let marker = rows(&unavailable)[0].clone();
     assert_eq!(marker, "OS线程数=unavailable");
@@ -194,8 +196,8 @@ fn renders_metrics_unavailable_and_invisible_stops_sampling(cx: &mut TestAppCont
         "None 须显示 unavailable 行\n实际 texts={texts:?}"
     );
 
-    // ---- 阶段 C: 清注入走真值 → 可见采样 / 切走冻结 / 关闭冻结 ----
-    clear_inject();
+    // ---- 阶段 C: 不再喂 → 下一拍采真值 (VM 里是注入值, 值不同 ⇒ 脏门
+    // 放行) → 可见采样 / 切走冻结 / 关闭冻结 ----
     let base = os_query_calls();
     cx.executor().advance_clock(Duration::from_secs(2));
     cx.run_until_parked();

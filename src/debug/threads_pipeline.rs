@@ -5,26 +5,30 @@
 //! 1. **OS 线程数** — [`process_thread_count`] OS 真值 (design D9),
 //!    `None` → 行文 `unavailable` (spec: 不给编造数字);
 //! 2. **`dropped_frames`** — agent-service 进程级丢帧累计 (task 3.1);
-//! 3. **`manager.pending_count()`** — router 在途请求数;
-//! 4. **GUI listener 积压** — mailbox 件数 (service-manager `Listener::len`,
-//!    task 7.2 新增);
+//! 3. **router 在途请求数** — VM 快照 `pending` (每拍泵采样, 脏门);
+//! 4. **GUI listener 积压** — VM 快照 `listener_backlog` (同上);
 //! 5. **`sessions_view` 会话数**。
 //!
+//! **五项的真源是 `BusHealthVM`**（task 5.5, design D14）:
+//! - 3/4 由**每拍泵**采样 (`sample_bus`: pending / listener 积压 / 各实例
+//!   状态) —— 面板读 VM 快照, **不持 transport / listener 句柄**
+//!   (spec *Debug introspection also goes through a view-model*);
+//! - 1/2/5 由本 section **可见时**回灌 (`sample_env`: OS 真值作参数传入,
+//!   D27 VM 零 IO) —— OS 查询仍受可见性门控 (spec *sampled only while
+//!   the section is visible*)。
+//! 两拍各带**脏门**: 逐项同值不 notify (D14 —— 同拍重复由 gpui 合并,
+//! 跨拍同值靠 VM 内的脏门)。原先的 `cfg(test) OVERRIDE` 静态注入缝随之
+//! **退役**: 测试无头喂 VM 即可 (见 `threads_pipeline_tests`)。
+//!
 //! **采样仅签可见 (design D10)**: 每秒醒一拍先过
-//! [`TerminalApp::is_section_visible`] — 关签或切走 → 不采不刷 (spec:
-//! *Values SHALL be sampled only while the section is visible*); 未打开
+//! [`TerminalApp::is_section_visible`] — 关签或切走 → 不采不刷; 未打开
 //! = 无实体 = 无任务。1s 任务的 [`Task`] 持在实体字段: 实体亡 → Task 亡
 //! → 取消。
 //!
-//! cfg(test) 注入缝: [`OVERRIDE`] 覆盖五项真值 (并发测试在跑, OS 线程数
-//! 等真值抖动 — 注入优先)。"不可见即不采样" 的断言走 **OS 查询调用
-//! 计数探针** (见 [`crate::debug::thread_count::os_query_calls`], 线程
-//! 本地, 只数本测试线程)。
+//! "不可见即不采样" 的断言走 **OS 查询调用计数探针** (见
+//! [`crate::debug::thread_count::os_query_calls`], 线程本地, 只数本测试线程)。
 
 use std::time::Duration;
-
-#[cfg(test)]
-use std::sync::Mutex;
 
 use view_model_layer::types::agent::service::dropped_frames;
 use gpui_kit::base::TestTextExt;
@@ -36,7 +40,8 @@ use gpui_kit::{
 use crate::app::TerminalApp;
 use crate::debug::thread_count::process_thread_count;
 
-/// 一拍采样 (五项 — specs/debug-console 数据口径)。
+/// 一拍采样 (五项 — specs/debug-console 数据口径)。值一律从
+/// `BusHealthVM` 快照折算, 本结构不再自持状态。
 #[derive(Clone, Debug)]
 struct Snapshot {
     /// OS 真值线程数 (None = 平台查询失败 → 行文 unavailable)。
@@ -51,35 +56,14 @@ struct Snapshot {
     sessions: usize,
 }
 
-/// 注入已知五项的缝 (cfg(test)): 注入优先于真值 — OS 线程数随并发
-/// 测试漂, dropped_frames 会涨, 真值断不了渲染。
-#[cfg(test)]
-static OVERRIDE: Mutex<Option<Snapshot>> = Mutex::new(None);
-
-#[cfg(test)]
-fn injected() -> Option<Snapshot> {
-    OVERRIDE.lock().unwrap_or_else(|p| p.into_inner()).clone()
-}
-
-#[cfg(not(test))]
-fn injected() -> Option<Snapshot> {
-    None
-}
-
-/// 采一拍 (五项直读; cfg(test) 注入优先)。
-fn take_snapshot(app: &TerminalApp, cx: &App) -> Snapshot {
-    if let Some(snapshot) = injected() {
-        return snapshot;
-    }
+/// 从 VM 快照折算五项 (渲染与采样同源)。
+fn from_vm(vm: &view_model_layer::BusHealthVM) -> Snapshot {
     Snapshot {
-        threads: process_thread_count(),
-        dropped_frames: dropped_frames(),
-        pending: app.service_layer.manager.pending_count(),
-        listener_backlog: app.service_layer.listener.len(),
-        sessions: app
-            .service_layer
-            .sessions_view(Some(cx), )
-            .map_or(0, |v| v.sessions.len()),
+        threads: vm.threads,
+        dropped_frames: vm.dropped_frames,
+        pending: vm.pending,
+        listener_backlog: vm.listener_backlog,
+        sessions: vm.sessions,
     }
 }
 
@@ -103,8 +87,6 @@ pub struct ThreadsPipelineSection {
     id: &'static str,
     /// 所属工作台 (门控查 dedup 表 + 中心激活签)。
     app: WeakEntity<TerminalApp>,
-    /// 最近一拍采样 (None = 尚未采过)。
-    current: Option<Snapshot>,
     /// 1s 采样任务 — 持即活; 实体亡 → Task 亡 → 取消 (关闭即停)。
     // never-read: 存活即语义 (parent 模块 allow(dead_code))
     task: Task<()>,
@@ -142,15 +124,10 @@ impl ThreadsPipelineSection {
                 section.update(cx, |this, cx| this.tick(cx));
             }
         });
-        Self {
-            id,
-            app,
-            current: None, // 首拍 1s 内到 (见 factory 注)
-            task,
-        }
+        Self { id, app, task }
     }
 
-    /// 1s 一拍: 可见性门控 (D10) → 采五项 → 刷帧。
+    /// 1s 一拍: 可见性门控 (D10) → 环境拍回灌 VM → 刷帧。
     fn tick(&mut self, cx: &mut Context<Self>) {
         let Some(app) = self.app.upgrade() else {
             return; // 工作台亡 (窗口拆除) — 止
@@ -158,23 +135,40 @@ impl ThreadsPipelineSection {
         if !app.read(cx).is_section_visible(cx, self.id) {
             return; // 不可见即不采样 (spec: sampled only while visible)
         }
-        let snapshot = take_snapshot(app.read(cx), cx);
-        self.current = Some(snapshot);
-        cx.notify();
+        // OS 真值查好作**参数**回灌 (D27: VM 零 IO); 脏门在 VM 内。
+        let threads = process_thread_count();
+        let dropped = dropped_frames();
+        let sessions = app
+            .read(cx)
+            .service_layer
+            .sessions_view(Some(cx))
+            .map_or(0, |v| v.sessions.len());
+        app.update(cx, |app, cx| {
+            app.service_layer.sample_env(Some(cx), threads, dropped, sessions);
+        });
+        cx.notify(); // 本 section 重画 (值从 VM 快照读)
     }
 }
 
 impl Render for ThreadsPipelineSection {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(s) = self.current.as_ref() else {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // 值一律读 BusHealthVM 快照 —— 面板不持 transport/listener 句柄
+        // (spec: Debug introspection also goes through a view-model)。
+        let Some(app) = self.app.upgrade() else {
             return div().child("等待采样…").into_any_element();
         };
+        let vm = app.read(cx).service_layer.bus_health_of(Some(cx));
+        if !vm.env_sampled {
+            // 首拍前口径不变 (factory 注: 开签后 ≤1s 出值)。
+            return div().child("等待采样…").into_any_element();
+        }
+        let s = from_vm(vm);
         // test_text 观测口 (pane/tree 同款): texts() 只收录 test_text —
         // 无 test-support 构建下是空操作穿透。
         div().flex()
             .flex_col()
             .children(
-                rows(s)
+                rows(&s)
                     .into_iter()
                     .map(|row| div().child(row.clone()).test_text(row)),
             )

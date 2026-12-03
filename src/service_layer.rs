@@ -19,7 +19,8 @@ use view_model_layer::types::{
 };
 // test-only: 状态快照/路由错误断言。
 #[cfg(test)]
-use view_model_layer::types::{KIND_STATE_CHANGE, ServiceState};
+use view_model_layer::types::KIND_STATE_CHANGE;
+use view_model_layer::types::{InstanceId, ServiceState};
 use view_model_layer::types::KIND_ROUTE_ERROR;
 // test-only: 契约 marker 断言 / 测试服务 stub (mod tests 经 use super::* 取)。
 #[cfg(test)]
@@ -572,6 +573,64 @@ impl ServiceLayer {
         {
             let _ = cx;
             f(&mut self.bus_health)
+        }
+    }
+
+    /// task 5.5 (D14): **每拍泵采样**总线三件 `{pending, listener_backlog,
+    /// states}` → BusHealthVM。脏门在 VM 内 —— 逐项同值返回 `false`,
+    /// 本方法据此**不 notify** (R4 "翻转才唤醒" 在采样路径上的落点;
+    /// notify 的同轮去重只吃同拍重复, 不吃跨拍同值)。
+    pub fn sample_bus(
+        &mut self,
+        cx: Option<&mut App>,
+        pending: usize,
+        listener_backlog: usize,
+        states: &std::collections::HashMap<InstanceId, ServiceState>,
+    ) -> bool {
+        #[cfg(not(test))]
+        {
+            let mut changed = false;
+            self.bus_health
+                .update(cx.expect("生产侧采样须带 cx"), |vm, cx| {
+                    if vm.sample_bus(pending, listener_backlog, states) {
+                        cx.notify();
+                        changed = true;
+                    }
+                });
+            changed
+        }
+        #[cfg(test)]
+        {
+            let _ = cx;
+            self.bus_health.sample_bus(pending, listener_backlog, states)
+        }
+    }
+
+    /// 环境拍 (threads/dropped/sessions) —— 由 threads-pipeline section
+    /// **可见时**回灌 (OS 查询按 spec 受可见性门控, 不进泵); 同脏门。
+    pub fn sample_env(
+        &mut self,
+        cx: Option<&mut App>,
+        threads: Option<u32>,
+        dropped_frames: u64,
+        sessions: usize,
+    ) -> bool {
+        #[cfg(not(test))]
+        {
+            let mut changed = false;
+            self.bus_health
+                .update(cx.expect("生产侧采样须带 cx"), |vm, cx| {
+                    if vm.sample_env(threads, dropped_frames, sessions) {
+                        cx.notify();
+                        changed = true;
+                    }
+                });
+            changed
+        }
+        #[cfg(test)]
+        {
+            let _ = cx;
+            self.bus_health.sample_env(threads, dropped_frames, sessions)
         }
     }
 
