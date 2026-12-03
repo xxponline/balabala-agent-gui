@@ -93,8 +93,22 @@ scripts/acceptance-check.sh            # 扫最近日志
 scripts/acceptance-check.sh --release  # 若跑的是 release 构建
 ```
 
-检查:无 ERROR 级记录、无 `window not found`、无 panic 痕迹、
-无 double-lease 相关字样;有正常启动/装载里程碑。
+检查:无 panic、无 double-lease;`window not found` / ERROR / WARN 列
+⚠ 人工判断(见下"已知旧账")。
+
+> **日志路径实况(2026-12-03 首次实跑校正)**:
+> `ProjectDirs(qualifier="com.balabala", org="", app=…)` 在 macOS 解析为
+> `~/Library/Application Support/com.balabala.balabala-agent-gui/logs`
+> (org 为空 → 两段直接拼接, 不是 `com.balabala/<app>`);文件名
+> `balabala-agent-gui_r<date>_<time>.log` + `…_rCURRENT.log`(非 `.jsonl`)。
+> 脚本已按实况修正。
+
+## 已知旧账(过检时看到不算回归)
+
+| 现象 | 判据 |
+|---|---|
+| `handling active status change for window WindowId(..): window not found` (ERROR) | 既有债:15 个历史日志中 **28 处**命中,最早 2026-11-29(本程之前)。成因见 `src/launcher/mod.rs` `handoff()` 注释(Launcher 失活平台事件与摘窗竞态),已有 32ms 延后兜底但仍偶发,上游 `log_err` 非致命。 |
+| 控制台/日志被 `[kameo] actor.handle_message` INFO 淹没 | 既有债:数据面 actor 的逐消息 trace 走 INFO,单次启动 ~1200 行。**非本次改动**,不修(改级别属行为变更),挂 `Docs/pending-decisions.md`。 |
 
 ## 判定
 

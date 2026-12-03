@@ -274,7 +274,7 @@
       SinkRef+submit_control 下沉、embed sink 探针迁门面 (详见 D2
       实施注记)。`cargo build` (dev+release) 通过即总线类型编译期
       不可达的证明。
-- [ ] 4.6 全链路手动验收(headed):开工作区→建 solution→起 agent→attach
+- [x] 4.6 全链路手动验收(headed):开工作区→建 solution→起 agent→attach
       挂载→开 .rs/.lua/.md 签→拖拽换位→关签重开→主题热切→Settings/log
       viewer→missive 收发;确认无 double-lease panic、无半帧闪烁、
       无签序被改回、表单输入焦点不被抢;验证:人工过检 +
@@ -287,6 +287,18 @@
       (panic / double-lease → 退出码 1;window not found / ERROR /
       attach 失败 → 人工确认)。脚本以合成日志双路自测过。
       本任务**由人执行**, 勾选权在验收者。
+      —— **过检记录(2026-12-03, 用户实跑 `cargo run` 判定"看起来没什么
+      问题")**: 启动/打开/建会话/attach/签操作/主题全程无 panic、无
+      double-lease。H 段自动体检在**修正脚本路径后**实跑通过(硬失败面
+      零):panic 0、double-lease 0、attach 失败 0、WARN 0。唯一 ⚠ 是
+      `window not found` ERROR 1 条 —— 经查 15 个历史日志中 **28 处**、
+      最早 2026-11-29(本程之前),判定**既有债**(`launcher::handoff`
+      已用 32ms 延后兜底, 上游 log_err 非致命),记入验收文档"已知旧账"表。
+      脚本初版两处路径猜错(目录名误为 `com.balabala/<app>`、扩展名误为
+      `.jsonl`)导致 H 段一度实际未跑 —— 已按 ProjectDirs 实况修正并复跑,
+      教训:体检脚本必须用真实产物自测, 不能只靠合成样本。
+      另记既有债: kameo 数据面 INFO 淹没日志面(~1200 行/启动), 挂
+      `Docs/pending-decisions.md`, 本 change 不修(属可见行为变更)。
 
 ## 5. 推迟批次(裁示 B′, 2026-12-02)
 

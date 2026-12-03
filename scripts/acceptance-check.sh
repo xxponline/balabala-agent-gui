@@ -4,12 +4,20 @@
 # window not found。用法: scripts/acceptance-check.sh [--release]
 set -uo pipefail
 
-DIR="$HOME/Library/Application Support/com.balabala/balabala-agent-gui/logs"
-if [[ ! -d "$DIR" ]]; then
-  DIR="${XDG_DATA_HOME:-$HOME/.local/share}/balabala-agent-gui/logs"
+# ProjectDirs(qualifier="com.balabala", org="", app="balabala-agent-gui")
+# 在 macOS 解析为 "com.balabala.balabala-agent-gui" (org 空 → 两段拼接),
+# 文件名为 `balabala-agent-gui_r<date>_<time>.log` (非 jsonl)。
+DIRS=(
+  "$HOME/Library/Application Support/com.balabala.balabala-agent-gui/logs"
+  "${XDG_DATA_HOME:-$HOME/.local/share}/balabala-agent-gui/logs"
+)
+DIR=""
+for d in "${DIRS[@]}"; do [[ -d "$d" ]] && DIR="$d" && break; done
+if [[ -z "$DIR" ]]; then
+  echo "✗ 未找到日志目录 (查过: ${DIRS[*]})"; exit 2
 fi
 
-LATEST=$(ls -t "$DIR"/*.jsonl 2>/dev/null | head -1 || true)
+LATEST=$(ls -t "$DIR"/*.log 2>/dev/null | head -1 || true)
 if [[ -z "${LATEST:-}" ]]; then
   echo "✗ 未找到日志文件: $DIR"; exit 2
 fi

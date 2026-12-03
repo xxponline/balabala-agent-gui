@@ -806,3 +806,22 @@ std::io::Write as _` (`src/app.rs`), 现在 `cargo test --no-run` 零 unused。
 `allow_parking` 规避及其代价、建议修法 (运行期 `test_scheduler_created()` /
 `pump_ui_events` 去 cfg 并公开)。**只挂账不改码**, 我们的 pin 仍是 `7dc431e`
 不动。若上游日后根治, 本仓可把这些 `allow_parking` 换回确定性手动泵。
+
+## 待定:kameo 数据面 INFO 日志淹没日志面
+
+**现象**(2026-12-03 4.6 实跑实测):单次启动 1254 行日志里 ~1200 行是
+`INFO [kameo] actor.handle_message; actor.name="RpcActor" … message=
+pi_shell_rs::rpc::client::ClientEvent`(逐消息 trace 走 INFO 级)。后果:
+① 日志文件快速膨胀;② log viewer / debug 控制台里真正的 ERROR 被埋;
+③ 4.6"无新增 error 级日志"的判据要人肉翻 1200 行才能确认。
+
+**为何不在本 change 修**:`introduce-view-model-layer` 承诺用户可见行为
+不变,而把日志级别从 INFO 降到 DEBUG 属可见行为变更(日志内容变);
+且该日志来自上游 `kameo` 依赖的自身 instrumentation,降级要在
+`logging::init` 加 per-target 过滤规则(`RUST_LOG` 已支持,但默认值未设)。
+
+**候选修法**:`logging::InitOptions::production()` 的 `spec` 默认值加
+`kameo=debug,pi_shell_rs::rpc=debug`(仅这两条 target,不动全局级别);
+或对齐"数据面豁免"(design D7)把数据面 trace 统一降级。
+**验收**:启动一次,日志行数从 ~1200 降到 <100,ERROR 级一条不丢。
+
