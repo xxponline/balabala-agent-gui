@@ -120,7 +120,7 @@ impl SolutionVM {
 /// delete-worktree 会话前置门的**判决本体**(task 2.10, D26; change
 /// agent-worktree-sessions D2 路线 A)。
 ///
-/// 原实现把 `std::fs::canonicalize` 混在判决里(app.rs 内联闭包)——
+/// 原实现把 `fs::canonicalize` 磁盘调用混在判决里(app.rs 内联闭包)——
 /// "判决里混了 IO"是第三类越界。现拆开:
 /// - 规范化归宿主能力(`crate::host::canonicalize_or_self`),shell 在
 ///   事件边界把一切路径**先规范后入参**;
