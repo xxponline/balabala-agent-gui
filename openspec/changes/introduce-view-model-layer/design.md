@@ -711,6 +711,27 @@ begin_open(path):
 期泵是 8ms — 若超时按拍计,同一句"未响应"会比今天早到约 6 倍。`Instant` 属 std,
 不破零 gpui;无头测试预置一个已过期 `deadline` 即可走超时臂,不必装假时钟。
 
+实施补记(2.8 落地时, 2026-12-03):
+
+- **草图偏差**:不设驻留 `Ready(TreeSnapshot)` —— 快照经 `note_reply`
+  一次过交壳喂 `commit_open`,成功即回 Idle;大对象不在 VM 过夜。
+- **重试改时间闸**:`Pending.next_try_at += 50ms`(非按拍扣),8ms burst
+  期不会提前烧完 `SUBMIT_TRIES`;常量 100 留作"重试烧穿"兜底臂
+  (余次 0 且无 corr → 立即点名"不可达",不等满 5s)。
+- **死线两段共用**:原实现 submit 5s + 回执 5s 各计,最坏 10s;现自
+  进入 Pending 起 5s 一把闸。实测正常路径 <100ms 落定,不可见差异;
+  真要 10s 的场景本身就是要放弃的场景。
+- **对话框 lease 位移**:超时/服务判死在 `advance_open`(update lease
+  内)只记 `TerminalApp.open_fatal`,50ms 主循环与 8ms burst 在
+  update 返回后取走执行 `surface_fatal`(D8 合同不破);probe 失败支
+  仍在 spawn task 里 lease 外直调,同今。
+- **换 attempt 即清账**:`open_now` 返回被覆盖 attempt 的在途 corr,
+  壳立刻 `abandon_load` —— 旧实现靠旧 task 自然超时回收,状态机
+  化后无残留路径。
+- **测试驱动面**:泵是唯一驱动者后,`wait_startup_settled`/两处等待
+  助手每轮代泵一次(`poll_sessions`),`two_begin_opens` 等竞态测试
+  **断言零改写**;非测试区 `thread::sleep` 随两轮询删除归零。
+
 附带收益:**"切换清场"不再是第五条手抄链路**。换 workspace ⇒ SessionsVM 成员
 清空 ⇒ 账本空 ⇒ align 摘签、摘 sink、销组件。今天 `commit_open` 里逐 id
 `tell(KIND_CLOSE)` 的手写循环(D24)变成判决的推论。因 D13 本 change 不实现

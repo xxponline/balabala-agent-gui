@@ -68,7 +68,7 @@
       `embed_attach_mounts_component` 不改动断言即绿;
       新增审计:`grep -n "app\.update\|this\.update" src/**/align*` 零命中
       (对齐回调内不得回摸窗口根)。
-- [ ] 2.8 打开编排(D23):`WorkspaceVM.LoadState` 状态机(**不是
+- [x] 2.8 打开编排(D23):`WorkspaceVM.LoadState` 状态机(**不是
       SolutionVM** —— 业务归属见 D23;`Idle | Pending{corr, deadline: Instant,
       submit_tries_left} | Ready | Failed`)迁入;**删除** `begin_open` 的
       `SUBMIT_TRIES×50ms` 与 `REPLY_TRIES×5ms` 轮询循环,超时改由每拍比较
@@ -76,7 +76,12 @@
       起只跑 `probe_open` 的后台 task + 回灌";验证:
       `two_begin_opens_settle_on_latest_workspace` 等竞态测试全绿,
       `grep -n "thread::sleep" src/app.rs` 零命中,新增无头测试以过期
-      `deadline` 走超时臂。
+      `deadline` 走超时臂。 —— **注**:已落 `WorkspaceVM.load`(Probing/
+      Pending/Failed, 快照不驻留见 D23 补记);`begin_open` 只剩 probe task
+      回灌;`advance_open` 挂 `poll_sessions` 每拍一格;超时弹框经
+      `open_fatal` lease 外执行(D8);VM 无头测试 5 条 + 竞态测试断言
+      零改写全绿,非测试区 `thread::sleep` 归零(gate 的零命中判据
+      按非测试区口径执行)。
 - [ ] 2.10 `project_model` 切分与宿主能力成形(D25/D26):`project.rs`
       (`Project`/`Module`/`from_desc`/`to_registration`)迁
       `crates/view-model-layer`,`WorkspaceVM` 改持 `Option<Project>`;

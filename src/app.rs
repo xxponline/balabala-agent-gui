@@ -6,7 +6,8 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+use view_model_layer::LoadResolved;
 
 use gpui_kit::base::dock::PanelId;
 use gpui_kit::component::dock::{DockArea, DockPlacement};
@@ -109,6 +110,11 @@ pub struct TerminalApp {
     /// 在途工作区打开任务 (begin_open 独立存根 — 不能与对话任务互顶,
     /// 否则 picker 回调里触发的 begin_open 会取消自己)
     _open_task: Option<Task<()>>,
+    /// task 2.8 (D23): 打开失败的延后弹框位 —— `advance_open` 在 lease 内
+    /// 只记不弹, 50ms 主循环 / 8ms burst 在 update 返回后取走执行
+    /// `surface_fatal` (D8: 阻塞对话框不得位于 update 内)。测试构建
+    /// no-op, 观测面仍是 `workspace.open_failure`。
+    open_fatal: Option<String>,
     /// 系统外观订阅 (add-light-dark-theme D1): 启动同步 + 热切换时重新
     /// sync 主题; 存实体上保活 (drop 即退订)
     _appearance_subscription: Subscription,
@@ -270,6 +276,9 @@ impl TerminalApp {
             _input_drain_task: None,
             _dialog_task: None,
             _open_task: None,
+            // task 2.8 (D23): 打开失败延后弹框位 —— advance_open 记,
+            // 循环体 update 返回后 lease 外 surface_fatal (D8)。
+            open_fatal: None,
             _appearance_subscription: appearance_subscription,
             open_tabs: HashMap::new(),
             sol_config_panel: None,
@@ -439,120 +448,97 @@ impl TerminalApp {
     /// 原 `request_workspace_open` (picker + 三支门控) 已随切换口删除,
     /// rfd 胶水归入 `crate::launcher` (launcher-startup 4.2)。
     pub fn begin_open(&mut self, path: PathBuf, cx: &mut Context<Self>) -> u64 {
-        // task 2.6 (D15 修正): epoch 计数住在 WorkspaceVM
-        let epoch = self.service_layer.workspace.begin_attempt();
+        // task 2.8 (D23): 编排归 WorkspaceVM.LoadState —— 本函数只剩
+        // "起 epoch + 起只跑 probe_open 的后台 task + 回灌"。原
+        // SUBMIT_TRIES×50ms / REPLY_TRIES×5ms 两个轮询循环删除,
+        // 提交重试/回执拉取/超时判据由 poll_sessions 每拍推一格。
+        self.open_fatal = None; // 上一次的延后对话框作废
+        let (epoch, stale_corr) =
+            self.service_layer.workspace.open_now(path.clone(), Instant::now());
+        if let Some(c) = stale_corr {
+            self.service_layer.abandon_load(c); // 被覆盖 attempt 的在途台账, 换页即清
+        }
         let task = cx.spawn(async move |this, cx: &mut AsyncApp| {
-            let probe = {
-                let p = path.clone();
-                cx.background_executor()
-                    .spawn(async move { probe_open(&p) })
-                    .await
-            };
-            // marker 探测后 solutions 加载归 solution 服务 (design D8:
-            // GUI 一律 ask; 回执 = Result<TreeSnapshot, OpError>)
-            let outcome = match probe {
-                OpenProbe::Failure(msg) => OpenOutcome::Failure(msg),
+            // fs 探测属宿主能力 (D25), 真实后台线程跑 —— 结果只回灌 VM,
+            // 不再由本 task 驱动泵 (run_until_parked 不等它, 观测面同今)。
+            let p = path.clone();
+            let probe = cx.background_executor().spawn(async move { probe_open(&p) }).await;
+            match probe {
                 OpenProbe::Valid => {
-                    // pull 模式纪律 (D6/D8): submit + 泵拉取 — one-shot await
-                    // 会被确定性测试调度器判死 (外线程唤醒)。装载竞态 (loading
-                    // 期提交/路由失败) 限时限次重试, 每轮真实让时给服务线程
-                    // 调度窗口 (pdm 前科同款处置)。
-                    const SUBMIT_TRIES: u32 = 100; // 50ms x 100 = 5s
-                    const REPLY_TRIES: u32 = 1000; // 5ms x 1000 = 5s
-                    let mut last_err = "solution 服务不可达".to_string();
-                    let mut attempt = 0u32;
-                    let corr = loop {
-                        if attempt >= SUBMIT_TRIES {
-                            break None;
-                        }
-                        let submitted = this.update(cx, |app, _| {
-                            app.service_layer
-                                .submit_solution_load(Payload::new(LoadReq {
-                                    workspace_dir: path.clone(),
-                                }))
-                        });
-                        match submitted {
-                            Ok(Ok(corr)) => break Some(corr),
-                            Ok(Err(e)) => last_err = format!("solution 服务不可达: {e}"),
-                            Err(_) => break None, // app 消亡
-                        }
-                        attempt += 1;
-                        cx.background_executor()
-                            .spawn(async {
-                                std::thread::sleep(Duration::from_millis(50));
-                            })
-                            .await;
-                    };
-                    let mut outcome = OpenOutcome::Failure(last_err);
-                    if let Some(corr) = corr {
-                        let mut waited = 0u32;
-                        loop {
-                            // 泵拉取 (mailbox pull — 无跨线程唤醒)
-                            let got = this.update(cx, |app, _| {
-                                app.service_layer.pump();
-                                app.service_layer.take_load_result(corr)
-                            });
-                            match got {
-                                Ok(Some(Ok(snap))) => {
-                                    outcome = OpenOutcome::Ready(snap);
-                                    break;
-                                }
-                                Ok(Some(Err(e))) => {
-                                    outcome = OpenOutcome::Failure(e.to_string());
-                                    break;
-                                }
-                                Ok(None) => {
-                                    waited += 1;
-                                    if waited >= REPLY_TRIES {
-                                        this.update(cx, |app, _| {
-                                            app.service_layer.abandon_load(corr);
-                                        })
-                                        .ok();
-                                        outcome =
-                                            OpenOutcome::Failure("solution 服务未响应".to_string());
-                                        break;
-                                    }
-                                    cx.background_executor()
-                                        .spawn(async {
-                                            std::thread::sleep(Duration::from_millis(5));
-                                        })
-                                        .await;
-                                }
-                                Err(_) => break, // app 消亡: outcome 保持 Failure
-                            }
-                        }
-                    }
-                    outcome
+                    // 死线自 probe 通过起算 —— 原实现 submit 轮询也在 probe
+                    // 后开跑, 5s 预算口径不变。
+                    this.update(cx, |app, _| {
+                        app.service_layer.workspace.note_probe_ok(epoch, Instant::now())
+                    })
+                    .ok();
                 }
-            };
-            match outcome {
-                OpenOutcome::Failure(msg) => {
-                    // epoch 检查与记录合一次 update; 对话框在 lease 外 (D8)
+                OpenProbe::Failure(msg) => {
+                    // epoch 守卫 + open_failure 记录合一次 update;
+                    // 对话框在 lease 外 (D8)。
                     let fresh = this
                         .update(cx, |app, _| {
-                            if app.service_layer.workspace.load_epoch == epoch {
-                                app.service_layer.workspace.open_failure = Some(msg.clone());
-                                true
-                            } else {
-                                false
-                            }
+                            app.service_layer.workspace.note_probe_failed(epoch, &msg)
                         })
                         .unwrap_or(false);
                     if fresh {
                         surface_fatal(&msg); // 正式: 错误框 + 退出; 测试: no-op
                     }
                 }
-                outcome => {
-                    this.update(cx, |app, cx| {
-                        app.commit_open(epoch, path, outcome, cx);
-                    })
-                    .ok();
-                }
             }
         });
         self._open_task = Some(task);
         epoch
     }
+
+    /// 打开编排每拍推一格 (task 2.8, D23): 超时臂 → submit 重试 →
+    /// 回执拉取, 一次至多一事 —— 取代 begin_open 的两个轮询循环,
+    /// 泵 (50ms 主循环 / 8ms×10 burst / 测试手驱) 是唯一驱动者。
+    /// 对话框延后: 只记 `open_fatal`, 循环体在 update lease **外**
+    /// `surface_fatal` (D8: 阻塞弹框不得位于 update 内)。
+    fn advance_open(&mut self, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        // 1) 超时臂: 死线过线, 或 submit 重试烧穿且无 corr (点名口径同今天)
+        if let Some((abandon, msg, _epoch)) = self.service_layer.workspace.note_expired(now) {
+            if let Some(c) = abandon {
+                self.service_layer.abandon_load(c);
+            }
+            self.open_fatal = Some(msg);
+            return;
+        }
+        // 2) submit 重试 (时间闸 50ms — 8ms burst 期不会提前烧完余次)
+        if let Some((epoch, path)) = self.service_layer.workspace.next_try(now) {
+            match self
+                .service_layer
+                .submit_solution_load(Payload::new(LoadReq { workspace_dir: path }))
+            {
+                Ok(corr) => self.service_layer.workspace.note_submitted(epoch, corr),
+                Err(e) => self
+                    .service_layer
+                    .workspace
+                    .note_submit_err(epoch, format!("solution 服务不可达: {e}")),
+            }
+            return;
+        }
+        // 3) 回执拉取 (mailbox pull — 无跨线程唤醒; 无件 = 本拍无事)
+        if let Some((epoch, corr)) = self.service_layer.workspace.poll_corr() {
+            let Some(res) = self.service_layer.take_load_result(corr) else {
+                return;
+            };
+            let mapped = res.map_err(|e| e.to_string());
+            if let Some(resolved) = self.service_layer.workspace.note_reply(epoch, mapped) {
+                match resolved {
+                    LoadResolved::Ready { epoch, path, snapshot } => {
+                        // 快照一次过喂 commit, 不在 VM 驻留 (D23 偏差注记)
+                        self.commit_open(epoch, path, OpenOutcome::Ready(snapshot), cx);
+                    }
+                    LoadResolved::Failed { msg, .. } => {
+                        self.open_fatal = Some(msg);
+                    }
+                }
+            }
+        }
+    }
+
 
     /// 提交一次打开结果。epoch 不匹配 → 丢弃并返回 false (spec/设计 D5:
     /// 竞态下的旧 load 不得覆盖新状态)。
@@ -1005,9 +991,15 @@ impl TerminalApp {
                 cx.background_executor()
                     .timer(Duration::from_millis(8))
                     .await;
-                let got = weak
-                    .update(cx, |app, cx| app.poll_sessions(cx))
-                    .unwrap_or(false);
+                let (got, fatal) = weak
+                    .update(cx, |app, cx| {
+                        let got = app.poll_sessions(cx);
+                        (got, app.open_fatal.take())
+                    })
+                    .unwrap_or((false, None));
+                if let Some(msg) = fatal {
+                    surface_fatal(&msg); // lease 外 (D8)
+                }
                 if got {
                     break;
                 }
@@ -1022,12 +1014,15 @@ impl TerminalApp {
                 cx.background_executor()
                     .timer(Duration::from_millis(50))
                     .await;
-                let alive = weak
+                let (alive, fatal) = weak
                     .update(cx, |app, cx| {
                         app.poll_sessions(cx);
-                        true
+                        (true, app.open_fatal.take())
                     })
-                    .unwrap_or(false);
+                    .unwrap_or((false, None));
+                if let Some(msg) = fatal {
+                    surface_fatal(&msg); // lease 外 (D8): 错误框 + 退出
+                }
                 if !alive {
                     break;
                 }
@@ -1048,6 +1043,9 @@ impl TerminalApp {
         if !self.service_layer.pump_once().is_empty() {
             changed = true;
         }
+        // task 2.8 (D23): 打开编排顺泵走一格 (回执同拍可见; 提交重试
+        // 与超时按墙钟判, 与拍频解耦)。
+        self.advance_open(cx);
         // 树镜像变更 → 资产注册同步 (5.2/5.4 装配单点: handoff 交树)
         self.sync_asset_registration(cx);
         // 书信存储随工作区绑定（服务未就绪时下次 pump 自愈重试）。
@@ -3630,6 +3628,11 @@ pub(crate) mod tests {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
             cx.run_until_parked();
+            // task 2.8 (D23): 泵是唯一驱动者 —— 打开编排随拍推进,
+            // 等待助手必须代泵 (与 wait_sol_settled 同款)。
+            app.update(cx, |app, cx| {
+                app.poll_sessions(cx);
+            });
             if cx.update(|cx| pred(app.read(cx))) {
                 return;
             }
@@ -3811,7 +3814,16 @@ pub(crate) mod tests {
             app.begin_open(ws_old.clone(), cx); // epoch 1
             app.begin_open(ws_new.clone(), cx); // epoch 2 — 立即覆盖
         });
-        cx.run_until_parked();
+        // task 2.8 (D23): 编排顺泵走 —— 等最后一次打开落定 (断言不变)
+        wait_startup_settled(
+            cx,
+            &app_entity,
+            |app| {
+                app.service_layer.workspace.workspace.is_some()
+                    || app.service_layer.workspace.open_failure.is_some()
+            },
+            "两次 begin_open 只允许最后一次落定",
+        );
         cx.update(|cx| {
             let app = app_entity.read(cx);
             assert_eq!(
@@ -3938,7 +3950,16 @@ pub(crate) mod tests {
         app_entity.update(cx, |app, cx| {
             app.begin_open(ws.clone(), cx);
         });
-        cx.run_until_parked();
+        // task 2.8 (D23): 编排顺泵走 —— 等待助手代泵, 断言原样
+        wait_startup_settled(
+            cx,
+            &app_entity,
+            |app| {
+                app.service_layer.workspace.workspace.is_some()
+                    || app.service_layer.workspace.open_failure.is_some()
+            },
+            "begin_open 落定",
+        );
         let back = cx.update(|cx| {
             let app = app_entity.read(cx);
             assert!(app.service_layer.workspace.open_failure.is_none());
@@ -5323,7 +5344,16 @@ pub(crate) mod tests {
         let ws = temp_dir("chain");
         project_model::create_workspace_files(&ws).unwrap();
         app_entity.update(cx, |app, cx| app.begin_open(ws.clone(), cx));
-        cx.run_until_parked();
+        // task 2.8 (D23): 编排顺泵走 —— 等待助手代泵, 断言原样
+        wait_startup_settled(
+            cx,
+            &app_entity,
+            |app| {
+                app.service_layer.workspace.workspace.is_some()
+                    || app.service_layer.workspace.open_failure.is_some()
+            },
+            "begin_open 落定",
+        );
         cx.update(|cx| assert!(app_entity.read(cx).service_layer.workspace.workspace.is_some(), "工作区已打开"));
 
         // add-solution (5.2: create ask + 镜像/注册同步)
@@ -5684,7 +5714,16 @@ pub(crate) mod tests {
         let ws = temp_dir("reg-add");
         project_model::create_workspace_files(&ws).unwrap();
         app_entity.update(cx, |app, cx| app.begin_open(ws.clone(), cx));
-        cx.run_until_parked();
+        // task 2.8 (D23): 编排顺泵走 —— 等待助手代泵, 断言原样
+        wait_startup_settled(
+            cx,
+            &app_entity,
+            |app| {
+                app.service_layer.workspace.workspace.is_some()
+                    || app.service_layer.workspace.open_failure.is_some()
+            },
+            "begin_open 落定",
+        );
         // 零 solution → 空视图
         cx.update(|cx| {
             let app = app_entity.read(cx);

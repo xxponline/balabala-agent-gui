@@ -58,8 +58,8 @@ use solution_service::service::solution_service_factory;
 pub mod domains;
 
 pub use domains::{
-    AssetVM, BusHealthVM, ConfigVM, CppVM, LuaVM, MissiveVM, SessionsVM, SolutionVM, Workspace,
-    WorkspaceVM,
+    AssetVM, BusHealthVM, ConfigVM, CppVM, LoadResolved, LoadState, LuaVM, MissiveVM, SessionsVM,
+    SolutionVM, Workspace, WorkspaceVM,
 };
 
 /// 入失败 notice 队列 (design D7: 路由键 = action_id, 文案只显示)。

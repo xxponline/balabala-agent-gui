@@ -27,4 +27,4 @@ pub use lua::LuaVM;
 pub use missive::MissiveVM;
 pub use sessions::SessionsVM;
 pub use solution::SolutionVM;
-pub use workspace::{Workspace, WorkspaceVM};
+pub use workspace::{LoadResolved, LoadState, Workspace, WorkspaceVM};
