@@ -10,6 +10,7 @@
 use std::path::PathBuf;
 
 use gpui_kit::base::TestTextExt;
+use gpui_kit::App;
 use gpui_kit::base::dock::PanelId;
 use gpui_kit::component::dock::{BasePanel, DockPlacement, PanelHandle};
 use gpui_kit::test::TestWindowExt;
@@ -39,7 +40,7 @@ impl Render for StubSection {
     }
 }
 
-fn stub_factory(_: &'static str, cx: &mut Context<TerminalApp>) -> AnyView {
+fn stub_factory(_: &'static str, cx: &mut App, _: gpui_kit::WeakEntity<TerminalApp>) -> AnyView {
     cx.new(|_| StubSection).into()
 }
 
@@ -143,7 +144,9 @@ fn section_entity(
 ) -> Entity<DebugSectionPanel> {
     cx.update(|cx| {
         let app = app.read(cx);
-        let panel_id = *app.debug_tabs.get(id).expect("dedup 表登记 section");
+        let panel_id = app
+            .tab_panel_id(view_model_layer::TabKind::DebugSection, id, cx)
+            .expect("账本登记 section");
         let area = app.dock_area.read(cx);
         let handle = area.panel(panel_id).expect("section 在 dock 中");
         let wrapped = PanelHandle::of(handle).expect("panel_handle 包装");
@@ -206,10 +209,9 @@ fn section_opens_after_console_and_focuses(cx: &mut TestAppContext) {
         "尾插: console 仍 index 0 (spec: 尾插在 console 后)"
     );
     let section_id = cx.update(|cx| {
-        *app.read(cx)
-            .debug_tabs
-            .get("test::tail-insert")
-            .expect("dedup 登记")
+        app.read(cx)
+            .tab_panel_id(view_model_layer::TabKind::DebugSection, "test::tail-insert", cx)
+            .expect("账本登记")
     });
     assert_eq!(after[1], section_id, "section 尾插 index 1");
     assert_eq!(active, 1, "新开签 active");
@@ -282,17 +284,18 @@ fn closed_section_can_be_reopened(cx: &mut TestAppContext) {
 
     open_section_in(cx, handle, &app, "test::reopen");
     let first_id = cx.update(|cx| {
-        *app.read(cx)
-            .debug_tabs
-            .get("test::reopen")
-            .expect("dedup 登记")
+        app.read(cx)
+            .tab_panel_id(view_model_layer::TabKind::DebugSection, "test::reopen", cx)
+            .expect("账本登记")
     });
     let first = section_entity(cx, &app, "test::reopen");
 
     close_section(cx, handle, &app, first);
 
-    let gone = cx.update(|cx| !app.read(cx).debug_tabs.contains_key("test::reopen"));
-    assert!(gone, "关闭摘 dedup (spec: Closing a tab removes its entry)");
+    let gone = cx.update(|cx| {
+        !app.read(cx).tab_open(view_model_layer::TabKind::DebugSection, "test::reopen", cx)
+    });
+    assert!(gone, "关闭即账本摘除 (spec: Closing a tab removes its entry)");
     let (tabs, _) = center_tabs(cx, &app);
     assert_eq!(
         tabs,
@@ -303,10 +306,9 @@ fn closed_section_can_be_reopened(cx: &mut TestAppContext) {
     // 重开 → 全新签 (fresh PanelId)
     open_section_in(cx, handle, &app, "test::reopen");
     let second_id = cx.update(|cx| {
-        *app.read(cx)
-            .debug_tabs
-            .get("test::reopen")
-            .expect("重开后 dedup 重登记")
+        app.read(cx)
+            .tab_panel_id(view_model_layer::TabKind::DebugSection, "test::reopen", cx)
+            .expect("重开后账本重登记")
     });
     let (tabs2, active) = center_tabs(cx, &app);
     assert_eq!(
@@ -351,12 +353,12 @@ fn section_id_independent_of_file_path_identity(cx: &mut TestAppContext) {
     let (file_panel, section_panel) = cx.update(|cx| {
         let app = app.read(cx);
         (
-            app.open_tabs.get(&path).copied(),
-            app.debug_tabs.get(id).copied(),
+            app.tab_panel_id(view_model_layer::TabKind::File, &path, cx),
+            app.tab_panel_id(view_model_layer::TabKind::DebugSection, id, cx),
         )
     });
-    let file_panel = file_panel.expect("文件 dedup 登记");
-    let section_panel = section_panel.expect("section dedup 登记");
+    let file_panel = file_panel.expect("文件账本登记");
+    let section_panel = section_panel.expect("section 账本登记");
     assert_ne!(file_panel, section_panel, "同字符串两套身份 → 不同 PanelId");
     assert!(
         tabs.contains(&file_panel) && tabs.contains(&section_panel),

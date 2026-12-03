@@ -16,30 +16,27 @@
 //! 唯一实现 = 账本记一笔 (D8); 建面由 `build` 在 align 差集时执行。
 
 use std::path::PathBuf;
-use std::sync::Arc;
 
-use gpui_kit::base::dock::PanelView;
-use gpui_kit::{AppContext, Context, Entity, Window};
+use gpui_kit::{AppContext, Window};
 
 use view_model_layer::{Slot, TabKey, TabKind};
 
-use crate::app::TerminalApp;
+use crate::center::surface::{BuiltPanel, TabSurface};
 use crate::property_detail_manager::OpenObject;
-use gpui_kit::component::dock::panel_handle;
 use asset_service::contract::AssetKind;
 
-/// 建面器: 由账本成员键还原面板。返回 `None` = 建不出 (id 未登记 /
-/// 扩展名不在族内), 调用方按"无事"处理 —— 与今天"未认领 no-op"同语义。
-///
-/// 双通道形参 (gpui 结构所迫): `&mut TerminalApp` 写实体字段 (句柄回挂/
-/// 清陈错), `&mut Context<TerminalApp>` 建实体与取 weak —— `Context` 的
-/// Deref 指向 `App` 而非实体 (gpui-pre context.rs:25), 缺前者就摸不到字段。
+/// 建面器: 由账本成员键还原面板 (task 3.4 定型: 在 surface 的上下文里
+/// 跑 —— 实体创建走 surface 的 `Context`, 启动期常驻实体从 `TabSurface::boot`
+/// 取; **不摸 TerminalApp 的 lease** —— D18 审计门"align 内不得
+/// app.update", 面板宿主需要的 weak 句柄是构造期存好的)。
+/// 返回 `None` = 建不出 (id 未登记 / 扩展名不在族内), 调用方按"无事"
+/// 处理 —— 与今天"未认领 no-op"同语义。
 pub type Builder = fn(
+    &mut TabSurface,
     &TabKey,
     &mut Window,
-    &mut TerminalApp,
-    &mut Context<TerminalApp>,
-) -> Option<Arc<dyn PanelView>>;
+    &mut gpui_kit::Context<TabSurface>,
+) -> Option<BuiltPanel>;
 
 /// 认领谓词 (纯函数): OpenObject 管线用; 非对象管线 (id 直开) 恒 false。
 pub type Claims = fn(&OpenObject) -> bool;
@@ -51,6 +48,8 @@ pub struct KindMeta {
     /// 用户拖拽改的是树, 账本与对齐都不插手。
     pub slot: Slot,
     /// 钉死族 (三重含义见模块头) —— 当前只有 Console。
+    /// (D19: 建槽仍走 shell::build, 此位的运行期消费随签序冒烟销。)
+    #[allow(dead_code)]
     pub pinned: bool,
     pub claims: Claims,
     pub build: Builder,
@@ -128,6 +127,8 @@ impl TabRegistry {
         Self { metas }
     }
 
+    /// 全表枚举 (D19 构建期按表产出 surface 的读口; 接线批消费)。
+    #[allow(dead_code)]
     pub fn metas(&self) -> &[KindMeta] {
         &self.metas
     }
@@ -157,133 +158,144 @@ fn claims_file(obj: &OpenObject) -> bool {
 
 // ---------- 建面器 ----------
 
+/// typed 摘除闭包三件套 (见 surface 模块头"typed 墙")。
+fn built<P: gpui_kit::component::dock::Panel + 'static>(panel: gpui_kit::Entity<P>) -> BuiltPanel {
+    BuiltPanel::of(panel)
+}
+
 /// `.rs` / `.lua` → EditorPanel; `.md` → MdPanel (同今两 handler 类)。
 fn build_file(
+    this: &mut TabSurface,
     spec: &TabKey,
     window: &mut Window,
-    _app: &mut TerminalApp,
-    cx: &mut Context<TerminalApp>,
-) -> Option<Arc<dyn PanelView>> {
+    cx: &mut gpui_kit::Context<TabSurface>,
+) -> Option<BuiltPanel> {
     let path = PathBuf::from(&spec.key);
-    let ext = path.extension().and_then(|e| e.to_str()).map(|s| s.to_string()).unwrap_or_default();
-    let obj = OpenObject { path, kind: AssetKind::File };
-    let app = cx.weak_entity();
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_string())
+        .unwrap_or_default();
+    let obj = OpenObject {
+        path,
+        kind: AssetKind::File,
+    };
+    let app = this.app.clone();
     if ext == "md" {
         let panel = cx.new(|cx| {
             crate::property_detail_manager::md_panel::MdPanel::new(&obj, app, window, cx)
         });
-        Some(panel_handle(panel))
+        Some(built(panel))
     } else {
         let panel = cx.new(|cx| {
             crate::property_detail_manager::editor_panel::EditorPanel::new(
                 &obj, app, window, cx,
             )
         });
-        Some(panel_handle(panel))
+        Some(built(panel))
     }
 }
 
-/// LogViewer: 固定单例 (dedup 在账本, 这里只建); 句柄字段回挂同今
-/// (`log_viewer_panel` 供 remove_panel 用, 3.5 由账本句柄位取代)。
+/// LogViewer: 固定单例 (dedup 在账本; 句柄字段已随 3.5 退役, site 表
+/// 就是句柄位)。
 fn build_log_viewer(
+    this: &mut TabSurface,
     _spec: &TabKey,
     window: &mut Window,
-    app: &mut TerminalApp,
-    cx: &mut Context<TerminalApp>,
-) -> Option<Arc<dyn PanelView>> {
-    let weak = cx.weak_entity();
-    let panel_entity: Entity<crate::log_viewer::LogViewerPanel> =
-        cx.new(|cx| crate::log_viewer::LogViewerPanel::new(weak, window, cx));
-    app.log_viewer_panel = Some(panel_entity.clone());
-    Some(panel_handle(panel_entity))
+    cx: &mut gpui_kit::Context<TabSurface>,
+) -> Option<BuiltPanel> {
+    let app = this.app.clone();
+    let panel_entity =
+        cx.new(|cx| crate::log_viewer::LogViewerPanel::new(app, window, cx));
+    Some(built(panel_entity))
 }
 
-/// SolutionForm: 应用内创建表单签 (开签清陈错的副作用留在建面器, 同今)。
+/// SolutionForm: 应用内创建表单签 ("打开即清陈错"上移到开签入口
+/// `open_solution_config_tab` —— 建面器不再需要实体通道)。
 fn build_solution_form(
+    this: &mut TabSurface,
     _spec: &TabKey,
     window: &mut Window,
-    app: &mut TerminalApp,
-    cx: &mut Context<TerminalApp>,
-) -> Option<Arc<dyn PanelView>> {
-    let weak = cx.weak_entity();
-    let panel_entity = cx.new(|cx| {
-        crate::solution_config::SolutionConfigPanel::new(weak, window, cx)
-    });
-    app.sol_config_panel = Some(panel_entity.clone());
-    app.sol_config_error = None; // 打开即清陈错 (错误不跨签存续, 同今)
-    Some(panel_handle(panel_entity))
+    cx: &mut gpui_kit::Context<TabSurface>,
+) -> Option<BuiltPanel> {
+    let app = this.app.clone();
+    let panel_entity =
+        cx.new(|cx| crate::solution_config::SolutionConfigPanel::new(app, window, cx));
+    Some(built(panel_entity))
 }
 
 /// ConfigPanel (settings): spec.key = 面板 id; 未登记 → None (同今 no-op)。
 fn build_config_panel(
+    this: &mut TabSurface,
     spec: &TabKey,
     _window: &mut Window,
-    _app: &mut TerminalApp,
-    cx: &mut Context<TerminalApp>,
-) -> Option<Arc<dyn PanelView>> {
+    cx: &mut gpui_kit::Context<TabSurface>,
+) -> Option<BuiltPanel> {
     let registered = crate::settings::panel_by_id(&spec.key)?;
-    let view = (registered.factory)(registered.id, cx);
-    let app = cx.weak_entity();
-    let panel = cx.new(|cx| crate::settings::panel::SettingsPanel::new(registered.title, view, app, cx));
-    Some(panel_handle(panel))
+    let view = (registered.factory)(registered.id, cx, this.app.clone());
+    let app = this.app.clone();
+    let panel = cx.new(|cx| {
+        crate::settings::panel::SettingsPanel::new(registered.title, view, app, cx)
+    });
+    Some(built(panel))
 }
 
-/// DebugSection: 同 `open_debug_section` 的建面段; release 模块空壳,
-/// 本器随 cfg 消失 (表里也不挂该行)。
+/// DebugSection: 同 `open_debug_section` 的建面段; release 空壳 (表里
+/// 也不挂该行)。
 #[cfg(debug_assertions)]
 fn build_debug_section(
+    this: &mut TabSurface,
     spec: &TabKey,
     _window: &mut Window,
-    _app: &mut TerminalApp,
-    cx: &mut Context<TerminalApp>,
-) -> Option<Arc<dyn PanelView>> {
+    cx: &mut gpui_kit::Context<TabSurface>,
+) -> Option<BuiltPanel> {
     let section = crate::debug::section_by_id(&spec.key)?;
-    let view = (section.factory)(section.id, cx);
-    let app = cx.weak_entity();
+    let view = (section.factory)(section.id, cx, this.app.clone());
+    let app = this.app.clone();
     let panel = cx.new(|cx| {
         crate::debug::panel::DebugSectionPanel::new(section.title, view, app, cx)
     });
-    Some(panel_handle(panel))
+    Some(built(panel))
 }
 
 #[cfg(not(debug_assertions))]
 fn build_debug_section(
+    _this: &mut TabSurface,
     _spec: &TabKey,
     _window: &mut Window,
-    _app: &mut TerminalApp,
-    _cx: &mut Context<TerminalApp>,
-) -> Option<Arc<dyn PanelView>> {
+    _cx: &mut gpui_kit::Context<TabSurface>,
+) -> Option<BuiltPanel> {
     None
 }
 
-// pinned 三族: 建面 = 交回启动期实体 (align 重建场景; Console 的
-// "换底"另议 —— set_center 已知问题挂账, 见 design Risks/决策 14)。
+// pinned/boot 三族: 建面 = 交回启动期实体 (surface 构造期存好的 boot
+// 句柄; 换底后的 console 由 rebind 重绑, build 不参与)。
 
 fn build_console(
+    this: &mut TabSurface,
     _spec: &TabKey,
     _window: &mut Window,
-    app: &mut TerminalApp,
-    _cx: &mut Context<TerminalApp>,
-) -> Option<Arc<dyn PanelView>> {
-    Some(panel_handle(app.console_surface.clone()))
+    _cx: &mut gpui_kit::Context<TabSurface>,
+) -> Option<BuiltPanel> {
+    Some(built(this.boot.console.clone()))
 }
 
 fn build_asset_tree(
+    this: &mut TabSurface,
     _spec: &TabKey,
     _window: &mut Window,
-    app: &mut TerminalApp,
-    _cx: &mut Context<TerminalApp>,
-) -> Option<Arc<dyn PanelView>> {
-    Some(panel_handle(app.asset_overview.clone()))
+    _cx: &mut gpui_kit::Context<TabSurface>,
+) -> Option<BuiltPanel> {
+    Some(built(this.boot.asset.clone()))
 }
 
 fn build_missives(
+    this: &mut TabSurface,
     _spec: &TabKey,
     _window: &mut Window,
-    app: &mut TerminalApp,
-    _cx: &mut Context<TerminalApp>,
-) -> Option<Arc<dyn PanelView>> {
-    Some(panel_handle(app.missives_panel.clone()))
+    _cx: &mut gpui_kit::Context<TabSurface>,
+) -> Option<BuiltPanel> {
+    Some(built(this.boot.missives.clone()))
 }
 
 #[cfg(test)]

@@ -131,7 +131,7 @@ impl TabsVM {
     ///
     /// 幂等: 同集重复对差 = false (no change), 破"remove → on_removed →
     /// 回写 → 再 remove"的递归。
-    pub fn reconcile(&mut self, slot: Slot, present: &IndexSet<TabKey>) -> bool {
+    pub fn reconcile(&mut self, slot: Slot, present: &[TabKey]) -> bool {
         let ledger = &mut self.ledgers[Self::ix(slot)];
         let before = ledger.members.len();
         ledger.members.retain(|k| present.contains(k));
@@ -139,9 +139,109 @@ impl TabsVM {
     }
 }
 
+/// 对齐编辑 (D21 三): `plan` 的输出, dumb `apply` 的输入。
+///
+/// **Remove 先于 Add**(同键重开 = 先摘再插, 不与尾插位次打架);
+/// 两侧各自按序: Remove 按现场序、Add 按账本序 —— 位次真相在树,
+/// 这里只出"增删", 永不出"放哪" (D8: 位置不在 VM)。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TabEdit {
+    Remove(TabKey),
+    Add(TabKey),
+}
+
+/// 纯对齐判决 (D21b: plan 零 window 零 gpui): 账本 vs 现场成员集 →
+/// 最小编辑列。现场传参是**键列表**(壳从 `PaneTree` 读出并经 site 映射
+/// 翻译; 树上认不出的野签不在列表内, 天然不碰 —— 左槽固定面板同律)。
+pub fn plan(members: &[TabKey], present: &[TabKey]) -> Vec<TabEdit> {
+    let mut edits = Vec::new();
+    for p in present {
+        if !members.contains(p) {
+            edits.push(TabEdit::Remove(p.clone()));
+        }
+    }
+    for m in members {
+        if !present.contains(m) {
+            edits.push(TabEdit::Add(m.clone()));
+        }
+    }
+    edits
+}
+
+/// `plan` 结果对现场的语义作用 (纯, 供性质测试与壳对账): Remove 摘除、
+/// Add 尾插。返回作用后的现场集。
+pub fn apply_to_site(present: &[TabKey], edits: &[TabEdit]) -> Vec<TabKey> {
+    let mut site: Vec<TabKey> = present.to_vec();
+    for e in edits {
+        match e {
+            TabEdit::Remove(k) => site.retain(|p| p != k),
+            TabEdit::Add(k) => {
+                if !site.contains(k) {
+                    site.push(k.clone());
+                }
+            }
+        }
+    }
+    site
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 3.3 验收面①: 现场已一致 → plan == [] (零 dock 调用的判据)。
+    #[test]
+    fn plan_is_empty_when_aligned() {
+        let m = vec![TabKey::new(TabKind::Console, "main"), TabKey::new(TabKind::File, "a.rs")];
+        assert_eq!(plan(&m, &m), vec![]);
+        assert_eq!(plan(&[], &[]), vec![]);
+    }
+
+    /// 3.3 验收面②: `align(align(x)) == align(x)` —— 对 (members,
+    /// apply_to_site(present, plan)) 再 plan 恒空 (收敛不动点)。
+    #[test]
+    fn plan_converges_to_a_fixed_point() {
+        let members: Vec<TabKey> = ["a", "b", "c"]
+            .iter()
+            .map(|k| TabKey::new(TabKind::File, *k))
+            .collect();
+        for present_seed in [
+            vec![],
+            vec![TabKey::new(TabKind::File, "x")],
+            members.clone(),
+            vec![TabKey::new(TabKind::File, "b"), TabKey::new(TabKind::File, "zz")],
+        ] {
+            let once = plan(&members, &present_seed);
+            let site1 = apply_to_site(&present_seed, &once);
+            let twice = plan(&members, &site1);
+            assert!(twice.is_empty(), "二次对齐必须不动: seed={present_seed:?} got={twice:?}");
+            // 收敛终点 = 账本**集**; 顺序归现场 (存活者保位 + 尾插),
+            // 树才是次序真相 (D8) —— 这里按集合比。
+            let mut got = site1.clone();
+            got.sort_by(|a, b| a.kind.cmp(&b.kind).then(a.key.cmp(&b.key)));
+            let mut want = members.clone();
+            want.sort_by(|a, b| a.kind.cmp(&b.kind).then(a.key.cmp(&b.key)));
+            assert_eq!(got, want, "收敛终点 = 账本集");
+        }
+    }
+
+    /// 增删次序纪律: Remove 全在 Add 前; Add 按账本序 (尾插稳定性)。
+    #[test]
+    fn edits_remove_then_add_in_ledger_order() {
+        let a = TabKey::new(TabKind::File, "a");
+        let b = TabKey::new(TabKind::File, "b");
+        let stale = TabKey::new(TabKind::File, "old1");
+        let stale2 = TabKey::new(TabKind::File, "old2");
+        let edits = plan(&[a.clone(), b.clone()], &[stale.clone(), a.clone(), stale2.clone()]);
+        assert_eq!(
+            edits,
+            vec![
+                TabEdit::Remove(stale),
+                TabEdit::Remove(stale2),
+                TabEdit::Add(b.clone()),
+            ]
+        );
+    }
 
     /// 3.2 验收面①: 族间同串不撞、族内去重、跨槽同键不重复。
     #[test]
@@ -171,14 +271,13 @@ mod tests {
             vm.open(Slot::Center, k.clone());
         }
         // 树里只剩 x,y (用户点了 z 的 X)
-        let present: IndexSet<TabKey> = [x.clone(), y.clone()].into();
+        let present = vec![x.clone(), y.clone()];
         assert!(vm.reconcile(Slot::Center, &present), "首轮摘 z = 有变化");
         assert!(!vm.reconcile(Slot::Center, &present), "同集重复对差 = 幂等");
         assert_eq!(vm.members(Slot::Center), vec![x.clone(), y]);
         // 他槽不受波及 (无关槽位差集为空 → 零界面动作的数据面前提)
         vm.open(Slot::Right, TabKey::new(TabKind::Missives, "inbox"));
-        let right_present: IndexSet<TabKey> =
-            [TabKey::new(TabKind::Missives, "inbox")].into();
+        let right_present = vec![TabKey::new(TabKind::Missives, "inbox")];
         assert!(!vm.reconcile(Slot::Right, &right_present), "同集对差 = 零变化");
         assert_eq!(vm.ledger(Slot::Center).members.len(), 2, "center 不被右槽回边踩");
         // 业务关签走 close

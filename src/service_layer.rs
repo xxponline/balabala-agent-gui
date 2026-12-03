@@ -206,6 +206,9 @@ impl ServiceLayer {
     /// 落地已迁 `ViewModelRoot::pump_once`（按域归组返回入站件）；本方法
     /// 保留 `bool` 契约（有件 = true）。泵节奏与"取到帧即停"判据在调用方
     /// 不变（task 1.4 再把调用点切到 `pump_once`）。
+    /// 兼容驱动口: 新代码一律 pump_once (task 1.4); begin_open 轮询删除后
+    /// 生产无调用点, 只剩同文件测试在驱 —— cfg(test) 挂身。
+    #[cfg(test)]
     pub fn pump(&mut self) -> bool {
         !self.root.pump_once().is_empty()
     }

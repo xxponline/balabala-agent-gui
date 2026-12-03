@@ -17,9 +17,7 @@ use std::path::{Path, PathBuf};
 
 use gpui_kit::base::dock::{PanelEvent, PanelId};
 use gpui_kit::component::ActiveTheme;
-use gpui_kit::component::dock::{
-    BasePanel, DockPlacement, Panel as ComponentPanel, panel_handle,
-};
+use gpui_kit::component::dock::{BasePanel, Panel as ComponentPanel};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::base::TestTextExt;
 use gpui_kit::{
@@ -74,6 +72,8 @@ impl Prechecks {
 }
 
 /// SolutionConfig 表单签实体（PanelView 形态对齐 debug section 签）。
+// task 3.5 (D20): panel_id 同上。
+#[allow(dead_code)]
 pub struct SolutionConfigPanel {
     /// path 输入（焦点即签焦点 — spec: Keystrokes follow the active tab）。
     pub(crate) input: Entity<InputState>,
@@ -170,20 +170,8 @@ impl BasePanel for SolutionConfigPanel {
     /// 签被关闭（用户 × 或成功自关的 remove 落地）→ 摘 dedup（open_tabs 按
     /// panel_id retain）+ 清面板句柄, 同签可重开 fresh（specs/center-tabs:
     /// Closing the form reopens fresh）。
-    fn on_removed(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        let app = self.app.clone();
-        let panel_id = self.panel_id;
-        app.update(cx, |app, _| {
-            app.open_tab_removed(panel_id);
-            if app
-                .sol_config_panel
-                .as_ref()
-                .is_some_and(|p| PanelId::from(p.entity_id()) == panel_id)
-            {
-                app.sol_config_panel = None;
-            }
-        })
-        .ok();
+    fn on_removed(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {
+        // task 3.5 (D20): 回边唯一 —— LayoutChanged 对差, 无表可摘。
     }
 }
 
@@ -397,29 +385,22 @@ impl TerminalApp {
     /// 表单签, 不再弹系统 picker）。dedup 命中 → select 既有签 + 焦点回交
     /// （单实例）；未命中 → 建签尾插（console 恒 index 0）。
     pub fn open_solution_config_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(&panel) = self.open_tabs.get(SOLUTION_CONFIG_TAB_KEY) {
-            self.dock_area
-                .update(cx, |area, cx| area.select_panel(panel, window, cx));
-            self.focus_active_center_panel(window, cx);
-            return;
+        // task 3.5 (D8): 账本单入口; "打开即清陈错" 保留在**新开**臂
+        // (同今 create-only 语义: 已开再点 = select, 不清错)。
+        let fresh = !self.tab_open(
+            view_model_layer::TabKind::SolutionForm,
+            SOLUTION_CONFIG_TAB_KEY,
+            cx,
+        );
+        self.open_tab(
+            view_model_layer::TabKind::SolutionForm,
+            SOLUTION_CONFIG_TAB_KEY.to_string(),
+            window,
+            cx,
+        );
+        if fresh {
+            self.sol_config_error = None; // 陈错不跨签存续 (同今)
         }
-        let app = cx.weak_entity();
-        let panel_entity = cx.new(|cx| SolutionConfigPanel::new(app, window, cx));
-        let panel_id = PanelId::from(panel_entity.entity_id());
-        self.dock_area.update(cx, |area, cx| {
-            area.add_panel_view(
-                panel_handle(panel_entity.clone()),
-                DockPlacement::Center,
-                None,
-                window,
-                cx,
-            );
-        });
-        self.open_tabs
-            .insert(SOLUTION_CONFIG_TAB_KEY.to_string(), panel_id);
-        self.sol_config_panel = Some(panel_entity);
-        self.sol_config_error = None; // 打开即清陈错（错误不跨签存续）
-        self.focus_active_center_panel(window, cx);
     }
 
     /// 成功回执 → 表单签自关（specs/project-model: Successful creation closes
@@ -427,16 +408,13 @@ impl TerminalApp {
     /// 租约内），直接 `remove_panel` 会让 `on_removed` 重入 TerminalApp 撞
     /// double-lease panic；defer 效果只在外层 update 结束后 flush。
     pub(crate) fn close_solution_config_tab(&mut self, cx: &mut Context<Self>) {
-        let Some(panel) = self.sol_config_panel.take() else {
-            return;
-        };
-        let dock = self.dock_area.clone();
-        let entity_id = cx.entity().entity_id();
-        cx.defer(move |app| {
-            app.with_window(entity_id, |window, cx| {
-                dock.update(cx, |area, cx| area.remove_panel(panel, window, cx));
-            });
-        });
+        // task 3.5: 自关 = 账本摘成员, 面板拆除是 align 的推论;
+        // double-lease 纪律由 close_tab 的 defer 承接 (同今)。
+        self.close_tab(
+            view_model_layer::TabKind::SolutionForm,
+            SOLUTION_CONFIG_TAB_KEY,
+            cx,
+        );
     }
 }
 

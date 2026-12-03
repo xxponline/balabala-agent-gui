@@ -15,9 +15,7 @@ use std::time::Duration;
 use gpui_kit::base::TestTextExt;
 use gpui_kit::base::dock::{PanelEvent, PanelId};
 use gpui_kit::component::ActiveTheme;
-use gpui_kit::component::dock::{
-    BasePanel, DockPlacement, Panel as ComponentPanel, panel_handle,
-};
+use gpui_kit::component::dock::{BasePanel, Panel as ComponentPanel};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::{
     App, AppContext, AsyncApp, ClickEvent, Context, Entity, EventEmitter, Focusable, FocusHandle,
@@ -104,6 +102,8 @@ pub fn filtered(entries: &[LogEntry], f: &FilterState) -> Vec<LogEntry> {
 }
 
 /// 日志查看器签面板（PanelView 形态 = solution-config/debug section 同款）。
+// task 3.5 (D20): 同 EditorPanel - 摘表通道暂留。
+#[allow(dead_code)]
 pub struct LogViewerPanel {
     /// 弱引用工作台（on_removed 摘 dedup + 清句柄）。
     app: WeakEntity<TerminalApp>,
@@ -220,20 +220,9 @@ impl BasePanel for LogViewerPanel {
         true // specs/center-tabs delta: viewer 签可关
     }
     /// 关签 → 摘 `open_tabs` dedup + 清句柄（固定 id 可重开 fresh）。
-    fn on_removed(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        let app = self.app.clone();
-        let panel_id = self.panel_id;
-        app.update(cx, |app, _| {
-            app.open_tab_removed(panel_id);
-            if app
-                .log_viewer_panel
-                .as_ref()
-                .is_some_and(|p| PanelId::from(p.entity_id()) == panel_id)
-            {
-                app.log_viewer_panel = None;
-            }
-        })
-        .ok();
+    fn on_removed(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {
+        // task 3.5 (D20): 摘表链路退役 —— 关签的账本回写只有
+        // LayoutChanged 回边一条 (TabSurface::note_layout), 幂等。
     }
 }
 
@@ -517,27 +506,14 @@ impl TerminalApp {
     /// release 常驻）。dedup 命中 → select 既有签 + 交焦（单实例）；
     /// 未命中 → 建签尾插（console 恒 index 0）。
     pub fn open_log_viewer_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(&panel) = self.open_tabs.get(LOG_VIEWER_TAB_KEY) {
-            self.dock_area
-                .update(cx, |area, cx| area.select_panel(panel, window, cx));
-            self.focus_active_center_panel(window, cx);
-            return;
-        }
-        let app = cx.weak_entity();
-        let panel_entity = cx.new(|cx| LogViewerPanel::new(app, window, cx));
-        let panel_id = PanelId::from(panel_entity.entity_id());
-        self.dock_area.update(cx, |area, cx| {
-            area.add_panel_view(
-                panel_handle(panel_entity.clone()),
-                DockPlacement::Center,
-                None,
-                window,
-                cx,
-            );
-        });
-        self.open_tabs.insert(LOG_VIEWER_TAB_KEY.to_string(), panel_id);
-        self.log_viewer_panel = Some(panel_entity);
-        self.focus_active_center_panel(window, cx);
+        // task 3.5 (D8): 账本单入口 (固定键 "log-viewer"); 句柄字段退役,
+        // site 表就是句柄位。
+        self.open_tab(
+            view_model_layer::TabKind::LogViewer,
+            LOG_VIEWER_TAB_KEY.to_string(),
+            window,
+            cx,
+        );
     }
 }
 

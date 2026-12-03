@@ -29,6 +29,6 @@ pub use lua::LuaVM;
 pub use missive::MissiveVM;
 pub use sessions::SessionsVM;
 pub use solution::SolutionVM;
-pub use tabs::{Slot, SlotLedger, TabKey, TabKind, TabsVM};
+pub use tabs::{plan, apply_to_site, Slot, SlotLedger, TabEdit, TabKey, TabKind, TabsVM};
 pub use theme_pref::{Appearance, ThemePreference, ThemePrefVM};
 pub use workspace::{LoadResolved, LoadState, Workspace, WorkspaceVM};

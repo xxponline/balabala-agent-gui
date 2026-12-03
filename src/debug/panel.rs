@@ -56,10 +56,9 @@ impl BasePanel for DebugSectionPanel {
     }
     /// 签被关闭 (或被整体置换) → 摘 section dedup, 同 section 可重开
     /// (specs/center-tabs: Closing a tab removes its entry)。
-    fn on_removed(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        let app = self.app.clone();
-        let panel_id = self.panel_id;
-        app.update(cx, |app, _| app.debug_tab_removed(panel_id)).ok();
+    fn on_removed(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {
+        // task 3.5 (D20): dedup 表退役 —— 关签回写只有 LayoutChanged
+        // 对差一条边 (TabSurface::note_layout), 此处不再重入 TerminalApp。
     }
 }
 

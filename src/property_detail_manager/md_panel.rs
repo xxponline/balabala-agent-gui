@@ -34,6 +34,8 @@ pub enum ViewMode {
 }
 
 /// md 查看面板实体。
+// task 3.5 (D20): 同 EditorPanel - 摘表通道暂留。
+#[allow(dead_code)]
 pub struct MdPanel {
     /// Rendered 态（构造期建好, 切换不重建 — design D3）。
     pub(crate) md_state: Entity<TextViewState>,
@@ -112,10 +114,9 @@ impl BasePanel for MdPanel {
     }
     /// 签被关闭 → 摘 dedup, 保证同对象可重开（specs/center-tabs:
     /// Closing a tab removes its entry）。
-    fn on_removed(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        let app = self.app.clone();
-        let panel_id = self.panel_id;
-        app.update(cx, |app, _| app.open_tab_removed(panel_id)).ok();
+    fn on_removed(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {
+        // task 3.5 (D20): dedup 表退役 —— 关签回写只有 LayoutChanged
+        // 对差一条边 (TabSurface::note_layout), 此处不再重入 TerminalApp。
     }
 }
 

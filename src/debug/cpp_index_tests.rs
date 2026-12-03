@@ -74,7 +74,9 @@ fn section_entity(
 ) -> Entity<DebugSectionPanel> {
     cx.update(|cx| {
         let app = app.read(cx);
-        let panel_id = *app.debug_tabs.get(id).expect("dedup 表登记 section");
+        let panel_id = app
+            .tab_panel_id(view_model_layer::TabKind::DebugSection, id, cx)
+            .expect("账本登记 section");
         let area = app.dock_area.read(cx);
         let handle = area.panel(panel_id).expect("section 在 dock 中");
         let wrapped = PanelHandle::of(handle).expect("panel_handle 包装");

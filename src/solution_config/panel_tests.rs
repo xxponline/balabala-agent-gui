@@ -22,6 +22,9 @@ use gpui_kit::{
 };
 
 use crate::app::TerminalApp;
+use crate::solution_config::SolutionConfigPanel;
+use gpui_kit::App;
+use view_model_layer::TabKind;
 use crate::project_model;
 use crate::solution_config::SOLUTION_CONFIG_TAB_KEY;
 
@@ -126,13 +129,14 @@ fn pump(cx: &mut TestAppContext, app: &Entity<TerminalApp>) {
 fn wait_for(
     cx: &mut TestAppContext,
     app: &Entity<TerminalApp>,
-    mut pred: impl FnMut(&TerminalApp) -> bool,
+    mut pred: impl FnMut(&TerminalApp, &App) -> bool,
     what: &str,
 ) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     loop {
         pump(cx, app);
-        if cx.update(|cx| pred(app.read(cx))) {
+        // task 3.5: 谓词加 &App —— 签在/不在改读账本 (需 tabs 实体读口)
+        if cx.update(|cx| pred(app.read(cx), cx)) {
             return;
         }
         assert!(
@@ -157,7 +161,7 @@ fn seed_and_open(cx: &mut TestAppContext, app: &Entity<TerminalApp>, tag: &str) 
     let ws = temp_dir(tag);
     project_model::create_workspace_files(&ws).unwrap();
     app.update(cx, |app, cx| app.begin_open(ws.clone(), cx));
-    wait_for(cx, app, |a| a.service_layer.workspace.workspace.is_some(), "打开空工作区");
+    wait_for(cx, app, |a, _| a.service_layer.workspace.workspace.is_some(), "打开空工作区");
     ws
 }
 
@@ -180,8 +184,11 @@ fn set_path_in(
     cx.update_window(handle, |_, window, cx| {
         let panel = app
             .read(cx)
-            .sol_config_panel
-            .clone()
+            .tab_entity::<SolutionConfigPanel>(
+                TabKind::SolutionForm,
+                SOLUTION_CONFIG_TAB_KEY,
+                cx,
+            )
             .expect("表单签在场");
         panel.update(cx, |panel, cx| panel.set_path(&path.to_string_lossy(), window, cx));
     })
@@ -201,7 +208,8 @@ fn close_tab_user_style(
             let a = app.read(cx);
             (
                 a.dock_area.clone(),
-                a.sol_config_panel.clone().expect("表单签在场"),
+                a.tab_entity::<SolutionConfigPanel>(TabKind::SolutionForm, SOLUTION_CONFIG_TAB_KEY, cx)
+                    .expect("表单签在场"),
             )
         };
         dock.update(cx, |area, cx| area.remove_panel(panel, window, cx));
@@ -227,7 +235,7 @@ fn entry_opens_tab_after_console_and_dedups(cx: &mut TestAppContext) {
     assert_eq!(panels[0], console_id(cx, &app), "console 恒 index 0");
     assert_eq!(panels[1], panels[active], "新签即 active");
     assert!(
-        cx.update(|cx| app.read(cx).open_tabs.contains_key(SOLUTION_CONFIG_TAB_KEY)),
+        cx.update(|cx| app.read(cx).tab_open(TabKind::SolutionForm, SOLUTION_CONFIG_TAB_KEY, cx)),
         "dedup key 已登记"
     );
     let texts = render_texts(handle, cx);
@@ -267,7 +275,7 @@ fn close_tab_reopens_fresh(cx: &mut TestAppContext) {
 
     close_tab_user_style(cx, handle, &app);
     assert!(
-        !cx.update(|cx| app.read(cx).open_tabs.contains_key(SOLUTION_CONFIG_TAB_KEY)),
+        !cx.update(|cx| app.read(cx).tab_open(TabKind::SolutionForm, SOLUTION_CONFIG_TAB_KEY, cx)),
         "关签摘 dedup (spec: Closing the form reopens fresh)"
     );
     assert_eq!(center_tabs(cx, &app).0.len(), 1, "回 console 单签");
@@ -291,7 +299,9 @@ fn precheck_rows_gate_submit(cx: &mut TestAppContext) {
     assert!(
         cx.update(|cx| {
             let a = app.read(cx);
-            let p = a.sol_config_panel.as_ref().expect("签在场");
+            let p = a
+                .tab_entity::<SolutionConfigPanel>(TabKind::SolutionForm, SOLUTION_CONFIG_TAB_KEY, cx)
+                .expect("签在场");
             !p.read(cx).can_submit(cx)
         }),
         "空输入不可提交"
@@ -308,7 +318,10 @@ fn precheck_rows_gate_submit(cx: &mut TestAppContext) {
     assert!(
         cx.update(|cx| {
             let a = app.read(cx);
-            !a.sol_config_panel.as_ref().unwrap().read(cx).can_submit(cx)
+            !a.tab_entity::<SolutionConfigPanel>(TabKind::SolutionForm, SOLUTION_CONFIG_TAB_KEY, cx)
+                .unwrap()
+                .read(cx)
+                .can_submit(cx)
         }),
         "不存在路径不可提交 (防下次装载 MissingPath 阻断)"
     );
@@ -324,7 +337,9 @@ fn precheck_rows_gate_submit(cx: &mut TestAppContext) {
     assert!(
         cx.update(|cx| {
             let a = app.read(cx);
-            let p = a.sol_config_panel.as_ref().unwrap();
+            let p = a
+                .tab_entity::<SolutionConfigPanel>(TabKind::SolutionForm, SOLUTION_CONFIG_TAB_KEY, cx)
+                .unwrap();
             p.read(cx).can_submit(cx) && p.read(cx).prechecks(cx).all_pass()
         }),
         "workspace 外的合法 root 全过 (spec: Root outside the workspace is accepted)"
@@ -347,7 +362,9 @@ fn flag_checkboxes_render_checked_by_default(cx: &mut TestAppContext) {
     assert!(
         cx.update(|cx| {
             let a = app.read(cx);
-            let p = a.sol_config_panel.as_ref().expect("签在场");
+            let p = a
+                .tab_entity::<SolutionConfigPanel>(TabKind::SolutionForm, SOLUTION_CONFIG_TAB_KEY, cx)
+                .expect("签在场");
             let pr = p.read(cx);
             pr.register_to_asset_manager && pr.git_enabled
         }),
@@ -371,7 +388,10 @@ fn flag_checkboxes_render_checked_by_default(cx: &mut TestAppContext) {
     assert!(
         cx.update(|cx| {
             let a = app.read(cx);
-            !a.sol_config_panel.as_ref().unwrap().read(cx).register_to_asset_manager
+            !a.tab_entity::<SolutionConfigPanel>(TabKind::SolutionForm, SOLUTION_CONFIG_TAB_KEY, cx)
+                .unwrap()
+                .read(cx)
+                .register_to_asset_manager
         }),
         "点击取消勾选"
     );
@@ -399,20 +419,24 @@ fn submit_success_closes_tab_and_appends(cx: &mut TestAppContext) {
     set_path_in(cx, handle, &app, &outside);
 
     // 提交（panel 缝 = click 监听器主体, design D3）
-    let panel = cx.update(|cx| app.read(cx).sol_config_panel.clone().expect("签在场"));
+    let panel = cx.update(|cx| {
+        app.read(cx)
+            .tab_entity::<SolutionConfigPanel>(TabKind::SolutionForm, SOLUTION_CONFIG_TAB_KEY, cx)
+            .expect("签在场")
+    });
     panel.update(cx, |panel, cx| panel.submit(cx));
 
     wait_for(
         cx,
         &app,
-        |a| a.service_layer.tree_view().is_some_and(|t| t.tree().projects.len() == 1),
+        |a, _| a.service_layer.tree_view().is_some_and(|t| t.tree().projects.len() == 1),
         "create 落定",
     );
     // 成功自关 (spec: Successful creation closes the tab)
     wait_for(
         cx,
         &app,
-        |a| !a.open_tabs.contains_key(SOLUTION_CONFIG_TAB_KEY),
+        |a, cx| !a.tab_open(TabKind::SolutionForm, SOLUTION_CONFIG_TAB_KEY, cx),
         "成功自关签",
     );
     assert!(!cx.update(|cx| app.read(cx).sol_config_inflight), "inflight 已清");
@@ -454,7 +478,7 @@ fn duplicate_root_blocks_second_submit(cx: &mut TestAppContext) {
     wait_for(
         cx,
         &app,
-        |a| a.service_layer.tree_view().is_some_and(|t| t.tree().projects.len() == 1),
+        |a, _| a.service_layer.tree_view().is_some_and(|t| t.tree().projects.len() == 1),
         "首次 create 落定",
     );
 
@@ -464,7 +488,10 @@ fn duplicate_root_blocks_second_submit(cx: &mut TestAppContext) {
     assert!(
         cx.update(|cx| {
             let a = app.read(cx);
-            !a.sol_config_panel.as_ref().unwrap().read(cx).can_submit(cx)
+            !a.tab_entity::<SolutionConfigPanel>(TabKind::SolutionForm, SOLUTION_CONFIG_TAB_KEY, cx)
+                .unwrap()
+                .read(cx)
+                .can_submit(cx)
         }),
         "重名 root 不可提交 (spec: Failed precheck blocks submission)"
     );
@@ -473,9 +500,13 @@ fn duplicate_root_blocks_second_submit(cx: &mut TestAppContext) {
         texts.iter().any(|t| t.contains("unique solution: fail")),
         "重名失败行可见: {texts:?}"
     );
-    let panel = cx.update(|cx| app.read(cx).sol_config_panel.clone().unwrap());
+    let panel = cx.update(|cx| {
+        app.read(cx)
+            .tab_entity::<SolutionConfigPanel>(TabKind::SolutionForm, SOLUTION_CONFIG_TAB_KEY, cx)
+            .unwrap()
+    });
     panel.update(cx, |panel, cx| panel.submit(cx)); // 门控: 无动作
-    wait_for(cx, &app, |_| true, "泵一轮");
+    wait_for(cx, &app, |_, _| true, "泵一轮");
     cx.update(|cx| {
         let a = app.read(cx);
         let t = a.service_layer.tree_view().expect("镜像在场");
@@ -511,12 +542,16 @@ fn submit_passes_checkbox_values(cx: &mut TestAppContext) {
     let root_a = temp_dir("flags-root-a");
     open_entry_in(cx, handle, &app);
     set_path_in(cx, handle, &app, &root_a);
-    let panel = cx.update(|cx| app.read(cx).sol_config_panel.clone().unwrap());
+    let panel = cx.update(|cx| {
+        app.read(cx)
+            .tab_entity::<SolutionConfigPanel>(TabKind::SolutionForm, SOLUTION_CONFIG_TAB_KEY, cx)
+            .unwrap()
+    });
     panel.update(cx, |panel, cx| panel.submit(cx));
     wait_for(
         cx,
         &app,
-        |a| {
+        |a, _| {
             a.service_layer
                 .tree_view()
                 .is_some_and(|t| t.solutions.len() == 1)
@@ -530,7 +565,7 @@ fn submit_passes_checkbox_values(cx: &mut TestAppContext) {
     wait_for(
         cx,
         &app,
-        |a| !a.open_tabs.contains_key(SOLUTION_CONFIG_TAB_KEY),
+        |a, cx| !a.tab_open(TabKind::SolutionForm, SOLUTION_CONFIG_TAB_KEY, cx),
         "成功自关",
     );
 
@@ -543,12 +578,16 @@ fn submit_passes_checkbox_values(cx: &mut TestAppContext) {
         window.click("solution-config-flag-register".to_string(), cx);
     })
     .expect("click register flag");
-    let panel = cx.update(|cx| app.read(cx).sol_config_panel.clone().unwrap());
+    let panel = cx.update(|cx| {
+        app.read(cx)
+            .tab_entity::<SolutionConfigPanel>(TabKind::SolutionForm, SOLUTION_CONFIG_TAB_KEY, cx)
+            .unwrap()
+    });
     panel.update(cx, |panel, cx| panel.submit(cx));
     wait_for(
         cx,
         &app,
-        |a| {
+        |a, _| {
             a.service_layer
                 .tree_view()
                 .is_some_and(|t| t.solutions.len() == 2)
@@ -587,14 +626,18 @@ fn unchecking_registration_keeps_project_out_of_asset_tree(cx: &mut TestAppConte
         window.click("solution-config-flag-register".to_string(), cx);
     })
     .expect("click register flag");
-    let panel = cx.update(|cx| app.read(cx).sol_config_panel.clone().unwrap());
+    let panel = cx.update(|cx| {
+        app.read(cx)
+            .tab_entity::<SolutionConfigPanel>(TabKind::SolutionForm, SOLUTION_CONFIG_TAB_KEY, cx)
+            .unwrap()
+    });
     panel.update(cx, |panel, cx| panel.submit(cx));
 
     // solution 行 + project 行出现在左槽 (mirror 落定)
     wait_for(
         cx,
         &app,
-        |a| {
+        |a, _| {
             a.service_layer
                 .tree_view()
                 .is_some_and(|t| t.tree().projects.iter().any(|p| p.root == canon))
@@ -640,7 +683,7 @@ fn unchecking_registration_keeps_project_out_of_asset_tree(cx: &mut TestAppConte
     wait_for(
         cx,
         &app,
-        |a| {
+        |a, _| {
             a.service_layer
                 .asset_view()
                 .is_some_and(|s| matches!(s.state, AssetState::Forest { .. }))
@@ -690,10 +733,14 @@ fn write_failure_shows_inline_and_tab_stays(cx: &mut TestAppContext) {
 
     open_entry_in(cx, handle, &app);
     set_path_in(cx, handle, &app, &outside);
-    let panel = cx.update(|cx| app.read(cx).sol_config_panel.clone().unwrap());
+    let panel = cx.update(|cx| {
+        app.read(cx)
+            .tab_entity::<SolutionConfigPanel>(TabKind::SolutionForm, SOLUTION_CONFIG_TAB_KEY, cx)
+            .unwrap()
+    });
     panel.update(cx, |panel, cx| panel.submit(cx));
 
-    wait_for(cx, &app, |a| a.notice.is_some(), "写失败 notice");
+    wait_for(cx, &app, |a, _| a.notice.is_some(), "写失败 notice");
     cx.update(|cx| {
         let a = app.read(cx);
         // 路由按 action_id (design D7) — 落签即证明, 不再匹配文案
@@ -703,7 +750,7 @@ fn write_failure_shows_inline_and_tab_stays(cx: &mut TestAppContext) {
             a.sol_config_error
         );
         assert!(
-            a.open_tabs.contains_key(SOLUTION_CONFIG_TAB_KEY),
+            a.tab_open(TabKind::SolutionForm, SOLUTION_CONFIG_TAB_KEY, cx),
             "失败时签保留 (spec: the tab stays)"
         );
         assert!(!a.sol_config_inflight, "失败回执清 inflight");
@@ -737,12 +784,16 @@ fn failure_reply_after_close_still_surfaces_notice(cx: &mut TestAppContext) {
 
     open_entry_in(cx, handle, &app);
     set_path_in(cx, handle, &app, &outside);
-    let panel = cx.update(|cx| app.read(cx).sol_config_panel.clone().unwrap());
+    let panel = cx.update(|cx| {
+        app.read(cx)
+            .tab_entity::<SolutionConfigPanel>(TabKind::SolutionForm, SOLUTION_CONFIG_TAB_KEY, cx)
+            .unwrap()
+    });
     panel.update(cx, |panel, cx| panel.submit(cx));
     // 回执到达前关签 (kick 的 8ms 快泵尚未让时 — 关在先, 回执晚到)
     close_tab_user_style(cx, handle, &app);
 
-    wait_for(cx, &app, |a| a.notice.is_some(), "关签后失败回执仍落 notice");
+    wait_for(cx, &app, |a, _| a.notice.is_some(), "关签后失败回执仍落 notice");
     cx.update(|cx| {
         let a = app.read(cx);
         assert!(
@@ -757,7 +808,7 @@ fn failure_reply_after_close_still_surfaces_notice(cx: &mut TestAppContext) {
             a.sol_config_error
         );
         assert!(
-            !a.open_tabs.contains_key(SOLUTION_CONFIG_TAB_KEY),
+            !a.tab_open(TabKind::SolutionForm, SOLUTION_CONFIG_TAB_KEY, cx),
             "签已关"
         );
         assert!(!a.sol_config_inflight, "回执已消费");

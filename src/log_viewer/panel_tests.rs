@@ -119,7 +119,12 @@ fn close_viewer_user_style(
             let a = app.read(cx);
             (
                 a.dock_area.clone(),
-                a.log_viewer_panel.clone().expect("查看器签在场"),
+                a.tab_entity::<crate::log_viewer::LogViewerPanel>(
+                    view_model_layer::TabKind::LogViewer,
+                    LOG_VIEWER_TAB_KEY,
+                    cx,
+                )
+                .expect("查看器签在场"),
             )
         };
         dock.update(cx, |area, cx| area.remove_panel(panel, window, cx));
@@ -156,7 +161,10 @@ fn entry_opens_after_console_and_dedups(cx: &mut TestAppContext) {
     assert_eq!(tabs[0], console_id(cx, &app), "console 恒 index 0");
     assert_eq!(tabs[1], tabs[active], "新签即 active");
     assert!(
-        cx.update(|cx| app.read(cx).open_tabs.contains_key(LOG_VIEWER_TAB_KEY)),
+        cx.update(|cx| {
+            app.read(cx)
+                .tab_open(view_model_layer::TabKind::LogViewer, LOG_VIEWER_TAB_KEY, cx)
+        }),
         "dedup key 已登记"
     );
 
@@ -186,7 +194,10 @@ fn close_reopens_fresh(cx: &mut TestAppContext) {
     let (tabs, _) = center_tabs(cx, &app);
     assert_eq!(tabs.len(), 1, "关签后只剩 console");
     assert!(
-        cx.update(|cx| !app.read(cx).open_tabs.contains_key(LOG_VIEWER_TAB_KEY)),
+        cx.update(|cx| {
+            !app.read(cx)
+                .tab_open(view_model_layer::TabKind::LogViewer, LOG_VIEWER_TAB_KEY, cx)
+        }),
         "dedup 已摘 (spec: Closing a tab removes its entry)"
     );
 
@@ -262,7 +273,13 @@ fn record_level_control_updates_authoritative_filter(cx: &mut TestAppContext) {
     });
     open_viewer_in(cx, handle, &app);
     let panel = cx
-        .update(|cx| app.read(cx).log_viewer_panel.clone())
+        .update(|cx| {
+            app.read(cx).tab_entity::<crate::log_viewer::LogViewerPanel>(
+                view_model_layer::TabKind::LogViewer,
+                LOG_VIEWER_TAB_KEY,
+                cx,
+            )
+        })
         .expect("查看器在场");
 
     cx.update(|cx| panel.update(cx, |p, cx| p.set_record_level(log::LevelFilter::Debug, cx)));
@@ -322,7 +339,13 @@ fn live_tail_appends_new_records(cx: &mut TestAppContext) {
     // 开签后新记录 → tick (轮询一拍的手动缝; 500ms 任务同路) → 渲染出现
     log::info!(target: "log_viewer", "live tail probe arrives");
     let panel = cx
-        .update(|cx| app.read(cx).log_viewer_panel.clone())
+        .update(|cx| {
+            app.read(cx).tab_entity::<crate::log_viewer::LogViewerPanel>(
+                view_model_layer::TabKind::LogViewer,
+                LOG_VIEWER_TAB_KEY,
+                cx,
+            )
+        })
         .expect("查看器在场");
     cx.update(|cx| panel.update(cx, |p, cx| p.tick(cx)));
 

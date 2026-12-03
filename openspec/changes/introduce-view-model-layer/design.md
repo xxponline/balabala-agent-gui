@@ -677,6 +677,25 @@ Keystrokes follow the active tab、以及 `app.rs:866` 的"右键入口不抢键
 (它 select 后 active 翻转,交焦目标就是那个签,不再需要显式特判)。
 `pending_select`(D10 钉的回执/投影竞态)留在 SessionsVM,属判决侧。
 
+实施补记(3.4/3.5 接线, 2026-12-03, 三坑当场踩实):
+
+- **基线时机**:`applied_active` 的"首见不交焦"必须在**构造点**采 ——
+  挂到首次 align 会把 boot 后第一次真开签的翻转当成基线吞掉(焦点测试
+  当场败)。程序化开签另走入口显式 `refocus_active`(one-step focus 同今),
+  边沿机制只管用户侧(点签/关签回落)。接线当天实测:右槽基线"asset"
+  若在首见时交焦,会把键盘刚从中槽抢回去 —— spec"无关对齐不得抢焦"
+  的坑不是假想,是现实。
+- **`is_dock_open(Center)` 恒 false**:中槽是根区,不在库的 `docks`
+  折叠表里(dock_area.rs:293 只查该表)。回边守卫若按"开且树在"判,
+  中槽整条被挡 → 关签永不回写账本。修正:中槽以树在否为准,折叠门
+  只适用左/右/底。
+- **`remove_panel` 的 typed 墙**:库签名只吃 `Entity<P: Panel>`(具体
+  类型擦除不可逆,库自陈 gpui-component panel.rs:112)。BuiltPanel 在
+  类型还在场时捕获**摘除闭包 + 交焦闭包 + notify 闭包**,site 存
+  `Rc<dyn Fn>`;交焦必须走 `Arc<dyn PanelView>::focus_handle`(与旧
+  `area.panel(id).focus_handle` 逐字同路径)——实体默认 Focusable handle
+  不等价,面板普遍覆写为内层视图 handle。
+
 替代(保留 `Effect::Focus{…}` 变体):为了"将来可能想开签但不抢键盘"这一句
 假设,保住整套一次性语义。不值得——真到那天,`KindMeta` 加一个
 `steals_focus: bool` 就够了,分层不动。

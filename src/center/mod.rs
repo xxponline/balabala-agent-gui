@@ -7,3 +7,4 @@
 //! `slot` 字段已把落点做成族属性, 目录名不锁死内容。
 
 pub mod registry;
+pub mod surface;

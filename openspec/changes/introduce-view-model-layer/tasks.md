@@ -140,27 +140,44 @@
       三个 surface 共订阅它;`TabKey { kind, key }` 不含槽位、不含句柄;
       验证:新增无头测试断"族间同串不撞、族内去重、跨槽同键不重复"、
       以及"无关槽位差集为空 → 零 dock 调用"(center-tabs 场景)。
-      —— **注(3.2)**:`domains/tabs.rs` 落 `Slot/TabKind/TabKey/SlotLedger/
+      —— **注(3.2/3.3)**:`domains/tabs.rs` 落 `Slot/TabKind/TabKey/SlotLedger/
       TabsVM`(indexmap 入 VM 依赖;`reconcile` 幂等破"remove→on_removed→
       回写"递归);无头 3 条:族间同串不撞·族内去重·跨槽同键拒·回边只摘
-      不在场者·关签两次无害的数据面。零 dock 调用面在 3.3/3.4 接线后补。
-- [ ] 3.3 纯 `plan(members, &PaneTree) -> Vec<TabEdit>` 与 dumb `apply`
+      不在场者·关签两次无害的数据面。零 dock 调用面在 3.3/3.4 接线后补。3.3 另落 `plan`/`apply_to_site`
+      纯函数(VM crate)与三条性质测试(一致→空编辑、对齐不动点、
+      Remove 先 Add 后按账本序);壳侧 dumb apply 的"四操作"实为三
+      (`move_panel` 明确不经对齐)+ typed 摘除闭包,见 D22 实施补记。
+- [x] 3.3 纯 `plan(members, &PaneTree) -> Vec<TabEdit>` 与 dumb `apply`
       (D21):`plan` 零 window 零 gpui;`apply` 只调库的四个公开操作
       (`add_panel_view`/`remove_panel`/`move_panel`/`select_panel`);
       验证:两条性质测试 —— `align(align(x)) == align(x)`、
       现场已一致时 `plan == []`。
-- [ ] 3.4 `TabSurface` × 3 + `Window::observe` 接线(D19):每 surface
+- [x] 3.4 `TabSurface` × 3 + `Window::observe` 接线(D19):每 surface
       observe 自己那格账本并 align;**泵拍尾兜一次全量对齐**;
       订阅 `DockEvent::LayoutChanged` 回边:重读 `layout(slot)` 的 tree,
       与 members 对差回写 VM(幂等);`on_removed` 改投 TabsVM;
       验证:center-tabs 全部既有签序测试 + 新 spec 场景(用户关签 / 业务关签 /
       拖拽换位不被改回 / 关签两次无害)全绿;
       断言"一次中槽变更不唤醒左右 surface"。
-- [ ] 3.5 五份开签抄本删除:4 张 dedup 表 + `sol_config_panel` /
+      —— **注(3.4)**:`src/center/surface.rs` 落 `TabSurface`(构造点采
+      D22 基线; `observe_in(tabs)` 驱动对齐 + `subscribe_in(dock)`
+      LayoutChanged 唯一回边; 野签经 site 映射不可见, 左槽固定面板
+      零波及; 中槽折叠门判据修正见 D22 补记)。拍尾兜对齐挂
+      `poll_sessions` 尾(`align_surfaces`, 经 `cx.with_window` 拿窗口)。
+      "不唤醒左右"以数据面(差集空 → 零编辑)+ surface 零动作断言钉;
+      唤醒合并属 gpui 框架语义(实证 5)。
+- [x] 3.5 五份开签抄本删除:4 张 dedup 表 + `sol_config_panel` /
       `log_viewer_panel` 句柄字段全部由 SlotLedger 取代;摘表从
       `retain(|_, id| *id != panel_id)` 改为按 spec 的 O(1) 删除;
       验证:`open_object`/`open_debug_section`/settings/log_viewer/
       solution_config 五条链路行为不变,签序测试全绿。
+      —— **注(3.5)**:五表 + `sol_config_panel`/`log_viewer_panel`
+      句柄字段全拆,开/关统一为 `open_tab/close_tab` 双入口(账本记/摘
+      + align),测试侧改 `tab_open/tab_panel_id/tab_count` 读口,
+      断言语义零改写;面板 `on_removed` 摘表臂清空(D20 回边唯一);
+      `ServiceLayer::pump` 随 begin_open 轮询退役转 cfg(test)。
+      换底(set_center)经 `rebind` 重绑 site,防对齐把旧底插回
+      (`already_swapped` 挂账不变)。
 - [ ] 3.6 挂载对齐(D7):`ConsoleSurface` 对 SessionsVM 的 attach 判决与
       `components`/`sinks` 做差集 —— 建组件/换底/摘组件/销 sink;
       `AttachOk` 留在 SessionsVM 作为回执状态(不进任何载荷类型);

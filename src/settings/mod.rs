@@ -18,16 +18,18 @@ pub mod panel;
 
 use std::sync::{Mutex, OnceLock};
 
-use gpui_kit::base::dock::PanelId;
-use gpui_kit::component::dock::{DockPlacement, panel_handle};
-use gpui_kit::{AnyView, AppContext, Context, Window};
+
+use gpui_kit::{AnyView, App, Context, Window};
 
 use crate::app::TerminalApp;
-use panel::SettingsPanel;
 
 /// 面板视图工厂 — 签名对齐 debug section 工厂 (task 2.1: 工厂签名对齐)。
 /// 首参 = 面板 id (工厂内留作可见性门控键, debug 同款)。
-pub type PanelFactory = fn(&'static str, &mut Context<TerminalApp>) -> AnyView;
+// task 3.4 (D18): 形参降到 `&mut App` —— 建面器跑在 TabSurface 上下文里,
+// 不得回头摸 TerminalApp lease; `Context<_>` Deref→App, 原调用点零改。
+// task 3.4 (D18): 宿主 weak 由调用方传入 (debug::SectionFactory 同款)。
+pub type PanelFactory =
+    fn(&'static str, &mut App, gpui_kit::WeakEntity<TerminalApp>) -> AnyView;
 
 /// 一个配置面板的登记项 (id 去重身份 / title 菜单与签标题 / factory 开签建视图)。
 // 不派生 PartialEq: factory 是 fn 指针, 身份相等一律比 id (debug 同款)。
@@ -111,40 +113,9 @@ impl TerminalApp {
     /// 尾插 (`add_panel_view(Center)` 尾插, console 恒 index 0);
     /// 未登记 id → no-op (与 unclaimed object 同语义)。
     pub fn open_config_panel(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(&panel) = self.settings_tabs.get(id) {
-            self.dock_area
-                .update(cx, |area, cx| area.select_panel(panel, window, cx));
-            // 库的 select/add 不内建聚焦 (open_object 同款) — 显式交焦
-            self.focus_active_center_panel(window, cx);
-            return;
-        }
-        let Some(registered) = panel_by_id(id) else {
-            return; // 未登记: 不可见 (debug section 同语义)
-        };
-        let view = (registered.factory)(registered.id, cx);
-        let app = cx.weak_entity();
-        let panel = cx.new(|cx| {
-            SettingsPanel::new(registered.title, view, app, cx)
-        });
-        let panel_id = PanelId::from(panel.entity_id());
-        self.dock_area.update(cx, |area, cx| {
-            // 尾插 + activate (InsertTarget::Tabs{ix:None}) — console 保 index 0
-            area.add_panel_view(
-                panel_handle(panel),
-                DockPlacement::Center,
-                None,
-                window,
-                cx,
-            );
-        });
-        self.settings_tabs.insert(id.to_string(), panel_id);
-        self.focus_active_center_panel(window, cx);
-    }
-
-    /// 签关闭回调 (`SettingsPanel::on_removed`): 从 dedup 表摘除,
-    /// 同面板后续可重开 (debug `debug_tab_removed` 同款)。
-    pub fn config_tab_removed(&mut self, panel_id: PanelId) {
-        self.settings_tabs.retain(|_, id| *id != panel_id);
+        // task 3.5 (D8): 账本单入口 (debug 同构); 未登记 id 由建面器落
+        // None 兜住。
+        self.open_tab(view_model_layer::TabKind::ConfigPanel, id.to_string(), window, cx);
     }
 }
 
@@ -167,7 +138,8 @@ impl gpui_kit::Render for ProbeView {
 }
 
 #[cfg(test)]
-fn probe_factory(_: &'static str, cx: &mut Context<TerminalApp>) -> AnyView {
+fn probe_factory(_: &'static str, cx: &mut App, _: gpui_kit::WeakEntity<TerminalApp>) -> AnyView {
+    use gpui_kit::AppContext; // 仅测试工厂建 ProbeView 用 (生产无内置面板)
     cx.new(|_| ProbeView).into()
 }
 
@@ -180,7 +152,7 @@ mod tests {
     use super::*;
 
     /// 测试用面板工厂 (只登记, 永不开签 — 开签走 panel_tests)。
-    fn never_called(_: &'static str, _: &mut Context<TerminalApp>) -> AnyView {
+    fn never_called(_: &'static str, _: &mut App, _: gpui_kit::WeakEntity<TerminalApp>) -> AnyView {
         unimplemented!("注册表测试不创建视图")
     }
 

@@ -7,6 +7,7 @@ use crate::app::TerminalApp;
 // popup 查询扩展 (try_find/within/find_by_label) 仅非 macOS popup 路径用
 #[cfg(not(target_os = "macos"))]
 use gpui_kit::test::TestQueryExt;
+use gpui_kit::App;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
     AnyWindowHandle, AppContext, Bounds, Focusable, OwnedMenu, OwnedMenuItem, Point,
@@ -186,7 +187,11 @@ fn installed_menu_carries_theme_checkmark(cx: &mut TestAppContext) {
 fn settings_submenu_lists_panels_in_registration_order() {
     use crate::settings::ConfigPanel;
 
-    fn never(_: &'static str, _: &mut gpui_kit::Context<TerminalApp>) -> gpui_kit::AnyView {
+    fn never(
+        _: &'static str,
+        _: &mut gpui_kit::App,
+        _: gpui_kit::WeakEntity<TerminalApp>,
+    ) -> gpui_kit::AnyView {
         unimplemented!("菜单构建不调工厂")
     }
     let panels = vec![
@@ -366,7 +371,11 @@ fn launcher_menus_have_no_view_menu() {
 #[cfg(debug_assertions)]
 #[gpui_kit::test]
 fn debug_submenu_lists_registered_sections(cx: &mut TestAppContext) {
-    fn never_called(_: &'static str, _: &mut gpui_kit::Context<TerminalApp>) -> gpui_kit::AnyView {
+    fn never_called(
+        _: &'static str,
+        _: &mut gpui_kit::App,
+        _: gpui_kit::WeakEntity<TerminalApp>,
+    ) -> gpui_kit::AnyView {
         unimplemented!("菜单构建不调工厂 (开签才建视图)")
     }
     crate::debug::register(crate::debug::DebugSection {
@@ -415,7 +424,11 @@ mod dispatch_tests {
         }
     }
 
-    fn stub_factory(_: &'static str, cx: &mut Context<TerminalApp>) -> AnyView {
+    fn stub_factory(
+        _: &'static str,
+        cx: &mut App,
+        _: gpui_kit::WeakEntity<TerminalApp>,
+    ) -> AnyView {
         cx.new(|_| MenuStubSection).into()
     }
 
@@ -465,9 +478,12 @@ mod dispatch_tests {
 
         // 5.1 入口命中 (dedup 表登记) + 签真进了中心槽 (非只记表)
         let section_panel = cx.update(|cx| {
-            *app.read(cx)
-                .debug_tabs
-                .get("test::menu-open")
+            app.read(cx)
+                .tab_panel_id(
+                    view_model_layer::TabKind::DebugSection,
+                    "test::menu-open",
+                    cx,
+                )
                 .expect("菜单项 action → 开签入口命中")
         });
         let panels = center_tabs(cx, &app);
@@ -513,7 +529,13 @@ mod dispatch_tests {
         cx.update(|cx| cx.dispatch_action(&crate::debug::OpenDebugSection { id: id.to_string() }));
         cx.run_until_parked();
         let _ = render(handle, cx); // 泵帧: defer flush + 新签渲染
-        opened.push(cx.update(|cx| *app.read(cx).debug_tabs.get(id).expect("开签命中 dedup 表")));
+        opened.push(
+            cx.update(|cx| {
+                app.read(cx)
+                    .tab_panel_id(view_model_layer::TabKind::DebugSection, id, cx)
+                    .expect("开签命中标记 (账本)")
+            }),
+        );
 
         // 中心槽 = [console, threads] — 依次尾插且顺序正确
         let console = cx.update(|cx| PanelId::from(app.read(cx).console_surface.entity_id()));
@@ -638,7 +660,11 @@ fn menu_items<'a>(s: &'a [(String, Vec<String>)], name: &str) -> &'a [String] {
 #[gpui_kit::test]
 fn rebuild_menus_updates_content_then_keeps_order(cx: &mut TestAppContext) {
     /// 只建菜单、不打开 section — 本测试不碰视图工厂
-    fn probe_factory(_: &'static str, _: &mut gpui_kit::Context<TerminalApp>) -> gpui_kit::AnyView {
+    fn probe_factory(
+        _: &'static str,
+        _: &mut gpui_kit::App,
+        _: gpui_kit::WeakEntity<TerminalApp>,
+    ) -> gpui_kit::AnyView {
         unimplemented!("本测试只重建菜单, 不打开 section")
     }
 

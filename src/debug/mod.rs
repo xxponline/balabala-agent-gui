@@ -16,8 +16,7 @@
 
 use std::sync::{Mutex, OnceLock};
 
-use gpui_kit::base::dock::PanelId;
-use gpui_kit::component::dock::{DockPlacement, panel_handle};
+use gpui_kit::component::dock::DockPlacement;
 use gpui_kit::{AnyView, App, AppContext, Context, Window};
 
 use crate::app::TerminalApp;
@@ -29,7 +28,11 @@ pub mod threads_pipeline;
 /// section 视图工厂: 创建渲染体 Entity 并类型擦除为 [`AnyView`]
 /// (design D2: section = Entity, 能持状态/订阅/响应点击)。
 /// 首参 = section id (工厂内留作可见性门控键, task 7.1)。
-pub type SectionFactory = fn(&'static str, &mut Context<TerminalApp>) -> AnyView;
+// task 3.4 (D18): 同 settings::PanelFactory —— 降到 &mut App (Context Deref 兼容)。
+// task 3.4 (D18): 三件通道 —— 建实体走 `App`, **宿主 weak 由调用方传入**
+// (Factory 在 TabSurface 上下文跑, 不得 `Context<TerminalApp>` 重入根)。
+pub type SectionFactory =
+    fn(&'static str, &mut App, gpui_kit::WeakEntity<TerminalApp>) -> AnyView;
 
 /// 一个调试 section 的登记项。
 // 不派生 PartialEq/Eq: factory 是 fn 指针, 比较不可靠 (rustc 警告) 且无消费方;
@@ -89,8 +92,7 @@ pub fn register_builtin() {
     register(DebugSection {
         id: "lua-index",
         title: "lua-index",
-        factory: |_, cx| {
-            let app = cx.weak_entity();
+        factory: |_, cx, app| {
             cx.new(|cx| {
                 lua_language_service::LuaIndexView::new(cx, crate::shell::AppLuaHost::new(app))
             })
@@ -102,8 +104,7 @@ pub fn register_builtin() {
     register(DebugSection {
         id: "cpp-index",
         title: "cpp-index",
-        factory: |_, cx| {
-            let app = cx.weak_entity();
+        factory: |_, cx, app| {
             cx.new(|cx| {
                 cpp_language_service::CppIndexView::new(cx, crate::shell::AppCppHost::new(app))
             })
@@ -116,8 +117,7 @@ pub fn register_builtin() {
     register(DebugSection {
         id: "missives",
         title: "missives",
-        factory: |_, cx| {
-            let app = cx.weak_entity();
+        factory: |_, cx, app| {
             cx.new(|cx| {
                 missive_service::MissivesDebugView::new(
                     cx,
@@ -154,33 +154,14 @@ impl TerminalApp {
     /// (`add_panel_view(Center)` 尾插, console 恒 index 0);
     /// 未登记 id → no-op (与 unclaimed object 同语义)。
     pub fn open_debug_section(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(&panel) = self.debug_tabs.get(id) {
-            self.dock_area
-                .update(cx, |area, cx| area.select_panel(panel, window, cx));
-            // 库的 select/add 不内建聚焦 (open_object 同款) — 显式交焦
-            self.focus_active_center_panel(window, cx);
-            return;
-        }
-        let Some(section) = section_by_id(id) else {
-            return; // 未登记: 不可见 (spec: 与 unclaimed object 同语义)
-        };
-        let view = (section.factory)(section.id, cx);
-        let app = cx.weak_entity();
-        let panel = cx.new(|cx| panel::DebugSectionPanel::new(section.title, view, app, cx));
-        let panel_id = PanelId::from(panel.entity_id());
-        self.dock_area.update(cx, |area, cx| {
-            // 尾插 + activate (InsertTarget::Tabs{ix:None}) — console 保 index 0
-            area.add_panel_view(panel_handle(panel), DockPlacement::Center, None, window, cx);
-        });
-        self.debug_tabs.insert(id.to_string(), panel_id);
-        self.focus_active_center_panel(window, cx);
-    }
-
-    /// 签关闭回调 (`DebugSectionPanel::on_removed`): 从 section dedup
-    /// 摘除, 同 section 后续可重开 (specs/center-tabs: Closing a tab
-    /// removes its entry)。
-    pub fn debug_tab_removed(&mut self, panel_id: PanelId) {
-        self.debug_tabs.retain(|_, id| *id != panel_id);
+        // task 3.5 (D8): dedup 表与 hand-add 链路退役 —— 开签唯一实现 =
+        // 账本记一笔; 未登记 id 由建面器落 None 兜住 (同今 no-op 语义)。
+        self.open_tab(
+            view_model_layer::TabKind::DebugSection,
+            id.to_string(),
+            window,
+            cx,
+        );
     }
 
     /// section 可见性 (design D10 采样门控, task 7.1): dedup 有登记
@@ -190,8 +171,9 @@ impl TerminalApp {
     /// (`&App` 调用面 — 与 kick 的 `weak.update(cx, …)` 同款, 采样
     /// 任务里拿不到 `&mut Context<TerminalApp>`)。
     pub fn is_section_visible(&self, cx: &App, id: &str) -> bool {
-        let Some(&panel) = self.debug_tabs.get(id) else {
-            return false; // 未开/已关 — dedup 摘除即不可见
+        // task 3.5: dedup 读表 → 账本成员 + site 句柄 (判据逐字不变)
+        let Some(panel) = self.tab_panel_id(view_model_layer::TabKind::DebugSection, id, cx) else {
+            return false; // 未开/已关 — 账本无成员即不可见
         };
         let area = self.dock_area.read(cx);
         let Some(tree) = area.layout(DockPlacement::Center) else {
@@ -214,7 +196,7 @@ mod tests {
     use super::*;
 
     /// 注册语义测试不打开签 — 工厂占位 (开签走 panel_tests)。
-    fn stub_factory(_: &'static str, _: &mut Context<TerminalApp>) -> AnyView {
+    fn stub_factory(_: &'static str, _: &mut App, _: gpui_kit::WeakEntity<TerminalApp>) -> AnyView {
         unimplemented!("注册表测试不创建视图")
     }
 

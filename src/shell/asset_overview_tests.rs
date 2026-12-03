@@ -392,7 +392,7 @@
         .expect("update window");
         let dir_opened = cx.update(|cx| {
             let app = app.read(cx);
-            app.open_tabs.contains_key(&format!("{}", ws.join("stub-dir").display()))
+            app.tab_open(view_model_layer::TabKind::File, &ws.join("stub-dir").to_string_lossy().to_string(), cx)
         });
         assert!(!dir_opened, "目录行不产生打开意图 (kind 门禁)");
 
@@ -402,8 +402,8 @@
         click_id(handle, &format!("cell-{}", ws.join("stub-top.rs").display()), cx);
         let opened = cx.update(|cx| {
             let app = app.read(cx);
-            app.open_tabs.contains_key(&format!("{}", ws.join("stub-top.rs").display()))
-                && app.open_tabs.len() == 1
+            app.tab_open(view_model_layer::TabKind::File, &ws.join("stub-top.rs").to_string_lossy().to_string(), cx)
+                && app.tabs.read(cx).members(view_model_layer::Slot::Center).len() == 2
         });
         assert!(
             opened,
@@ -466,9 +466,11 @@
         let viewer_focus = cx.update(|cx| {
             let app = app.read(cx);
             let panel_id = app
-                .open_tabs
-                .get(&format!("{}", ws.join("stub-top.rs").display()))
-                .copied()
+                .tab_panel_id(
+                    view_model_layer::TabKind::File,
+                    &ws.join("stub-top.rs").to_string_lossy().to_string(),
+                    cx,
+                )
                 .expect("点 .rs 行应开 viewer 签");
             let area = app.dock_area.read(cx);
             area.panel(panel_id)

@@ -5,6 +5,7 @@
 //! 本地副本 — 各测试文件自带 helpers 是本仓惯例)。
 
 use gpui_kit::base::dock::PanelId;
+use gpui_kit::App;
 use gpui_kit::component::dock::{DockPlacement, PanelHandle};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
@@ -27,7 +28,7 @@ impl Render for StubPanel {
     }
 }
 
-fn stub_factory(_: &'static str, cx: &mut Context<TerminalApp>) -> AnyView {
+fn stub_factory(_: &'static str, cx: &mut App, _: gpui_kit::WeakEntity<TerminalApp>) -> AnyView {
     cx.new(|_| StubPanel).into()
 }
 
@@ -106,7 +107,9 @@ fn open_panel_in(cx: &mut TestAppContext, handle: AnyWindowHandle, app: &Entity<
 fn panel_entity(cx: &mut TestAppContext, app: &Entity<TerminalApp>, id: &str) -> Entity<SettingsPanel> {
     cx.update(|cx| {
         let app = app.read(cx);
-        let panel_id = *app.settings_tabs.get(id).expect("dedup 表登记面板");
+        let panel_id = app
+            .tab_panel_id(view_model_layer::TabKind::ConfigPanel, id, cx)
+            .expect("账本登记面板");
         let area = app.dock_area.read(cx);
         let handle = area.panel(panel_id).expect("面板在 dock 中");
         let wrapped = PanelHandle::of(handle).expect("panel_handle 包装");
@@ -154,9 +157,8 @@ fn settings_menu_item_opens_panel_tab(cx: &mut TestAppContext) {
     let _ = render(handle, cx); // 泵帧: defer effect flush + 新签渲染
 
     let panel_id = cx.update(|cx| {
-        *app.read(cx)
-            .settings_tabs
-            .get("test::cfg-menu-open")
+        app.read(cx)
+            .tab_panel_id(view_model_layer::TabKind::ConfigPanel, "test::cfg-menu-open", cx)
             .expect("菜单项 action → 开签入口命中")
     });
     let (panels, _) = center_tabs(cx, &app);
@@ -197,8 +199,8 @@ fn open_twice_yields_single_tab_and_focus(cx: &mut TestAppContext) {
     let (after_second, active_second) = center_tabs(cx, &app);
     assert_eq!(after_second.len(), 2, "二次开签不产生第三签 (dedup)");
     assert_eq!(active_second, 1, "既有签保持 active");
-    let dedup_len = cx.update(|cx| app.read(cx).settings_tabs.len());
-    assert_eq!(dedup_len, 1, "dedup 表单条登记");
+    let dedup_len = cx.update(|cx| app.read(cx).tab_count(view_model_layer::TabKind::ConfigPanel, cx));
+    assert_eq!(dedup_len, 1, "账本族内单条登记");
 
     let focused_again = cx
         .update_window(handle, |_, window, cx| window.focused(cx))
@@ -230,16 +232,16 @@ fn close_then_reopen_yields_fresh_tab(cx: &mut TestAppContext) {
     .expect("remove panel");
     cx.run_until_parked();
     assert!(
-        cx.update(|cx| app.read(cx).settings_tabs.get("test::cfg-reopen").is_none()),
-        "关签摘除 dedup 登记"
+        cx.update(|cx| { !app.read(cx).tab_open(view_model_layer::TabKind::ConfigPanel, "test::cfg-reopen", cx) }),
+        "关签即账本摘除"
     );
 
     open_panel_in(cx, handle, &app, "test::cfg-reopen");
     let (reopened, _) = center_tabs(cx, &app);
     assert_eq!(reopened.len(), 2, "重开得新签 (console + 面板)");
     assert!(
-        cx.update(|cx| app.read(cx).settings_tabs.contains_key("test::cfg-reopen")),
-        "重开后 dedup 重新登记"
+        cx.update(|cx| { app.read(cx).tab_open(view_model_layer::TabKind::ConfigPanel, "test::cfg-reopen", cx) }),
+        "重开后账本重登记"
     );
 }
 
@@ -302,9 +304,8 @@ fn cpp_clangd_panel_lists_in_menu_and_opens_via_action(cx: &mut TestAppContext) 
     let _ = render(handle, cx);
 
     let panel_id = cx.update(|cx| {
-        *app.read(cx)
-            .settings_tabs
-            .get("cpp.clangd")
+        app.read(cx)
+            .tab_panel_id(view_model_layer::TabKind::ConfigPanel, "cpp.clangd", cx)
             .expect("菜单项 action → 开签入口命中")
     });
     let (panels, active) = center_tabs(cx, &app);

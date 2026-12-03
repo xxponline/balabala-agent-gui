@@ -29,7 +29,7 @@ use std::sync::Mutex;
 use agent_service::service::dropped_frames;
 use gpui_kit::base::TestTextExt;
 use gpui_kit::{
-    AnyView, AppContext, AsyncApp, Context, IntoElement, ParentElement, Render, Styled, Task,
+    AnyView, App, AppContext, AsyncApp, Context, IntoElement, ParentElement, Render, Styled, Task,
     WeakEntity, Window, div,
 };
 
@@ -115,8 +115,11 @@ pub struct ThreadsPipelineSection {
 /// **无构造拍**: 工厂跑在 `open_debug_section` 的 `&mut self` 更新里,
 /// 此刻 TerminalApp 正在 update — 读即 panic (entity_map 借用守卫);
 /// 首拍由 1s 任务完成 (开签后 ≤1s 出值, spec: 可见时 ≥1/s 刷新)。
-pub fn factory(id: &'static str, cx: &mut Context<TerminalApp>) -> AnyView {
-    let app = cx.weak_entity();
+pub fn factory(
+    id: &'static str,
+    cx: &mut App,
+    app: gpui_kit::WeakEntity<TerminalApp>,
+) -> AnyView {
     cx.new(|cx| ThreadsPipelineSection::new(id, app, cx)).into()
 }
 

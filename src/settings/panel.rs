@@ -17,6 +17,8 @@ use gpui_kit::{
 use crate::app::TerminalApp;
 
 /// 配置面板签: 持类型擦除的面板视图。
+// task 3.5 (D20): 同 EditorPanel - 摘表通道暂留。
+#[allow(dead_code)]
 pub struct SettingsPanel {
     /// 面板视图 (类型擦除的 Entity; 反应图无损)。
     view: AnyView,
@@ -56,10 +58,9 @@ impl BasePanel for SettingsPanel {
     }
     /// 签被关闭 (或被整体置换) → 摘 dedup, 同面板可重开
     /// (specs/center-tabs: Closing a tab removes its entry)。
-    fn on_removed(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        let app = self.app.clone();
-        let panel_id = self.panel_id;
-        app.update(cx, |app, _| app.config_tab_removed(panel_id)).ok();
+    fn on_removed(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {
+        // task 3.5 (D20): dedup 表退役 —— 关签回写只有 LayoutChanged
+        // 对差一条边 (TabSurface::note_layout), 此处不再重入 TerminalApp。
     }
 }
 

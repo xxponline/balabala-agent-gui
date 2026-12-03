@@ -4,7 +4,6 @@
 //! 打开流程 (启动恢复/选择/切换门控) 见 design D5/D6; 加载失败经
 //! `open_failure` 记录 + 正式构建对话框退出。
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use view_model_layer::LoadResolved;
@@ -122,30 +121,20 @@ pub struct TerminalApp {
     /// key = 对象绝对路径字符串 (与 AssetNode.id 同一身份体系),
     /// value = 已开面板的 PanelId; 签关闭时经 `open_tab_removed` 摘除。
     /// 签族注册表 (task 3.1, D8): 实体字段非 static —— 测试可注入,
-    /// 八族的槽位/钉死/认领/建面单点。
-    pub(crate) tab_registry: crate::center::registry::TabRegistry,
-    pub(crate) open_tabs: HashMap<String, PanelId>,
-    /// SolutionConfig 表单签的面板实体（成功自关用 — dedup 真值仍以
-    /// `open_tabs` 为准, 此处只存 Entity 供 `remove_panel` 调用）。
-    pub(crate) sol_config_panel: Option<Entity<crate::solution_config::SolutionConfigPanel>>,
+    /// 八族的槽位/钉死/认领/建面单点 (Arc: surface 构造期共享)。
+    pub(crate) tab_registry: std::sync::Arc<crate::center::registry::TabRegistry>,
+    /// 签账本实体 (task 3.2/3.4): **唯一成员真源**, 三个 TabSurface 共
+    /// 订阅; root 上的 TabsVM 退役 (B′ 批次里 tabs 是唯一提前迁完的域,
+    /// 因为它没有既有 transport 消费方)。
+    pub(crate) tabs: Entity<view_model_layer::TabsVM>,
+    /// 每槽对齐面 (D19): center/right/left; Bottom 无族不建。
+    pub(crate) surface_center: Entity<crate::center::surface::TabSurface>,
+    pub(crate) surface_right: Entity<crate::center::surface::TabSurface>,
+    pub(crate) surface_left: Entity<crate::center::surface::TabSurface>,
     /// 表单签 Create ask 在途标记（回执成败的消费门 — spec delta 结果分支）。
     pub(crate) sol_config_inflight: bool,
     /// 表单签行内错误（submit/回执失败展示; 开签即清）。
     pub(crate) sol_config_error: Option<String>,
-    /// debug section 的 dedup 表 (specs/center-tabs delta): key = section id
-    /// (**独立于**文件路径身份 — 同字符串互不干扰), 签关闭时经
-    /// `debug_tab_removed` 摘除。跟着 `crate::debug` 的门控走 (release
-    /// 无此字段 — design D5 零成本)。
-    #[cfg(debug_assertions)]
-    pub(crate) debug_tabs: HashMap<String, PanelId>,
-    /// 配置面板的 dedup 表 (service-config design D4): key = 面板 id
-    /// (**独立于**文件路径身份), 签关闭时经 `config_tab_removed` 摘除。
-    /// **release 常驻** (Settings… 机制非 debug 专属, design D3)。
-    pub(crate) settings_tabs: HashMap<String, PanelId>,
-    /// 日志查看器签的面板实体（add-core-logging D7 B 方案：关签清理用 ——
-    /// dedup 真值仍以 `open_tabs` 的 `LOG_VIEWER_TAB_KEY` 为准, 此处只存
-    /// Entity 供 `remove_panel`（测试/后续自关）调用）。**release 常驻**。
-    pub(crate) log_viewer_panel: Option<Entity<crate::log_viewer::LogViewerPanel>>,
     // task 2.7: components/sinks 两表迁 `ConsoleSurface`（D18: 被对齐
     // 读写的状态不得住窗口根）。
     /// Edit > Copy 灰显位（task 5.2 换底座）：源 = 框架窗口选区
@@ -253,6 +242,60 @@ impl TerminalApp {
         } = shell::build(weak_app, window, cx);
         // 初始 console 面板 = 容器（embed group4：旧终端已删，容器即中槽）
         let console_panel = PanelId::from(console_surface.entity_id());
+        // ---- task 3.4/3.5 (D8/D19/D20): 签账本 + 每槽对齐面 ----
+        // 账本实体是唯一成员真源; 三个 surface 共订阅它 (无关槽差集
+        // 为空 = 零界面动作)。boot 三签 (console/asset/missives) 已先于
+        // 本面入树 —— seed 登记 site 双表 + 补写成员, 对齐不见差。
+        let tab_registry = std::sync::Arc::new(crate::center::registry::TabRegistry::builtin());
+        let tabs = cx.new(|_| view_model_layer::TabsVM::default());
+        let boot = crate::center::surface::BootViews {
+            console: console_surface.clone(),
+            asset: asset_overview.clone(),
+            missives: missives_panel.clone(),
+        };
+        let weak_app = cx.weak_entity();
+        let mut mk_surface = |slot: view_model_layer::Slot, cx: &mut gpui_kit::Context<Self>| {
+            cx.new(|cx| {
+                crate::center::surface::TabSurface::new(
+                    slot,
+                    dock_area.clone(),
+                    tabs.clone(),
+                    weak_app.clone(),
+                    tab_registry.clone(),
+                    boot.clone(),
+                    window,
+                    cx,
+                )
+            })
+        };
+        let surface_center = mk_surface(view_model_layer::Slot::Center, cx);
+        let surface_right = mk_surface(view_model_layer::Slot::Right, cx);
+        let surface_left = mk_surface(view_model_layer::Slot::Left, cx);
+        {
+            use view_model_layer::TabKind;
+            let console_key = view_model_layer::TabKey::new(TabKind::Console, "main");
+            let asset_key = view_model_layer::TabKey::new(TabKind::AssetTree, "asset");
+            let missives_key = view_model_layer::TabKey::new(TabKind::Missives, "inbox");
+            surface_center.update(cx, |s, cx| {
+                s.seed(
+                    console_key,
+                    crate::center::surface::BuiltPanel::of(console_surface.clone()),
+                    cx,
+                );
+            });
+            surface_right.update(cx, |s, cx| {
+                s.seed(
+                    asset_key,
+                    crate::center::surface::BuiltPanel::of(asset_overview.clone()),
+                    cx,
+                );
+                s.seed(
+                    missives_key,
+                    crate::center::surface::BuiltPanel::of(missives_panel.clone()),
+                    cx,
+                );
+            });
+        }
         // 主题偏好 (add-theme-preference design D3/D4 门控 +
         // Theme::change 内部 refresh_windows 全窗热切换语义不变) + (add-theme-preference design D3/D4) + task 2.10 (D16 修正):
         // 读盘是宿主能力, 结果**作参数回灌** ThemePrefVM (VM 零 IO); 首次
@@ -291,15 +334,13 @@ impl TerminalApp {
             // 循环体 update 返回后 lease 外 surface_fatal (D8)。
             open_fatal: None,
             _appearance_subscription: appearance_subscription,
-            tab_registry: crate::center::registry::TabRegistry::builtin(),
-            open_tabs: HashMap::new(),
-            sol_config_panel: None,
+            tab_registry,
+            tabs,
+            surface_center,
+            surface_right,
+            surface_left,
             sol_config_inflight: false,
             sol_config_error: None,
-            #[cfg(debug_assertions)]
-            debug_tabs: HashMap::new(),
-            settings_tabs: HashMap::new(),
-            log_viewer_panel: None,
             console_surface,
             console_panel,
             pending_select: None,
@@ -331,8 +372,7 @@ impl TerminalApp {
         crate::settings::register(crate::settings::ConfigPanel {
             id: "cpp.clangd",
             title: "C++ (clangd)",
-            factory: |_, cx| {
-                let app = cx.weak_entity();
+            factory: |_, cx, app| {
                 cx.new(|cx| {
                     cpp_language_service::ClangdConfigView::new(
                         cx,
@@ -584,10 +624,6 @@ impl TerminalApp {
             return false; // 过期结果 (4.2 竞态守卫)
         }
         match outcome {
-            OpenOutcome::Failure(msg) => {
-                // 正式路径已在 begin_open 里 dialog+exit; 测试观测面
-                self.service_layer.workspace.open_failure = Some(msg);
-            }
             OpenOutcome::Ready(_snap) => {
                 // 清场: 旧会话全部关停 (切换语义: exited 屏幕随切走丢弃,
                 // spec: confirmation … discarded; 活动会话已被门控拦下)
@@ -859,45 +895,176 @@ impl TerminalApp {
         self.notify_panels(cx);
     }
 
-    /// 默认打开系统统一后端 (center-slot-multi-tab, design D1)。
+    /// 开签唯一实现 (task 3.5, D8): 账本记一笔成员, 其余全是对齐的推论。
     ///
-    /// 接受数据源封装的 [`OpenObject`] → 查 dedup: 命中 `select_panel`
-    /// 聚焦既有签 (不重复开); 未命中按注册表顺序找认领 handler, 尾插
-    /// 新签并登记。无 handler 认领 → no-op (spec: Unclaimed object opens
-    /// nothing)。
-    pub fn open_object(&mut self, obj: OpenObject, window: &mut Window, cx: &mut Context<Self>) {
-        let key = obj.path.to_string_lossy().into_owned();
-        if let Some(&panel) = self.open_tabs.get(&key) {
-            self.dock_area
-                .update(cx, |area, cx| area.select_panel(panel, window, cx));
-            // 库的 select_panel/add 不内建聚焦 (只有点击 tab 的
-            // TabGroup::select_tab 才 focus_active_panel) — 键盘/IME 随
-            // active tab 要求显式交焦 (spec: Keystrokes follow the active tab)
-            self.focus_active_center_panel(window, cx);
-            return;
+    /// - 已在账本 (族内同键) → `select` 既有签 + 重放交焦 (today dedup
+    ///   命中臂的逐字语义; 焦点走 D22 位, 不在 align 里抢);
+    /// - 未记 → `TabsVM::open` + 本槽 surface 立即对齐 (建签走库默认:
+    ///   当前组尾插 + activate; 观察器随后还会对齐一次, 幂等)。
+    /// 返回 `true` = 成员在账本 (新开或已开)。
+    pub(crate) fn open_tab(
+        &mut self,
+        kind: view_model_layer::TabKind,
+        key: impl Into<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        use view_model_layer::TabKey;
+        let meta = match self.tab_registry.meta(kind) {
+            Some(m) => m,
+            None => return false, // 未注册族 (release 无 DebugSection) = 不可见
+        };
+        let slot = meta.slot;
+        let spec = TabKey::new(kind, key.into());
+        let surface = self.surface_for(slot);
+        let fresh = self.tabs.update(cx, |vm, _| vm.open(slot, spec.clone()));
+        if !fresh {
+            // 命中臂同今: select + 显式回焦 (库 select 不内建交焦,
+            // D22 边沿要等事件 flush —— 这里按今天口径立即交回)
+            surface.update(cx, |s, cx| {
+                s.select(&spec, window, cx);
+                s.refocus_active(window, cx);
+            });
+            return true;
         }
-        // task 3.1 (D8): 认领/建面改查实体注册表 (static HANDLERS 退役) —
-        // dedup 表暂时保留, 3.5 起由 TabsVM 账本 + 对齐整条取代。
-        let Some(meta) = self.tab_registry.claim(&obj) else {
-            return; // 无认领者: 不可见 (spec: Unclaimed object opens nothing)
-        };
-        let spec = view_model_layer::TabKey::new(meta.kind, key.clone());
-        let Some(panel) = (meta.build)(&spec, window, self, cx) else {
-            return; // 族在但建不出 (扩展名分支落空) — 同 no-op
-        };
-        let panel_id = panel.panel_id(cx);
-        self.dock_area.update(cx, |area, cx| {
-            // 尾插 + activate (InsertTarget::Tabs{ix:None}) — console 保 index 0
-            area.add_panel_view(panel, DockPlacement::Center, None, window, cx);
+        surface.update(cx, |s, cx| {
+            s.align(window, cx);
+            // 程序化开签必交焦 (one-step focus spec, 同今入口显式
+            // focus_active_center_panel); surface 的 D22 边沿只管用户侧
+            // (点签/关签回落后不重手)。align 已把新签定为 active。
+            s.refocus_active(window, cx);
         });
-        self.open_tabs.insert(key, panel_id);
-        self.focus_active_center_panel(window, cx);
+        true
     }
 
-    /// 签关闭回调 (EditorPanel::on_removed → design D5): 从 dedup 摘除,
-    /// 同对象后续可重开 (spec: Reopen after close creates a fresh tab)。
-    pub fn open_tab_removed(&mut self, panel_id: PanelId) {
-        self.open_tabs.retain(|_, id| *id != panel_id);
+    /// 关签统一入口 (业务自关 / 测试): 账本摘除, 面板拆除是差集的推论。
+    /// 外层租约内不直接摸 dock —— 对齐经 defer 落 (与旧
+    /// `close_solution_config_tab` 的 double-lease 纪律同款, D8)。
+    pub(crate) fn close_tab(
+        &mut self,
+        kind: view_model_layer::TabKind,
+        key: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        use view_model_layer::TabKey;
+        let spec = TabKey::new(kind, key.to_string());
+        let slot = match self.tab_registry.meta(kind) {
+            Some(m) => m.slot,
+            None => return false,
+        };
+        if !self.tabs.update(cx, |vm, _| vm.close(&spec)) {
+            return false;
+        }
+        let surface = self.surface_for(slot);
+        let entity_id = cx.entity().entity_id();
+        cx.defer(move |app| {
+            app.with_window(entity_id, move |window, cx| {
+                surface.update(cx, |s, cx| s.align(window, cx));
+            });
+        });
+        true
+    }
+
+    /// 三槽对齐兜底 (D19 拍尾): 泵每拍把三格各推一格。目的不是补漏,
+    /// 是让"偏差自消"成为系统性质 —— 忘 notify / 回边被门控挡住,
+    /// 最多一拍自愈。窗口不在 (拆除期) → 整段跳过。
+    fn align_surfaces(&mut self, cx: &mut Context<Self>) {
+        let c = self.surface_center.clone();
+        let r = self.surface_right.clone();
+        let l = self.surface_left.clone();
+        let entity_id = cx.entity().entity_id();
+        cx.with_window(entity_id, move |window, cx| {
+            c.update(cx, |s, cx| s.align(window, cx));
+            r.update(cx, |s, cx| s.align(window, cx));
+            l.update(cx, |s, cx| s.align(window, cx));
+        });
+    }
+
+    /// 槽位 → surface 实体 (注册表 slot 的反查缝)。
+    pub(crate) fn surface_for(
+        &self,
+        slot: view_model_layer::Slot,
+    ) -> Entity<crate::center::surface::TabSurface> {
+        use view_model_layer::Slot;
+        match slot {
+            Slot::Center => self.surface_center.clone(),
+            Slot::Right => self.surface_right.clone(),
+            Slot::Left => self.surface_left.clone(),
+            // Bottom: 无族注册 (D19), 落 center 面也不该被走到
+            Slot::Bottom => self.surface_center.clone(),
+        }
+    }
+
+    /// 账本成员查询 (测试与消费方的统一读口, 取代五张表直读)。
+    pub(crate) fn tab_open(&self, kind: view_model_layer::TabKind, key: &str, cx: &App) -> bool {
+        use view_model_layer::TabKey;
+        self.tabs.read(cx).contains(&TabKey::new(kind, key))
+    }
+
+    #[cfg(test)]
+    /// 成员键的**具体实体**恢复口 (测试与自关路径用): site 擦除类型后,
+    /// 库的 `PanelView::as_any` 兜底文档明说"知道面板类型者可恢复
+    /// `Entity<T>`" (gpui-base panel.rs:125-133) —— 两层 downcast
+    /// (PanelHandle 套壳 → 内层 Entity) 走公开面, 零 unsafe。
+    pub(crate) fn tab_entity<P>(
+        &self,
+        kind: view_model_layer::TabKind,
+        key: &str,
+        cx: &App,
+    ) -> Option<Entity<P>>
+    where
+        P: gpui_kit::component::dock::Panel + 'static,
+    {
+        let id = self.tab_panel_id(kind, key, cx)?;
+        let view = self.dock_area.read(cx).panel(id)?;
+        let handle = gpui_kit::component::dock::PanelHandle::of(view)?;
+        let inner = handle.panel();
+        inner.as_any().downcast_ref::<Entity<P>>().cloned()
+    }
+
+    #[cfg(test)]
+    /// 族内成员数 (dedup 表 `len()` 的替身: "同族恰开 N 签"断言)。
+    pub(crate) fn tab_count(
+        &self,
+        kind: view_model_layer::TabKind,
+        cx: &App,
+    ) -> usize {
+        let slot = match self.tab_registry.meta(kind) {
+            Some(m) => m.slot,
+            None => return 0,
+        };
+        self.tabs
+            .read(cx)
+            .members(slot)
+            .into_iter()
+            .filter(|k| k.kind == kind)
+            .count()
+    }
+
+    /// 成员键的现场句柄 (旧 dedup 表 value 的替身)。
+    pub(crate) fn tab_panel_id(
+        &self,
+        kind: view_model_layer::TabKind,
+        key: &str,
+        cx: &App,
+    ) -> Option<PanelId> {
+        use view_model_layer::TabKey;
+        let spec = TabKey::new(kind, key);
+        self.surface_for(self.tab_registry.meta(kind)?.slot)
+            .read(cx)
+            .panel_id(&spec)
+    }
+
+    /// 默认打开系统统一后端 (center-slot-multi-tab design D1 → task 3.5:
+    /// 认领走注册表, 开签走账本)。无认领者 → no-op (spec: Unclaimed
+    /// object opens nothing)。
+    pub fn open_object(&mut self, obj: OpenObject, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(meta) = self.tab_registry.claim(&obj) else {
+            return; // 无认领者: 不可见
+        };
+        let kind = meta.kind;
+        let key = obj.path.to_string_lossy().into_owned();
+        self.open_tab(kind, key, window, cx);
     }
 
     /// 把键盘/IME 焦点交回中心 active tab 的面板 (design D6-3):
@@ -980,18 +1147,20 @@ impl TerminalApp {
         let console = self.console_surface.clone();
         let asset_overview = self.asset_overview.clone();
         let missives_panel = self.missives_panel.clone();
-        // 表单签: 预检读树镜像/行内错误读 app — 变更须随轮询重绘
-        // (solution-config-tab 3.1/3.3)
-        let sol_config = self.sol_config_panel.clone();
+        // 表单签 (task 3.5): 句柄字段退役 —— site 在场才 notify, 经表面
+        // notify_key 单点 (预检读树镜像/行内错误读面板 — 变更须随拍重绘)。
+        let center = self.surface_center.clone();
+        let sol_key = view_model_layer::TabKey::new(
+            view_model_layer::TabKind::SolutionForm,
+            crate::solution_config::SOLUTION_CONFIG_TAB_KEY,
+        );
         cx.defer(move |cx| {
             panel.update(cx, |_, cx| cx.notify());
             console.update(cx, |_, cx| cx.notify());
             // 树面板不是裸 notify: 要走"根比对→按需重扫→同步 TreeState"
             asset_overview.update(cx, |panel, cx| panel.on_data_changed(cx));
             missives_panel.update(cx, |panel, cx| panel.on_data_changed(cx));
-            if let Some(panel) = sol_config {
-                panel.update(cx, |_, cx| cx.notify());
-            }
+            center.update(cx, |s, cx| s.notify_key(&sol_key, cx));
         });
     }
 
@@ -1215,6 +1384,8 @@ impl TerminalApp {
         if changed {
             self.notify_panels(cx);
         }
+        // task 3.4 (D19): 泵拍尾兜一次全量对齐 —— 偏差自消成为系统性质
+        self.align_surfaces(cx);
         changed
     }
 
@@ -1274,6 +1445,21 @@ impl TerminalApp {
                 });
                 if !already_swapped {
                     app.console_panel = PanelId::from(container.entity_id());
+                    // task 3.5 (D20): 换底即"同成员键换面板" —— site 双表
+                    // 重绑到容器实体, 账本不动。否则对齐视 Console 键缺席,
+                    // 会把旧底 (console_surface) 插回去 (与换底打架)。
+                    // (set_center 连树端掉旧面板, 旧摘除闭包不再执行。)
+                    let console_key = view_model_layer::TabKey::new(
+                        view_model_layer::TabKind::Console,
+                        "main",
+                    );
+                    app.surface_center.update(cx, |s, cx| {
+                        s.rebind(
+                            console_key,
+                            crate::center::surface::BuiltPanel::of(container.clone()),
+                            cx,
+                        );
+                    });
                 }
                 app.notify_panels(cx);
                 // 恢复链后半: 订阅已建 (from_parts) → get_messages →
@@ -1345,11 +1531,8 @@ pub(crate) enum OpenProbe {
 /// failures — 失败只有结构化 reason, 绝无部分树)。
 #[derive(Debug, Clone)]
 pub(crate) enum OpenOutcome {
-    /// 加载失败 (marker 坏 / solutions 解析失败 / 死 path) → 错误框 + 退出。
-    ///
-    /// **唯一的 fatal 启动路径** (design D4): Launcher 已校验过的路径
-    /// 再失效只可能是交棒后的竞态, 此时主窗已开、无处可退。
-    Failure(String),
+    // task 3.5: Failure 臂退役 —— 失败路径由 WorkspaceVM 记 open_failure,
+    // 对话框经 open_fatal 延后 (D23), 不再走 commit_open。
     /// 加载成功 — 载荷 = 服务交出的项目树快照 (含注册门控后的 handoff)。
     Ready(TreeSnapshot),
 }
@@ -4177,7 +4360,7 @@ pub(crate) mod tests {
                 "文案原样显示 (label 只管显示): {err}"
             );
             assert!(
-                app.sol_config_panel.is_some(),
+                app.tab_open(view_model_layer::TabKind::SolutionForm, crate::solution_config::SOLUTION_CONFIG_TAB_KEY, cx),
                 "失败时签保留 (spec: the tab stays)"
             );
             assert!(!app.sol_config_inflight, "回执已消费");
@@ -4227,7 +4410,7 @@ pub(crate) mod tests {
         cx.update(|cx| {
             let app = app_entity.read(cx);
             assert!(
-                app.sol_config_panel.is_none(),
+                !app.tab_open(view_model_layer::TabKind::SolutionForm, crate::solution_config::SOLUTION_CONFIG_TAB_KEY, cx),
                 "label 文案不同, 表单签仍自关 (路由按 action_id)"
             );
         });

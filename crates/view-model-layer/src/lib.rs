@@ -60,8 +60,9 @@ pub mod domains;
 pub mod project;
 
 pub use domains::{
-    AssetVM, BusHealthVM, ConfigVM, CppVM, LoadResolved, LoadState, LuaVM, MissiveVM, SessionsVM,
-    SolutionVM, Slot, SlotLedger, TabKey, TabKind, TabsVM, Workspace, WorkspaceVM,
+    plan, apply_to_site, AssetVM, BusHealthVM, ConfigVM, CppVM, LoadResolved, LoadState, LuaVM,
+    MissiveVM, SessionsVM, SolutionVM, Slot, SlotLedger, TabEdit, TabKey, TabKind, TabsVM,
+    Workspace, WorkspaceVM,
 };
 pub use domains::solution::worktree_gate;
 pub use domains::theme_pref::{Appearance, ThemePreference, ThemePrefVM};

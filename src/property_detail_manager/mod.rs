@@ -157,7 +157,9 @@ mod tests {
     ) -> gpui_kit::Entity<crate::property_detail_manager::editor_panel::EditorPanel> {
         cx.update(|cx| {
             let app = app.read(cx);
-            let panel_id = *app.open_tabs.get(key).expect("dedup 表登记 viewer");
+            let panel_id = app
+                .tab_panel_id(view_model_layer::TabKind::File, key, cx)
+                .expect("账本登记 viewer");
             let area = app.dock_area.read(cx);
             let handle = area.panel(panel_id).expect("viewer 在 dock 中");
             let wrapped = PanelHandle::of(handle).expect("panel_handle 包装");
@@ -322,7 +324,14 @@ mod tests {
         let (after_close, _) = center_tabs(cx, &app);
         assert_eq!(after_close.len(), 1, "viewer 已关, 仅剩 console");
         assert!(
-            cx.update(|cx| app.read(cx).open_tabs.is_empty()),
+            cx.update(|cx| {
+                let app = app.read(cx);
+                app.tabs
+                    .read(cx)
+                    .members(view_model_layer::Slot::Center)
+                    .len()
+                    == 1 // 只剩 console (pinned)
+            }),
             "on_removed 必须摘 dedup (design D5)"
         );
 
@@ -614,7 +623,9 @@ mod tests {
     ) -> gpui_kit::Entity<MdPanel> {
         cx.update(|cx| {
             let app = app.read(cx);
-            let panel_id = *app.open_tabs.get(key).expect("dedup 表登记 md viewer");
+            let panel_id = app
+                .tab_panel_id(view_model_layer::TabKind::File, key, cx)
+                .expect("账本登记 md viewer");
             let area = app.dock_area.read(cx);
             let handle = area.panel(panel_id).expect("md viewer 在 dock 中");
             let wrapped = PanelHandle::of(handle).expect("panel_handle 包装");
@@ -712,8 +723,10 @@ mod tests {
         // 关签 → 摘 dedup → 重开 → 回渲染 (4.2 不记忆)
         close_md(cx, handle, &app, panel);
         assert!(
-            cx.update(|cx| !app.read(cx).open_tabs.contains_key(&md)),
-            "关签摘 dedup (2.2)"
+            cx.update(|cx| {
+                !app.read(cx).tab_open(view_model_layer::TabKind::File, &md, cx)
+            }),
+            "关签即账本摘除 (2.2)"
         );
         open_md(cx, handle, &app, &md);
         let reopened = md_panel_entity(cx, &app, &md);
