@@ -27,7 +27,7 @@ use solution_service::contract::{
 };
 
 use crate::project_model::{self, MarkerStatus};
-use crate::property_detail_manager::{OpenObject, active_center_panel_id};
+use crate::center::{OpenObject, active_center_panel_id};
 use crate::service_layer::CtrlOp;
 use crate::shell;
 use crate::solution_overview::{SolutionOverviewEvent, SolutionOverviewPanel};
@@ -41,7 +41,7 @@ use pi_shell_rs::gpui_agent::terminal::GPUIAgentTerminal;
 // Tab 在 Terminal context 下的转发动作: gpui-base 的 Root 全局绑定
 // `tab` → 焦点遍历会吞掉 Tab (原始 key event 不再派发), 更深的
 // Terminal context 绑定胜出 (design D5, spike 已验证)。
-use crate::property_detail_manager::md_panel::ToggleMdView;
+use crate::center::md_panel::ToggleMdView;
 
 /// 窗口内应用菜单栏 (spec: Application menu bar is always present — 非原生
 /// 平台渲染在 dock 之上) 的定高, 单位 px。
@@ -4549,7 +4549,7 @@ pub(crate) mod tests {
             let area = app.dock_area.read(_cx);
             (
                 app.active_session(),
-                crate::property_detail_manager::active_center_panel_id(area),
+                crate::center::active_center_panel_id(area),
             )
         });
         let row_id = cx.update(|cx| {
@@ -4567,7 +4567,7 @@ pub(crate) mod tests {
             let area = app.dock_area.read(_cx);
             (
                 app.active_session(),
-                crate::property_detail_manager::active_center_panel_id(area),
+                crate::center::active_center_panel_id(area),
             )
         });
         assert_eq!(active_after, Some(agent_id), "active 会话不变");
@@ -5683,7 +5683,7 @@ pub(crate) mod tests {
             cx.update(|cx| {
                 let app = app_entity.read(cx);
                 let area = app.dock_area.read(cx);
-                crate::property_detail_manager::active_center_panel_id(area)
+                crate::center::active_center_panel_id(area)
             })
         };
         let center_before = center_tab(cx);

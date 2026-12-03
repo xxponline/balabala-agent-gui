@@ -209,9 +209,14 @@
       surface);`save_error` 早在 2.6、ThemePrefVM 翻转门在 2.10、
       repo 徽标本就是投影派生读、`copy_enabled` 按 D16 留 shell。
       测试侧仅替换读路径, 断言零改写全绿。
-- [ ] 3.9 `src/property_detail_manager/` 拆分退役(D11):handler 注册表 +
+- [x] 3.9 `src/property_detail_manager/` 拆分退役(D11):handler 注册表 +
       editor_panel / md_panel 迁 `src/center/`;开签编排入 SlotLedger;
       验证:`cargo grep property_detail_manager` 零命中,viewer 测试全绿。
+      —— **注(3.9)**:目录整体消失 —— editor_panel/md_panel 随文件迁移,
+      `OpenObject`/`active_center_panel_id` 并入 `center/mod.rs`,
+      旧 tests 大块解套迁 `center/tab_tests.rs` (gpui 签序测试群断言
+      零改写);`src/**` 字面 grep **0 命中**(含注释)。开签编排已由
+      3.5 账本承接,本批仅补"目录退役"这半边。
 
 ## 4. 测试分层、收尾与生命周期定案
 

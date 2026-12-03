@@ -23,7 +23,7 @@ use gpui_kit::{
 use crate::app::TerminalApp;
 use crate::debug::panel::DebugSectionPanel;
 use crate::debug::{DebugSection, register};
-use crate::property_detail_manager::OpenObject;
+use crate::center::OpenObject;
 use asset_service::contract::AssetKind;
 
 // ---------- 测试替身 ----------
@@ -52,7 +52,7 @@ fn register_stub(id: &'static str, title: &'static str) {
     });
 }
 
-// ---------- 样板 (property_detail_manager tests 同款, 本地副本) ----------
+// ---------- 样板 (center tab_tests 同款, 本地副本; 4.2 收敛共享) ----------
 
 /// 起完整 app (隔离全局历史/外部配置, pdm open_app 同款)。
 fn open_app(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<TerminalApp>) {

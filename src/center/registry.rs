@@ -1,6 +1,6 @@
 //! 签族注册表 (task 3.1, design D8/D19; specs/center-tabs)。
 //!
-//! 取代 `property_detail_manager::HANDLERS` 静态表: **八族一条 `KindMeta`
+//! 取代旧打开系统的 `HANDLERS` 静态表 (目录已随 3.9 退役): **八族一条 `KindMeta`
 //! 行**, 槽位/钉死/认领/建面全在此 (3.9 后 pdm 目录整体退役, handler 结构
 //! 并入本模块)。**注册表是实体字段非 static** —— 测试可注入自己的表,
 //! 互不串扰 (静态表的前科: 进程级共享注册表让并发测试互相踩)。
@@ -22,7 +22,7 @@ use gpui_kit::{AppContext, Window};
 use view_model_layer::{Slot, TabKey, TabKind};
 
 use crate::center::surface::{BuiltPanel, TabSurface};
-use crate::property_detail_manager::OpenObject;
+use crate::center::OpenObject;
 use asset_service::contract::AssetKind;
 
 /// 建面器: 由账本成员键还原面板 (task 3.4 定型: 在 surface 的上下文里
@@ -183,12 +183,12 @@ fn build_file(
     let app = this.app.clone();
     if ext == "md" {
         let panel = cx.new(|cx| {
-            crate::property_detail_manager::md_panel::MdPanel::new(&obj, app, window, cx)
+            crate::center::md_panel::MdPanel::new(&obj, app, window, cx)
         });
         Some(built(panel))
     } else {
         let panel = cx.new(|cx| {
-            crate::property_detail_manager::editor_panel::EditorPanel::new(
+            crate::center::editor_panel::EditorPanel::new(
                 &obj, app, window, cx,
             )
         });

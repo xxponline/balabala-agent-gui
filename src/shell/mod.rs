@@ -19,7 +19,7 @@ use gpui_kit::*;
 use service_manager::Payload;
 
 use crate::app::TerminalApp;
-use crate::property_detail_manager::OpenObject;
+use crate::center::OpenObject;
 use crate::solution_overview::SolutionOverviewPanel;
 use asset_service::contract::{AssetKind, TreeSnapshot};
 use asset_service::panel::{AssetHost, AssetOverview};

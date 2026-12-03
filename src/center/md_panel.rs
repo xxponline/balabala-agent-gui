@@ -22,7 +22,7 @@ use gpui_kit::{
 };
 
 use crate::app::TerminalApp;
-use crate::property_detail_manager::OpenObject;
+use crate::center::OpenObject;
 
 /// 查看模式（design D1; 默认 Rendered — proposal 定案, 不记忆）。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
