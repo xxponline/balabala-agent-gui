@@ -815,9 +815,14 @@ files.rs   (171 行) → 宿主能力 marker_status / create_workspace_files /
                         WorkspaceMarker / MARKER_FILE / SOLUTIONS_FILE
 ```
 
-**白拿的好处**:WorkspaceVM 可直接持 `Option<Project>` 而不是
-`Option<Workspace>` —— `project.rs` 的迁移与 tasks 2.6 的 workspace 族
-迁移是**同一刀**,分两批做反而要改两次。
+~~**白拿的好处**:WorkspaceVM 可直接持 `Option<Project>` 而不是
+`Option<Workspace>`~~ —— **实施期证伪(2.10)**:`Workspace`(path +
+两组折叠态)是"打开生命周期"的载体,`Project`(name/root/modules/
+is_git)是 solution 树的瞬态元素(app.rs 里只活到 `to_registration`
+为止,从不落地成状态) —— 两者不是同一个槽位,`WorkspaceVM` 不换持,
+`project.rs` 迁移的真实收益只是"模型区住户 +1、re-export 缝零改点"。
+分两批(2.6/2.10)做也并未多改一次:2.6 动的是 `Workspace`,`project.rs`
+全程无人跨引用改路径(`Project` 消费面只有 app.rs:736 与两条测试)。
 
 **顺带发现第三类越界**(不是"View 碰总线",而是"判决里混了 IO"):
 

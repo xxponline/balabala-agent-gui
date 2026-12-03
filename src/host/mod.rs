@@ -1,0 +1,52 @@
+//! 宿主能力区（design D25 第四区, task 2.10 成形）。
+//!
+//! 磁盘 / 进程 / 对话框 / 路径规范化:纯函数或窄能力,**无 gpui 依赖、
+//! 无头可测**,由 shell 调用;VM 永不从这里取数(接口形态只回灌不发起 —
+//! 外部事实一律作命令参数进 VM, D25)。
+//!
+//! 本区住户按现家住处点名(物理归拢挂 glossary【待定】的 `hosts/` 命名):
+//! - `launcher::model` —— 历史读取 / legacy 播种 / 工作区标识落盘 (D17, task 2.9)
+//! - `project_model::files` —— marker / solutions 两文件契约 (D26, task 2.10)
+//! - `theme_preference::{load_at, save_at}` —— 偏好文件镜像 IO (D16 修正)
+//! - 本模块 —— 路径规范化的通用件
+//!
+//! 门:VM crate 零 IO(`grep "std::fs::" crates/view-model-layer/src` 排除
+//! `*_tests.rs` 零命中, D27);IO 的正经住处就是这里。
+
+use std::path::{Path, PathBuf};
+
+/// 路径规范化(失败保留原路径 — 原 `app.rs` worktree 门内联闭包上移,
+/// D26: "这算输入归一化不算 IO"的白名单**不开**, IO 挪到调用方,
+/// 判决本体退化为纯路径比较, 见 `view_model_layer::worktree_gate`)。
+pub fn canonicalize_or_self(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+#[cfg(test)]
+mod tests {
+    //! 无头直断磁盘结果(D25 验收面)。
+
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn canonicalize_resolves_and_falls_back_to_self() {
+        let dir = std::env::temp_dir().join(format!(
+            "host-canon-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(dir.join("a")).unwrap();
+        let inner = dir.join("a/..");
+        // 存在的怪路径 → 归一(消掉 a/..)
+        assert_eq!(canonicalize_or_self(&inner), fs::canonicalize(&dir).unwrap());
+        // 不存在的路径 → 保留原样(不 Err, 门不因此改判)
+        let ghost = dir.join("ghost");
+        assert_eq!(canonicalize_or_self(&ghost), ghost);
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

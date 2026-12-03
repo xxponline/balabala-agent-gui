@@ -11,6 +11,7 @@ mod app;
 mod debug;
 
 mod menu;
+mod host; // 宿主能力区 (D25 第四区, task 2.10 成形)
 mod project_model;
 mod service_layer;
 // 每域 Entity 薄壳 (introduce-view-model-layer task 1.5, design D4a):

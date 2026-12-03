@@ -9239,6 +9239,8 @@ dependencies = [
  "log",
  "lua-language-service",
  "missive-service",
+ "serde",
+ "serde_json",
  "service-manager",
  "solution-service",
 ]

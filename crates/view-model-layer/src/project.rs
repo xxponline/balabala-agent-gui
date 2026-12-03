@@ -1,4 +1,9 @@
 //! Project / Module 结构 (spec: Project and module structure shape)。
+//!
+//! task 2.10 (D26): 自 `src/project_model/project.rs` 迁入模型区 —— 本文件
+//! 零 IO 零 gpui (枚举实现只认 DTO, 过滤集由服务现场供给); `files.rs`
+//! (工作区标识落盘) 留主 crate 作宿主能力。主 crate 经
+//! `crate::project_model::{Project, Module}` re-export 继续可用。
 //! filter 供给归属在这里 (design D2/D8): Project 判定 git、读自身根
 //! `.gitignore`、构建 filter 集并注入枚举时现建的 Module。
 
@@ -102,7 +107,7 @@ impl Project {
     /// provision_filters`），因此 ⟳ 天然重读规则；DTO 里也就没有
     /// `filters` 字段了（原「转换必须留本子树读 `pub(super)`」的约束
     /// 随之整条消失）。
-    pub(crate) fn to_registration(&self) -> ProjectRegistration {
+    pub fn to_registration(&self) -> ProjectRegistration {
         ProjectRegistration {
             name: self.name.clone(),
             root: self.root.clone(),

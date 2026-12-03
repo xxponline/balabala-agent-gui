@@ -82,7 +82,7 @@
       `open_fatal` lease 外执行(D8);VM 无头测试 5 条 + 竞态测试断言
       零改写全绿,非测试区 `thread::sleep` 归零(gate 的零命中判据
       按非测试区口径执行)。
-- [ ] 2.10 `project_model` 切分与宿主能力成形(D25/D26):`project.rs`
+- [x] 2.10 `project_model` 切分与宿主能力成形(D25/D26):`project.rs`
       (`Project`/`Module`/`from_desc`/`to_registration`)迁
       `crates/view-model-layer`,`WorkspaceVM` 改持 `Option<Project>`;
       `files.rs`(`marker_status`/`create_workspace_files`/两个文件名常量)
@@ -93,7 +93,20 @@
       `grep -rn "std::fs::\|rfd::\|process::" crates/view-model-layer/src
       --include=*.rs | grep -v "_tests.rs"` **零命中**(测试 fixture 的文件级
       例外见 D27:冒烟测试建 `scan_dir` 属调用方 IO),
-      且 `pump_once` 内无任何磁盘调用。
+      且 `pump_once` 内无任何磁盘调用。 —— **注**:
+      `project.rs` → `view_model_layer::project`(`Module`/`Project`
+      re-export,主 crate 使用点零改);`files.rs` 原地定名宿主能力
+      (物理归拢等 glossary【待定】`hosts/` 定名);新 `src/host`
+      模块落 `canonicalize_or_self`,`worktree_delete_blocked` 的
+      canon 上移事件边界、判决本体退化为 `view_model_layer::
+      worktree_gate` 纯路径比较(无头测试三面);ThemePrefVM 建域
+      (mode + 已应用位 + 判决,D16 修正:读盘/存盘/外观全作参数回灌,
+      外观事件不设脏门——"拧偏拉回"自证场景钉住);history 列表入
+      WorkspaceVM(`note_history_loaded`/`push_history` 返回整表交
+      宿主 `History::save_recent_at`,置顶/去重/封顶判决无头可断)。
+      **D26"WorkspaceVM 改持 Option<Project>"证伪不采**(两槽位
+      不同物,design 已划改注)。门:VM 零 IO(grep 排除 `_tests.rs`)
+      零命中、project-model 既有测试全绿。
 - [x] 2.9 Launcher 抽纯函数(D17):`History::load_at`、
       `seed_history`/legacy marker、`on_create_decision` 的工作区标识写入
       迁入 `launcher::model`;`LauncherView` 只剩 rfd 胶水 + 渲染;

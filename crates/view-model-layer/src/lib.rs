@@ -57,10 +57,15 @@ use solution_service::service::solution_service_factory;
 
 pub mod domains;
 
+pub mod project;
+
 pub use domains::{
     AssetVM, BusHealthVM, ConfigVM, CppVM, LoadResolved, LoadState, LuaVM, MissiveVM, SessionsVM,
     SolutionVM, Workspace, WorkspaceVM,
 };
+pub use domains::solution::worktree_gate;
+pub use domains::theme_pref::{Appearance, ThemePreference, ThemePrefVM};
+pub use project::{Module, Project};
 
 /// 入失败 notice 队列 (design D7: 路由键 = action_id, 文案只显示)。
 ///
@@ -216,6 +221,8 @@ pub struct ViewModelRoot {
     /// GUI 域（task 1.2 补建；填充分别在 2.6 / 1.2 / 5.5）。
     pub workspace: WorkspaceVM,
     pub config: ConfigVM,
+    /// 主题偏好域（task 2.10, D16 修正）：mode + 已应用位 + 存失败回灌。
+    pub theme_pref: ThemePrefVM,
     pub bus_health: BusHealthVM,
 }
 
@@ -373,6 +380,7 @@ impl ViewModelRoot {
             missive: MissiveVM::default(),
             workspace: WorkspaceVM::default(),
             config: ConfigVM::default(),
+            theme_pref: ThemePrefVM::default(),
             bus_health: BusHealthVM::default(),
         })
     }

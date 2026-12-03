@@ -19,33 +19,29 @@ use gpui_kit::component::theme::ThemeMode;
 /// 偏好文件格式版本 (对齐 `History::version` 的纪律: 不认识 → 默认值)。
 pub const PREFERENCE_VERSION: u32 = 1;
 
-/// 三态主题偏好。`System` 为默认: 无文件/坏文件即此值。
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize,
-)]
-#[serde(rename_all = "lowercase")]
-pub enum ThemePreference {
-    /// 跟随系统外观 (默认)。
-    #[default]
-    System,
-    /// 钉住浅色 (系统外观变化不影响)。
-    Light,
-    /// 钉住深色 (系统外观变化不影响)。
-    Dark,
+// task 2.10 (D16 修正): 三态枚举本体迁入模型区 `view_model_layer::
+// ThemePreference` (它是数据; ThemePrefVM 持 mode + 已应用位 + 判决)。
+// 此处 re-export 保持全部 import 路径零迁移; serde 形状逐字一致,
+// 偏好文件镜像不需要升级。
+pub use view_model_layer::ThemePreference;
+use view_model_layer::Appearance;
+
+/// 解析为实际渲染模式 (design D1): `System` → 当前外观, pinned → 自身。
+/// (原 inherent impl —— 类型外迁后改自由函数, 语义逐字不变。)
+pub fn resolve(pref: ThemePreference, appearance: WindowAppearance) -> ThemeMode {
+    match pref {
+        ThemePreference::System => ThemeMode::from(appearance),
+        ThemePreference::Light => ThemeMode::Light,
+        ThemePreference::Dark => ThemeMode::Dark,
+    }
 }
 
-impl ThemePreference {
-    /// 解析为实际渲染模式 (design D1): `System` → 当前外观, pinned → 自身。
-    ///
-    /// 外观来源由调用方决定: 启动期无窗用 `cx.window_appearance()`,
-    /// 有窗时上游建议 `window.appearance()` (Linux 更准, 见
-    /// `Theme::sync_system_appearance` 注释)。
-    pub fn resolve(self, appearance: WindowAppearance) -> ThemeMode {
-        match self {
-            ThemePreference::System => ThemeMode::from(appearance),
-            ThemePreference::Light => ThemeMode::Light,
-            ThemePreference::Dark => ThemeMode::Dark,
-        }
+/// gpui 外观 → VM 外观替身 (task 2.10): 窗口事实作参数进 ThemePrefVM,
+/// VM 不持 gpui 句柄 (D16 修正/D25 接口形态"只回灌不发起")。
+pub fn appearance_of(appearance: WindowAppearance) -> Appearance {
+    match ThemeMode::from(appearance) {
+        ThemeMode::Light => Appearance::Light,
+        ThemeMode::Dark => Appearance::Dark,
     }
 }
 
@@ -66,7 +62,7 @@ pub fn apply_theme_preference(
         }
         pinned => {
             // pinned 的 resolve 忽略外观参数 → 恒为自身
-            let mode = pinned.resolve(cx.window_appearance());
+            let mode = resolve(pinned, cx.window_appearance());
             gpui_kit::component::theme::Theme::change(mode, None, cx);
         }
     }
@@ -205,20 +201,20 @@ mod tests {
     fn resolve_maps_three_states_to_two_state_mode() {
         // System → 按外观; pinned → 自身, 不看外观 (钉住语义)
         assert_eq!(
-            ThemePreference::System.resolve(WindowAppearance::Dark),
+            resolve(ThemePreference::System, WindowAppearance::Dark),
             ThemeMode::Dark
         );
         assert_eq!(
-            ThemePreference::System.resolve(WindowAppearance::Light),
+            resolve(ThemePreference::System, WindowAppearance::Light),
             ThemeMode::Light
         );
         assert_eq!(
-            ThemePreference::Light.resolve(WindowAppearance::Dark),
+            resolve(ThemePreference::Light, WindowAppearance::Dark),
             ThemeMode::Light,
             "钉浅无视深色外观"
         );
         assert_eq!(
-            ThemePreference::Dark.resolve(WindowAppearance::Light),
+            resolve(ThemePreference::Dark, WindowAppearance::Light),
             ThemeMode::Dark,
             "钉深无视浅色外观"
         );

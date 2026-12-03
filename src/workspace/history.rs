@@ -81,6 +81,15 @@ impl History {
         std::fs::write(path, json).map_err(|e| format!("write {}: {e}", path.display()))
     }
 
+    /// 宿主能力写缝 (task 2.10, D15 修正 2): 用 VM 交出的列表覆盖 `recent`
+    /// 再落盘 —— 置顶/去重/封顶的**判决在 `WorkspaceVM::push_history`**,
+    /// 本函数只管磁盘并保留文件里的 `version`/`legacy_seeded`。
+    pub fn save_recent_at(path: &Path, recent: &[PathBuf]) -> Result<(), String> {
+        let mut h = History::load_at(path);
+        h.recent = recent.to_vec();
+        h.save_at(path)
+    }
+
     /// 记一次打开: 置顶 + 去重 + 封顶。
     pub fn push(&mut self, dir: PathBuf) {
         self.recent.retain(|p| *p != dir);

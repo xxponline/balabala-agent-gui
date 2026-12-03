@@ -10,8 +10,13 @@
 //!
 //! 行为契约: openspec/specs/project-model/spec.md。
 
+// task 2.10 (D26) 一刀两断:
+// - `Project`/`Module` 数据模型 → 模型区 (`view_model_layer::project`),
+//   此处只留 re-export 缝 (迁移期主 crate 使用点零改路径)。
+// - `files` = **宿主能力** (D25 第四区): 工作区标识落盘/预检, 纯函数、
+//   无 gpui、无头可测 (launcher::model 同款住户; `hosts/` 定名挂
+//   glossary【待定】, 定名前物理位置不动)。
 pub mod files;
-pub mod project;
 
 pub use files::{MarkerStatus, create_workspace_files, marker_status};
-pub use project::Project;
+pub use view_model_layer::Project;

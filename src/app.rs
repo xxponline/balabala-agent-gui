@@ -76,9 +76,9 @@ pub struct TerminalApp {
     pub history_path: PathBuf,
     /// 主题偏好文件路径 (测试缝: `new_inner` 注入; 正式 = 全局应用数据目录)
     pub theme_preference_path: PathBuf,
-    /// 当前主题偏好 (add-theme-preference design D2: 实体字段是真源,
-    /// 文件是持久化镜像; 外观订阅门控与菜单勾选都读它)
-    theme_preference: ThemePreference,
+    /// 当前主题偏好的**宿主镜像位已退役** (task 2.10, D16 修正): 真源在
+    /// `service_layer.theme_pref` (ThemePrefVM: mode + 已应用位 + 判决)。
+    /// 保留字段名仅供菜单勾选/外观门控改读 VM 后的对照注释 —— 见下。
     /// DockArea 布局引擎 (design D1): 左|中|右三槽由它编排,
     /// 是 R3 外壳容器 (`render` 的根 div) 的子节点
     pub dock_area: Entity<DockArea>,
@@ -236,7 +236,7 @@ impl TerminalApp {
 
         // 服务层启动接线 (task 6.1): 扫 plugins/ 建 Catalog + 装载核心假
         // 服务 + GUI mailbox/订阅; 失败即启动失败 (扫描目录不存在 = 空, 不错)
-        let service_layer = crate::service_layer::ServiceLayer::bootstrap(Path::new("plugins"))?;
+        let mut service_layer = crate::service_layer::ServiceLayer::bootstrap(Path::new("plugins"))?;
 
         // 装配 DockArea 三槽 (shell::build; panel_handle 包装见其文档)
         let weak_app = cx.weak_entity();
@@ -250,13 +250,22 @@ impl TerminalApp {
         } = shell::build(weak_app, window, cx);
         // 初始 console 面板 = 容器（embed group4：旧终端已删，容器即中槽）
         let console_panel = PanelId::from(console_surface.entity_id());
-        // 主题偏好 (add-theme-preference design D3/D4): 按存储偏好 apply
-        // (System → 真窗口 sync 到外观; pinned → 钉住), 再订阅外观变化 →
-        // 统一走 `on_system_appearance_changed` 门控: System 才 sync +
-        // 推会话 (Theme::change 内部 refresh_windows, 全窗重渲热切换),
-        // 钉住态忽略系统翻转。
-        let theme_preference = crate::theme_preference::load_at(&theme_preference_path);
-        crate::theme_preference::apply_theme_preference(theme_preference, Some(window), cx);
+        // 主题偏好 (add-theme-preference design D3/D4 门控 +
+        // Theme::change 内部 refresh_windows 全窗热切换语义不变) + (add-theme-preference design D3/D4) + task 2.10 (D16 修正):
+        // 读盘是宿主能力, 结果**作参数回灌** ThemePrefVM (VM 零 IO); 首次
+        // apply 走 VM 脏门 (should_apply) 并记已应用位 —— 与 main.rs 启动期
+        // 的预 apply 叠加时同值即跳过, 幂等口径不变。外观订阅门控与菜单
+        // 勾选的读源一律改 `service_layer.theme_pref`。
+        let theme_mode = crate::theme_preference::load_at(&theme_preference_path);
+        service_layer.theme_pref.note_loaded(theme_mode);
+        let appearance = crate::theme_preference::appearance_of(window.appearance());
+        if let Some(target) = service_layer.theme_pref.should_apply(appearance) {
+            crate::theme_preference::apply_theme_preference(theme_mode, Some(window), cx);
+            service_layer.theme_pref.note_applied(target);
+        }
+        // 历史列表回灌 (D15 修正 2): 读盘归宿主, 置顶/去重判决在 VM ——
+        // `commit_open` 的写侧用 `push_history` 返回整表交壳落盘。
+        service_layer.workspace.note_history_loaded(History::load_at(&history_path).recent);
         let weak_for_theme = cx.weak_entity();
         let appearance_subscription = window.observe_window_appearance(move |window, cx| {
             // 门控在实体方法 (design D4); 实体不在 (窗口收尾) → 无事可做。
@@ -271,7 +280,6 @@ impl TerminalApp {
             notice: None,
             history_path,
             theme_preference_path,
-            theme_preference,
             _update_task: None,
             _input_drain_task: None,
             _dialog_task: None,
@@ -335,7 +343,7 @@ impl TerminalApp {
         // bind_keys 在前 — macOS 建菜单项时读 keymap 出快捷键提示 (⌘C)。
         // win-in-window-app-menu-bar design D1: install 内先 set_app_menus
         // 再建 AppMenuBar, 返回值存入字段 (macOS 恒 None)。
-        app.menu_bar = crate::menu::install(cx, app.copy_enabled, app.theme_preference);
+        app.menu_bar = crate::menu::install(cx, app.copy_enabled, app.service_layer.theme_pref.mode);
         Ok(app)
     }
 
@@ -412,10 +420,22 @@ impl TerminalApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.theme_preference = mode;
+        // task 2.10 (D16 修正): 判决与状态入 ThemePrefVM —— set_mode 返回
+        // false = 同值重选, 三板斧 (apply/save/rebuild) 整段跳过; 写盘仍是
+        // 宿主能力, 失败以参数回灌成 VM 状态 (save_error, 今天只进日志)。
+        if !self.service_layer.theme_pref.set_mode(mode) {
+            return;
+        }
         crate::theme_preference::apply_theme_preference(mode, Some(window), cx);
-        if let Err(e) = crate::theme_preference::save_at(mode, &self.theme_preference_path) {
-            log::warn!("theme preference save failed: {e}"); // 便利数据: 不红条
+        self.service_layer
+            .theme_pref
+            .note_applied(mode.target(crate::theme_preference::appearance_of(window.appearance())));
+        match crate::theme_preference::save_at(mode, &self.theme_preference_path) {
+            Ok(()) => self.service_layer.theme_pref.note_save_err(None),
+            Err(e) => {
+                log::warn!("theme preference save failed: {e}"); // 便利数据: 不红条
+                self.service_layer.theme_pref.note_save_err(Some(e));
+            }
         }
         self.rebuild_menus(cx);
         cx.set_menus(crate::menu::build(self.copy_enabled, mode));
@@ -425,11 +445,18 @@ impl TerminalApp {
     /// 偏好 System → sync 到当前窗口外观 + 推会话; 钉住 (light/dark) →
     /// 忽略系统翻转 (spec: Pinned preference holds against system changes)。
     /// 外观订阅闭包与测试都走这里 — 闭包只做实体转发。
-    fn on_system_appearance_changed(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.theme_preference != ThemePreference::System {
+    fn on_system_appearance_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // task 2.10 (D16 修正): 门控判据仍是"是否 System"—— 外观事件本身
+        // 就是边沿, 不得再加脏门吞掉"人为拧偏后拉回"的自证场景
+        // (spec: System follows appearance; 已应用位只记不拦)。
+        // 钉住态忽略系统翻转 (spec: Pinned preference holds against
+        // system changes)。窗口事实折算成 `Appearance` 作参数进 VM (D25)。
+        if self.service_layer.theme_pref.mode != ThemePreference::System {
             return; // 钉住态: 系统外观变化不生效
         }
+        let appearance = crate::theme_preference::appearance_of(window.appearance());
         gpui_kit::component::theme::Theme::sync_system_appearance(Some(window), cx);
+        self.service_layer.theme_pref.note_applied(appearance);
         // embed group4：TuiTheme 服务注入退役 —— 组件随框架全局 Theme 热切换
         // (spec: Theme change updates live sessions — 不重启、不丢 scrollback)
     }
@@ -568,10 +595,11 @@ impl TerminalApp {
                     self.service_layer.close_all_sessions();
                 }
                 self.notice = None;
-                // 历史置顶 (便利数据: 失败仅日志, 不红条 — 非 workspace 配置)
-                let mut history = History::load_at(&self.history_path);
-                history.push(path.clone());
-                if let Err(e) = history.save_at(&self.history_path) {
+                // 历史置顶 (便利数据: 失败仅日志, 不红条 — 非 workspace 配置)。
+                // task 2.10 (D15 修正 2): 判决在 VM `push_history`, 写盘走宿主
+                // `History::save_recent_at` (保留 version/legacy_seeded)。
+                let entries = self.service_layer.workspace.push_history(path.clone());
+                if let Err(e) = History::save_recent_at(&self.history_path, &entries) {
                     log::warn!("workspace history save failed: {e}");
                 }
                 // Solution/Project 域状态归服务镜像 (5.4: 视图读镜像,
@@ -641,25 +669,33 @@ impl TerminalApp {
     /// 缺位/worktree 未登记 → `None` 放行 —— 未知不拦（服务端 git 门还会
     /// 拒不存在的 worktree）。
     fn worktree_delete_blocked(&self, worktree_node: &str) -> Option<String> {
-        let wt_path = std::path::PathBuf::from(worktree_node);
-        let canon =
-            |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-        let wt = canon(&wt_path);
-        let owner = self
-            .service_layer
-            .tree_view()?
+        // task 2.10 (D26): 判决里混的 IO 拆干净 —— 规范化上移到本函数
+        // (宿主能力 `host::canonicalize_or_self`, 事件边界一次做齐),
+        // 判决本体退化为纯路径比较, 住在模型区
+        // (`view_model_layer::worktree_gate`), 无头可断。
+        let canon = crate::host::canonicalize_or_self;
+        let wt = canon(std::path::Path::new(worktree_node));
+        let tree = self.service_layer.tree_view()?;
+        let projects: Vec<(String, Vec<std::path::PathBuf>, std::path::PathBuf)> = tree
             .hierarchy
             .iter()
             .flat_map(|s| s.projects.iter())
-            .find(|p| p.worktrees.iter().any(|w| canon(&w.path) == wt))?;
+            .map(|p| {
+                (
+                    p.desc.name.clone(),
+                    p.worktrees.iter().map(|w| canon(&w.path)).collect(),
+                    canon(&p.desc.root),
+                )
+            })
+            .collect();
         let sessions = self.service_layer.sessions_view()?;
-        let busy = sessions.sessions.iter().find(|s| {
-            canon(&s.project_root) == canon(&owner.desc.root) || canon(&s.project_root) == wt
-        })?;
-        Some(format!(
-            "{} 下有 agent 会话 ({})",
-            owner.desc.name, busy.name
-        ))
+        let sess: Vec<(String, std::path::PathBuf)> = sessions
+            .sessions
+            .iter()
+            .map(|s| (s.name.clone(), canon(&s.project_root)))
+            .collect();
+        view_model_layer::worktree_gate(&wt, &projects, &sess)
+            .map(|(owner, busy)| format!("{owner} 下有 agent 会话 ({busy})"))
     }
 
     /// Create ask 发送点（表单签提交与测试共用缝; change solution-service
@@ -966,7 +1002,7 @@ impl TerminalApp {
     pub(crate) fn rebuild_menus(&self, cx: &mut Context<Self>) {
         let bar = self.menu_bar.clone(); // `self` 借用到此为止
         let copy_enabled = self.copy_enabled;
-        let theme_preference = self.theme_preference;
+        let theme_preference = self.service_layer.theme_pref.mode;
         crate::menu::feed_global(cx, copy_enabled, theme_preference);
         if let Some(bar) = bar {
             bar.update(cx, |bar, cx| bar.reload(cx));

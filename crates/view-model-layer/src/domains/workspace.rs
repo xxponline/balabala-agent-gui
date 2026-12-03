@@ -67,9 +67,32 @@ pub struct WorkspaceVM {
     /// 打开编排状态机 (task 2.8, D23) —— 取代 `begin_open` 的两个轮询
     /// 循环; 主泵每拍 `advance` 推一格, 无第三驱动者。
     pub load: LoadState,
+    /// MRU 历史列表 (most-recent-first; D15 修正 2: **列表是 VM 状态**,
+    /// `History::load_at`/`save_at` 磁盘读写归宿主 —— 启动回灌
+    /// [`Self::note_history_loaded`], 记录走 [`Self::push_history`]
+    /// 返回整表交壳落盘)。
+    pub history: Vec<PathBuf>,
 }
 
 impl WorkspaceVM {
+    /// 历史封顶条数 (规则随 `History::push` 迁入 VM; 文件形状留宿主。
+    /// 与 `workspace::history::MAX_RECENT` 同值, 测试钉死不漂移)。
+    pub const HISTORY_MAX: usize = 10;
+
+    /// 启动回灌: 宿主读盘结果作参数进来 (D25)。
+    pub fn note_history_loaded(&mut self, entries: Vec<PathBuf>) {
+        self.history = entries;
+    }
+
+    /// 记一次打开: 置顶 + 去重 + 封顶 (判决在 VM); 返回**整表**交壳
+    /// 经宿主 `History::save_recent_at` 落盘 —— VM 只见参数, 不碰磁盘。
+    pub fn push_history(&mut self, dir: PathBuf) -> Vec<PathBuf> {
+        self.history.retain(|p| *p != dir);
+        self.history.insert(0, dir);
+        self.history.truncate(Self::HISTORY_MAX);
+        self.history.clone()
+    }
+
     /// 起一次打开尝试: 代号自增并返回（task 2.6 —— 计数器归 VM）。
     pub fn begin_attempt(&mut self) -> LoadEpoch {
         self.load_epoch += 1;
@@ -457,5 +480,29 @@ mod tests {
         assert!(matches!(vm2.load, LoadState::Failed { .. }));
         // Failed 终态不再被每拍重复交件
         assert!(vm2.note_reply(1, Err("boom2".into())).is_none());
+    }
+}
+
+#[cfg(test)]
+mod history_tests {
+    use super::*;
+
+    /// D15 修正 2 验收: 置顶/去重/封顶判决在无头 VM 内完成, 磁盘零参与
+    /// (返回整表是给壳落盘的"回灌回程")。
+    #[test]
+    fn push_history_decides_order_dedup_and_cap() {
+        let mut vm = WorkspaceVM::default();
+        vm.note_history_loaded(vec![PathBuf::from("/a"), PathBuf::from("/b")]);
+        let after = vm.push_history(PathBuf::from("/c"));
+        assert_eq!(after, vec![PathBuf::from("/c"), PathBuf::from("/a"), PathBuf::from("/b")]);
+        // 重复打开 → 置顶不重复
+        let after = vm.push_history(PathBuf::from("/b"));
+        assert_eq!(after, vec![PathBuf::from("/b"), PathBuf::from("/c"), PathBuf::from("/a")]);
+        // 封顶
+        for i in 0..15 {
+            vm.push_history(PathBuf::from(format!("/x{i}")));
+        }
+        assert_eq!(vm.history.len(), WorkspaceVM::HISTORY_MAX);
+        assert_eq!(vm.history[0], PathBuf::from("/x14"));
     }
 }

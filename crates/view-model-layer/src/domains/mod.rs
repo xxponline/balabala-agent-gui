@@ -17,6 +17,7 @@ pub mod lua;
 pub mod missive;
 pub mod sessions;
 pub mod solution;
+pub mod theme_pref;
 pub mod workspace;
 
 pub use asset::AssetVM;
@@ -27,4 +28,5 @@ pub use lua::LuaVM;
 pub use missive::MissiveVM;
 pub use sessions::SessionsVM;
 pub use solution::SolutionVM;
+pub use theme_pref::{Appearance, ThemePreference, ThemePrefVM};
 pub use workspace::{LoadResolved, LoadState, Workspace, WorkspaceVM};
