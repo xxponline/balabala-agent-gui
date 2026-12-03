@@ -94,11 +94,15 @@
       --include=*.rs | grep -v "_tests.rs"` **零命中**(测试 fixture 的文件级
       例外见 D27:冒烟测试建 `scan_dir` 属调用方 IO),
       且 `pump_once` 内无任何磁盘调用。
-- [ ] 2.9 Launcher 抽纯函数(D17):`History::load_at`、
+- [x] 2.9 Launcher 抽纯函数(D17):`History::load_at`、
       `seed_history`/legacy marker、`on_create_decision` 的工作区标识写入
       迁入 `launcher::model`;`LauncherView` 只剩 rfd 胶水 + 渲染;
       验证:launcher 既有测试(交棒时序 / legacy 只读 / 错误显在 Launcher 内)
-      全绿,且新增无头测试直接调 `launcher::model` 断磁盘结果。
+      全绿,且新增无头测试直接调 `launcher::model` 断磁盘结果。 —— **注**:
+      `src/launcher/model.rs` 落 `history_entries/precheck/create/
+      normalize_pick/seed` 五函数 + 3 条无头测试(磁盘结果直断);
+      `LauncherView` 体内生产 IO 归零(只剩 rfd 胶水 + 渲染 + 交棒),
+      残余 `std::fs` 命中全在测试模块。
 
 ## 3. 签族注册表、SlotLedger 与对齐
 

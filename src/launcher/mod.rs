@@ -15,7 +15,7 @@
 //! 顶层不用 `gpui_kit::*` glob — 会把 `#[test]` 宏遮蔽掉 (app.rs 测试
 //! 模块同款教训), 一律显式导入。
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use gpui_kit::base::TestTextExt;
 use gpui_kit::component::ActiveTheme;
@@ -26,8 +26,8 @@ use gpui_kit::{
 };
 
 use crate::app::TerminalApp;
-use crate::project_model::{self, MarkerStatus};
-use crate::workspace::history::History;
+
+mod model;
 
 /// Launcher 窗口实体。
 pub struct LauncherView {
@@ -43,10 +43,11 @@ pub struct LauncherView {
 }
 
 impl LauncherView {
-    /// 构造实体: 读一次历史 (fs, 无服务)。
+    /// 构造实体: 读一次历史 (fs, 无服务) —— 磁盘面在 `launcher::model`
+    /// (task 2.9, D17), 本视图只剩 rfd 胶水 + 渲染。
     pub fn new(history_path: PathBuf, _cx: &mut Context<Self>) -> Self {
         Self {
-            entries: History::load_at(&history_path).recent,
+            entries: model::history_entries(&history_path),
             error: None,
             _dialog_task: None,
         }
@@ -77,18 +78,13 @@ impl LauncherView {
         cx: &mut Context<Self>,
     ) {
         self.error = None;
-        if !path.is_dir() {
-            self.error = Some(format!("{} does not exist", path.display()));
-            cx.notify();
-            return;
-        }
-        match project_model::marker_status(&path) {
-            MarkerStatus::Corrupt(msg) => {
+        match model::precheck(&path) {
+            model::Choice::Error(msg) => {
                 self.error = Some(msg);
                 cx.notify();
             }
-            MarkerStatus::Missing => self.confirm_create(path, launcher, cx),
-            MarkerStatus::Valid(_) => {
+            model::Choice::CreateConfirm => self.confirm_create(path, launcher, cx),
+            model::Choice::Handoff => {
                 // 交棒放进 defer — 同步移除会在本 update 的 trail 里先
                 // 摘掉 Launcher, 早于主窗打开 (design D1)。
                 cx.defer(move |app| handoff(path, launcher, app));
@@ -106,8 +102,7 @@ impl LauncherView {
             let Some(handle) = rfd::AsyncFileDialog::new().pick_folder().await else {
                 return; // 取消 picker: 不变
             };
-            let picked = handle.path().to_path_buf();
-            let path = std::fs::canonicalize(&picked).unwrap_or(picked);
+            let path = model::normalize_pick(handle.path().to_path_buf());
             let _ = this.update(cx, |this, cx| this.choose(path, launcher, cx));
         });
         self._dialog_task = Some(task);
@@ -157,7 +152,7 @@ impl LauncherView {
         if !confirmed {
             return; // 拒绝: 留在 Launcher, 什么都不发生
         }
-        match project_model::create_workspace_files(&path) {
+        match model::create(&path) {
             Ok(()) => {
                 // 交棒顺序同 Valid 路径: 先开主窗, 再关 Launcher (design D1)
                 let launcher = *launcher;
@@ -199,7 +194,7 @@ pub fn open_with_history(
 /// Launcher presents history) — `LauncherView::new` 一构造就读历史,
 /// 播种晚了列表里就看不到 legacy 条目。
 fn open_inner(cx: &mut App, history_path: PathBuf, legacy_path: PathBuf) -> AnyWindowHandle {
-    seed_history(&history_path, &legacy_path);
+    model::seed(&history_path, &legacy_path);
 
     // 菜单栏两步装的第一步 (design D5): Launcher 期至少一个菜单
     // (spec: Application menu bar is always present)。带 Debug 的完整版
@@ -219,19 +214,6 @@ fn open_inner(cx: &mut App, history_path: PathBuf, legacy_path: PathBuf) -> AnyW
     })
     .expect("failed to open launcher window");
     handle
-}
-
-/// legacy `.workspaces.json` 一次性播种 (design D2, 读侧归 Launcher)。
-///
-/// 改动才写盘; 播种本身永不改写 legacy 文件 (workspace-management:
-/// Legacy migration — the application SHALL NOT rewrite the legacy file)。
-fn seed_history(history_path: &Path, legacy_path: &Path) {
-    let mut history = History::load_at(history_path);
-    if crate::workspace::store::seed_legacy(&mut history, legacy_path)
-        && let Err(e) = history.save_at(history_path)
-    {
-        log::warn!("workspace history save failed: {e}");
-    }
 }
 
 /// 校验通过后的交棒: 开主窗 → 关 Launcher (design D1 的顺序契约)。
