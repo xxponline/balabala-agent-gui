@@ -1,90 +1,150 @@
 # Tasks
 
-## 1. 搭壳搬家:view-model-layer crate(host 侧参与者,非 Catalog 装载)与 transport
+> 2026-12-02 修订:界面侧机制由"effects 工单制"改为"对齐 (alignment)"
+> (design D5/D6/D8/D20-D22),故第 3 段整体重写;新增 0.x 前置收敛(D24)
+> 与 2.8 打开编排(D23);原 `3.7` 归位到 `2.6`(workspace 族);
+> 第二轮修订(D25/D26):新增 2.10 —— `project_model` 切分、宿主能力区、
+> VM 零 IO 门;实体名单定案为 11 个(六服务域 + 五 GUI 域,见 D21)。
 
+## 1. 收敛与搭壳搬家:host 侧参与者(非 Catalog 装载)与 transport
+
+- [ ] 1.0 裸 transport 访问收敛成方法(D24):把 `src/app.rs:607` 的
+      `service_layer.manager.tell(KIND_CLOSE …)` 包成
+      `close_all_sessions()`;盘点 `grep -n "service_layer\.\(manager\|listener\)" src`
+      全部命中点并列成清单。验证:`cargo test` 全绿(行为不变);
+      清单交 2.x 逐条销。
 - [ ] 1.1 新建 `crates/view-model-layer`(workspace 成员,零 gpui 依赖):
       `ViewModelRoot::bootstrap` 骨架迁入原 `ServiceLayer::bootstrap` 的扫描/
       注册契约/装载 core.fake+六服务/建 listener/订阅;验证:`cargo build` 通过,
       原 service_layer 测试以转发方式在新 crate 编译运行。
 - [ ] 1.2 六域五件套机械迁入 `domains/`(sessions/solution/asset/lua/cpp/
-      missive):镜像字段、corr 台账、watch 握手守卫、队列原样搬家;主 crate
-      `ServiceLayer` 改为薄壳转发(暂保留旧 API 面);验证:现有
-      `src/service_layer.rs` 内测试全绿(经转发)。
+      missive):镜像字段、corr 台账、watch 握手守卫、队列原样搬家;WorkspaceVM /
+      ConfigVM / BusHealthVM 补建;主 crate `ServiceLayer` 改为薄壳转发
+      (暂保留旧 API 面,含 1.0 新增的命令);验证:现有 `src/service_layer.rs`
+      内测试全绿(经转发)。
 - [ ] 1.3 `pump()` 巨型 match 改造为 transport 分发:每 `KIND_*` 臂缩为
-      `vm.on_event(env)` 一行;WorkspaceVM/ConfigVM 补建;验证:pump 相关
-      测试(陈旧回执丢弃、route error 点名、握手补发)全绿。
+      `vm.on_event(env)` 一行;`pump_once()` 返回**按域归组的入站件**
+      (不再有 effects 字段);验证:pump 相关测试(陈旧回执丢弃、route error
+      点名、握手补发)全绿。
 - [ ] 1.4 主 crate 泵接线改走 root:50ms 主循环 + 8ms×10 burst 的调用点
       从 `service_layer.pump` 切到 `root.pump_once`,节奏与"取到帧即停"
       判据不变;验证:`service_state_flip_reaches_gui_via_update_loop` 等
       泵节奏测试全绿。
-
-## 2. View 摘总线:VM Entity 壳与注入
-
-- [ ] 2.1 主 crate 建每域 Entity 薄壳(`Entity<DomainModel>` newtype 包纯
-      VM)+ root 泵内"翻转域才 notify"机制;验证:新增无头测试断言
-      cpp 镜像翻转不触发 sessions 壳的 render 订阅链(spec 场景
+- [ ] 1.5 每域 Entity 薄壳(`Entity<DomainModel>` newtype 包纯 VM)+
+      翻转才 notify(`apply` 返回 Changed 位);验证:新增无头测试断言
+      cpp 镜像翻转不触发 sessions 壳的订阅链(spec 场景
       "An unrelated domain flip does not wake a domain")。
-- [ ] 2.2 `solution_overview` 改注入 SessionsVM/SolutionVM 句柄:删除渲染时
+
+## 2. View 摘总线 + 装配拓扑
+
+- [ ] 2.1 `solution_overview` 改注入 SessionsVM/SolutionVM 句柄:删除渲染时
       `app.service_layer.sessions_view()`/`repo_badge()` 现读;验证:
       solution-overview 既有行为测试(行点击折叠、徽标跟随 git 结果)全绿。
-- [ ] 2.3 `solution_config` 表单签改注入 SolutionVM:删除 `tree_view()` 直读;
+- [ ] 2.2 `solution_config` 表单签改注入 SolutionVM:删除 `tree_view()` 直读;
       inflight/error 乐观态迁为 VM 状态;验证:panel_tests 表单流测试全绿。
-- [ ] 2.4 AppLuaHost/AppCppHost/AppClangdHost 重接 VM 句柄(D9):删除经
-      `WeakEntity<TerminalApp> → service_layer.submit_*` 的三条穿透缝;
-      lua/cpp/missive-service crate 零改动;验证:debug 的 lua/cpp index
-      测试(set_roots/search/bind 链路)全绿。
-- [ ] 2.5 `missives`/`asset` 右槽面板改注入各自 VM;`shell/mod.rs` 删除
-      service_layer 穿透 import;验证:`grep "service_layer" src/shell
-      src/solution_overview src/solution_config src/log_viewer src/settings
+- [ ] 2.3 **六条**宿主缝重接 VM 句柄(D9):Asset / Missive / MissivesDebug /
+      Lua / Cpp / ClangdConfig 的 `App*Host` 改持 `Entity<DomainModel>`;
+      trait 签名与 lua/cpp/missive/asset 各 crate 零改动;验证:debug 的
+      lua/cpp index 测试(set_roots/search/bind 链路)全绿,
+      `grep "service_layer" src/shell/mod.rs` 非测试代码零命中。
+- [ ] 2.4 `missives`/`asset` 右槽面板改注入各自 VM;`shell/mod.rs` 删除
+      service_layer 穿透 import;验证:`grep -l "service_layer" src/shell \
+      src/solution_overview src/solution_config src/log_viewer src/settings \
       src/property_detail_manager` 非测试代码零命中。
-
-- [ ] 2.6 BusHealthVM(D14):每拍泵采样 `{pending, listener_backlog,
-      states}` 成 VM 状态;`src/debug/threads_pipeline.rs` 的
-      `manager.pending_count()`/`listener.len()` 直读改读注入句柄,
-      `#[cfg(test)] OVERRIDE` 注入缝退役为无头喂 root;验证:
-      debug-console 的 pipeline/threads 测试全绿,
-      `grep "service_layer\.manager\|service_layer\.listener" src` 零命中。
-
-- [ ] 2.7 Launcher 抽纯函数(D17):`History::load_at`、
+- [ ] 2.5 BusHealthVM(D14):每拍泵采样 `{pending, listener_backlog, states}`
+      成 VM 状态,**并加脏门**(值未变不 notify);
+      `src/debug/threads_pipeline.rs:77-78` 的 `manager.pending_count()`/
+      `listener.len()` 直读改读注入句柄,`#[cfg(test)] OVERRIDE` 注入缝退役
+      为无头喂 root;验证:debug-console 的 pipeline/threads 测试全绿,
+      新增断言:连续两拍采样值相同 → 观察者只被唤醒一次。
+- [ ] 2.6 workspace 状态族迁移(D15 修正):`workspace` / `load_epoch` /
+      `open_failure` / `save_error` 四字段入 WorkspaceVM,壳零字段零转发;
+      **epoch 计数住在 VM**(`fn begin_attempt(&mut self) -> LoadEpoch`);
+      72 个使用点改读注入句柄,测试注入统一到 `inject_test_workspace`;
+      验证:`workspace-management` 相关测试(startup restore / 两次 begin_open
+      竞态 / 红条)全绿,`grep "app\.workspace\b" src` 非 VM 代码零命中。
+- [ ] 2.7 装配拓扑(D18):`components` / `sinks` 两张表从 `TerminalApp` 迁
+      `ConsoleSurface`;`ShellParts` 扩为持有 dock + 三 surface + 订阅;
+      `TerminalApp` 退为 Render + 注入句柄;验证:`cargo test` 全绿 +
+      `embed_attach_mounts_component` 不改动断言即绿;
+      新增审计:`grep -n "app\.update\|this\.update" src/**/align*` 零命中
+      (对齐回调内不得回摸窗口根)。
+- [ ] 2.8 打开编排(D23):`WorkspaceVM.LoadState` 状态机(**不是
+      SolutionVM** —— 业务归属见 D23;`Idle | Pending{corr, deadline: Instant,
+      submit_tries_left} | Ready | Failed`)迁入;**删除** `begin_open` 的
+      `SUBMIT_TRIES×50ms` 与 `REPLY_TRIES×5ms` 轮询循环,超时改由每拍比较
+      `deadline`(墙钟语义不变);`begin_open` 缩为"VM 起 epoch +
+      起只跑 `probe_open` 的后台 task + 回灌";验证:
+      `two_begin_opens_settle_on_latest_workspace` 等竞态测试全绿,
+      `grep -n "thread::sleep" src/app.rs` 零命中,新增无头测试以过期
+      `deadline` 走超时臂。
+- [ ] 2.10 `project_model` 切分与宿主能力成形(D25/D26):`project.rs`
+      (`Project`/`Module`/`from_desc`/`to_registration`)迁
+      `crates/view-model-layer`,`WorkspaceVM` 改持 `Option<Project>`;
+      `files.rs`(`marker_status`/`create_workspace_files`/两个文件名常量)
+      定为主 crate 内的**宿主能力**模块;`worktree_delete_blocked`
+      (app.rs:694)的 `std::fs::canonicalize` 上移到调用方,VM 侧退成
+      纯路径比较;theme 与 history 的 load/save 改回灌(D15/D16 修正);
+      验证:`project-model` 能力既有测试全绿,新增门
+      `grep -rn "std::fs::\|rfd::\|process::" crates/view-model-layer/src`
+      **零命中**,且 `pump_once` 内无任何磁盘调用。
+- [ ] 2.9 Launcher 抽纯函数(D17):`History::load_at`、
       `seed_history`/legacy marker、`on_create_decision` 的工作区标识写入
       迁入 `launcher::model`;`LauncherView` 只剩 rfd 胶水 + 渲染;
       验证:launcher 既有测试(交棒时序 / legacy 只读 / 错误显在 Launcher 内)
       全绿,且新增无头测试直接调 `launcher::model` 断磁盘结果。
 
-## 3. Effects 合同与 TabsVM:开签归一
+## 3. 签族注册表、SlotLedger 与对齐
 
-- [ ] 3.1 `effects.rs`:Effect 枚举按 D6 五通道定义(AttachRequested/
-      MountTerminal/UnmountStale/OpenTab/CloseTab/SwitchConsoleTab/
-      FocusPanel/RunWorkspaceOpen/ConfirmThenExit/ShowPicker/SyncTheme);
-      验证:穷尽 match 编译通过,每臂注释标注通道归属。
-- [ ] 3.2 两段式相位落地:`poll_sessions` 重写为相位 A(纯状态+入队)/
-      相位 B(`cx.defer` flush 执行 `exec_effect`);同拍、保序、
-      `with_window` 守卫、静默跳过合同生效;验证:attach 挂载链测试
-      (`embed_attach_mounts_component`/`embed_restore_*`)不改动断言即全绿。
-- [ ] 3.3 VM 状态归位:`save_error`/`notice`/repo 徽标等 TerminalApp 字段
-      迁入对应 VM(状态不走 effect);`theme_preference` 建 ThemePrefVM,
-      `copy_enabled` 按 D16 留 shell 本地且菜单走 render 内派生重建;
-      验证:红条、切换门控、Copy 灰显与主题热切既有测试全绿
-      (`theme_switch_hot_redraws_console_without_restart` 不得改断言)。
-- [ ] 3.7 workspace 状态族迁移(D15):`workspace` / `load_epoch` /
-      `open_failure` / `save_error` 四字段入 WorkspaceVM,壳零字段零转发;
-      72 个使用点改读注入句柄,测试注入统一到
-      `inject_test_workspace`;验证:`workspace-management` 相关测试
-      (startup restore / 两次 begin_open 竞态 / 红条)全绿,
-      `grep "app\.workspace\b" src` 非 VM 代码零命中。
-- [ ] 3.4 TabsVM + `TabSpec` 枚举(D8):ledger 单点;`open_object`/
-      `open_debug_section`/settings/log_viewer/solution_config 五条链路改
-      走统一"查 ledger→select 或 建面板→尾插→交焦";4 张 dedup 表 +
-      `sol_config_panel`/`log_viewer_panel` 句柄字段删除;验证:center-tabs
-      全部既有签序测试 + 新 spec 场景(族间同串不撞、族内去重、关签摘表)
-      全绿。
-- [ ] 3.5 `OpenHandler::create_panel` 去 `Context<TerminalApp>` 签名,面板
-      on_removed 改投 TabsVM;`src/property_detail_manager/` 拆分退役,
-      handler 注册表 + editor_panel/md_panel 迁 `src/center/`(D11);
+- [ ] 3.1 签族注册表(shell 侧,取代 `static HANDLERS`):`TabKind` 枚举 +
+      `KindMeta { kind, slot, pinned, claims, build }`;启动期注册八族
+      (File / DebugSection / ConfigPanel / LogViewer / SolutionForm /
+      AssetTree / Missives / **Console = pinned**);`pinned` 的三重含义
+      必须写进注释(建槽时安装 + `closable()=false` + 排首);注册表为
+      **实体字段**非 static(测试可注入,避免互串);验证:`cargo build` 通过,
+      handler 认领顺序与今天一致,`cargo grep property_detail_manager` 零命中。
+- [ ] 3.2 `Slot` 枚举 + 分区账本(D19/D8):VM 侧
+      `enum Slot { Center, Left, Bottom, Right }` **四值镜像库的
+      `DockPlacement`**(`From` 一对一;当前无签族指向 `Bottom`)与 per-slot
+      `SlotLedger { members: IndexSet<TabKey> }`;**TabsVM 仍是一个实体**,
+      三个 surface 共订阅它;`TabKey { kind, key }` 不含槽位、不含句柄;
+      验证:新增无头测试断"族间同串不撞、族内去重、跨槽同键不重复"、
+      以及"无关槽位差集为空 → 零 dock 调用"(center-tabs 场景)。
+- [ ] 3.3 纯 `plan(members, &PaneTree) -> Vec<TabEdit>` 与 dumb `apply`
+      (D21):`plan` 零 window 零 gpui;`apply` 只调库的四个公开操作
+      (`add_panel_view`/`remove_panel`/`move_panel`/`select_panel`);
+      验证:两条性质测试 —— `align(align(x)) == align(x)`、
+      现场已一致时 `plan == []`。
+- [ ] 3.4 `TabSurface` × 3 + `Window::observe` 接线(D19):每 surface
+      observe 自己那格账本并 align;**泵拍尾兜一次全量对齐**;
+      订阅 `DockEvent::LayoutChanged` 回边:重读 `layout(slot)` 的 tree,
+      与 members 对差回写 VM(幂等);`on_removed` 改投 TabsVM;
+      验证:center-tabs 全部既有签序测试 + 新 spec 场景(用户关签 / 业务关签 /
+      拖拽换位不被改回 / 关签两次无害)全绿;
+      断言"一次中槽变更不唤醒左右 surface"。
+- [ ] 3.5 五份开签抄本删除:4 张 dedup 表 + `sol_config_panel` /
+      `log_viewer_panel` 句柄字段全部由 SlotLedger 取代;摘表从
+      `retain(|_, id| *id != panel_id)` 改为按 spec 的 O(1) 删除;
+      验证:`open_object`/`open_debug_section`/settings/log_viewer/
+      solution_config 五条链路行为不变,签序测试全绿。
+- [ ] 3.6 挂载对齐(D7):`ConsoleSurface` 对 SessionsVM 的 attach 判决与
+      `components`/`sinks` 做差集 —— 建组件/换底/摘组件/销 sink;
+      `AttachOk` 留在 SessionsVM 作为回执状态(不进任何载荷类型);
+      验证:`embed_attach_mounts_component` / `embed_restore_*` 不改动
+      断言即全绿;`embed_data_plane_bypasses_envelope` 原样绿(豁免镜像)。
+- [ ] 3.7 焦点边沿触发(D22):`TabSurface { applied_active: Option<TabKey> }`;
+      仅当 tree 的 active 翻转时交焦一次(组件在场交 `input_focus`,否则交
+      面板 handle);验证:one-step focus 与 Keystrokes-follow-active 既有
+      测试全绿;**新增**场景测试:焦点在表单输入框时,无关对齐不得抢焦。
+- [ ] 3.8 状态归位(D6 收敛型):`notice` / `save_error` / repo 徽标等
+      TerminalApp 字段迁对应 VM(状态不走队列);`theme_preference` 建
+      ThemePrefVM,主题应用做"比对已应用值"翻转门;`copy_enabled` 按 D16
+      留 shell 本地且菜单走 render 内派生重建;验证:红条、门控、Copy 灰显
+      与主题热切既有测试全绿(`theme_switch_hot_redraws_console_without_restart`
+      不得改断言)。
+- [ ] 3.9 `src/property_detail_manager/` 拆分退役(D11):handler 注册表 +
+      editor_panel / md_panel 迁 `src/center/`;开签编排入 SlotLedger;
       验证:`cargo grep property_detail_manager` 零命中,viewer 测试全绿。
-- [ ] 3.6 attach 链劈半落定(D7):pending_attach 配对留 SessionsVM,
-      sink actor 起停/components/sinks 表留 shell 豁免区;验证:
-      `embed_data_plane_bypasses_envelope` 原样全绿(豁免镜像)。
 
 ## 4. 测试分层、收尾与生命周期定案
 
@@ -92,27 +152,35 @@
       `root.pump_once()` + stub 服务驱动 corr 配对/握手补发/陈旧丢弃;
       验证:主 crate 对应 debug 测试瘦身至壳层冒烟,新旧两套同断言语义全绿。
 - [ ] 4.2 其余域(sessions/solution/asset/workspace/config)断言下移;
-      主 crate `open_app` 样板收敛为一份共享 helper(消 debug 本地副本);
-      验证:app.rs 测试模块行数显著收缩且全套绿;共享样板唯一。
-- [ ] 4.3 VM 生命周期 spec 场景测试:签关闭→在途回执仍配对、重开接续镜像
-      不重拉、关签与排队 effect 竞态下 ledger 自正(切换语义按 D13 不在
-      本 change 验收);验证:`view-model-layer` 的
+      签族断言以 `PaneTree` 为假面下移(D21);主 crate `open_app` 样板
+      收敛为一份共享 helper(消 debug 本地副本);验证:app.rs 测试模块
+      行数显著收缩且全套绿;共享样板唯一。
+- [ ] 4.3 真 dock 冒烟 3~5 条钉库语义:`InsertTarget::Tabs{ix: None}` 尾插、
+      单签 + `title_bar()==false` 不画标题栏、关签回边落账;
+      验证:这几条在无头层无法覆盖,须在 headed/`TestAppContext` 下绿。
+- [ ] 4.4 VM 生命周期 spec 场景测试:签关闭→在途回执仍配对、重开接续镜像
+      不重拉(切换语义按 D13 不在本 change 验收);验证:`view-model-layer` 的
       "An in-flight operation outlives its originating view" 与
-      center-tabs "Ledger self-corrects when a queued effect misses"
-      两个场景各有对应测试。
-- [ ] 4.4 依赖清零与审计(D2):VM crate 出 `types` re-export(AssetKind
+      center-tabs "A user close drops the ledger entry" 各有对应测试。
+- [ ] 4.5 依赖清零与审计(D2/D24):VM crate 出 `types` re-export(AssetKind
       等契约类型)+ `root.spawn_sink() -> SinkRef` 不透明句柄;主 crate
       Cargo.toml 删 `kameo` / `service-manager` / 六个服务 crate 依赖,
       全部 import 改走 `view_model_layer::types`;`src/service_layer.rs`
-      及转发薄壳删除;验证:`cargo build` 通过即证明总线类型编译期不可达
-      (删依赖后任何残留 import 直接编译失败),
+      及转发薄壳删除;验证:`cargo build` 通过即证明总线类型编译期不可达,
       `cargo test` + `cargo clippy`(workspace lint 门)全绿。
-- [ ] 4.5 全链路手动验收(headed):开工作区→建 solution→起 agent→attach
-      挂载→开 .rs/.lua/.md 签→关签重开→主题热切→Settings/log viewer→
-      missive 收发;确认无 double-lease panic、无半帧闪烁;验证:人工
-      过检 + `log_viewer`/debug 控制台无新增 error 级日志。
+- [ ] 4.6 全链路手动验收(headed):开工作区→建 solution→起 agent→attach
+      挂载→开 .rs/.lua/.md 签→拖拽换位→关签重开→主题热切→Settings/log
+      viewer→missive 收发;确认无 double-lease panic、无半帧闪烁、
+      无签序被改回、表单输入焦点不被抢;验证:人工过检 +
+      `log_viewer`/debug 控制台无新增 error 级日志。
 
 ## Workflow follow-up
 
-- archive 前:确认 `view-model-layer`/`center-tabs` delta 与实现一致,
+- archive 前:确认 `view-model-layer` / `center-tabs` delta 与实现一致,
   运行 `openspec validate`;归档时同步主 specs。
+- **挂账(本 change 不修)**:首次挂载的换底 `set_center` 是整槽置换,
+  会连带摧毁已开的 viewer 签(design.md Risks 末段)。候选修法:定点替换,
+  或取消换底这一步(`already_swapped` 分支可掎为换代残留)。→ 同步记
+  `Docs/pending-decisions.md`。
+- 实施中需回来收口:`already_swapped` 是否残留、`TabKind` 要不要加
+  `steals_focus` 位(D22 预留)。
