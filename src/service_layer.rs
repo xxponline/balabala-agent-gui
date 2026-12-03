@@ -238,14 +238,23 @@ impl ServiceLayer {
         Ok(corr)
     }
 
-    /// 取走 create 成功队列（attach 流程第一段, task 2.4）。
-    pub fn take_created(&mut self) -> Vec<SessionId> {
-        std::mem::take(&mut self.root.sessions.created)
+    /// 挂载对齐 API (task 3.6, design D7) —— attach 流程从"消费队列"升级为
+    /// "读状态差集": VM 持 `attached: session -> AttachOk` 真值, 壳每拍据
+    /// 现场 (components/mounting) 决定建/补。以下三法即 D7 的判决读口。
+    pub fn wants_submit(&mut self) -> Vec<SessionId> {
+        self.root.sessions.wants_submit()
     }
-
-    /// 取走 attach 成功载荷（第二段 → from_parts, task 2.4）。
-    pub fn take_attach_results(&mut self) -> Vec<(SessionId, AttachOk)> {
-        std::mem::take(&mut self.root.sessions.attach_results)
+    /// "该挂"集: 已收 AttachOk 的会话 (非破坏, 壳比对 components)。
+    pub fn wants_mount(&self) -> Vec<(SessionId, AttachOk)> {
+        self.root.sessions.mount_wants()
+    }
+    /// 组件建成销账 (壳在 from_parts 后调, spec: mounted 确认)。
+    pub fn finish_mount(&mut self, sid: SessionId) {
+        self.root.sessions.finish_mount(sid);
+    }
+    /// 投影掉行 → 提交/待挂两集同步收缩 (D7 摘臂的 VM 半边)。
+    pub fn note_live(&mut self, live: &[SessionId]) {
+        self.root.sessions.note_live(live);
     }
 
     /// 配置 ask 通道（service-config design D5）: 面板改配置**一律 ask**

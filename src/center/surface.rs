@@ -283,7 +283,12 @@ impl TabSurface {
         self.site.retain(|k, _| keys.iter().any(|p| p == k));
         self.by_panel
             .retain(|_, k| keys.iter().any(|p| p == k));
-        self.focus_edge(window, cx);
+        // 回边**只对账不交焦** (3.7 接线实测修正): 用户点签/点 X 的
+        // 键盘交接库自己做 (TabGroup::select_tab→focus_active_panel;
+        // remove_panel 的 candidates 兜底)。surface 再交一次会跨槽抢焦
+        // (右槽菜单选签把焦点从中间表单输入抢走 —— D22 反例)。
+        // 程序化翻转的交焦在 align (本面增删臂) 与开签入口 refocus。
+        let _ = window;
     }
 
     /// D22: active **翻转**才交焦 (跟随翻转, 不跟随差异)。

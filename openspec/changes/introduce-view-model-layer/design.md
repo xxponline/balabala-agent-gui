@@ -689,6 +689,13 @@ Keystrokes follow the active tab、以及 `app.rs:866` 的"右键入口不抢键
   折叠表里(dock_area.rs:293 只查该表)。回边守卫若按"开且树在"判,
   中槽整条被挡 → 关签永不回写账本。修正:中槽以树在否为准,折叠门
   只适用左/右/底。
+- **回边只对账、不交焦** (3.7 场景测试当场逼出的修正): 用户点签/点 X
+  的键盘交接库已完成 (`select_tab→focus_active_panel`; `remove_panel`
+  有 candidates 焦点兜底), surface 在 `note_layout` 里再交一次即跨槽
+  抢焦 —— 右槽"View > Missives"选签把键盘从中间表单输入框抢走, 正是
+  spec"无关对齐不得抢焦"的反例。定案: 焦点交还只存在于**本面 align
+  的增删臂后**与**开签入口 `refocus_active`** (程序化翻转), 回边臂纯
+  对账。`unrelated_align_keeps_form_input_focus` 钉死。
 - **`remove_panel` 的 typed 墙**:库签名只吃 `Entity<P: Panel>`(具体
   类型擦除不可逆,库自陈 gpui-component panel.rs:112)。BuiltPanel 在
   类型还在场时捕获**摘除闭包 + 交焦闭包 + notify 闭包**,site 存

@@ -820,3 +820,52 @@ fn failure_reply_after_close_still_surfaces_notice(cx: &mut TestAppContext) {
         );
     });
 }
+
+/// task 3.7 (D22 场景钉): 焦点在表单输入框时, 无关对齐不得抢焦。
+/// 开签后焦点即输入框 (一步焦点); 随后 ① 泵拍尾全量对齐 (账本与树
+/// 均未变) ② 右槽选签 (他槽操作, 不翻中槽 active) —— 焦点必须原地。
+#[gpui_kit::test]
+fn unrelated_align_keeps_form_input_focus(cx: &mut TestAppContext) {
+    use gpui_kit::Focusable;
+    use gpui_kit::test::TestWindowExt;
+
+    let (handle, app) = open_app(cx);
+    cx.run_until_parked();
+    open_entry_in(cx, handle, &app);
+
+    let input_focus = cx.update(|cx| {
+        app.read(cx)
+            .tab_entity::<SolutionConfigPanel>(
+                TabKind::SolutionForm,
+                SOLUTION_CONFIG_TAB_KEY,
+                cx,
+            )
+            .expect("表单签在场")
+            .focus_handle(cx)
+    });
+    let focused = cx
+        .update_window(handle, |_, window, cx| window.focused(cx))
+        .expect("window");
+    assert_eq!(focused, Some(input_focus.clone()), "基线: 开签焦点在输入框");
+
+    // ① 拍尾兜对齐: 无事之拍 (差集空, applied==active) 不得重交焦
+    app.update(cx, |app, cx| {
+        app.poll_sessions(cx);
+    });
+    cx.run_until_parked();
+    // ② 右槽选签: 他槽操作 (中槽树不动)
+    cx.update_window(handle, |_, window, cx| {
+        app.update(cx, |app, cx| app.show_missives_panel(window, cx));
+    })
+    .expect("right select");
+    cx.run_until_parked();
+
+    let focused2 = cx
+        .update_window(handle, |_, window, cx| window.focused(cx))
+        .expect("window");
+    assert_eq!(
+        focused2,
+        Some(input_focus),
+        "D22: 无关对齐/他槽操作不得抢走表单输入焦点"
+    );
+}

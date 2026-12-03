@@ -2,6 +2,8 @@
 
 use std::collections::HashMap;
 
+use indexmap::{IndexMap, IndexSet};
+
 use agent_service::contract::{
     AttachOk, CloseOk, ControlResult, CreateOk, KIND_CONTROL_REPLY, KIND_SESSIONS_CHANGED,
     SelectOk, SessionId, SessionView, SessionsChanged,
@@ -22,10 +24,13 @@ pub struct SessionsVM {
     pub pending_ops: HashMap<Corr, (CtrlOp, &'static str)>,
     /// attach 在途台账: corr -> 会话 id（回执配对 AttachOk, task 2.4）。
     pub pending_attach: HashMap<Corr, SessionId>,
-    /// create 成功的会话 id 队列（GUI attach 流程取用, task 2.4）。
-    pub created: Vec<SessionId>,
-    /// attach 成功载荷队列（会话 id + 三件, task 2.4 → from_parts）。
-    pub attach_results: Vec<(SessionId, AttachOk)>,
+    /// create 成功、待提交 attach 的会话集（task 3.6/D7: 队列升级为**状态**
+    /// —— 对齐臂可重入, 丢一拍不自消）。
+    pub pending_attach_submit: IndexSet<SessionId>,
+    /// attach 回执状态表: session -> AttachOk（D7: "该挂"的成员集; task 2.4
+    /// 的队列语义退休 —— 组件建成由 [`Self::finish_mount`] 销账, 不再由
+    /// 消费方 `take` 决定）。
+    pub attached: IndexMap<SessionId, AttachOk>,
     /// 控制成功回执（task 3.2: app 据此切 console tab — 成功才切，spec delta）。
     pub successes: Vec<CtrlOp>,
     /// watch 握手已发出（bootstrap 时 agent 尚 loading 会被 fail-fast 拒 →
@@ -37,6 +42,34 @@ pub struct SessionsVM {
 }
 
 impl SessionsVM {
+    /// 对齐臂① (D7 提交位): 取出待 attach 的会话 (幂等: 取出即离集,
+    /// attach 在途由 `pending_attach` corr 台账承载; 提交失败**不回灌**——
+    /// 同今队列语义, 失败会话由服务 notice 面点名)。
+    pub fn wants_submit(&mut self) -> Vec<SessionId> {
+        let out: Vec<SessionId> = self.pending_attach_submit.iter().copied().collect();
+        self.pending_attach_submit.clear();
+        out
+    }
+
+    /// 对齐臂② (D7 挂载位): "该挂"成员集 (AttachOk 原样交回, 销账走
+    /// [`Self::finish_mount`])。**非破坏读** —— 在途/已挂由壳侧 `mounting`
+    /// 位区分, 丢拍可重放。
+    pub fn mount_wants(&self) -> Vec<(SessionId, AttachOk)> {
+        self.attached.iter().map(|(id, ok)| (*id, ok.clone())).collect()
+    }
+
+    /// 组件建成销账 (D7: 挂载确认)。
+    pub fn finish_mount(&mut self, sid: SessionId) {
+        self.attached.shift_remove(&sid);
+    }
+
+    /// 投影对齐清场 (D7 摘臂的 VM 半边): 不在 live 的会话从提交/待挂两集
+    /// 摘除 (壳侧 components/sinks 的 retain 是同判据的另一半)。
+    pub fn note_live(&mut self, live: &[SessionId]) {
+        self.pending_attach_submit.retain(|id| live.contains(id));
+        self.attached.retain(|id, _| live.contains(id));
+    }
+
     /// 本域入站分发（task 1.3, design D3 例外 — 分发按**台账归属**）：
     ///
     /// - `KIND_SESSIONS_CHANGED`：投影镜像；
@@ -90,7 +123,7 @@ impl SessionsVM {
                                     if let Ok(r) = env.downcast::<ControlResult<CreateOk>>()
                                         && let Ok(CreateOk(id)) = r
                                     {
-                                        self.created.push(*id);
+                                        self.pending_attach_submit.insert(*id);
                                     }
                                 }
                                 CtrlOp::Attach => {
@@ -99,7 +132,7 @@ impl SessionsVM {
                                         && let Ok(r) = env.downcast::<ControlResult<AttachOk>>()
                                         && let Ok(ok) = r
                                     {
-                                        self.attach_results.push((id, ok.clone()));
+                                        self.attached.insert(id, ok.clone());
                                     }
                                 }
                                 _ => {}
@@ -139,5 +172,40 @@ impl SessionsVM {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod mount_state_tests {
+    //! D7/3.6 验收面: attach 状态机的可无头半边 (AttachOk 需活体
+    //! actor, 其挂载主路由 embed_attach_mounts_component 端到端钉)。
+
+    use super::*;
+
+    fn sid(n: u64) -> SessionId {
+        SessionId(n)
+    }
+
+    /// wants_submit 幂等: 取出即离集, 二次取空 (在途靠 corr 台账)。
+    #[test]
+    fn submit_drain_is_single_pass() {
+        let mut vm = SessionsVM::default();
+        vm.pending_attach_submit.insert(sid(1));
+        vm.pending_attach_submit.insert(sid(2));
+        assert_eq!(vm.wants_submit(), vec![sid(1), sid(2)]);
+        assert!(vm.wants_submit().is_empty(), "二次取空");
+    }
+
+    /// note_live: 提交集随投影收缩; finish_mount 对无入会话静默。
+    #[test]
+    fn note_live_prunes_and_finish_is_safe() {
+        let mut vm = SessionsVM::default();
+        vm.pending_attach_submit.insert(sid(1));
+        vm.pending_attach_submit.insert(sid(2));
+        vm.note_live(&[sid(1)]);
+        assert_eq!(vm.pending_attach_submit.len(), 1);
+        assert!(vm.pending_attach_submit.contains(&sid(1)));
+        vm.finish_mount(sid(9)); // 不存在 = 无副作用
+        assert!(vm.mount_wants().is_empty());
     }
 }

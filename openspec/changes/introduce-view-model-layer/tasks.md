@@ -178,15 +178,24 @@
       `ServiceLayer::pump` 随 begin_open 轮询退役转 cfg(test)。
       换底(set_center)经 `rebind` 重绑 site,防对齐把旧底插回
       (`already_swapped` 挂账不变)。
-- [ ] 3.6 挂载对齐(D7):`ConsoleSurface` 对 SessionsVM 的 attach 判决与
+- [x] 3.6 挂载对齐(D7):`ConsoleSurface` 对 SessionsVM 的 attach 判决与
       `components`/`sinks` 做差集 —— 建组件/换底/摘组件/销 sink;
       `AttachOk` 留在 SessionsVM 作为回执状态(不进任何载荷类型);
       验证:`embed_attach_mounts_component` / `embed_restore_*` 不改动
       断言即全绿;`embed_data_plane_bypasses_envelope` 原样绿(豁免镜像)。
-- [ ] 3.7 焦点边沿触发(D22):`TabSurface { applied_active: Option<TabKey> }`;
+      —— **注(3.6)**:SessionsVM `created/attach_results` 两队列升级为
+      `pending_attach_submit`(IndexSet) + `attached`(IndexMap<sid,
+      AttachOk>) 状态;三臂 = wants_submit 提交 / wants_mount 非破坏读 +
+      ConsoleSurface.mounting 在途位防重 kick / finish_mount+note_live
+      销账与收缩。AttachOk 留 VM 状态面, 零载荷类型改动;
+      两条无头测试(单趟提交、投影收缩清场)。
+- [x] 3.7 焦点边沿触发(D22):`TabSurface { applied_active: Option<TabKey> }`;
       仅当 tree 的 active 翻转时交焦一次(组件在场交 `input_focus`,否则交
       面板 handle);验证:one-step focus 与 Keystrokes-follow-active 既有
       测试全绿;**新增**场景测试:焦点在表单输入框时,无关对齐不得抢焦。
+      —— **注(3.7)**:`unrelated_align_keeps_form_input_focus` 落地并
+      当场抓到"回边交焦跨槽抢焦"真 bug (修正记入 D22 实施补记);
+      `applied_active` 基线在构造点采, 首见不交焦。
 - [ ] 3.8 状态归位(D6 收敛型):`notice` / `save_error` / repo 徽标等
       TerminalApp 字段迁对应 VM(状态不走队列);`theme_preference` 建
       ThemePrefVM,主题应用做"比对已应用值"翻转门;`copy_enabled` 按 D16

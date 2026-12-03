@@ -1282,7 +1282,7 @@ impl TerminalApp {
         // create 成功 → 起身份 actor (强引用入表, S2) → attach ask。
         // 老 ansi 后端会话 attach 必失败（无 rpc 三件）→ 服务侧静默 warn
         // （不发 notice —— 过渡期旧工厂测试零污染），且**不换底**。
-        for id in self.service_layer.take_created() {
+        for id in self.service_layer.wants_submit() {
             let sink = spawn_sink(id);
             self.console_surface.update(cx, |cs, _| {
                 cs.sinks.insert(id, sink.clone());
@@ -1301,7 +1301,17 @@ impl TerminalApp {
         // restore_messages 全量重建 (幂等)。R1 顺序钉: 订阅先于快照 fetch
         // —— 漏 delta 由 message_end 全量内容自愈, 注入整体替换抹平重建
         // 窗口暂态 (双通道竞态, 不做屏障同步 —— 上游切换链同款窗口)。
-        let attaches = self.service_layer.take_attach_results();
+        // task 3.6 (D7): 队列消费改状态差集 - attached 集非破坏读,
+        // mounting 位防异步窗口重 kick; 组件落位后 finish_mount 销账。
+        let wants = self.service_layer.wants_mount();
+        let mut attaches: Vec<(agent_service::contract::SessionId, _)> = Vec::new();
+        self.console_surface.update(cx, |cs, _| {
+            for (id, ok) in wants {
+                if cs.mounting.insert(id) {
+                    attaches.push((id, ok));
+                }
+            }
+        });
         if !attaches.is_empty() {
             for (id, ok) in attaches {
                 let weak = cx.entity().downgrade();
@@ -1344,12 +1354,17 @@ impl TerminalApp {
         }
         // 投影掉行 → 摘组件与身份强引用 (S2: 强引用脱落 = sink actor 自停;
         // 服务侧配对表 upgrade→None = 陈旧, 下次 attach 替换)。
-        if let Some(view) = self.service_layer.sessions_view() {
-            let live = &view.sessions;
+        // D7 摘臂: 投影在场才对差 (镜像未建 = 未知, 不动现场)。
+        let live_opt = self.service_layer.sessions_view().map(|v| {
+            v.sessions.iter().map(|s| s.id).collect::<Vec<_>>()
+        });
+        if let Some(live_ids) = live_opt {
+            // VM 半边: 提交/待挂两集随投影收缩
+            self.service_layer.note_live(&live_ids);
             self.console_surface.update(cx, |cs, _| {
-                cs.components
-                    .retain(|id, _| live.iter().any(|s| s.id == *id));
-                cs.sinks.retain(|id, _| live.iter().any(|s| s.id == *id));
+                cs.components.retain(|id, _| live_ids.contains(id));
+                cs.sinks.retain(|id, _| live_ids.contains(id));
+                cs.mounting.retain(|id| live_ids.contains(id));
             });
         }
         // solution Create 成功回执 → 表单签自关 (specs/project-model:
@@ -1442,7 +1457,10 @@ impl TerminalApp {
             this.update(cx, |app, cx| {
                 app.console_surface.update(cx, |cs, _| {
                     cs.components.insert(id, comp.clone());
+                    // D7: 组件落位 = 挂载确认 (attached 销账 + 在途位清空)
+                    cs.mounting.remove(&id);
                 });
+                app.service_layer.finish_mount(id);
                 if !already_swapped {
                     app.console_panel = PanelId::from(container.entity_id());
                     // task 3.5 (D20): 换底即"同成员键换面板" —— site 双表

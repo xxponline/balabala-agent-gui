@@ -25,7 +25,7 @@ use agent_service::contract::SessionId;
 use agent_service::pairing::TerminalSink;
 use kameo::actor::ActorRef;
 use pi_shell_rs::gpui_agent::terminal::GPUIAgentTerminal;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::app::TerminalApp;
 
@@ -43,6 +43,9 @@ pub struct ConsoleSurface {
     /// 组件身份强引用（S2：强引用住 GUI 映射表——投影掉行脱落即 sink
     /// actor 自停；服务侧配对表 upgrade→None = 陈旧，attach 时替换）。
     pub sinks: HashMap<SessionId, ActorRef<TerminalSink>>,
+    /// 挂载在途位 (task 3.6/D7): attach 回执链从 kick 到组件落位期间占位,
+    /// 防对齐每拍重 kick (异步 get_state 窗口最长 15s)。
+    pub mounting: HashSet<SessionId>,
     /// 诊断/测试观测（task 4.4）：最近一次 render 读到的全局 Theme mode。
     /// 主题切换后重绘落新值 —— "控制台随全局 Theme 热切换"（spec:
     /// Theme change updates live sessions）的可观测面（test kit 无
@@ -58,6 +61,7 @@ impl ConsoleSurface {
             focus: cx.focus_handle(),
             components: HashMap::new(),
             sinks: HashMap::new(),
+                mounting: HashSet::new(),
             #[cfg(test)]
             rendered_mode: gpui_kit::component::theme::ThemeMode::default(),
         }
