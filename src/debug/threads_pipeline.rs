@@ -101,6 +101,7 @@ pub fn factory(
     id: &'static str,
     cx: &mut App,
     app: gpui_kit::WeakEntity<TerminalApp>,
+    _handles: &crate::domain_handles::DomainHandles,
 ) -> AnyView {
     cx.new(|cx| ThreadsPipelineSection::new(id, app, cx)).into()
 }

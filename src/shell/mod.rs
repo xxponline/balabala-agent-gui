@@ -32,11 +32,13 @@ use std::sync::Arc;
 /// 窄缝原则: 面板只表达语义, 不直触 `TerminalApp`)。
 struct AppAssetHost {
     app: WeakEntity<TerminalApp>,
+    /// 构造期注入的域句柄 (task 5.3, spec R2)。
+    handles: crate::domain_handles::DomainHandles,
 }
 
 impl AppAssetHost {
-    fn new(app: WeakEntity<TerminalApp>) -> Arc<Self> {
-        Arc::new(Self { app })
+    fn new(app: WeakEntity<TerminalApp>, handles: crate::domain_handles::DomainHandles) -> Arc<Self> {
+        Arc::new(Self { app, handles })
     }
 }
 
@@ -51,12 +53,8 @@ impl AssetHost for AppAssetHost {
     }
 
     fn asset_view(&self, cx: &App) -> Option<TreeSnapshot> {
-        self.app
-            .upgrade()?
-            .read(cx)
-            .service_layer
-            .asset_view(Some(cx), )
-            .cloned()
+        let app = self.app.upgrade()?;
+        self.handles.asset_view(app.read(cx), cx)
     }
 
     fn open_object(&self, path: PathBuf, kind: AssetKind, window: &mut Window, cx: &mut App) {
@@ -87,11 +85,13 @@ impl AssetHost for AppAssetHost {
 /// 形态对齐上方 `AppAssetHost` —— 面板只表达语义，读镜像/关坞全经此处）。
 struct AppMissiveHost {
     app: WeakEntity<TerminalApp>,
+    /// 构造期注入的域句柄 (task 5.3, spec R2)。
+    handles: crate::domain_handles::DomainHandles,
 }
 
 impl AppMissiveHost {
-    fn new(app: WeakEntity<TerminalApp>) -> Arc<Self> {
-        Arc::new(Self { app })
+    fn new(app: WeakEntity<TerminalApp>, handles: crate::domain_handles::DomainHandles) -> Arc<Self> {
+        Arc::new(Self { app, handles })
     }
 }
 
@@ -106,12 +106,8 @@ impl MissiveHost for AppMissiveHost {
     }
 
     fn missive_view(&self, cx: &App) -> Option<MissiveSnapshot> {
-        self.app
-            .upgrade()?
-            .read(cx)
-            .service_layer
-            .missive_view(Some(cx), )
-            .cloned()
+        let app = self.app.upgrade()?;
+        self.handles.missive_view(app.read(cx), cx)
     }
 
     fn focus_active_center_panel(&self, window: &mut Window, cx: &mut App) {
@@ -132,24 +128,22 @@ impl MissiveHost for AppMissiveHost {
 #[cfg(debug_assertions)]
 pub struct AppMissivesDebugHost {
     app: WeakEntity<TerminalApp>,
+    /// 构造期注入的域句柄 (task 5.3, spec R2)。
+    handles: crate::domain_handles::DomainHandles,
 }
 
 #[cfg(debug_assertions)]
 impl AppMissivesDebugHost {
-    pub fn new(app: WeakEntity<TerminalApp>) -> Arc<Self> {
-        Arc::new(Self { app })
+    pub fn new(app: WeakEntity<TerminalApp>, handles: crate::domain_handles::DomainHandles) -> Arc<Self> {
+        Arc::new(Self { app, handles })
     }
 }
 
 #[cfg(debug_assertions)]
 impl view_model_layer::types::missive::MissivesDebugHost for AppMissivesDebugHost {
     fn snapshot(&self, cx: &App) -> Option<MissiveSnapshot> {
-        self.app
-            .upgrade()?
-            .read(cx)
-            .service_layer
-            .missive_view(Some(cx), )
-            .cloned()
+        let app = self.app.upgrade()?;
+        self.handles.missive_view(app.read(cx), cx)
     }
 
     fn dispatch(
@@ -172,26 +166,19 @@ impl view_model_layer::types::missive::MissivesDebugHost for AppMissivesDebugHos
         // 服务拒绝经回执通道回到视图（spec: visible error）；同步发送失败
         // （服务未装载/离线）直接作为可见错误返回。
         self.app
-            .update(cx, |app, cx| {
-                app.service_layer
-                    .submit_missive_op(Some(cx), kind, payload)
-                    .map(|_| ())
-            })
+            .update(cx, |app, cx| app.submit_missive_op(cx, kind, payload).map(|_| ()))
             .map_err(|_| "app unavailable".to_string())?
             .map_err(|e| e.to_string())
     }
 
     fn result(&self, cx: &App) -> Option<(u64, view_model_layer::types::missive::contract::OpResult)> {
-        self.app
-            .upgrade()?
-            .read(cx)
-            .service_layer
-            .missive_debug_result(Some(cx), )
+        let app = self.app.upgrade()?;
+        self.handles.missive_debug_result(app.read(cx), cx)
     }
 }
 
 /// `LuaIndexView` 出站窄缝的 GUI 实现 (change lua-language-service-bus
-/// task 3.2; 形态对齐上方 `AppAssetHost` —— 读 `service_layer` 镜像、
+/// task 3.2; 形态对齐上方 `AppAssetHost` —— 读注入域句柄的镜像、
 /// 转 ask, 面板只表达语义)。
 ///
 /// **cfg 门控**: 宿主 trait (`view_model_layer::types::lua::LuaHost`) 随 view
@@ -199,33 +186,27 @@ impl view_model_layer::types::missive::MissivesDebugHost for AppMissivesDebugHos
 #[cfg(debug_assertions)]
 pub struct AppLuaHost {
     app: WeakEntity<TerminalApp>,
+    /// 构造期注入的域句柄 (task 5.3, spec R2)。
+    handles: crate::domain_handles::DomainHandles,
 }
 
 #[cfg(debug_assertions)]
 impl AppLuaHost {
-    pub fn new(app: WeakEntity<TerminalApp>) -> Arc<Self> {
-        Arc::new(Self { app })
+    pub fn new(app: WeakEntity<TerminalApp>, handles: crate::domain_handles::DomainHandles) -> Arc<Self> {
+        Arc::new(Self { app, handles })
     }
 }
 
 #[cfg(debug_assertions)]
 impl view_model_layer::types::lua::LuaHost for AppLuaHost {
     fn snapshot(&self, cx: &App) -> Option<view_model_layer::types::lua::contract::IndexSnapshot> {
-        self.app
-            .upgrade()?
-            .read(cx)
-            .service_layer
-            .lua_view(Some(cx), )
-            .cloned()
+        let app = self.app.upgrade()?;
+        self.handles.lua_view(app.read(cx), cx)
     }
 
     fn hits(&self, cx: &App) -> Option<(String, Vec<view_model_layer::types::lua::SymbolHit>)> {
-        self.app
-            .upgrade()?
-            .read(cx)
-            .service_layer
-            .lua_hits(Some(cx), )
-            .cloned()
+        let app = self.app.upgrade()?;
+        self.handles.lua_hits(app.read(cx), cx)
     }
 
     fn set_roots(&self, roots: Vec<PathBuf>, cx: &mut App) {
@@ -233,13 +214,13 @@ impl view_model_layer::types::lua::LuaHost for AppLuaHost {
         // 受理回执由 pump 配对。
         let _ = self
             .app
-            .update(cx, |app, cx| app.service_layer.submit_lua_set_roots(Some(cx), roots));
+            .update(cx, |app, cx| app.submit_lua_set_roots(cx, roots));
     }
 
     fn search(&self, query: String, cx: &mut App) {
         // search 失败静默 (spec: no error is shown)。
         let _ = self.app.update(cx, |app, cx| {
-            let _ = app.service_layer.submit_lua_search(Some(cx), query);
+            let _ = app.submit_lua_search(cx, query);
         });
     }
 }
@@ -250,33 +231,27 @@ impl view_model_layer::types::lua::LuaHost for AppLuaHost {
 #[cfg(debug_assertions)]
 pub struct AppCppHost {
     app: WeakEntity<TerminalApp>,
+    /// 构造期注入的域句柄 (task 5.3, spec R2)。
+    handles: crate::domain_handles::DomainHandles,
 }
 
 #[cfg(debug_assertions)]
 impl AppCppHost {
-    pub fn new(app: WeakEntity<TerminalApp>) -> Arc<Self> {
-        Arc::new(Self { app })
+    pub fn new(app: WeakEntity<TerminalApp>, handles: crate::domain_handles::DomainHandles) -> Arc<Self> {
+        Arc::new(Self { app, handles })
     }
 }
 
 #[cfg(debug_assertions)]
 impl view_model_layer::types::cpp::CppHost for AppCppHost {
     fn snapshot(&self, cx: &App) -> Option<view_model_layer::types::cpp::contract::IndexSnapshot> {
-        self.app
-            .upgrade()?
-            .read(cx)
-            .service_layer
-            .cpp_view(Some(cx), )
-            .cloned()
+        let app = self.app.upgrade()?;
+        self.handles.cpp_view(app.read(cx), cx)
     }
 
     fn hits(&self, cx: &App) -> Option<(String, Vec<view_model_layer::types::cpp::SymbolHit>)> {
-        self.app
-            .upgrade()?
-            .read(cx)
-            .service_layer
-            .cpp_hits(Some(cx), )
-            .cloned()
+        let app = self.app.upgrade()?;
+        self.handles.cpp_hits(app.read(cx), cx)
     }
 
     fn set_roots(&self, roots: Vec<PathBuf>, cx: &mut App) {
@@ -285,16 +260,14 @@ impl view_model_layer::types::cpp::CppHost for AppCppHost {
         let ws = self
             .app
             .upgrade()
-            .and_then(|a| a.read(cx).service_layer.workspace_of(Some(cx)).workspace.as_ref().map(|w| w.path.clone()));
-        let _ = self.app.update(cx, |app, cx| {
-            app.service_layer.submit_cpp_set_roots(Some(cx), roots, ws)
-        });
+            .and_then(|a| self.handles.workspace_path(a.read(cx), cx));
+        let _ = self.app.update(cx, |app, cx| app.submit_cpp_set_roots(cx, roots, ws));
     }
 
     fn search(&self, query: String, cx: &mut App) {
         // search 同步失败静默 (lua 同款 — 服务常驻, 实际不发生)。
         let _ = self.app.update(cx, |app, cx| {
-            let _ = app.service_layer.submit_cpp_search(Some(cx), query);
+            let _ = app.submit_cpp_search(cx, query);
         });
     }
 }
@@ -304,22 +277,20 @@ impl view_model_layer::types::cpp::CppHost for AppCppHost {
 /// View > Settings… 开签, release 也要能建 (service-config design D3)。
 pub struct AppClangdHost {
     app: WeakEntity<TerminalApp>,
+    /// 构造期注入的域句柄 (task 5.3, spec R2)。
+    handles: crate::domain_handles::DomainHandles,
 }
 
 impl AppClangdHost {
-    pub fn new(app: WeakEntity<TerminalApp>) -> Arc<Self> {
-        Arc::new(Self { app })
+    pub fn new(app: WeakEntity<TerminalApp>, handles: crate::domain_handles::DomainHandles) -> Arc<Self> {
+        Arc::new(Self { app, handles })
     }
 }
 
 impl view_model_layer::types::cpp::ClangdConfigHost for AppClangdHost {
     fn snapshot(&self, cx: &App) -> Option<view_model_layer::types::cpp::contract::IndexSnapshot> {
-        self.app
-            .upgrade()?
-            .read(cx)
-            .service_layer
-            .cpp_view(Some(cx), )
-            .cloned()
+        let app = self.app.upgrade()?;
+        self.handles.cpp_view(app.read(cx), cx)
     }
 
     fn bind(&self, cx: &mut App) {
@@ -329,9 +300,9 @@ impl view_model_layer::types::cpp::ClangdConfigHost for AppClangdHost {
         let ws = self
             .app
             .upgrade()
-            .and_then(|a| a.read(cx).service_layer.workspace_of(Some(cx)).workspace.as_ref().map(|w| w.path.clone()));
+            .and_then(|a| self.handles.workspace_path(a.read(cx), cx));
         let _ = self.app.update(cx, |app, _| {
-            let _ = app.service_layer.submit_cpp_watch(ws);
+            let _ = app.submit_cpp_watch(ws);
         });
     }
 
@@ -342,10 +313,10 @@ impl view_model_layer::types::cpp::ClangdConfigHost for AppClangdHost {
         let ws = self
             .app
             .upgrade()
-            .and_then(|a| a.read(cx).service_layer.workspace_of(Some(cx)).workspace.as_ref().map(|w| w.path.clone()))
+            .and_then(|a| self.handles.workspace_path(a.read(cx), cx))
             .unwrap_or_default();
         let _ = self.app.update(cx, |app, cx| {
-            let _ = app.service_layer.submit_cpp_set_clangd_path(Some(cx), ws, clangd_dir);
+            let _ = app.submit_cpp_set_clangd_path(cx, ws, clangd_dir);
         });
     }
 }
@@ -360,17 +331,17 @@ pub struct ShellParts {
     pub console_surface: Entity<crate::console_surface::ConsoleSurface>,
     /// 资产树面板 (notify 转发名单 + 一步焦点目标; app 持实体)。
     /// 改名 `asset_view` → `asset_overview`（task 5.3：与镜像字段
-    /// `service_layer.asset.asset_view` 区分开 —— 那个才是数据）。
+    /// 域句柄的资产镜像区分开 —— 那个才是数据）。
     pub asset_overview: Entity<AssetOverview>,
     /// 书信面板（change add-missive-service task 4.4/5.2）：右槽 tab group
-    /// 的第二签，读 service_layer 书信镜像。
+    /// 的第二签，读注入句柄的书信镜像。
     pub missives_panel: Entity<MissivesPanel>,
 }
 
 /// 在 `TerminalApp::new(window, cx, None)` 内调用。
 ///
 /// DockSkin 的 Rc 由 DockArea 持有（`with_renderer`），此处不保留。
-/// 面板数据源 = `service_layer.asset_view(Some(cx), )` 镜像 (change asset-service 4.4)
+/// 面板数据源 = `DomainHandles::asset_view` 镜像 (change asset-service 4.4)
 /// — 不再注入 `AssetManager`。
 pub fn build(
     weak_app: WeakEntity<TerminalApp>,
@@ -390,10 +361,10 @@ pub fn build(
     });
     let console_surface =
         cx.new(|cx| crate::console_surface::ConsoleSurface::new(weak_app.clone(), cx));
-    let right = cx.new(|cx| AssetOverview::new(AppAssetHost::new(weak_app.clone()), cx));
+    let right = cx.new(|cx| AssetOverview::new(AppAssetHost::new(weak_app.clone(), handles.clone()), cx));
     // change add-missive-service 5.2: 第二签进同一右槽 tab group（gpui-base
     // `add_panel_inner` 的 first_tab_group → InsertTarget::Tabs）。
-    let missives = cx.new(|cx| MissivesPanel::new(AppMissiveHost::new(weak_app.clone()), cx));
+    let missives = cx.new(|cx| MissivesPanel::new(AppMissiveHost::new(weak_app.clone(), handles.clone()), cx));
 
     dock_area.update(cx, |area, cx| {
         // 必须 panel_handle 包装（spike §10.5）；先 add 建 dock,

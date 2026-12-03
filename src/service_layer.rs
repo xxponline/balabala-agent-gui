@@ -44,10 +44,15 @@ use view_model_layer::types::asset::contract::{
     RefreshReq as AssetRefreshReq, TreeSnapshot as AstTreeSnapshot,
 };
 // change lua-language-service-bus task 2.1–2.4: Lua 索引域服务 (design D1/D6/D7)。
+// test-only: lua_hits 读口 (task 5.3 起生产走 DomainHandles)。
+#[cfg(test)]
 use view_model_layer::types::lua::SymbolHit;
 use view_model_layer::types::lua::contract::{
-    IndexSnapshot, KIND_LUA_SEARCH, KIND_LUA_SET_ROOTS, SearchReq, SetRootsReq,
+    KIND_LUA_SEARCH, KIND_LUA_SET_ROOTS, SearchReq, SetRootsReq,
 };
+// test-only: lua_view 读口 (同上)。
+#[cfg(test)]
+use view_model_layer::types::lua::contract::IndexSnapshot;
 // test-only: 搜索陈旧丢弃/watch 握手断言。
 #[cfg(test)]
 use view_model_layer::types::lua::contract::{KIND_LUA_SEARCH_REPLY, KIND_LUA_WATCH, SearchHits};
@@ -64,9 +69,11 @@ use view_model_layer::types::cpp::contract::{
 use view_model_layer::types::cpp::contract::{KIND_CPP_SEARCH_REPLY, SearchHits as CppSearchHits};
 // change add-missive-service task 4.1/4.2: 书信域服务 (design D1/D2/D5).
 use view_model_layer::types::missive::contract::{
-    KIND_SET_WORKSPACE as KIND_MISSIVE_SET_WORKSPACE,
-    MissiveSnapshot, OpResult as MissiveOpResult, SetWorkspaceReq as MissiveSetWorkspaceReq,
+    KIND_SET_WORKSPACE as KIND_MISSIVE_SET_WORKSPACE, SetWorkspaceReq as MissiveSetWorkspaceReq,
 };
+// test-only: missive_view / missive_debug_result 读口 (同上)。
+#[cfg(test)]
+use view_model_layer::types::missive::contract::{MissiveSnapshot, OpResult as MissiveOpResult};
 // change introduce-view-model-layer task 1.1/1.2: transport 骨架、core.fake
 // 契约类型与 CtrlOp (控制台账值类型) 迁 view-model-layer (模型区, 零 gpui)。
 use view_model_layer::{
@@ -357,6 +364,8 @@ impl ServiceLayer {
     }
 
     /// `lua` 域读口（共享借用）。
+    /// task 5.3 起**仅测试构建**: 生产读口已改走 `DomainHandles`。
+    #[cfg(test)]
     pub fn lua_of<'a>(&'a self, cx: Option<&'a App>) -> &'a LuaVM {
         #[cfg(not(test))]
         {
@@ -1066,6 +1075,8 @@ impl ServiceLayer {
     }
 
     /// 书信视图镜像（`missive.changed` 落点；`MissivesPanel` 渲染源）。
+    /// task 5.3 起**仅测试构建**: 生产读口已改走 `DomainHandles`。
+    #[cfg(test)]
     pub fn missive_view<'a>(&'a self, cx: Option<&'a App>) -> Option<&'a MissiveSnapshot> {
         self.missive_of(cx).missive_view.as_ref()
     }
@@ -1115,11 +1126,15 @@ impl ServiceLayer {
     }
 
     /// debug 视图消费的最近回执 `(序号, 结果)`。
+    /// task 5.3 起**仅测试构建**: 生产读口已改走 `DomainHandles`。
+    #[cfg(test)]
     pub fn missive_debug_result<'a>(&'a self, cx: Option<&'a App>) -> Option<(u64, MissiveOpResult)> {
         self.missive_of(cx).missive_debug_result.clone()
     }
 
     /// lua 索引快照镜像（`lua.index_changed` 落点；`AppLuaHost` 读取源）。
+    /// task 5.3 起**仅测试构建**: 生产读口已改走 `DomainHandles`。
+    #[cfg(test)]
     pub fn lua_view<'a>(&'a self, cx: Option<&'a App>) -> Option<&'a IndexSnapshot> {
         self.lua_of(cx).lua_view.as_ref()
     }
@@ -1247,6 +1262,8 @@ impl ServiceLayer {
     }
 
     /// lua 搜索结果镜像: (回显 query, 命中)——视图按当前输入比对新鲜度。
+    /// task 5.3 起**仅测试构建**: 生产读口已改走 `DomainHandles`。
+    #[cfg(test)]
     pub fn lua_hits<'a>(&'a self, cx: Option<&'a App>) -> Option<&'a (String, Vec<SymbolHit>)> {
         self.lua_of(cx).lua_hits.as_ref()
     }

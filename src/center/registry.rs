@@ -234,7 +234,7 @@ fn build_config_panel(
     cx: &mut gpui_kit::Context<TabSurface>,
 ) -> Option<BuiltPanel> {
     let registered = crate::settings::panel_by_id(&spec.key)?;
-    let view = (registered.factory)(registered.id, cx, this.app.clone());
+    let view = (registered.factory)(registered.id, cx, this.app.clone(), &this.handles);
     let app = this.app.clone();
     let panel = cx.new(|cx| {
         crate::settings::panel::SettingsPanel::new(registered.title, view, app, cx)
@@ -252,7 +252,7 @@ fn build_debug_section(
     cx: &mut gpui_kit::Context<TabSurface>,
 ) -> Option<BuiltPanel> {
     let section = crate::debug::section_by_id(&spec.key)?;
-    let view = (section.factory)(section.id, cx, this.app.clone());
+    let view = (section.factory)(section.id, cx, this.app.clone(), &this.handles);
     let app = this.app.clone();
     let panel = cx.new(|cx| {
         crate::debug::panel::DebugSectionPanel::new(section.title, view, app, cx)

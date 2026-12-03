@@ -31,8 +31,14 @@ pub mod threads_pipeline;
 // task 3.4 (D18): 同 settings::PanelFactory —— 降到 &mut App (Context Deref 兼容)。
 // task 3.4 (D18): 三件通道 —— 建实体走 `App`, **宿主 weak 由调用方传入**
 // (Factory 在 TabSurface 上下文跑, 不得 `Context<TerminalApp>` 重入根)。
-pub type SectionFactory =
-    fn(&'static str, &mut App, gpui_kit::WeakEntity<TerminalApp>) -> AnyView;
+// task 5.3 (spec R2): 第四参 = 构造期域句柄 —— 工厂跑在 TabSurface 上下文
+// (TerminalApp 正在 update, 读根即 panic), 句柄只能由调用方下发。
+pub type SectionFactory = fn(
+    &'static str,
+    &mut App,
+    gpui_kit::WeakEntity<TerminalApp>,
+    &crate::domain_handles::DomainHandles,
+) -> AnyView;
 
 /// 一个调试 section 的登记项。
 // 不派生 PartialEq/Eq: factory 是 fn 指针, 比较不可靠 (rustc 警告) 且无消费方;
@@ -92,9 +98,9 @@ pub fn register_builtin() {
     register(DebugSection {
         id: "lua-index",
         title: "lua-index",
-        factory: |_, cx, app| {
+        factory: |_, cx, app, handles| {
             cx.new(|cx| {
-                view_model_layer::types::lua::LuaIndexView::new(cx, crate::shell::AppLuaHost::new(app))
+                view_model_layer::types::lua::LuaIndexView::new(cx, crate::shell::AppLuaHost::new(app, handles.clone()))
             })
             .into()
         },
@@ -104,9 +110,9 @@ pub fn register_builtin() {
     register(DebugSection {
         id: "cpp-index",
         title: "cpp-index",
-        factory: |_, cx, app| {
+        factory: |_, cx, app, handles| {
             cx.new(|cx| {
-                view_model_layer::types::cpp::CppIndexView::new(cx, crate::shell::AppCppHost::new(app))
+                view_model_layer::types::cpp::CppIndexView::new(cx, crate::shell::AppCppHost::new(app, handles.clone()))
             })
             .into()
         },
@@ -117,11 +123,11 @@ pub fn register_builtin() {
     register(DebugSection {
         id: "missives",
         title: "missives",
-        factory: |_, cx, app| {
+        factory: |_, cx, app, handles| {
             cx.new(|cx| {
                 view_model_layer::types::missive::MissivesDebugView::new(
                     cx,
-                    crate::shell::AppMissivesDebugHost::new(app),
+                    crate::shell::AppMissivesDebugHost::new(app, handles.clone()),
                 )
             })
             .into()
@@ -196,7 +202,12 @@ mod tests {
     use super::*;
 
     /// 注册语义测试不打开签 — 工厂占位 (开签走 panel_tests)。
-    fn stub_factory(_: &'static str, _: &mut App, _: gpui_kit::WeakEntity<TerminalApp>) -> AnyView {
+    fn stub_factory(
+        _: &'static str,
+        _: &mut App,
+        _: gpui_kit::WeakEntity<TerminalApp>,
+        _: &crate::domain_handles::DomainHandles,
+    ) -> AnyView {
         unimplemented!("注册表测试不创建视图")
     }
 

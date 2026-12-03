@@ -114,4 +114,305 @@ impl DomainHandles {
             app.service_layer.tree_view(None).cloned()
         }
     }
+
+    // ---- 5.3: 宿主窄缝用的八个读口 (同两态) ----
+
+    /// 资产树镜像。
+    pub fn asset_view(
+        &self,
+        app: &TerminalApp,
+        cx: &gpui_kit::App,
+    ) -> Option<view_model_layer::types::asset::contract::TreeSnapshot> {
+        #[cfg(not(test))]
+        {
+            let _ = app;
+            self.asset
+                .as_ref()
+                .expect("生产装配须注入 AssetVM 句柄")
+                .read(cx)
+                .asset_view
+                .clone()
+        }
+        #[cfg(test)]
+        {
+            let _ = (self, cx);
+            app.service_layer.asset_view(None).cloned()
+        }
+    }
+
+    /// 书信镜像。
+    pub fn missive_view(
+        &self,
+        app: &TerminalApp,
+        cx: &gpui_kit::App,
+    ) -> Option<view_model_layer::types::missive::contract::MissiveSnapshot> {
+        #[cfg(not(test))]
+        {
+            let _ = app;
+            self.missive
+                .as_ref()
+                .expect("生产装配须注入 MissiveVM 句柄")
+                .read(cx)
+                .missive_view
+                .clone()
+        }
+        #[cfg(test)]
+        {
+            let _ = (self, cx);
+            app.service_layer.missive_view(None).cloned()
+        }
+    }
+
+    /// 书信 debug 调用的最近回执。
+    pub fn missive_debug_result(
+        &self,
+        app: &TerminalApp,
+        cx: &gpui_kit::App,
+    ) -> Option<(u64, view_model_layer::types::missive::contract::OpResult)> {
+        #[cfg(not(test))]
+        {
+            let _ = app;
+            self.missive
+                .as_ref()
+                .expect("生产装配须注入 MissiveVM 句柄")
+                .read(cx)
+                .missive_debug_result
+                .clone()
+        }
+        #[cfg(test)]
+        {
+            let _ = (self, cx);
+            app.service_layer.missive_debug_result(None)
+        }
+    }
+
+    /// Lua 索引快照。
+    pub fn lua_view(
+        &self,
+        app: &TerminalApp,
+        cx: &gpui_kit::App,
+    ) -> Option<view_model_layer::types::lua::contract::IndexSnapshot> {
+        #[cfg(not(test))]
+        {
+            let _ = app;
+            self.lua
+                .as_ref()
+                .expect("生产装配须注入 LuaVM 句柄")
+                .read(cx)
+                .lua_view
+                .clone()
+        }
+        #[cfg(test)]
+        {
+            let _ = (self, cx);
+            app.service_layer.lua_view(None).cloned()
+        }
+    }
+
+    /// Lua 搜索命中。
+    pub fn lua_hits(
+        &self,
+        app: &TerminalApp,
+        cx: &gpui_kit::App,
+    ) -> Option<(String, Vec<view_model_layer::types::lua::SymbolHit>)> {
+        #[cfg(not(test))]
+        {
+            let _ = app;
+            self.lua
+                .as_ref()
+                .expect("生产装配须注入 LuaVM 句柄")
+                .read(cx)
+                .lua_hits
+                .clone()
+        }
+        #[cfg(test)]
+        {
+            let _ = (self, cx);
+            app.service_layer.lua_hits(None).cloned()
+        }
+    }
+
+    /// C++ 索引快照。
+    pub fn cpp_view(
+        &self,
+        app: &TerminalApp,
+        cx: &gpui_kit::App,
+    ) -> Option<view_model_layer::types::cpp::contract::IndexSnapshot> {
+        #[cfg(not(test))]
+        {
+            let _ = app;
+            self.cpp
+                .as_ref()
+                .expect("生产装配须注入 CppVM 句柄")
+                .read(cx)
+                .cpp_view
+                .clone()
+        }
+        #[cfg(test)]
+        {
+            let _ = (self, cx);
+            app.service_layer.cpp_view(None).cloned()
+        }
+    }
+
+    /// C++ 搜索命中。
+    pub fn cpp_hits(
+        &self,
+        app: &TerminalApp,
+        cx: &gpui_kit::App,
+    ) -> Option<(String, Vec<view_model_layer::types::cpp::SymbolHit>)> {
+        #[cfg(not(test))]
+        {
+            let _ = app;
+            self.cpp
+                .as_ref()
+                .expect("生产装配须注入 CppVM 句柄")
+                .read(cx)
+                .cpp_hits
+                .clone()
+        }
+        #[cfg(test)]
+        {
+            let _ = (self, cx);
+            app.service_layer.cpp_hits(None).cloned()
+        }
+    }
+
+    /// 当前工作区路径 (ask 携带 ws 的来源)。
+    pub fn workspace_path(
+        &self,
+        app: &TerminalApp,
+        cx: &gpui_kit::App,
+    ) -> Option<std::path::PathBuf> {
+        #[cfg(not(test))]
+        {
+            let _ = app;
+            self.workspace
+                .as_ref()
+                .expect("生产装配须注入 WorkspaceVM 句柄")
+                .read(cx)
+                .workspace
+                .as_ref()
+                .map(|w| w.path.clone())
+        }
+        #[cfg(test)]
+        {
+            let _ = (self, cx);
+            app.service_layer
+                .workspace_of(None)
+                .workspace
+                .as_ref()
+                .map(|w| w.path.clone())
+        }
+    }
+
+    /// 工作区本体 (折叠集 + save_error; 借用口径 —— 视图不留副本)。
+    pub fn workspace<'a>(
+        &'a self,
+        app: &'a TerminalApp,
+        cx: &'a gpui_kit::App,
+    ) -> Option<&'a view_model_layer::Workspace> {
+        #[cfg(not(test))]
+        {
+            let _ = app;
+            self.workspace
+                .as_ref()
+                .expect("生产装配须注入 WorkspaceVM 句柄")
+                .read(cx)
+                .workspace
+                .as_ref()
+        }
+        #[cfg(test)]
+        {
+            let _ = (self, cx);
+            app.service_layer.workspace_of(None).workspace.as_ref()
+        }
+    }
+
+    /// 应用级红条文案。
+    pub fn bus_health_notice(
+        &self,
+        app: &TerminalApp,
+        cx: &gpui_kit::App,
+    ) -> Option<String> {
+        #[cfg(not(test))]
+        {
+            let _ = app;
+            self.bus_health
+                .as_ref()
+                .expect("生产装配须注入 BusHealthVM 句柄")
+                .read(cx)
+                .notice
+                .clone()
+        }
+        #[cfg(test)]
+        {
+            let _ = (self, cx);
+            app.service_layer.bus_health_of(None).notice.clone()
+        }
+    }
+
+    /// 工作区存盘失败文案 (`WorkspaceVM::save_error`, 非 `Workspace` 内)。
+    pub fn workspace_save_error(
+        &self,
+        app: &TerminalApp,
+        cx: &gpui_kit::App,
+    ) -> Option<String> {
+        #[cfg(not(test))]
+        {
+            let _ = app;
+            self.workspace
+                .as_ref()
+                .expect("生产装配须注入 WorkspaceVM 句柄")
+                .read(cx)
+                .save_error
+                .clone()
+        }
+        #[cfg(test)]
+        {
+            let _ = (self, cx);
+            app.service_layer.workspace_of(None).save_error.clone()
+        }
+    }
+
+    /// add-solution 表单的行内错误 (task 5.2 乐观态)。
+    pub fn solution_form_error(
+        &self,
+        app: &TerminalApp,
+        cx: &gpui_kit::App,
+    ) -> Option<String> {
+        #[cfg(not(test))]
+        {
+            let _ = app;
+            self.solution
+                .as_ref()
+                .expect("生产装配须注入 SolutionVM 句柄")
+                .read(cx)
+                .sol_config_error
+                .clone()
+        }
+        #[cfg(test)]
+        {
+            let _ = (self, cx);
+            app.service_layer.solution_of(None).sol_config_error.clone()
+        }
+    }
+
+    /// 清行内错误 (打开新签即清 —— 陈错不跨签存续)。
+    pub fn clear_solution_form_error(&self, cx: &mut gpui_kit::App) {
+        #[cfg(not(test))]
+        {
+            self.solution
+                .as_ref()
+                .expect("生产装配须注入 SolutionVM 句柄")
+                .update(cx, |vm, cx| {
+                    vm.sol_config_error = None;
+                    cx.notify();
+                });
+        }
+        #[cfg(test)]
+        {
+            let _ = (self, cx);
+        }
+    }
 }

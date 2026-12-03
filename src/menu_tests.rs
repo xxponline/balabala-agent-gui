@@ -174,6 +174,7 @@ fn settings_submenu_lists_panels_in_registration_order() {
         _: &'static str,
         _: &mut gpui_kit::App,
         _: gpui_kit::WeakEntity<TerminalApp>,
+        _: &crate::domain_handles::DomainHandles,
     ) -> gpui_kit::AnyView {
         unimplemented!("菜单构建不调工厂")
     }
@@ -358,6 +359,7 @@ fn debug_submenu_lists_registered_sections(cx: &mut TestAppContext) {
         _: &'static str,
         _: &mut gpui_kit::App,
         _: gpui_kit::WeakEntity<TerminalApp>,
+        _: &crate::domain_handles::DomainHandles,
     ) -> gpui_kit::AnyView {
         unimplemented!("菜单构建不调工厂 (开签才建视图)")
     }
@@ -411,6 +413,7 @@ mod dispatch_tests {
         _: &'static str,
         cx: &mut App,
         _: gpui_kit::WeakEntity<TerminalApp>,
+        _: &crate::domain_handles::DomainHandles,
     ) -> AnyView {
         cx.new(|_| MenuStubSection).into()
     }
@@ -647,6 +650,7 @@ fn rebuild_menus_updates_content_then_keeps_order(cx: &mut TestAppContext) {
         _: &'static str,
         _: &mut gpui_kit::App,
         _: gpui_kit::WeakEntity<TerminalApp>,
+        _: &crate::domain_handles::DomainHandles,
     ) -> gpui_kit::AnyView {
         unimplemented!("本测试只重建菜单, 不打开 section")
     }

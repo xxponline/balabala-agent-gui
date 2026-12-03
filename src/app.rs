@@ -72,6 +72,9 @@ pub struct TerminalApp {
     // (状态不归窗口根; 写入点照常 cx.notify)。
     /// 历史文件路径 (测试缝: `new_inner` 注入; 正式 = 全局应用数据目录)
     pub history_path: PathBuf,
+    /// 构造期域句柄 (task 5.3/5.4) —— 面板/宿主/表单经它读写域状态,
+    /// 不再触 `service_layer` 门面 (spec R2 注入纪律)。
+    pub domain_handles: crate::domain_handles::DomainHandles,
     /// 主题偏好文件路径 (测试缝: `new_inner` 注入; 正式 = 全局应用数据目录)
     pub theme_preference_path: PathBuf,
     /// 当前主题偏好的**宿主镜像位已退役** (task 2.10, D16 修正): 真源在
@@ -338,6 +341,7 @@ impl TerminalApp {
         let mut app = Self {
             last_handoff: None,
             history_path,
+            domain_handles,
             theme_preference_path,
             _update_task: None,
             _input_drain_task: None,
@@ -382,11 +386,11 @@ impl TerminalApp {
         crate::settings::register(crate::settings::ConfigPanel {
             id: "cpp.clangd",
             title: "C++ (clangd)",
-            factory: |_, cx, app| {
+            factory: |_, cx, app, handles| {
                 cx.new(|cx| {
                     view_model_layer::types::cpp::ClangdConfigView::new(
                         cx,
-                        crate::shell::AppClangdHost::new(app),
+                        crate::shell::AppClangdHost::new(app, handles.clone()),
                     )
                 })
                 .into()
@@ -908,6 +912,80 @@ impl TerminalApp {
     ///
     /// 同值零动作；服务尚未 Available 时 tell 失败且**不记状态** ⇒ 下个
     /// pump 周期自动重试（asset 注册同款自愈纪律）。
+    // ---- task 5.3 (spec R2): 宿主窄缝的 ask 收口 ----
+    //
+    // `App*Host` 是"面板只表达语义"的出站窄缝 (D9); 它要发 ask 就必须
+    // 碰 transport, 而 transport 藏在 `ServiceLayer` 后面。把这几条转发
+    // 收到本层, shell 侧只出现 `app.submit_xxx(...)` —— `grep service_layer
+    // src/shell` 因此归零, 宿主也仍只认 app 的公开方法 (窄缝原则不变)。
+
+    /// 书信操作 ask (debug section 分发口)。
+    pub fn submit_missive_op(
+        &mut self,
+        cx: &mut Context<Self>,
+        kind: &'static str,
+        payload: Payload,
+    ) -> Result<view_model_layer::types::Corr, view_model_layer::types::RouteError> {
+        self.service_layer.submit_missive_op(Some(cx), kind, payload)
+    }
+
+    /// Lua root 注入 ask。
+    pub fn submit_lua_set_roots(
+        &mut self,
+        cx: &mut Context<Self>,
+        roots: Vec<PathBuf>,
+    ) -> Result<view_model_layer::types::Corr, view_model_layer::types::RouteError> {
+        self.service_layer.submit_lua_set_roots(Some(cx), roots)
+    }
+
+    /// Lua 符号搜索 ask。
+    pub fn submit_lua_search(
+        &mut self,
+        cx: &mut Context<Self>,
+        query: String,
+    ) -> Result<view_model_layer::types::Corr, view_model_layer::types::RouteError> {
+        self.service_layer.submit_lua_search(Some(cx), query)
+    }
+
+    /// C++ root 注入 ask (ws 随 ask 携带)。
+    pub fn submit_cpp_set_roots(
+        &mut self,
+        cx: &mut Context<Self>,
+        roots: Vec<PathBuf>,
+        workspace_dir: Option<PathBuf>,
+    ) -> Result<view_model_layer::types::Corr, view_model_layer::types::RouteError> {
+        self.service_layer
+            .submit_cpp_set_roots(Some(cx), roots, workspace_dir)
+    }
+
+    /// C++ 符号搜索 ask。
+    pub fn submit_cpp_search(
+        &mut self,
+        cx: &mut Context<Self>,
+        query: String,
+    ) -> Result<view_model_layer::types::Corr, view_model_layer::types::RouteError> {
+        self.service_layer.submit_cpp_search(Some(cx), query)
+    }
+
+    /// clangd 面板开面板绑定 watch (ws=None = 不绑不推)。
+    pub fn submit_cpp_watch(
+        &mut self,
+        workspace_dir: Option<PathBuf>,
+    ) -> Result<(), view_model_layer::types::RouteError> {
+        self.service_layer.submit_cpp_watch(workspace_dir)
+    }
+
+    /// clangd 安装目录配置 ask。
+    pub fn submit_cpp_set_clangd_path(
+        &mut self,
+        cx: &mut Context<Self>,
+        workspace_dir: PathBuf,
+        clangd_dir: PathBuf,
+    ) -> Result<view_model_layer::types::Corr, view_model_layer::types::RouteError> {
+        self.service_layer
+            .submit_cpp_set_clangd_path(Some(cx), workspace_dir, clangd_dir)
+    }
+
     fn sync_missive_workspace(&mut self, cx: &mut gpui_kit::App) {
         let Some(path) = self
             .service_layer

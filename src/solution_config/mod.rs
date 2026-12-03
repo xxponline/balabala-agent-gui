@@ -366,11 +366,8 @@ impl Render for SolutionConfigPanel {
                                 self.app
                                     .upgrade()
                                     .and_then(|app| {
-                                        app.read(cx)
-                                            .service_layer
-                                            .solution_of(Some(cx))
-                                            .sol_config_error
-                                            .clone()
+                                        self.handles
+                                            .solution_form_error(app.read(cx), cx)
                                     })
                                     .map(|err| {
                                         div()
@@ -411,9 +408,8 @@ impl TerminalApp {
         );
         if fresh {
             // 陈错不跨签存续 (同今) —— 乐观态已随 task 5.2 迁 SolutionVM。
-            self.service_layer.with_solution_mut(Some(&mut *cx), |vm| {
-                vm.sol_config_error = None;
-            });
+            // task 5.4: 经注入句柄写, 本文件不再触服务门面。
+            self.domain_handles.clear_solution_form_error(cx);
         }
     }
 

@@ -285,11 +285,10 @@ fn snapshot(
     cx: &App,
     handles: &crate::domain_handles::DomainHandles,
 ) -> SidebarSnapshot {
-    let ws = app.service_layer.workspace_of(Some(cx)).workspace.as_ref().map(|ws| {
+    let ws = handles.workspace(app, cx).map(|ws| {
         let sessions = handles.sessions_view(app, cx);
-        let solutions = app
-            .service_layer
-            .tree_view(Some(cx), )
+        let solutions = handles
+            .tree_view(app, cx)
             .map(|t| {
                 t.hierarchy
                     .iter()
@@ -305,7 +304,7 @@ fn snapshot(
                                 .map(|p| {
                                     let mut row = project_row(p, ws, sessions);
                                     // 行徽标回填 (solution-git-sync D4): 读
-                                    // service_layer 的观测表, 快照刷新不丢
+                                    // 注入句柄的观测表, 快照刷新不丢
                                     row.badge = handles.repo_badge(app, cx, &row.root);
                                     for wt in &mut row.worktrees {
                                         wt.badge = handles.repo_badge(app, cx, &wt.path);
@@ -334,8 +333,8 @@ fn snapshot(
         }
     });
     SidebarSnapshot {
-        save_error: app.service_layer.workspace_of(Some(cx)).save_error.clone(),
-        notice: app.service_layer.bus_health_of(Some(cx)).notice.clone(),
+        save_error: handles.workspace_save_error(app, cx),
+        notice: handles.bus_health_notice(app, cx),
         ws,
     }
 }

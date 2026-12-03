@@ -36,7 +36,12 @@ impl Render for StubSection {
     }
 }
 
-fn stub_factory(_: &'static str, cx: &mut App, _: gpui_kit::WeakEntity<TerminalApp>) -> AnyView {
+fn stub_factory(
+    _: &'static str,
+    cx: &mut App,
+    _: gpui_kit::WeakEntity<TerminalApp>,
+    _: &crate::domain_handles::DomainHandles,
+) -> AnyView {
     cx.new(|_| StubSection).into()
 }
 

@@ -354,15 +354,32 @@
       句柄必须在装配期克隆下发: 新增 `DomainHandles`(九域全备),
       `shell::build` / `TabSurface::new` / 面板构造器逐级传递。
       panel_tests 表单流测试全绿(603/0)。
-- [ ] 5.3 **六条**宿主缝重接(原 2.3) VM 句柄(D9):Asset / Missive / MissivesDebug /
+- [x] 5.3 **六条**宿主缝重接(原 2.3) VM 句柄(D9):Asset / Missive / MissivesDebug /
       Lua / Cpp / ClangdConfig 的 `App*Host` 改持 `Entity<DomainModel>`;
       trait 签名与 lua/cpp/missive/asset 各 crate 零改动;验证:debug 的
       lua/cpp index 测试(set_roots/search/bind 链路)全绿,
       `grep "service_layer" src/shell/mod.rs` 非测试代码零命中。
-- [ ] 5.4 `missives`/`asset` 右槽面板改注入(原 2.4)各自 VM;`shell/mod.rs` 删除
+      —— **过检(2026-12-03)**:六条 `App*Host` 各持 `DomainHandles`,
+      读口全部改走句柄(asset_view / missive_view / missive_debug_result /
+      lua_view / lua_hits / cpp_view / cpp_hits / workspace_path);ask 侧
+      收进 `TerminalApp` 的七个 `submit_*` 薄包装 —— 宿主仍只认 app 的
+      公开方法(窄缝原则不变), 但 shell 里不再出现服务门面字面。
+      附带:`SectionFactory` / `settings::PanelFactory` 各加第四参
+      `&DomainHandles`(工厂跑在 TabSurface 上下文、读根即 panic, 句柄只能
+      由调用方下发), 11 处工厂签名跟进。`grep service_layer src/shell/mod.rs`
+      = **0**;lua/cpp index 的 set_roots/search/bind 链路测试全绿。
+- [x] 5.4 `missives`/`asset` 右槽面板改注入(原 2.4)各自 VM;`shell/mod.rs` 删除
       service_layer 穿透 import;验证:`grep -l "service_layer" src/shell \
       src/solution_overview src/solution_config src/log_viewer src/settings \
       src/property_detail_manager` 非测试代码零命中。
+      —— **过检(2026-12-03)**:asset/missives 右槽面板的宿主经
+      `shell::build` 拿到句柄(5.3 同批); solution-overview 的
+      workspace / tree / save_error / notice 四处现读改走句柄
+      (`workspace` / `tree_view` / `workspace_save_error` /
+      `bus_health_notice` 读口); solution_config 的行内错误读写改走
+      `solution_form_error` / `clear_solution_form_error`(TerminalApp 持
+      `domain_handles` 字段供其自身方法用)。六处清单 grep 非测试命中
+      **全 0**。
 - [x] 5.5 BusHealthVM(D14)(原 2.5):每拍泵采样 `{pending, listener_backlog, states}`
       成 VM 状态,**并加脏门**(值未变不 notify);
       `src/debug/threads_pipeline.rs:77-78` 的 `manager.pending_count()`/

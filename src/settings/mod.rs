@@ -28,8 +28,14 @@ use crate::app::TerminalApp;
 // task 3.4 (D18): 形参降到 `&mut App` —— 建面器跑在 TabSurface 上下文里,
 // 不得回头摸 TerminalApp lease; `Context<_>` Deref→App, 原调用点零改。
 // task 3.4 (D18): 宿主 weak 由调用方传入 (debug::SectionFactory 同款)。
-pub type PanelFactory =
-    fn(&'static str, &mut App, gpui_kit::WeakEntity<TerminalApp>) -> AnyView;
+// task 5.3 (spec R2): 第四参 = 构造期域句柄 (工厂跑在 TabSurface 上下文,
+// 读根即 panic — 与 debug::SectionFactory 同款下发)。
+pub type PanelFactory = fn(
+    &'static str,
+    &mut App,
+    gpui_kit::WeakEntity<TerminalApp>,
+    &crate::domain_handles::DomainHandles,
+) -> AnyView;
 
 /// 一个配置面板的登记项 (id 去重身份 / title 菜单与签标题 / factory 开签建视图)。
 // 不派生 PartialEq: factory 是 fn 指针, 身份相等一律比 id (debug 同款)。
@@ -138,7 +144,12 @@ impl gpui_kit::Render for ProbeView {
 }
 
 #[cfg(test)]
-fn probe_factory(_: &'static str, cx: &mut App, _: gpui_kit::WeakEntity<TerminalApp>) -> AnyView {
+fn probe_factory(
+    _: &'static str,
+    cx: &mut App,
+    _: gpui_kit::WeakEntity<TerminalApp>,
+    _: &crate::domain_handles::DomainHandles,
+) -> AnyView {
     use gpui_kit::AppContext; // 仅测试工厂建 ProbeView 用 (生产无内置面板)
     cx.new(|_| ProbeView).into()
 }
@@ -152,7 +163,12 @@ mod tests {
     use super::*;
 
     /// 测试用面板工厂 (只登记, 永不开签 — 开签走 panel_tests)。
-    fn never_called(_: &'static str, _: &mut App, _: gpui_kit::WeakEntity<TerminalApp>) -> AnyView {
+    fn never_called(
+        _: &'static str,
+        _: &mut App,
+        _: gpui_kit::WeakEntity<TerminalApp>,
+        _: &crate::domain_handles::DomainHandles,
+    ) -> AnyView {
         unimplemented!("注册表测试不创建视图")
     }
 
