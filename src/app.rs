@@ -131,9 +131,7 @@ pub struct TerminalApp {
     pub(crate) surface_right: Entity<crate::center::surface::TabSurface>,
     pub(crate) surface_left: Entity<crate::center::surface::TabSurface>,
     /// 表单签 Create ask 在途标记（回执成败的消费门 — spec delta 结果分支）。
-    pub(crate) sol_config_inflight: bool,
     /// 表单签行内错误（submit/回执失败展示; 开签即清）。
-    pub(crate) sol_config_error: Option<String>,
     // task 2.7: components/sinks 两表迁 `ConsoleSurface`（D18: 被对齐
     // 读写的状态不得住窗口根）。
     /// Edit > Copy 灰显位（task 5.2 换底座）：源 = 框架窗口选区
@@ -346,8 +344,6 @@ impl TerminalApp {
             surface_center,
             surface_right,
             surface_left,
-            sol_config_inflight: false,
-            sol_config_error: None,
             console_surface,
             console_panel,
             dock_area,
@@ -819,13 +815,17 @@ impl TerminalApp {
         );
         match result {
             Ok(_) => {
-                self.sol_config_inflight = true;
-                self.sol_config_error = None;
+                self.service_layer.with_solution_mut(Some(&mut *cx), |vm| {
+                    vm.sol_config_inflight = true;
+                    vm.sol_config_error = None;
+                });
                 self.kick_input_drain(cx); // 快泵: 回执尽快达
             }
             Err(e) => {
-                self.sol_config_inflight = false;
-                self.sol_config_error = Some(format!("添加 solution 失败: {e}"));
+                self.service_layer.with_solution_mut(Some(&mut *cx), |vm| {
+                    vm.sol_config_inflight = false;
+                    vm.sol_config_error = Some(format!("添加 solution 失败: {e}"));
+                });
                 self.service_layer.with_bus_health_mut(Some(&mut *cx), |vm| { vm.notice = Some(format!("添加 solution 失败: {e}")); })
             }
         }
@@ -1434,8 +1434,10 @@ impl TerminalApp {
         // solution_config::close_solution_config_tab 文档。无签在场 = 空操作
         // (测试缝直调路径, inflight 照清)。
         let sol_oks = self.service_layer.take_sol_successes(Some(cx), );
-        if self.sol_config_inflight && sol_oks.iter().any(|id| id == SOL_ACTION_CREATE) {
-            self.sol_config_inflight = false;
+        let form_inflight = self.service_layer.solution_of(Some(cx)).sol_config_inflight;
+        if form_inflight && sol_oks.iter().any(|id| id == SOL_ACTION_CREATE) {
+            self.service_layer
+                .with_solution_mut(Some(&mut *cx), |vm| vm.sol_config_inflight = false);
             self.close_solution_config_tab(cx);
             changed = true;
         }
@@ -1447,9 +1449,12 @@ impl TerminalApp {
             // 冒烟可复制: 通知 (失败点名 / git 完成事件) 同步落日志
             // (debug 控制台镜像; release 落文件——旧 eprintln 在 GUI 子系统下丢失)。
             log::info!("[notice] {text}");
-            if self.sol_config_inflight && action.as_deref() == Some(SOL_ACTION_CREATE) {
-                self.sol_config_inflight = false;
-                self.sol_config_error = Some(text.clone());
+            let form_inflight = self.service_layer.solution_of(Some(cx)).sol_config_inflight;
+            if form_inflight && action.as_deref() == Some(SOL_ACTION_CREATE) {
+                self.service_layer.with_solution_mut(Some(&mut *cx), |vm| {
+                    vm.sol_config_inflight = false;
+                    vm.sol_config_error = Some(text.clone());
+                });
             }
             self.service_layer.with_bus_health_mut(Some(&mut *cx), |vm| {
                 vm.notice = Some(text);
@@ -4327,7 +4332,7 @@ pub(crate) mod tests {
             assert!(!n.is_empty(), "失败产生 notice: {n}");
             // 路由按 action_id (design D7) — 落签即证明, 不再匹配文案
             assert!(
-                app.sol_config_error.is_some(),
+                app.service_layer.solution.sol_config_error.is_some(),
                 "失败按 action_id 路由到表单签"
             );
             // 内存变更保留 (spec): 镜像仍含 p2
@@ -4413,17 +4418,17 @@ pub(crate) mod tests {
                     "ZZZ-unrelated-wording",
                 )
                 .expect("submit create");
-            app.sol_config_inflight = true;
+            app.service_layer.solution.sol_config_inflight = true;
         });
         wait_sol_settled(
             cx,
             &app_entity,
-            |a| a.sol_config_error.is_some(),
+            |a| a.service_layer.solution.sol_config_error.is_some(),
             "行内错误按 action_id 落签",
         );
         cx.update(|cx| {
             let app = app_entity.read(cx);
-            let err = app.sol_config_error.clone().expect("行内错误应落签");
+            let err = app.service_layer.solution.sol_config_error.clone().expect("行内错误应落签");
             assert!(
                 err.contains("ZZZ-unrelated-wording"),
                 "文案原样显示 (label 只管显示): {err}"
@@ -4432,7 +4437,7 @@ pub(crate) mod tests {
                 app.tab_open(view_model_layer::TabKind::SolutionForm, crate::solution_config::SOLUTION_CONFIG_TAB_KEY, cx),
                 "失败时签保留 (spec: the tab stays)"
             );
-            assert!(!app.sol_config_inflight, "回执已消费");
+            assert!(!app.service_layer.solution.sol_config_inflight, "回执已消费");
         });
     }
 
@@ -4468,12 +4473,12 @@ pub(crate) mod tests {
                     "ZZZ-unrelated-wording",
                 )
                 .expect("submit create");
-            app.sol_config_inflight = true;
+            app.service_layer.solution.sol_config_inflight = true;
         });
         wait_sol_settled(
             cx,
             &app_entity,
-            |a| !a.sol_config_inflight,
+            |a| !a.service_layer.solution.sol_config_inflight,
             "成功回执清 inflight",
         );
         cx.update(|cx| {

@@ -360,7 +360,13 @@ impl Render for SolutionConfigPanel {
                             .children(
                                 self.app
                                     .upgrade()
-                                    .and_then(|app| app.read(cx).sol_config_error.clone())
+                                    .and_then(|app| {
+                                        app.read(cx)
+                                            .service_layer
+                                            .solution_of(Some(cx))
+                                            .sol_config_error
+                                            .clone()
+                                    })
                                     .map(|err| {
                                         div()
                                             // 观测锚点: 行内错误可见性按 **id**
@@ -399,7 +405,10 @@ impl TerminalApp {
             cx,
         );
         if fresh {
-            self.sol_config_error = None; // 陈错不跨签存续 (同今)
+            // 陈错不跨签存续 (同今) —— 乐观态已随 task 5.2 迁 SolutionVM。
+            self.service_layer.with_solution_mut(Some(&mut *cx), |vm| {
+                vm.sol_config_error = None;
+            });
         }
     }
 

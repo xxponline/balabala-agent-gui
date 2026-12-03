@@ -32,6 +32,12 @@ pub struct SolutionVM {
     /// load 回执队列: corr -> 回执（打开链路轮询消费——pull 模式纪律：
     /// 不 oneshot await，确定性测试调度器禁止外线程唤醒，design D8）。
     pub load_results: Vec<(Corr, SolOpResult)>,
+    /// **add-solution 表单的乐观态**（task 5.2 自 `TerminalApp` 迁入）：
+    /// 在途位 + 行内错误。成功回执由 `poll_sessions` 消费（自关签），
+    /// 失败 notice 按 action_id 同步行内错误 —— 都归本域，表单签读它。
+    pub sol_config_inflight: bool,
+    /// 行内错误文案（打开新签即清 —— 陈错不跨签存续）。
+    pub sol_config_error: Option<String>,
 }
 
 impl SolutionVM {
