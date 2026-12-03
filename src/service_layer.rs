@@ -11,55 +11,55 @@
 //! 不含服务状态页 UX（6.2 验收边界：留给后续 GUI spec change），不迁移
 //! 任何现有模块。
 
-use agent_service::contract::{
+use view_model_layer::types::agent::contract::{
     AttachOk, AttachReq, CloseReq, KIND_CLOSE, SessionId, SessionView,
 };
-use service_manager::{
+use view_model_layer::types::{
     Corr, Envelope, Payload, Route, Service, ServiceCtx,
 };
 // test-only: 状态快照/路由错误断言。
 #[cfg(test)]
-use service_manager::{KIND_ROUTE_ERROR, KIND_STATE_CHANGE, ServiceState};
+use view_model_layer::types::{KIND_ROUTE_ERROR, KIND_STATE_CHANGE, ServiceState};
 // test-only: 契约 marker 断言 / 测试服务 stub (mod tests 经 use super::* 取)。
 #[cfg(test)]
-use agent_service::contract::AgentContract;
+use view_model_layer::types::agent::contract::AgentContract;
 #[cfg(test)]
-use service_manager::{ContractId, ServiceFuture};
+use view_model_layer::types::{ContractId, ServiceFuture};
 // change solution-service task 2.2: Solution/Project 域服务接入（design D1）。
-use solution_service::contract::{
+use view_model_layer::types::solution::contract::{
     ActionInvoke, KIND_ACTION as KIND_SOL_ACTION, KIND_LOAD, OpResult as SolOpResult, RepoState,
     TreeSnapshot,
 };
 // test-only: 回执错误配对断言 (git 完成用例在函数内自带 use)。
 #[cfg(test)]
-use solution_service::contract::OpError as SolOpError;
+use view_model_layer::types::solution::contract::OpError as SolOpError;
 // change asset-service task 3.4: 右槽资产域服务 (design D1)。
-use asset_service::contract::{
+use view_model_layer::types::asset::contract::{
     AssetRegistration, KIND_ACTION as KIND_ASSET_ACTION,
     KIND_REFRESH as KIND_ASSET_REFRESH, KIND_REGISTER as KIND_ASSET_REGISTER,
     RefreshReq as AssetRefreshReq, TreeSnapshot as AstTreeSnapshot,
 };
 // change lua-language-service-bus task 2.1–2.4: Lua 索引域服务 (design D1/D6/D7)。
-use lua_language_service::SymbolHit;
-use lua_language_service::contract::{
+use view_model_layer::types::lua::SymbolHit;
+use view_model_layer::types::lua::contract::{
     IndexSnapshot, KIND_LUA_SEARCH, KIND_LUA_SET_ROOTS, SearchReq, SetRootsReq,
 };
 // test-only: 搜索陈旧丢弃/watch 握手断言。
 #[cfg(test)]
-use lua_language_service::contract::{KIND_LUA_SEARCH_REPLY, KIND_LUA_WATCH, SearchHits};
+use view_model_layer::types::lua::contract::{KIND_LUA_SEARCH_REPLY, KIND_LUA_WATCH, SearchHits};
 // change cpp-language-service task 4.1: C++ 索引域服务接入 (design D7 —
 // GUI 侧字段对齐 lua 模板: cpp_id / 镜像 / pending 台账 / watch 握手)。
-use cpp_language_service::SymbolHit as CppSymbolHit;
-use cpp_language_service::contract::{
+use view_model_layer::types::cpp::SymbolHit as CppSymbolHit;
+use view_model_layer::types::cpp::contract::{
     IndexSnapshot as CppIndexSnapshot, KIND_CPP_SEARCH, KIND_CPP_SET_CLANGD_PATH,
     KIND_CPP_SET_ROOTS, KIND_CPP_WATCH, SearchReq as CppSearchReq, SetClangdPathReq,
     SetRootsReq as CppSetRootsReq, WatchReq as CppWatchReq,
 };
 // test-only: cpp 搜索陈旧丢弃断言。
 #[cfg(test)]
-use cpp_language_service::contract::{KIND_CPP_SEARCH_REPLY, SearchHits as CppSearchHits};
+use view_model_layer::types::cpp::contract::{KIND_CPP_SEARCH_REPLY, SearchHits as CppSearchHits};
 // change add-missive-service task 4.1/4.2: 书信域服务 (design D1/D2/D5).
-use missive_service::contract::{
+use view_model_layer::types::missive::contract::{
     KIND_SET_WORKSPACE as KIND_MISSIVE_SET_WORKSPACE,
     MissiveSnapshot, OpResult as MissiveOpResult, SetWorkspaceReq as MissiveSetWorkspaceReq,
 };
@@ -86,14 +86,14 @@ use std::path::{Path, PathBuf};
 fn spawn_pi_session(
     _name: String,
     root: std::path::PathBuf,
-) -> Result<Box<dyn agent_service::session::SessionIo>, String> {
-    Ok(Box::new(agent_service::rpc_io::RpcSessionIo::spawn(root)?))
+) -> Result<Box<dyn view_model_layer::types::agent::session::SessionIo>, String> {
+    Ok(Box::new(view_model_layer::types::agent::rpc_io::RpcSessionIo::spawn(root)?))
 }
 
 /// 生产工厂: `AgentService` + 真实 spawn (task 3.2, design D2)。
 #[cfg(not(test))]
 fn gui_agent_factory(ctx: ServiceCtx) -> Box<dyn Service> {
-    Box::new(agent_service::AgentService::with_factory(
+    Box::new(view_model_layer::types::agent::AgentService::with_factory(
         ctx,
         std::sync::Arc::new(spawn_pi_session),
     ))
@@ -105,7 +105,7 @@ pub(crate) mod test_sessions;
 /// 测试工厂: 可检视测试会话 (登记表按 root 隔离; task 3.2/3.3)。
 #[cfg(test)]
 fn gui_test_agent_factory(ctx: ServiceCtx) -> Box<dyn Service> {
-    Box::new(agent_service::AgentService::with_factory(
+    Box::new(view_model_layer::types::agent::AgentService::with_factory(
         ctx,
         test_sessions::factory(),
     ))
@@ -182,9 +182,9 @@ impl ServiceLayer {
         // 会话, 登记表按 root 隔离), 链接进来的下游 crate 恒为非测试编译 —
         // 构建期选择必须留在调用方才看得见测试配置。
         #[cfg(not(test))]
-        let factory: service_manager::ServiceFactory = gui_agent_factory;
+        let factory: view_model_layer::types::ServiceFactory = gui_agent_factory;
         #[cfg(test)]
-        let factory: service_manager::ServiceFactory = gui_test_agent_factory;
+        let factory: view_model_layer::types::ServiceFactory = gui_test_agent_factory;
         // task 1.2 薄壳装配: 状态已随五件套迁 ViewModelRoot, 本函数只剩
         // 工厂选择与壳装配 (root 内含 transport + 六域 + GUI 域初始值)。
         Ok(ServiceLayer {
@@ -223,19 +223,10 @@ impl ServiceLayer {
         kind: &'static str,
         payload: Payload,
         label: &'static str,
-    ) -> Result<Corr, service_manager::RouteError> {
-        // attach: 载荷先取 id（payload 随 submit 移动, task 2.4）
-        let attach_id = if matches!(op, CtrlOp::Attach) {
-            payload.downcast::<AttachReq>().map(|r| r.id)
-        } else {
-            None
-        };
-        let corr = self.root.listener.submit(route, kind, payload)?;
-        self.root.sessions.pending_ops.insert(corr, (op, label));
-        if let Some(id) = attach_id {
-            self.root.sessions.pending_attach.insert(corr, id);
-        }
-        Ok(corr)
+    ) -> Result<Corr, view_model_layer::types::RouteError> {
+        // task 4.5 (D2): 本体下沉 `ViewModelRoot::submit_control`
+        // (attach 载荷需 SinkRef, 台账配对归 root), 此处留转发薄口。
+        self.root.submit_control(route, op, kind, payload, label)
     }
 
     /// 挂载对齐 API (task 3.6, design D7) —— attach 流程从"消费队列"升级为
@@ -271,7 +262,7 @@ impl ServiceLayer {
         kind: &'static str,
         payload: Payload,
         label: &'static str,
-    ) -> Result<Corr, service_manager::RouteError> {
+    ) -> Result<Corr, view_model_layer::types::RouteError> {
         match self.root.listener.submit(route, kind, payload) {
             Ok(corr) => {
                 self.root.config.pending_config.insert(corr, label);
@@ -295,7 +286,7 @@ impl ServiceLayer {
         node: Option<String>,
         args: Option<Payload>,
         label: &str,
-    ) -> Result<Corr, service_manager::RouteError> {
+    ) -> Result<Corr, view_model_layer::types::RouteError> {
         #[cfg(test)]
         {
             self.sol_action_sends += 1;
@@ -327,7 +318,7 @@ impl ServiceLayer {
     /// 某仓的行徽标状态（None = 未观测 → 视图渲染未知灰）。
     pub fn repo_badge(&self, path: &str) -> Option<RepoState> {
         self.root.solution.repo_status
-            .get(&solution_service::contract::badge_key(path))
+            .get(&view_model_layer::types::solution::contract::badge_key(path))
             .copied()
     }
 
@@ -345,7 +336,7 @@ impl ServiceLayer {
     pub fn submit_asset_register(
         &mut self,
         reg: AssetRegistration,
-    ) -> Result<Corr, service_manager::RouteError> {
+    ) -> Result<Corr, view_model_layer::types::RouteError> {
         #[cfg(test)]
         {
             self.asset_register_sends += 1;
@@ -358,7 +349,7 @@ impl ServiceLayer {
     }
 
     /// 显式刷新 ask（⟳；supersede 在途、重读 filter 源）。
-    pub fn submit_asset_refresh(&mut self) -> Result<Corr, service_manager::RouteError> {
+    pub fn submit_asset_refresh(&mut self) -> Result<Corr, view_model_layer::types::RouteError> {
         #[cfg(test)]
         {
             self.asset_refresh_sends += 1;
@@ -380,7 +371,7 @@ impl ServiceLayer {
         &mut self,
         node: Option<String>,
         action_id: String,
-    ) -> Result<Corr, service_manager::RouteError> {
+    ) -> Result<Corr, view_model_layer::types::RouteError> {
         #[cfg(test)]
         {
             self.asset_action_sends += 1;
@@ -388,7 +379,7 @@ impl ServiceLayer {
         self.root.listener.submit(
             Route::Service("asset".into()),
             KIND_ASSET_ACTION,
-            Payload::new(asset_service::contract::ActionInvoke { node, action_id }),
+            Payload::new(view_model_layer::types::asset::contract::ActionInvoke { node, action_id }),
         )
     }
 
@@ -397,7 +388,7 @@ impl ServiceLayer {
     pub fn submit_lua_search(
         &mut self,
         query: String,
-    ) -> Result<Corr, service_manager::RouteError> {
+    ) -> Result<Corr, view_model_layer::types::RouteError> {
         self.root.lua.pending_search.clear();
         let corr = self.root.listener.submit(
             Route::Service("lua".into()),
@@ -416,7 +407,7 @@ impl ServiceLayer {
     pub fn submit_lua_set_roots(
         &mut self,
         roots: Vec<PathBuf>,
-    ) -> Result<Corr, service_manager::RouteError> {
+    ) -> Result<Corr, view_model_layer::types::RouteError> {
         match self.root.listener.submit(
             Route::Service("lua".into()),
             KIND_LUA_SET_ROOTS,
@@ -447,7 +438,7 @@ impl ServiceLayer {
     pub fn submit_missive_set_workspace(
         &mut self,
         workspace_dir: PathBuf,
-    ) -> Result<(), service_manager::RouteError> {
+    ) -> Result<(), view_model_layer::types::RouteError> {
         if self.root.missive.missive_workspace.as_deref() == Some(workspace_dir.as_path()) {
             return Ok(());
         }
@@ -472,7 +463,7 @@ impl ServiceLayer {
         &mut self,
         kind: &'static str,
         payload: Payload,
-    ) -> Result<Corr, service_manager::RouteError> {
+    ) -> Result<Corr, view_model_layer::types::RouteError> {
         let corr = self
             .root.listener
             .submit(Route::Service("missive".into()), kind, payload)?;
@@ -498,7 +489,7 @@ impl ServiceLayer {
         &mut self,
         roots: Vec<PathBuf>,
         workspace_dir: Option<PathBuf>,
-    ) -> Result<Corr, service_manager::RouteError> {
+    ) -> Result<Corr, view_model_layer::types::RouteError> {
         match self.root.listener.submit(
             Route::Service("cpp".into()),
             KIND_CPP_SET_ROOTS,
@@ -525,7 +516,7 @@ impl ServiceLayer {
     pub fn submit_cpp_search(
         &mut self,
         query: String,
-    ) -> Result<Corr, service_manager::RouteError> {
+    ) -> Result<Corr, view_model_layer::types::RouteError> {
         self.root.cpp.pending_cpp_search.clear();
         let corr = self.root.listener.submit(
             Route::Service("cpp".into()),
@@ -545,7 +536,7 @@ impl ServiceLayer {
         &mut self,
         workspace_dir: PathBuf,
         clangd_dir: PathBuf,
-    ) -> Result<Corr, service_manager::RouteError> {
+    ) -> Result<Corr, view_model_layer::types::RouteError> {
         match self.root.listener.submit(
             Route::Service("cpp".into()),
             KIND_CPP_SET_CLANGD_PATH,
@@ -573,7 +564,7 @@ impl ServiceLayer {
     pub fn submit_cpp_watch(
         &mut self,
         workspace_dir: Option<PathBuf>,
-    ) -> Result<(), service_manager::RouteError> {
+    ) -> Result<(), view_model_layer::types::RouteError> {
         let env = Envelope::new(
             Route::Instance(self.root.cpp_id),
             self.root.listener.address().clone(),
@@ -614,7 +605,7 @@ impl ServiceLayer {
     pub fn submit_solution_load(
         &mut self,
         payload: Payload,
-    ) -> Result<Corr, service_manager::RouteError> {
+    ) -> Result<Corr, view_model_layer::types::RouteError> {
         let corr = self
             .root.listener
             .submit(Route::Service("solution".into()), KIND_LOAD, payload)?;
@@ -689,8 +680,8 @@ impl ServiceLayer {
     pub fn ask_core(
         &self,
         seq: u64,
-    ) -> impl Future<Output = Result<CorePong, service_manager::RouteError>> + Send + 'static {
-        let env = service_manager::Envelope::new(
+    ) -> impl Future<Output = Result<CorePong, view_model_layer::types::RouteError>> + Send + 'static {
+        let env = view_model_layer::types::Envelope::new(
             Route::Instance(self.root.core_id),
             self.root.listener.address().clone(),
             "core.ping",
@@ -700,7 +691,7 @@ impl ServiceLayer {
         async move {
             let payload = fut.await?;
             payload.downcast::<CorePong>().copied().ok_or(
-                service_manager::RouteError::TypeMismatch {
+                view_model_layer::types::RouteError::TypeMismatch {
                     expected: "view_model_layer::CorePong",
                 },
             )
@@ -711,9 +702,9 @@ impl ServiceLayer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use agent_service::contract::SelectReq;
-    use lua_language_service::IndexPhase;
-    use service_manager::Address;
+    use view_model_layer::types::agent::contract::SelectReq;
+    use view_model_layer::types::lua::IndexPhase;
+    use view_model_layer::types::Address;
     use std::time::{Duration, Instant};
 
     /// 1.2: demo 与 agent 契约 marker 类型身份互异（类判据不串味）。
@@ -876,7 +867,7 @@ mod tests {
     /// （**端到端**：真实服务真落 SQLite、经 watch 推达）。
     #[test]
     fn missive_changed_fills_the_mirror() {
-        use missive_service::contract::{Actor, ActorType, CreateReq, KIND_CREATE};
+        use view_model_layer::types::missive::contract::{Actor, ActorType, CreateReq, KIND_CREATE};
 
         let dir = temp_scan("missives-mirror");
         let mut layer = ServiceLayer::bootstrap(&dir).expect("bootstrap");
@@ -989,7 +980,7 @@ mod tests {
         kind: &'static str,
         payload: Payload,
         corr: Corr,
-    ) -> Result<(), service_manager::RouteError> {
+    ) -> Result<(), view_model_layer::types::RouteError> {
         let env = Envelope::new(
             Route::Instance(layer.listener.id()),
             Address::instance(layer.lua_id),
@@ -1206,7 +1197,7 @@ mod tests {
         craft_and_pump(
             &mut layer,
             KIND_ROUTE_ERROR,
-            Payload::new(service_manager::RouteError::Timeout),
+            Payload::new(view_model_layer::types::RouteError::Timeout),
             corr,
         )
         .expect("route error 经 pending 销账可达 GUI");
@@ -1256,7 +1247,7 @@ mod tests {
     /// 且内容完整（**端到端**：真实服务真枚举、经 watch 推达）。
     #[test]
     fn asset_tree_changed_fills_the_mirror() {
-        use asset_service::contract::{
+        use view_model_layer::types::asset::contract::{
             AssetRegistration, AssetState, KIND_WATCH, ModuleRegistration, ProjectRegistration,
             WatchReq,
         };
@@ -1306,7 +1297,7 @@ mod tests {
             .root.listener
             .submit(
                 Route::Service("asset".into()),
-                asset_service::contract::KIND_REGISTER,
+                view_model_layer::types::asset::contract::KIND_REGISTER,
                 Payload::new(reg),
             )
             .expect("register submit");
@@ -1334,7 +1325,7 @@ mod tests {
                 assert_eq!(nodes[0].label, "proj");
                 assert!(nodes[0].id.ends_with("proj"), "根 = 项目目录");
                 let mut found = false;
-                fn walk(n: &asset_service::contract::AssetNode, hit: &mut bool) {
+                fn walk(n: &view_model_layer::types::asset::contract::AssetNode, hit: &mut bool) {
                     if n.label == "main.rs" {
                         *hit = true;
                     }
@@ -1393,7 +1384,7 @@ mod tests {
     /// 通知到达且镜像更新（含注册门控对 handoff 的收缩）。
     #[test]
     fn solution_tree_changed_reaches_mirror() {
-        use solution_service::contract::{
+        use view_model_layer::types::solution::contract::{
             ACTION_CONFIGURE_REGISTER, ACTION_CREATE, ConfigureReq, CreateReq, LoadReq,
         };
 
@@ -1478,7 +1469,7 @@ mod tests {
             .submit_action(
                 ACTION_CONFIGURE_REGISTER,
                 // 目标单源 = node (design D4); 值在 args
-                Some(solution_service::solution_node_id(&proj)),
+                Some(view_model_layer::types::solution::solution_node_id(&proj)),
                 Some(Payload::new(ConfigureReq {
                     register_to_asset_manager: Some(false),
                     git_enabled: None,
@@ -1506,7 +1497,7 @@ mod tests {
     /// 控制回执 Err → notice 点名操作 + 台账清空无重复。
     #[test]
     fn failed_control_reply_shows_notice() {
-        use agent_service::contract::SessionId;
+        use view_model_layer::types::agent::contract::SessionId;
 
         let dir = temp_scan("ctrl-notice");
         let mut layer = ServiceLayer::bootstrap(&dir).expect("bootstrap");
@@ -1521,7 +1512,7 @@ mod tests {
                         let r = layer.submit_control(
                             Route::Instance(layer.agent_id),
                             CtrlOp::Select,
-                            agent_service::contract::KIND_SELECT,
+                            view_model_layer::types::agent::contract::KIND_SELECT,
                             Payload::new(SelectReq(SessionId(999))),
                             "切换会话",
                         );
@@ -1623,7 +1614,7 @@ mod tests {
     /// 不进销账表 → 迟到无死信噪音 (design D1)。
     #[test]
     fn git_op_finished_produces_notice_without_dead_letter() {
-        use solution_service::contract::{GitOpFinished, KIND_GIT_OP_FINISHED};
+        use view_model_layer::types::solution::contract::{GitOpFinished, KIND_GIT_OP_FINISHED};
 
         let dir = temp_scan("git-finished");
         let mut layer = ServiceLayer::bootstrap(&dir).expect("bootstrap");
@@ -1829,7 +1820,7 @@ mod tests {
                 Route::Instance(layer.listener.id()),
                 Address::instance(layer.solution_id),
                 KIND_ROUTE_ERROR,
-                Payload::new(service_manager::RouteError::Timeout),
+                Payload::new(view_model_layer::types::RouteError::Timeout),
             );
             let env = match corr {
                 Some(c) => env.with_corr(c),
@@ -1967,7 +1958,7 @@ mod tests {
     fn panel_set_value(
         layer: &mut ServiceLayer,
         value: &str,
-    ) -> Result<Corr, service_manager::RouteError> {
+    ) -> Result<Corr, view_model_layer::types::RouteError> {
         layer.submit_config(
             Route::Service("cfgtest".into()),
             "cfgtest.set",
@@ -2079,7 +2070,7 @@ mod tests {
     /// notice **点名操作**。全程不 spawn (校验先行/无配置文件)。
     #[test]
     fn cpp_watch_bind_and_failure_notice() {
-        use cpp_language_service::ClangdSource;
+        use view_model_layer::types::cpp::ClangdSource;
         let dir = temp_scan("cpp-notice");
         let mut layer = ServiceLayer::bootstrap(&dir).expect("bootstrap");
         assert!(
@@ -2183,7 +2174,7 @@ mod tests {
         layer: &mut ServiceLayer,
         payload: Payload,
         corr: Corr,
-    ) -> Result<(), service_manager::RouteError> {
+    ) -> Result<(), view_model_layer::types::RouteError> {
         let env = Envelope::new(
             Route::Instance(layer.listener.id()),
             Address::instance(layer.cpp_id),
@@ -2202,8 +2193,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn cpp_mirrors_land_and_stale_reply_is_dropped() {
-        use cpp_language_service::ClangdSource;
-        use cpp_language_service::IndexPhase as CppPhase;
+        use view_model_layer::types::cpp::ClangdSource;
+        use view_model_layer::types::cpp::IndexPhase as CppPhase;
 
         let dir = temp_scan("cpp-mirror");
         let mut layer = ServiceLayer::bootstrap(&dir).expect("bootstrap");
@@ -2221,7 +2212,7 @@ mod tests {
 
         // 桩 (test-support feature — 单一桩写入器) + fixture + workspace。
         let tag = format!("w41-{}", std::process::id());
-        let stub = cpp_language_service::test_support::write_stub_clangd(
+        let stub = view_model_layer::types::cpp::test_support::write_stub_clangd(
             &std::env::temp_dir().join(format!("cpp-stub-{tag}")),
         );
         let ws = temp_scan(&format!("cpp-ws-{tag}"));

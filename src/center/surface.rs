@@ -51,8 +51,8 @@ pub fn placement_of(slot: Slot) -> DockPlacement {
 #[derive(Clone)]
 pub struct BootViews {
     pub console: Entity<crate::console_surface::ConsoleSurface>,
-    pub asset: Entity<asset_service::panel::AssetOverview>,
-    pub missives: Entity<missive_service::panel::MissivesPanel>,
+    pub asset: Entity<view_model_layer::types::asset::panel::AssetOverview>,
+    pub missives: Entity<view_model_layer::types::missive::panel::MissivesPanel>,
 }
 
 /// 建面器产物: 视图 + typed 摘除闭包 + 交焦闭包。

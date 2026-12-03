@@ -94,7 +94,7 @@ pub fn register_builtin() {
         title: "lua-index",
         factory: |_, cx, app| {
             cx.new(|cx| {
-                lua_language_service::LuaIndexView::new(cx, crate::shell::AppLuaHost::new(app))
+                view_model_layer::types::lua::LuaIndexView::new(cx, crate::shell::AppLuaHost::new(app))
             })
             .into()
         },
@@ -106,7 +106,7 @@ pub fn register_builtin() {
         title: "cpp-index",
         factory: |_, cx, app| {
             cx.new(|cx| {
-                cpp_language_service::CppIndexView::new(cx, crate::shell::AppCppHost::new(app))
+                view_model_layer::types::cpp::CppIndexView::new(cx, crate::shell::AppCppHost::new(app))
             })
             .into()
         },
@@ -119,7 +119,7 @@ pub fn register_builtin() {
         title: "missives",
         factory: |_, cx, app| {
             cx.new(|cx| {
-                missive_service::MissivesDebugView::new(
+                view_model_layer::types::missive::MissivesDebugView::new(
                     cx,
                     crate::shell::AppMissivesDebugHost::new(app),
                 )

@@ -155,6 +155,16 @@ view-model-layer,主 crate 只在 `TerminalApp::new` 调一次工厂。
 "主 crate 依赖六个服务 crate"的既有形状不变,服务契约演进时仍要全仓改
 import。用户裁定取最严:编译期清零。
 
+实施注记(4.5 落地, 2026-12-03):`types` 门面形态定为**子模块 glob 镜像**
+(`types::agent` = `pub use agent_service::*` 等六块 + 总线词汇平铺)——
+主 crate 改写退化为纯前缀替换 (19 文件), 深路径 (`::contract::…`)
+原样可用, 零逐件清单维护;cpp 的 `test_support` 桩经 VM 的
+`test-support` feature 由主包 dev-dependencies 点亮 (生产不沾)。
+SinkRef 落地时把 `submit_control` 一并下沉 root (attach 载荷需内藏
+actor 柄), ServiceLayer 留转发薄口;`tests/embed_terminal_sink.rs`
+的"GUI 能命名 TerminalSink"探针随能力迁移作废, 改在 VM 层钉
+`SinkRef: Send+Sync+'static` (门面 tests/sink_send.rs)。
+
 实证依据:主 crate 的 `kameo::` 仅 1 处(app.rs:38 的 `ActorRef` 字段
 类型),`service_manager::` 非测试代码仅 7 处(app.rs 6 + shell 1),收敛成本低于
 预期;`spawn_sink`/`TerminalSink` 本就在 `agent-service::pairing`,包装

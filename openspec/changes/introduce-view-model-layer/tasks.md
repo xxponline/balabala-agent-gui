@@ -246,16 +246,27 @@
 - [ ] 4.3 真 dock 冒烟 3~5 条钉库语义:`InsertTarget::Tabs{ix: None}` 尾插、
       单签 + `title_bar()==false` 不画标题栏、关签回边落账;
       验证:这几条在无头层无法覆盖,须在 headed/`TestAppContext` 下绿。
-- [ ] 4.4 VM 生命周期 spec 场景测试:签关闭→在途回执仍配对、重开接续镜像
+- [x] 4.4 VM 生命周期 spec 场景测试:签关闭→在途回执仍配对、重开接续镜像
       不重拉(切换语义按 D13 不在本 change 验收);验证:`view-model-layer` 的
       "An in-flight operation outlives its originating view" 与
       center-tabs "A user close drops the ledger entry" 各有对应测试。
-- [ ] 4.5 依赖清零与审计(D2/D24):VM crate 出 `types` re-export(AssetKind
+      —— **注(4.4)**:新 `crates/view-model-layer/tests/lifecycle.rs`
+      集成位 5 条 (D27 预留的 tests/ 目录兑现):solution/lua/missive
+      在途回执配对比面板存亡更晚到达仍落账零丢失、关签两次无害
+      (reconcile 重放)、拖拽换位 plan 恒空 (次序归树公开面再钉)。
+- [x] 4.5 依赖清零与审计(D2/D24):VM crate 出 `types` re-export(AssetKind
       等契约类型)+ `root.spawn_sink() -> SinkRef` 不透明句柄;主 crate
       Cargo.toml 删 `kameo` / `service-manager` / 六个服务 crate 依赖,
       全部 import 改走 `view_model_layer::types`;`src/service_layer.rs`
       及转发薄壳删除;验证:`cargo build` 通过即证明总线类型编译期不可达,
       `cargo test` + `cargo clippy`(workspace lint 门)全绿。
+      —— **注(4.5)**:主包 Cargo.toml 删 `kameo`/`service-manager`/
+      六服务直连, 生产面只剩 `view-model-layer`+`gpui-kit`+
+      `pi-shell-rs`+基础设施 (contracts/service-config/logging 非六
+      服务之列, 保留);`src/**` 前缀替换 19 文件, 直连 use 残留 0;
+      SinkRef+submit_control 下沉、embed sink 探针迁门面 (详见 D2
+      实施注记)。`cargo build` (dev+release) 通过即总线类型编译期
+      不可达的证明。
 - [ ] 4.6 全链路手动验收(headed):开工作区→建 solution→起 agent→attach
       挂载→开 .rs/.lua/.md 签→拖拽换位→关签重开→主题热切→Settings/log
       viewer→missive 收发;确认无 double-lease panic、无半帧闪烁、

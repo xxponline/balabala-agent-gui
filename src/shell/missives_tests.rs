@@ -16,7 +16,7 @@ use gpui_kit::base::dock::layout::PaneRef;
 use gpui_kit::component::dock::DockPlacement;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{AnyWindowHandle, AppContext, Entity, TestAppContext};
-use service_manager::ServiceState;
+use view_model_layer::types::ServiceState;
 
 use crate::app::TerminalApp;
 use crate::workspace::Workspace;
@@ -105,8 +105,8 @@ fn right_dock_hosts_asset_and_missive_tabs_with_asset_active(cx: &mut TestAppCon
 /// 4.4: 真实服务写下书信 → 镜像更新 → 面板行在真实 app 里渲染。
 #[gpui_kit::test]
 fn missive_panel_renders_a_missive_from_the_service_mirror(cx: &mut TestAppContext) {
-    use missive_service::contract::{Actor, ActorType, CreateReq, KIND_CREATE};
-    use service_manager::Payload;
+    use view_model_layer::types::missive::contract::{Actor, ActorType, CreateReq, KIND_CREATE};
+    use view_model_layer::types::Payload;
 
     let (handle, app) = open_app(cx);
     let dir = temp_ws("mirror");

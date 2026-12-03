@@ -23,8 +23,8 @@ use gpui_kit::{AnyWindowHandle, AppContext, Entity, TestAppContext};
 
 use crate::app::TerminalApp;
 use crate::debug::panel::DebugSectionPanel;
-use lua_language_service::contract::IndexSnapshot;
-use lua_language_service::IndexPhase;
+use view_model_layer::types::lua::contract::IndexSnapshot;
+use view_model_layer::types::lua::IndexPhase;
 
 // ---------- helper (term_rate_tests 同款副本) ----------
 

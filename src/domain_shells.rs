@@ -14,7 +14,7 @@
 //! 接线前本模块不被生产代码引用（机制先行）。
 #![allow(dead_code)]
 
-use service_manager::Envelope;
+use view_model_layer::types::Envelope;
 use view_model_layer::{AssetVM, CppVM, LuaVM, MissiveVM, SessionsVM, SolutionVM};
 
 /// `apply` 的返回位：状态是否翻转（design D4a —— 翻转才 `notify`）。
@@ -192,10 +192,10 @@ mod tests {
     use std::cell::Cell;
     use std::rc::Rc;
 
-    use cpp_language_service::contract::{IndexSnapshot, KIND_CPP_INDEX_CHANGED};
-    use cpp_language_service::{ClangdSource, IndexPhase, IndexStatus};
+    use view_model_layer::types::cpp::contract::{IndexSnapshot, KIND_CPP_INDEX_CHANGED};
+    use view_model_layer::types::cpp::{ClangdSource, IndexPhase, IndexStatus};
     use gpui_kit::{AppContext, TestAppContext};
-    use service_manager::{Address, Envelope, InstanceId, Payload, Route};
+    use view_model_layer::types::{Address, Envelope, InstanceId, Payload, Route};
 
     /// 构造一个 cpp 索引快照入站件（route/address 仅占位 —— on_event 只读
     /// kind / corr / payload）。

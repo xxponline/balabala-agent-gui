@@ -7,7 +7,7 @@
 
 #![allow(dead_code)] // 各测试按需取用; 整体为测试地基
 
-use agent_service::session::{Liveness, SessionFactory, SessionIo};
+use view_model_layer::types::agent::session::{Liveness, SessionFactory, SessionIo};
 use std::any::Any;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -89,7 +89,7 @@ pub fn factory() -> SessionFactory {
         if marker_rpc.exists() {
             let bin = std::fs::read_to_string(&marker_rpc)
                 .map_err(|e| format!(".rpc_bin 读取失败: {e}"))?;
-            let io = agent_service::rpc_io::RpcSessionIo::spawn_with_bin(
+            let io = view_model_layer::types::agent::rpc_io::RpcSessionIo::spawn_with_bin(
                 bin.trim(),
                 &root,
             )?;
@@ -112,8 +112,8 @@ pub fn create_session(
     cx: &mut gpui_kit::TestAppContext,
     app: &gpui_kit::Entity<crate::app::TerminalApp>,
     root: &std::path::Path,
-) -> (agent_service::contract::SessionId, Option<SharedSession>) {
-    use agent_service::contract::SessionId;
+) -> (view_model_layer::types::agent::contract::SessionId, Option<SharedSession>) {
+    use view_model_layer::types::agent::contract::SessionId;
     // 基线: 同 root 已有会话 — 等"新增"而非"存在" (同 root 多次 create)
     let before: Vec<SessionId> = app.read_with(cx, |app, _| {
         app.service_layer
@@ -165,13 +165,13 @@ pub fn create_session(
                     let create_trace: Vec<String> = mgr
                         .trace_entries()
                         .iter()
-                        .filter(|t| t.kind == agent_service::contract::KIND_CREATE)
+                        .filter(|t| t.kind == view_model_layer::types::agent::contract::KIND_CREATE)
                         .map(|t| format!("{:?}:{}", t.direction, t.kind))
                         .collect();
                     let state_sent = mgr
                         .trace_entries()
                         .iter()
-                        .filter(|t| t.kind == service_manager::KIND_STATE_CHANGE)
+                        .filter(|t| t.kind == view_model_layer::types::KIND_STATE_CHANGE)
                         .count();
                     (
                         app.service_layer.bus_health.notice.clone(),
@@ -197,9 +197,9 @@ pub fn create_session(
 pub fn inject_view(
     cx: &mut gpui_kit::TestAppContext,
     app: &gpui_kit::Entity<crate::app::TerminalApp>,
-    entries: Vec<(PathBuf, String, agent_service::contract::SessionStatus)>,
+    entries: Vec<(PathBuf, String, view_model_layer::types::agent::contract::SessionStatus)>,
     active_ix: Option<usize>,
-) -> Vec<agent_service::contract::SessionId> {
+) -> Vec<view_model_layer::types::agent::contract::SessionId> {
     let mut ids = Vec::new();
     for (root, _name, _status) in entries {
         // 经服务创建 (TestSession 工厂): 服务投影是 sessions_view 的唯一
@@ -210,8 +210,8 @@ pub fn inject_view(
     if let Some(ix) = active_ix {
         let target = ids[ix];
         app.update(cx, |app, _cx| {
-            use agent_service::contract::{KIND_SELECT, SelectReq};
-            use service_manager::{Payload, Route};
+            use view_model_layer::types::agent::contract::{KIND_SELECT, SelectReq};
+            use view_model_layer::types::{Payload, Route};
             let _ = app.service_layer.submit_control(
                 Route::Service("agent".into()),
                 crate::service_layer::CtrlOp::Select,

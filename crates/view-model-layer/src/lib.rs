@@ -58,6 +58,8 @@ use solution_service::service::solution_service_factory;
 pub mod domains;
 
 pub mod project;
+pub mod sink;
+pub mod types;
 
 pub use domains::{
     plan, apply_to_site, AssetVM, BusHealthVM, ConfigVM, CppVM, LoadResolved, LoadState, LuaVM,
@@ -66,6 +68,7 @@ pub use domains::{
 };
 pub use domains::solution::worktree_gate;
 pub use domains::theme_pref::{Appearance, ThemePreference, ThemePrefVM};
+pub use sink::SinkRef;
 pub use project::{Module, Project};
 
 /// 入失败 notice 队列 (design D7: 路由键 = action_id, 文案只显示)。

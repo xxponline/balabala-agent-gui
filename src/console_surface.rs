@@ -21,9 +21,8 @@ use gpui_kit::{
     div,
 };
 
-use agent_service::contract::SessionId;
-use agent_service::pairing::TerminalSink;
-use kameo::actor::ActorRef;
+use view_model_layer::types::agent::contract::SessionId;
+use view_model_layer::SinkRef;
 use pi_shell_rs::gpui_agent::terminal::GPUIAgentTerminal;
 use std::collections::{HashMap, HashSet};
 
@@ -42,7 +41,7 @@ pub struct ConsoleSurface {
     pub components: HashMap<SessionId, Entity<GPUIAgentTerminal>>,
     /// 组件身份强引用（S2：强引用住 GUI 映射表——投影掉行脱落即 sink
     /// actor 自停；服务侧配对表 upgrade→None = 陈旧，attach 时替换）。
-    pub sinks: HashMap<SessionId, ActorRef<TerminalSink>>,
+    pub sinks: HashMap<SessionId, SinkRef>,
     /// 挂载在途位 (task 3.6/D7): attach 回执链从 kick 到组件落位期间占位,
     /// 防对齐每拍重 kick (异步 get_state 窗口最长 15s)。
     pub mounting: HashSet<SessionId>,
@@ -95,7 +94,7 @@ impl ConsoleSurface {
         let starting = info
             .as_ref()
             .is_some_and(|s| {
-                matches!(s.status, agent_service::contract::SessionStatus::Starting)
+                matches!(s.status, view_model_layer::types::agent::contract::SessionStatus::Starting)
             });
         // 占位条件（spec）：组件未挂载（attach 在途）**或**会话仍 starting
         let show_placeholder = comp.is_none() || starting;

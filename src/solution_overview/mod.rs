@@ -22,8 +22,8 @@ use std::path::PathBuf;
 
 use crate::app::TerminalApp;
 use crate::ui::widgets::TextTooltip;
-use agent_service::contract::{SessionId, SessionStatus, SessionView};
-use solution_service::{ActionDesc, RepoState, project_node_id, solution_node_id};
+use view_model_layer::types::agent::contract::{SessionId, SessionStatus, SessionView};
+use view_model_layer::types::solution::{ActionDesc, RepoState, project_node_id, solution_node_id};
 
 /// 点击回调的统一类型 (拥有; 可存进元素树)。
 type ClickListener = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -224,7 +224,7 @@ fn agent_rows_for(sessions: Option<&SessionView>, root: &std::path::Path) -> Vec
 
 /// 组装一个 project 行 (含其 agent/worktree 行; project 折叠时两者为空)。
 fn project_row(
-    p: &solution_service::ProjectNode,
+    p: &view_model_layer::types::solution::ProjectNode,
     ws: &crate::workspace::Workspace,
     sessions: Option<&SessionView>,
 ) -> ProjectRow {
@@ -353,7 +353,7 @@ fn badge_dot(
     div()
         .id(format!(
             "repo-badge-{}-{state}",
-            solution_service::contract::badge_key(path)
+            view_model_layer::types::solution::contract::badge_key(path)
         ))
         .test_support()
         .size(px(7.))
@@ -954,8 +954,8 @@ mod tests {
     // 显式导入, 不用 `use super::*` —— 顶层 `gpui_kit::*` 会把 `#[test]`
     // 宏遮蔽掉 (launcher/mod.rs、app.rs 同款教训)。
     use super::project_row;
-    use agent_service::contract::{SessionId, SessionInfo, SessionStatus, SessionView};
-    use solution_service::{ProjectDesc, ProjectNode, WorktreeNode};
+    use view_model_layer::types::agent::contract::{SessionId, SessionInfo, SessionStatus, SessionView};
+    use view_model_layer::types::solution::{ProjectDesc, ProjectNode, WorktreeNode};
 
     fn mk_session(id: u64, name: &str, root: &std::path::Path) -> SessionInfo {
         SessionInfo {
@@ -983,9 +983,9 @@ mod tests {
             worktrees: std::sync::Arc::from(vec![WorktreeNode {
                 path: wt.to_path_buf(),
                 branch: Some("feat".into()),
-                actions: solution_service::worktree_actions(),
+                actions: view_model_layer::types::solution::worktree_actions(),
             }]),
-            actions: solution_service::project_actions(&[]),
+            actions: view_model_layer::types::solution::project_actions(&[]),
         };
         let sessions = Some(&SessionView {
             sessions: std::sync::Arc::from(vec![

@@ -16,9 +16,13 @@ solution-service = { path = "../solution-service" }
 asset-service = { path = "../asset-service" }
 lua-language-service = { path = "../lua-language-service" }
 cpp-language-service = { path = "../cpp-language-service" }
+
 missive-service = { path = "../missive-service" }
 # task 1.3: 域 on_event 的失败日志 (attach 路由失败等, 主 crate 同款)。
 log = "0.4"
+# task 4.5 (D2): SinkRef newtype 内藏 kameo 强引用 —— 主 crate 不再直连
+# kameo, 句柄类型止步于本 crate (起停转口 `spawn_and_submit`)。
+kameo = "0.22.2"
 # task 2.10 (D16 修正): ThemePreference 三态枚举入模型区 —— serde 形状
 # 与退役前逐字一致 (lowercase), 偏好文件镜像零迁移; 读写本体留宿主。
 serde = { version = "1", features = ["derive"] }
@@ -26,6 +30,11 @@ serde = { version = "1", features = ["derive"] }
 # (开签去重) 又要保插入序 (对齐尾插的稳定枚举), IndexSet 是唯一同时满足
 # 的标准件; 纯数据 crate, 不破零 IO / 零 gpui 门。
 indexmap = "2"
+
+[features]
+# task 4.5 (D2): 主 crate 测试经门面用 cpp 的 test_support (桩 clangd) ——
+# 生产构建不点亮, 主包在 dev-dependencies 里对本 crate 开此 feature。
+test-support = ["cpp-language-service/test-support"]
 
 [dev-dependencies]
 serde_json = "1"

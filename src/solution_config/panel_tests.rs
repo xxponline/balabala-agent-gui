@@ -611,7 +611,7 @@ fn submit_passes_checkbox_values(cx: &mut TestAppContext) {
 /// 管道本身在本 harness 里是通的 (防空洞断言)。
 #[gpui_kit::test]
 fn unchecking_registration_keeps_project_out_of_asset_tree(cx: &mut TestAppContext) {
-    use asset_service::contract::AssetState;
+    use view_model_layer::types::asset::contract::AssetState;
 
     let (handle, app) = open_app(cx);
     cx.run_until_parked();

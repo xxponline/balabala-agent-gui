@@ -22,8 +22,8 @@ use gpui_kit::{AnyWindowHandle, AppContext, Entity, TestAppContext};
 
 use crate::app::TerminalApp;
 use crate::debug::panel::DebugSectionPanel;
-use cpp_language_service::contract::IndexSnapshot;
-use cpp_language_service::IndexPhase as CppPhase;
+use view_model_layer::types::cpp::contract::IndexSnapshot;
+use view_model_layer::types::cpp::IndexPhase as CppPhase;
 
 // ---------- helper (lua_index_tests 同款副本) ----------
 
@@ -115,7 +115,7 @@ fn cpp_index_section_open_configure_inject_and_render(cx: &mut TestAppContext) {
     let ws = temp_dir("ws");
     let fx = temp_dir("fx");
     std::fs::write(fx.join("a.cpp"), "int a;\n").expect("fixture");
-    let stub = cpp_language_service::test_support::write_stub_clangd(&temp_dir("stub"));
+    let stub = view_model_layer::types::cpp::test_support::write_stub_clangd(&temp_dir("stub"));
 
     // open_app = 真实装配链: TerminalApp::new → ServiceLayer::bootstrap
     // (含 cpp 注册/装载/订阅) → register_builtin (cpp-index 登记) → menu。
@@ -167,7 +167,7 @@ fn cpp_index_section_open_configure_inject_and_render(cx: &mut TestAppContext) {
     assert!(snap.status.elapsed_ms.is_some(), "elapsed 落定: {snap:?}");
     assert_eq!(
         snap.status.clangd_source,
-        cpp_language_service::ClangdSource::Configured,
+        view_model_layer::types::cpp::ClangdSource::Configured,
         "配置命中 (spec: Configured directory wins)"
     );
     // 诊断经推送落镜像 (publishDiagnostics + 尾推)。

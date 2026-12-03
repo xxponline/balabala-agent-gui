@@ -44,27 +44,17 @@ directories = "6.0.0"
 # gpui-support 进宿主编译面而废止): 宿主业务仍走 envelope; kameo 类型仅
 # 作为 pi-shell-rs 数据面句柄穿过 (RpcActor ActorRef / CommandSender)。
 contracts = { path = "crates/contracts" }
-service-manager = { path = "crates/service-manager" }
 # change introduce-view-model-layer task 1.1: GUI 侧 view-model 层 ——
 # ViewModelRoot (transport 骨架, 随 1.2 收域五件套); 主 crate 经它转口
 # 总线, 4.5 起删 kameo / service-manager / 六服务 crate 直接依赖。
+# task 4.5 (D2): 主 crate 的总线/服务契约唯一通道 —— kameo /
+# service-manager / 六个服务 crate 的直接依赖已删 (cargo build 通过
+# 即"编译期不可达"证明)。dev 面经 `test-support` feature 取 cpp 桩。
 view-model-layer = { path = "crates/view-model-layer" }
-# change agent-service task 1.3: GUI -> agent-service -> service-core (design D7)
-agent-service = { path = "crates/agent-service" }
-# change solution-service task 2.2: GUI -> solution-service (design D1/D7)
-solution-service = { path = "crates/solution-service" }
-# change asset-service task 2.2: GUI -> asset-service —— 资产枚举/过滤域
-# 已迁入, GUI 侧 Project 构建 filter 集并注入 Module (design D1/D3)
-asset-service = { path = "crates/asset-service" }
-# change add-missive-service task 4.1: 书信域总线服务 + 右槽面板 + debug
-# 视图 (crate 持面板/view, 主 crate 只接线 — lua/asset 同款形态)。
-missive-service = { path = "crates/missive-service" }
 # change add-lua-language-service: lua 索引薄壳 (design D1 — crate 持 view,
 # 主 crate 只在 register_builtin 里 3 行接线)。
-lua-language-service = { path = "crates/lua-language-service" }
 # change cpp-language-service task 4.1: C++ 索引薄壳 (design D1 — crate 持
 # debug 视图与配置面板, 主 crate 只在 register_builtin/注册表接线)。
-cpp-language-service = { path = "crates/cpp-language-service" }
 # change cpp-language-service design D11: workspace 每服务一文件的配置约定
 # (抽取自 src/settings/config_file.rs — 服务 crate 无法依赖 binary)。
 service-config = { path = "crates/service-config" }
@@ -73,7 +63,6 @@ logging = { path = "crates/logging" }
 # task 3.1: 生产输出迁移的分级宏 facade (init 在 logging)
 log = "0.4"
 # embed-gpui-agent-terminal task 2.4: TerminalSink 身份 actor 句柄 (S2 强引用表)
-kameo = "0.22.2"
 # change add-core-logging task 2.4 (design D9): 宿主图 tracing→log 桥锚点。
 # tracing 的 `log` feature 让事件同时发 log 记录 (无 dispatcher 时——本应用
 # 从不装 tracing subscriber, ztracing cfg 关闭) → gpui/kameo 事件汇入单漏斗。
@@ -82,6 +71,9 @@ kameo = "0.22.2"
 tracing = { version = "0.1", features = ["log"] }
 
 [dev-dependencies]
+# task 4.5 (D2): 测试面经门面取 cpp `test_support` (桩 clangd) ——
+# dev feature 转发, 生产构建不点亮。
+view-model-layer = { path = "crates/view-model-layer", features = ["test-support"] }
 # 仅测试构建启用 (resolver 不会把 dev 特性并入 cargo build)：
 # gpui_kit::test 无头窗口 + ElementSnapshot bounds 断言 (pane 网格宽度契约)
 gpui-kit = { version = "0.9.0", features = ["test-support"] }
@@ -91,7 +83,6 @@ tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"
 # service_layer 测试: 非 tokio executor await ask future (task 6.1)
 futures = "0.3"
 # change cpp-language-service 4.1/4.2: 测试构建启用假 clangd 桩写入器 (design D12 `test-support` feature — 主 crate 测试复用同一桩)。
-cpp-language-service = { path = "crates/cpp-language-service", features = ["test-support"] }
 # change add-lua-language-service 4.2: gpui-component 高亮器的语法集来源
 # (`two_face::syntax::extra_newlines`) — 断言 Lua 语法在场。已在 lock
 # (gpui-component 传递依赖), 提升为直接 dev-dep, 无新增下载面。

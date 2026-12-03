@@ -26,7 +26,7 @@ use std::time::Duration;
 #[cfg(test)]
 use std::sync::Mutex;
 
-use agent_service::service::dropped_frames;
+use view_model_layer::types::agent::service::dropped_frames;
 use gpui_kit::base::TestTextExt;
 use gpui_kit::{
     AnyView, App, AppContext, AsyncApp, Context, IntoElement, ParentElement, Render, Styled, Task,

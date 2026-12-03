@@ -5,7 +5,7 @@
     //! 解析到 `gpui_kit::test` → 递归爆 (app.rs 同款教训)。
 
     use crate::app::TerminalApp;
-    use asset_service::contract::AssetState;
+    use view_model_layer::types::asset::contract::AssetState;
     use crate::project_model::Project;
     use gpui_kit::test::{TestQueryExt, TestWindowExt};
     use gpui_kit::{
@@ -72,7 +72,7 @@
 
     /// 树内是否含某 label（递归）。
     fn tree_has_label(state: &AssetState, label: &str) -> bool {
-        fn walk(n: &asset_service::contract::AssetNode, label: &str, hit: &mut bool) {
+        fn walk(n: &view_model_layer::types::asset::contract::AssetNode, label: &str, hit: &mut bool) {
             if n.label == label {
                 *hit = true;
             }
@@ -181,7 +181,7 @@
     /// 解析标志, 不再运行时探测)。
     fn register_ws(app: &gpui_kit::Entity<TerminalApp>, ws: &Path, cx: &mut TestAppContext) {
         let project = Project::from_root_with_git(ws.to_path_buf(), ws.join(".git").exists());
-        let reg = asset_service::contract::AssetRegistration {
+        let reg = view_model_layer::types::asset::contract::AssetRegistration {
             workspace_dir: ws.to_path_buf(),
             projects: vec![project.to_registration()],
         };
@@ -209,7 +209,7 @@
             let landed = cx.update(|cx| {
                 matches!(
                     app.read(cx).service_layer.asset_view().map(|s| &s.state),
-                    Some(asset_service::contract::AssetState::Forest { .. })
+                    Some(view_model_layer::types::asset::contract::AssetState::Forest { .. })
                 )
             });
             if landed { break; }
@@ -607,7 +607,7 @@
         render(handle, cx);
 
         // Project 行 id = `project://<绝对路径>`
-        let pid = asset_service::contract::project_id(&ws);
+        let pid = view_model_layer::types::asset::contract::project_id(&ws);
         cx.update_window(handle, |_, window, cx| {
             window.right_click(format!("cell-{pid}"), cx);
         })
@@ -1157,7 +1157,7 @@
             );
             assert!(
                 window
-                    .try_find(format!("cell-{}", asset_service::contract::project_id(&ws1)))
+                    .try_find(format!("cell-{}", view_model_layer::types::asset::contract::project_id(&ws1)))
                     .is_some(),
                 "Project 行在场"
             );
@@ -1221,7 +1221,7 @@
         cx.update_window(handle, |_, window, _cx| {
             assert!(
                 window
-                    .try_find(format!("cell-{}", asset_service::contract::project_id(&p2)))
+                    .try_find(format!("cell-{}", view_model_layer::types::asset::contract::project_id(&p2)))
                     .is_some(),
                 "新注册项目行出现 (增量)"
             );
@@ -1257,19 +1257,19 @@
             );
             assert!(
                 window
-                    .try_find(format!("cell-{}", asset_service::contract::project_id(&ws2)))
+                    .try_find(format!("cell-{}", view_model_layer::types::asset::contract::project_id(&ws2)))
                     .is_some(),
                 "ws2 项目行在场"
             );
             assert!(
                 window
-                    .try_find(format!("cell-{}", asset_service::contract::project_id(&ws1)))
+                    .try_find(format!("cell-{}", view_model_layer::types::asset::contract::project_id(&ws1)))
                     .is_none(),
                 "ws1 项目行无残留"
             );
             assert!(
                 window
-                    .try_find(format!("cell-{}", asset_service::contract::project_id(&p2)))
+                    .try_find(format!("cell-{}", view_model_layer::types::asset::contract::project_id(&p2)))
                     .is_none(),
                 "ws1 注册的外部项目行也无残留"
             );
@@ -1284,7 +1284,7 @@
                 panic!("切换后应为 Forest, got {view:?}")
             };
             assert_eq!(nodes.len(), 1);
-            assert_eq!(nodes[0].id, asset_service::contract::project_id(&ws2));
+            assert_eq!(nodes[0].id, view_model_layer::types::asset::contract::project_id(&ws2));
         });
     }
 

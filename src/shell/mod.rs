@@ -16,15 +16,15 @@
 use gpui_kit::base::dock::PanelId;
 use gpui_kit::component::dock::{DockArea, DockLayout, DockPlacement, DockSkin, panel_handle};
 use gpui_kit::*;
-use service_manager::Payload;
+use view_model_layer::types::Payload;
 
 use crate::app::TerminalApp;
 use crate::center::OpenObject;
 use crate::solution_overview::SolutionOverviewPanel;
-use asset_service::contract::{AssetKind, TreeSnapshot};
-use asset_service::panel::{AssetHost, AssetOverview};
-use missive_service::contract::MissiveSnapshot;
-use missive_service::panel::{MissiveHost, MissivesPanel};
+use view_model_layer::types::asset::contract::{AssetKind, TreeSnapshot};
+use view_model_layer::types::asset::panel::{AssetHost, AssetOverview};
+use view_model_layer::types::missive::contract::MissiveSnapshot;
+use view_model_layer::types::missive::panel::{MissiveHost, MissivesPanel};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -142,7 +142,7 @@ impl AppMissivesDebugHost {
 }
 
 #[cfg(debug_assertions)]
-impl missive_service::MissivesDebugHost for AppMissivesDebugHost {
+impl view_model_layer::types::missive::MissivesDebugHost for AppMissivesDebugHost {
     fn snapshot(&self, cx: &App) -> Option<MissiveSnapshot> {
         self.app
             .upgrade()?
@@ -154,13 +154,13 @@ impl missive_service::MissivesDebugHost for AppMissivesDebugHost {
 
     fn dispatch(
         &self,
-        request: missive_service::ops::ParsedRequest,
+        request: view_model_layer::types::missive::ops::ParsedRequest,
         cx: &mut App,
     ) -> Result<(), String> {
-        use missive_service::contract::{
+        use view_model_layer::types::missive::contract::{
             KIND_CLAIM, KIND_COMPLETE, KIND_CREATE, KIND_DELETE, KIND_FINALIZE, KIND_UPDATE,
         };
-        use missive_service::ops::ParsedRequest;
+        use view_model_layer::types::missive::ops::ParsedRequest;
         let (kind, payload) = match request {
             ParsedRequest::Create(req) => (KIND_CREATE, Payload::new(req)),
             ParsedRequest::Update(req) => (KIND_UPDATE, Payload::new(req)),
@@ -181,7 +181,7 @@ impl missive_service::MissivesDebugHost for AppMissivesDebugHost {
             .map_err(|e| e.to_string())
     }
 
-    fn result(&self, cx: &App) -> Option<(u64, missive_service::contract::OpResult)> {
+    fn result(&self, cx: &App) -> Option<(u64, view_model_layer::types::missive::contract::OpResult)> {
         self.app
             .upgrade()?
             .read(cx)
@@ -194,7 +194,7 @@ impl missive_service::MissivesDebugHost for AppMissivesDebugHost {
 /// task 3.2; 形态对齐上方 `AppAssetHost` —— 读 `service_layer` 镜像、
 /// 转 ask, 面板只表达语义)。
 ///
-/// **cfg 门控**: 宿主 trait (`lua_language_service::LuaHost`) 随 view
+/// **cfg 门控**: 宿主 trait (`view_model_layer::types::lua::LuaHost`) 随 view
 /// 模块是 debug-only——release 无消费方 (section absent in release)。
 #[cfg(debug_assertions)]
 pub struct AppLuaHost {
@@ -209,8 +209,8 @@ impl AppLuaHost {
 }
 
 #[cfg(debug_assertions)]
-impl lua_language_service::LuaHost for AppLuaHost {
-    fn snapshot(&self, cx: &App) -> Option<lua_language_service::contract::IndexSnapshot> {
+impl view_model_layer::types::lua::LuaHost for AppLuaHost {
+    fn snapshot(&self, cx: &App) -> Option<view_model_layer::types::lua::contract::IndexSnapshot> {
         self.app
             .upgrade()?
             .read(cx)
@@ -219,7 +219,7 @@ impl lua_language_service::LuaHost for AppLuaHost {
             .cloned()
     }
 
-    fn hits(&self, cx: &App) -> Option<(String, Vec<lua_language_service::SymbolHit>)> {
+    fn hits(&self, cx: &App) -> Option<(String, Vec<view_model_layer::types::lua::SymbolHit>)> {
         self.app
             .upgrade()?
             .read(cx)
@@ -245,7 +245,7 @@ impl lua_language_service::LuaHost for AppLuaHost {
 }
 
 /// change cpp-language-service 4.2: cpp-index section 的宿主窄缝实现。
-/// **cfg 门控**: 宿主 trait (`cpp_language_service::CppHost`) 随 view
+/// **cfg 门控**: 宿主 trait (`view_model_layer::types::cpp::CppHost`) 随 view
 /// 模块 debug-only——release 无消费方 (section absent in release)。
 #[cfg(debug_assertions)]
 pub struct AppCppHost {
@@ -260,8 +260,8 @@ impl AppCppHost {
 }
 
 #[cfg(debug_assertions)]
-impl cpp_language_service::CppHost for AppCppHost {
-    fn snapshot(&self, cx: &App) -> Option<cpp_language_service::contract::IndexSnapshot> {
+impl view_model_layer::types::cpp::CppHost for AppCppHost {
+    fn snapshot(&self, cx: &App) -> Option<view_model_layer::types::cpp::contract::IndexSnapshot> {
         self.app
             .upgrade()?
             .read(cx)
@@ -270,7 +270,7 @@ impl cpp_language_service::CppHost for AppCppHost {
             .cloned()
     }
 
-    fn hits(&self, cx: &App) -> Option<(String, Vec<cpp_language_service::SymbolHit>)> {
+    fn hits(&self, cx: &App) -> Option<(String, Vec<view_model_layer::types::cpp::SymbolHit>)> {
         self.app
             .upgrade()?
             .read(cx)
@@ -312,8 +312,8 @@ impl AppClangdHost {
     }
 }
 
-impl cpp_language_service::ClangdConfigHost for AppClangdHost {
-    fn snapshot(&self, cx: &App) -> Option<cpp_language_service::contract::IndexSnapshot> {
+impl view_model_layer::types::cpp::ClangdConfigHost for AppClangdHost {
+    fn snapshot(&self, cx: &App) -> Option<view_model_layer::types::cpp::contract::IndexSnapshot> {
         self.app
             .upgrade()?
             .read(cx)

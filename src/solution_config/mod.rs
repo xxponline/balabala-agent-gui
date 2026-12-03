@@ -53,13 +53,13 @@ impl Prechecks {
         self.not_empty && self.unique && self.existing_dir
     }
 
-    pub(crate) fn compute(path: &str, tree: Option<&solution_service::TreeSnapshot>) -> Self {
+    pub(crate) fn compute(path: &str, tree: Option<&view_model_layer::types::solution::TreeSnapshot>) -> Self {
         let path = path.trim();
         let not_empty = !path.is_empty();
         let p = Path::new(path);
         let unique = not_empty
             && !tree.is_some_and(|t| {
-                solution_service::create_is_noop(&t.solutions, p)
+                view_model_layer::types::solution::create_is_noop(&t.solutions, p)
                     || t.tree().projects.iter().any(|proj| proj.root == p)
             });
         let existing_dir = not_empty && std::fs::metadata(p).is_ok_and(|m| m.is_dir());

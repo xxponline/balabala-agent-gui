@@ -20,7 +20,7 @@ use crate::app::TerminalApp;
 use crate::debug::panel::DebugSectionPanel;
 use crate::debug::{DebugSection, register};
 use crate::center::OpenObject;
-use asset_service::contract::AssetKind;
+use view_model_layer::types::asset::contract::AssetKind;
 
 // ---------- 测试替身 ----------
 

@@ -9,7 +9,7 @@
 use gpui_kit::base::dock::{DockArea, PanelId};
 use gpui_kit::component::dock::DockPlacement;
 
-use asset_service::contract::AssetKind;
+use view_model_layer::types::asset::contract::AssetKind;
 
 pub mod editor_panel;
 pub mod md_panel;
@@ -46,5 +46,7 @@ pub fn active_center_panel_id(area: &DockArea) -> Option<PanelId> {
     active
 }
 
+#[cfg(test)]
+mod dock_smoke_tests;
 #[cfg(test)]
 mod tab_tests;
