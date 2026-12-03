@@ -343,8 +343,17 @@
       读 shell 组合(纯值字段), cfg 收口在 `TerminalApp::new` 一处装配点
       (与 ServiceLayer 的两态字段同款裁定)。`ServiceLayer::repo_badge`
       随之降为 `#[cfg(test)]`(生产渲染不再经门面现读)。行为测试全绿。
-- [ ] 5.2 `solution_config` 表单签改注入(原 2.2) SolutionVM:删除 `tree_view()` 直读;
+- [x] 5.2 `solution_config` 表单签改注入(原 2.2) SolutionVM:删除 `tree_view()` 直读;
       inflight/error 乐观态迁为 VM 状态;验证:panel_tests 表单流测试全绿。
+      —— **过检(2026-12-03, 两步)**:①乐观态 `sol_config_inflight` /
+      `sol_config_error` 自 `TerminalApp` 迁 `SolutionVM`(提交臂、poll
+      消费臂、"打开即清陈错"全改 `solution_of`/`with_solution_mut`);
+      ②`prechecks` 的 `tree_view()` 现读删除, 改读注入句柄。②需要一条
+      新管道 —— 面板由 `center::registry` 的**静态 `build`** 构造, 而 build
+      跑在 `TerminalApp` 的 update 租约**内**(此刻读 app 即 panic), 故
+      句柄必须在装配期克隆下发: 新增 `DomainHandles`(九域全备),
+      `shell::build` / `TabSurface::new` / 面板构造器逐级传递。
+      panel_tests 表单流测试全绿(603/0)。
 - [ ] 5.3 **六条**宿主缝重接(原 2.3) VM 句柄(D9):Asset / Missive / MissivesDebug /
       Lua / Cpp / ClangdConfig 的 `App*Host` 改持 `Entity<DomainModel>`;
       trait 签名与 lua/cpp/missive/asset 各 crate 零改动;验证:debug 的

@@ -219,8 +219,10 @@ fn build_solution_form(
     cx: &mut gpui_kit::Context<TabSurface>,
 ) -> Option<BuiltPanel> {
     let app = this.app.clone();
-    let panel_entity =
-        cx.new(|cx| crate::solution_config::SolutionConfigPanel::new(app, window, cx));
+    let handles = this.handles.clone();
+    let panel_entity = cx.new(|cx| {
+        crate::solution_config::SolutionConfigPanel::new(app, handles, window, cx)
+    });
     Some(built(panel_entity))
 }
 

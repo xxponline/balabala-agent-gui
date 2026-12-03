@@ -84,8 +84,10 @@ pub struct SolutionConfigPanel {
     pub(crate) git_enabled: bool,
     /// tab 标题（`title()` 直读, 测试经此断言）。
     pub(crate) title: SharedString,
-    /// 弱引用 app：读树快照预检 + 提交走 app 缝。
+    /// 弱引用 app：提交走 app 缝。
     app: WeakEntity<TerminalApp>,
+    /// 构造期注入的域句柄 (task 5.2, spec R2) —— 预检读树镜像不再现读 app。
+    handles: crate::domain_handles::DomainHandles,
     /// 自身面板身份（= entity_id 派生）, 供摘表比对。
     panel_id: PanelId,
     /// 保持对 input 的观察订阅（编辑 → 签重绘 → 预检重算; 丢弃即失联）。
@@ -97,6 +99,7 @@ pub struct SolutionConfigPanel {
 impl SolutionConfigPanel {
     pub fn new(
         app: WeakEntity<TerminalApp>,
+        handles: crate::domain_handles::DomainHandles,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -109,6 +112,7 @@ impl SolutionConfigPanel {
             git_enabled: true,
             title: SOLUTION_CONFIG_TAB_KEY.into(),
             app,
+            handles,
             panel_id: PanelId::from(cx.entity_id()),
             _input_sub,
             _browse_task: None,
@@ -122,10 +126,11 @@ impl SolutionConfigPanel {
 
     /// 三预检（每帧读树快照 — mirror 单份真值, view 不留副本）。
     pub(crate) fn prechecks(&self, cx: &App) -> Prechecks {
+        // task 5.2 (spec R2): 预检读注入句柄, 不再经 app 现读门面。
         let tree = self
             .app
             .upgrade()
-            .and_then(|app| app.read(cx).service_layer.tree_view(Some(cx), ).cloned());
+            .and_then(|app| self.handles.tree_view(app.read(cx), cx));
         Prechecks::compute(&self.path_value(cx), tree.as_ref())
     }
 

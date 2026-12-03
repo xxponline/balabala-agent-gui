@@ -49,69 +49,11 @@ pub enum SolutionOverviewEvent {
     CloseAgent(SessionId),
 }
 
-/// 构造期注入的域句柄（task 5.1, spec R2: *Views reach data and actions
-/// only through their injected view-models* —— 渲染不再运行期从外壳抓
-/// `service_layer`）。
-///
-/// **两态**：生产 = `Some(Entity<VM>)`（实体壳，翻转只醒本域订阅者）；
-/// 测试构建 = `None` —— 该构建下面板经 shell 级组合读 `ServiceLayer`
-/// 上的同名纯值字段（测试没有窗口根实体，两态由一处 `cfg` 收口在
-/// `TerminalApp::new` 的装配点）。
-#[derive(Clone, Default)]
-#[cfg_attr(test, allow(dead_code))] // 测试构建走 shell 组合分支, 句柄只写不读
-pub struct OverviewHandles {
-    /// 会话投影（`SessionsVM::sessions_view`）。
-    pub sessions: Option<Entity<view_model_layer::SessionsVM>>,
-    /// solution 树镜像 + 仓徽标表（`SolutionVM`）。
-    pub solution: Option<Entity<view_model_layer::SolutionVM>>,
-}
-
-impl OverviewHandles {
-    /// 会话投影读口 —— 生产走注入句柄, 测试走 shell 组合 (cfg 两态)。
-    fn sessions_view<'a>(&'a self, app: &'a TerminalApp, cx: &'a App) -> Option<&'a SessionView> {
-        #[cfg(not(test))]
-        {
-            let _ = app;
-            self.sessions
-                .as_ref()
-                .expect("生产装配须注入 SessionsVM 句柄")
-                .read(cx)
-                .sessions_view
-                .as_ref()
-        }
-        #[cfg(test)]
-        {
-            let _ = (self, cx);
-            app.service_layer.sessions_view(None)
-        }
-    }
-
-    /// 仓徽标读口（同上两态）。
-    fn repo_badge(&self, app: &TerminalApp, cx: &App, path: &str) -> Option<RepoState> {
-        #[cfg(not(test))]
-        {
-            let _ = app;
-            self.solution
-                .as_ref()
-                .expect("生产装配须注入 SolutionVM 句柄")
-                .read(cx)
-                .repo_status
-                .get(&view_model_layer::types::solution::contract::badge_key(path))
-                .copied()
-        }
-        #[cfg(test)]
-        {
-            let _ = (self, cx);
-            app.service_layer.repo_badge(None, path)
-        }
-    }
-}
-
 /// 左 dock 面板。
 pub struct SolutionOverviewPanel {
     app: WeakEntity<TerminalApp>,
     /// 构造期注入的域句柄 (task 5.1)。
-    handles: OverviewHandles,
+    handles: crate::domain_handles::DomainHandles,
     /// `Focusable` trait 要求；spec: solution-overview 不抢焦点，此 handle 不被
     /// track_focus 挂载，仅满足面板契约（一步切焦点目标是 terminal pane）。
     focus: FocusHandle,
@@ -120,7 +62,7 @@ pub struct SolutionOverviewPanel {
 impl SolutionOverviewPanel {
     pub fn new(
         app: WeakEntity<TerminalApp>,
-        handles: OverviewHandles,
+        handles: crate::domain_handles::DomainHandles,
         cx: &mut Context<Self>,
     ) -> Self {
         Self {
@@ -338,7 +280,11 @@ fn project_row(
 ///
 /// 层级来自 `TreeSnapshot::hierarchy` (change solution-overview D1):
 /// solution 行 → 其 project 行 → agent 行。
-fn snapshot(app: &TerminalApp, cx: &App, handles: &OverviewHandles) -> SidebarSnapshot {
+fn snapshot(
+    app: &TerminalApp,
+    cx: &App,
+    handles: &crate::domain_handles::DomainHandles,
+) -> SidebarSnapshot {
     let ws = app.service_layer.workspace_of(Some(cx)).workspace.as_ref().map(|ws| {
         let sessions = handles.sessions_view(app, cx);
         let solutions = app

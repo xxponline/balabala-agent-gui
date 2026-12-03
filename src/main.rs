@@ -17,6 +17,7 @@ mod project_model;
 mod service_layer;
 // 每域 Entity 薄壳 (introduce-view-model-layer task 1.5, design D4a):
 // 机制与隔离通知测试就位; 状态迁壳随 4.x (见模块文档, 裁示 B)
+mod domain_handles; // 构造期域句柄 (spec R2 注入口)
 mod domain_shells;
 mod settings;
 mod solution_config;

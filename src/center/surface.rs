@@ -118,6 +118,9 @@ pub struct TabSurface {
     pub(crate) app: WeakEntity<TerminalApp>,
     pub(crate) registry: Arc<TabRegistry>,
     pub(crate) boot: BootViews,
+    /// 构造期域句柄 (spec R2) —— registry 的静态 `build` 跑在 TerminalApp
+    /// 的 update 租约内、读不到 app, 面板句柄由此下发。
+    pub(crate) handles: crate::domain_handles::DomainHandles,
     /// 键 → 现场 (判重在账本, 这里只是句柄位 —— 3.5 摘掉五张 dedup 表
     /// 后, "已有签"的全部信息 = 账本成员 + 本表)。
     pub(crate) site: HashMap<TabKey, SiteEntry>,
@@ -136,6 +139,7 @@ impl TabSurface {
         app: WeakEntity<TerminalApp>,
         registry: Arc<TabRegistry>,
         boot: BootViews,
+        handles: crate::domain_handles::DomainHandles,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -146,6 +150,7 @@ impl TabSurface {
             app,
             registry,
             boot,
+            handles,
             site: HashMap::new(),
             by_panel: HashMap::new(),
             applied_active: None,

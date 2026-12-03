@@ -230,12 +230,19 @@ impl TerminalApp {
         // task 5.1 (spec R2): 视图构造期获注域句柄 —— 生产 = 实体句柄,
         // 测试构建 = None (该构建下面板经 shell 组合读纯值字段)。
         #[cfg(not(test))]
-        let overview_handles = crate::solution_overview::OverviewHandles {
+        let domain_handles = crate::domain_handles::DomainHandles {
             sessions: Some(service_layer.sessions.clone()),
             solution: Some(service_layer.solution.clone()),
+            asset: Some(service_layer.asset.clone()),
+            missive: Some(service_layer.missive.clone()),
+            lua: Some(service_layer.lua.clone()),
+            cpp: Some(service_layer.cpp.clone()),
+            workspace: Some(service_layer.workspace.clone()),
+            theme_pref: Some(service_layer.theme_pref.clone()),
+            bus_health: Some(service_layer.bus_health.clone()),
         };
         #[cfg(test)]
-        let overview_handles = crate::solution_overview::OverviewHandles::default();
+        let domain_handles = crate::domain_handles::DomainHandles::default();
         // 面板 (asset-package-merge design D7: 构造注入, 无兄弟跳)
         let shell::ShellParts {
             dock_area,
@@ -243,7 +250,7 @@ impl TerminalApp {
             console_surface,
             asset_overview,
             missives_panel,
-        } = shell::build(weak_app, window, cx, &overview_handles);
+        } = shell::build(weak_app, window, cx, &domain_handles);
         // 初始 console 面板 = 容器（embed group4：旧终端已删，容器即中槽）
         let console_panel = PanelId::from(console_surface.entity_id());
         // ---- task 3.4/3.5 (D8/D19/D20): 签账本 + 每槽对齐面 ----
@@ -267,6 +274,7 @@ impl TerminalApp {
                     weak_app.clone(),
                     tab_registry.clone(),
                     boot.clone(),
+                    domain_handles.clone(),
                     window,
                     cx,
                 )
