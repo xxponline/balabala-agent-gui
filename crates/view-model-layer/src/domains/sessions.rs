@@ -176,6 +176,26 @@ impl SessionsVM {
             _ => {}
         }
     }
+    /// ROUTE_ERROR 试配臂 (design D29): 控制台账按 corr 点名。
+    /// attach 路由失败**静默** (过渡期老后端无目标方法), 其余点名进 notice。
+    pub fn note_route_error(&mut self, corr: Option<Corr>, msg: &str) -> crate::RouteErr {
+        let Some(c) = corr else {
+            return crate::RouteErr::Unclaimed;
+        };
+        match self.pending_ops.remove(&c) {
+            Some((op, label)) => {
+                if matches!(op, CtrlOp::Attach) {
+                    self.pending_attach.remove(&c);
+                    log::warn!("attach 路由失败: {msg}");
+                    crate::RouteErr::Claimed(None)
+                } else {
+                    crate::RouteErr::Claimed(Some((None, format!("{label}失败: {msg}"))))
+                }
+            }
+            None => crate::RouteErr::Unclaimed,
+        }
+    }
+
 }
 
 #[cfg(test)]

@@ -115,6 +115,28 @@ impl SolutionVM {
             _ => {}
         }
     }
+    /// ROUTE_ERROR 试配臂 (design D29): 动作台账按 action_id 点名
+    /// (不落笼统文案), load 链路失败也进回执队列 (打开流程统一收口)。
+    pub fn note_route_error(&mut self, corr: Option<Corr>, msg: &str) -> crate::RouteErr {
+        let Some(c) = corr else {
+            return crate::RouteErr::Unclaimed;
+        };
+        if let Some((action_id, label)) = self.pending_sol_ops.remove(&c) {
+            return crate::RouteErr::Claimed(Some((Some(action_id), format!("{label}失败: {msg}"))));
+        }
+        if self.pending_loads.remove(&c) {
+            self.load_results.push((
+                c,
+                Err(solution_service::contract::OpError::Persist(format!(
+                    "solution 服务请求失败: {msg}"
+                ))),
+            ));
+            return crate::RouteErr::Claimed(None);
+        }
+        crate::RouteErr::Unclaimed
+    }
+
+
 }
 
 /// delete-worktree 会话前置门的**判决本体**(task 2.10, D26; change
@@ -147,6 +169,7 @@ pub fn worktree_gate(
         .iter()
         .find(|(_, root)| root == owner_root || owner_wts.iter().any(|w| w == root))?;
     Some((owner_name.clone(), busy.clone()))
+
 }
 
 #[cfg(test)]

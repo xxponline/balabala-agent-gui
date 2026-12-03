@@ -56,6 +56,21 @@ impl MissiveVM {
             _ => {}
         }
     }
+    /// ROUTE_ERROR 试配臂 (design D29): debug 书信调用的路由失败同样
+    /// 成为可见回执 (视图展示)。
+    pub fn note_route_error(&mut self, corr: Option<Corr>, msg: &str) -> crate::RouteErr {
+        if corr.is_some() && corr == self.pending_missive_debug {
+            self.pending_missive_debug = None;
+            self.missive_debug_seq += 1;
+            self.missive_debug_result = Some((
+                self.missive_debug_seq,
+                Err(missive_service::contract::OpError::Store(msg.to_string())),
+            ));
+            return crate::RouteErr::Claimed(None);
+        }
+        crate::RouteErr::Unclaimed
+    }
+
 }
 
 #[cfg(test)]

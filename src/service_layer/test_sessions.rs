@@ -117,7 +117,7 @@ pub fn create_session(
     // 基线: 同 root 已有会话 — 等"新增"而非"存在" (同 root 多次 create)
     let before: Vec<SessionId> = app.read_with(cx, |app, _| {
         app.service_layer
-            .sessions_view()
+            .sessions_view(None, )
             .map(|v| {
                 v.sessions
                     .iter()
@@ -141,7 +141,7 @@ pub fn create_session(
             app.poll_sessions(cx);
         });
         let found: Option<SessionId> = app.read_with(cx, |app, _| -> Option<SessionId> {
-            let view = app.service_layer.sessions_view()?;
+            let view = app.service_layer.sessions_view(None, )?;
             view.sessions
                 .iter()
                 .filter(|s| s.project_root == root && !before.contains(&s.id))
@@ -212,7 +212,7 @@ pub fn inject_view(
         app.update(cx, |app, _cx| {
             use view_model_layer::types::agent::contract::{KIND_SELECT, SelectReq};
             use view_model_layer::types::{Payload, Route};
-            let _ = app.service_layer.submit_control(
+            let _ = app.service_layer.submit_control(None, 
                 Route::Service("agent".into()),
                 crate::service_layer::CtrlOp::Select,
                 KIND_SELECT,
@@ -226,7 +226,7 @@ pub fn inject_view(
             app.update(cx, |app, cx| {
                 app.poll_sessions(cx);
             });
-            if app.read_with(cx, |app, _| app.active_session()) == Some(target) {
+            if app.read_with(cx, |app, cx| app.active_session(cx)) == Some(target) {
                 break;
             }
             assert!(

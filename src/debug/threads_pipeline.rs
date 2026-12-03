@@ -67,7 +67,7 @@ fn injected() -> Option<Snapshot> {
 }
 
 /// 采一拍 (五项直读; cfg(test) 注入优先)。
-fn take_snapshot(app: &TerminalApp) -> Snapshot {
+fn take_snapshot(app: &TerminalApp, cx: &App) -> Snapshot {
     if let Some(snapshot) = injected() {
         return snapshot;
     }
@@ -78,7 +78,7 @@ fn take_snapshot(app: &TerminalApp) -> Snapshot {
         listener_backlog: app.service_layer.listener.len(),
         sessions: app
             .service_layer
-            .sessions_view()
+            .sessions_view(Some(cx), )
             .map_or(0, |v| v.sessions.len()),
     }
 }
@@ -158,7 +158,7 @@ impl ThreadsPipelineSection {
         if !app.read(cx).is_section_visible(cx, self.id) {
             return; // 不可见即不采样 (spec: sampled only while visible)
         }
-        let snapshot = take_snapshot(app.read(cx));
+        let snapshot = take_snapshot(app.read(cx), cx);
         self.current = Some(snapshot);
         cx.notify();
     }

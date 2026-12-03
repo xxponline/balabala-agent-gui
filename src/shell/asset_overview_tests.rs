@@ -43,14 +43,14 @@
 
     fn view_generation(app: &TerminalApp, _cx: &gpui_kit::App) -> u64 {
         app.service_layer
-            .asset_view()
+            .asset_view(None, )
             .map(|s| s.generation)
             .unwrap_or(0)
     }
 
     fn view_state(app: &TerminalApp, _cx: &gpui_kit::App) -> AssetState {
         app.service_layer
-            .asset_view()
+            .asset_view(None, )
             .map(|s| s.state.clone())
             .unwrap_or(AssetState::Empty)
     }
@@ -65,7 +65,7 @@
 
     fn asset_state_of(app: &TerminalApp, _cx: &gpui_kit::App) -> AssetState {
         app.service_layer
-            .asset_view()
+            .asset_view(None, )
             .map(|s| s.state.clone())
             .unwrap_or(AssetState::Empty)
     }
@@ -208,7 +208,7 @@
             std::thread::sleep(std::time::Duration::from_millis(3));
             let landed = cx.update(|cx| {
                 matches!(
-                    app.read(cx).service_layer.asset_view().map(|s| &s.state),
+                    app.read(cx).service_layer.asset_view(None, ).map(|s| &s.state),
                     Some(view_model_layer::types::asset::contract::AssetState::Forest { .. })
                 )
             });
@@ -333,7 +333,7 @@
 
         let (active, registered) = cx.update(|cx| {
             let app = app_entity.read(cx);
-            (app.active_session(), app.service_layer.workspace.workspace.is_some())
+            (app.active_session(cx), app.service_layer.workspace.workspace.is_some())
         });
         assert!(active.is_none(), "无活动会话");
         assert!(!registered, "甚至无需工作区实体 — 注册即可显树");
@@ -1201,7 +1201,7 @@
             let done = cx.update(|cx| {
                 app.read(cx)
                     .service_layer
-                    .tree_view()
+                    .tree_view(None, )
                     .is_some_and(|t| t.tree().projects.iter().any(|p| p.root == p2))
             });
             if done {

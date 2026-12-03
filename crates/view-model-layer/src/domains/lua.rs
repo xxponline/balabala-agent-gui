@@ -48,6 +48,18 @@ impl LuaVM {
             _ => {}
         }
     }
+    /// ROUTE_ERROR 试配臂 (design D29): 搜索失败**静默** —— spec:
+    /// no error is shown; 空列表由视图按"无回执"呈现 (design D3)。
+    pub fn note_route_error(&mut self, corr: Option<Corr>, _msg: &str) -> crate::RouteErr {
+        let Some(c) = corr else {
+            return crate::RouteErr::Unclaimed;
+        };
+        if self.pending_search.remove(&c).is_some() {
+            return crate::RouteErr::Claimed(None);
+        }
+        crate::RouteErr::Unclaimed
+    }
+
 }
 
 #[cfg(test)]

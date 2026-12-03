@@ -44,14 +44,14 @@ use missive_service::contract::{
 };
 use missive_service::missive_service_factory;
 use service_manager::{
-    Address, ContractId, Envelope, InstanceId, Listener, Payload, Route, RouteError, Service,
+    Address, ContractId, Envelope, InstanceId, Listener, Payload, Route, Service,
     ServiceCtx, ServiceFactory, ServiceFuture, ServiceManager, ServiceState, StateChange,
     KIND_ROUTE_ERROR, KIND_STATE_CHANGE,
 };
 use solution_service::contract::{
     KIND_GIT_OP_FINISHED, KIND_OP_REPLY as KIND_SOLUTION_REPLY,
     KIND_TREE_CHANGED as KIND_SOLUTION_CHANGED, KIND_WATCH as KIND_SOLUTION_WATCH,
-    OpError as SolOpError, SolutionContract, WatchReq as SolWatchReq,
+    SolutionContract, WatchReq as SolWatchReq,
 };
 use solution_service::service::solution_service_factory;
 
@@ -77,11 +77,42 @@ pub use project::{Module, Project};
 /// `notices`（不相交投影，合法）；队列本体归根级（3.8 状态归位时随
 /// notice 族定域）。原 `src/service_layer.rs` 同款，task 1.3 随泵迁入。
 pub fn push_notice(
-    notices: &mut Vec<(Option<String>, String)>,
+    notices: &mut Vec<Notice>,
     action: Option<&str>,
     text: String,
 ) {
     notices.push((action.map(str::to_string), text));
+}
+
+/// 一条失败提示：`(路由键, 文案)`。路由键可空（点名操作时非空）。
+pub type Notice = (Option<String>, String);
+
+/// 六域 watch 握手的一次性守卫（design D25 分区：握手要 `manager.tell`，
+/// 属 transport 事实 ⇒ 归根，不随域 VM 进实体壳）。
+///
+/// 原先散在各域 VM 的 `*_watch_sent`（`sessions.watch_sent` 等），
+/// 5.x 迁壳时收拢到此 —— 根是唯一能发握手的地方，守卫跟着走。
+#[derive(Default)]
+pub struct WatchLedger {
+    pub agent_watch_sent: bool,
+    pub solution_watch_sent: bool,
+    pub asset_watch_sent: bool,
+    pub lua_watch_sent: bool,
+    pub cpp_watch_sent: bool,
+    pub missive_watch_sent: bool,
+    /// agent 就绪的一次性位（app 据它补推主题）。
+    pub agent_ready: bool,
+}
+
+/// `KIND_ROUTE_ERROR` 广播的认领结果（design D29）。
+///
+/// route error 不再由根横扫五张台账 —— 各域自查自己的 corr（corr 全局
+/// 唯一 ⇒ 各域台账互不相交，**试配顺序不影响结果**），非本域 →
+/// `Unclaimed` 交下一域；`Claimed(None)` = 认领但按 spec 静默。
+#[derive(Debug)]
+pub enum RouteErr {
+    Unclaimed,
+    Claimed(Option<Notice>),
 }
 
 /// 回执 `ControlResult<T>` 拆错（Ok → None；Err/类型不匹配 → Some 文案）。
@@ -209,13 +240,14 @@ pub struct ViewModelRoot {
     /// 覆盖 core 的 Offline）— 断言/消费方一律按实例查表。
     /// task 1.2 暂留根级；5.5 随采样归 BusHealthVM(原 2.5)。
     pub states: HashMap<InstanceId, ServiceState>,
-    /// 六服务域（task 1.2 五件套迁入；判据 design D21）。
-    pub sessions: SessionsVM,
-    pub solution: SolutionVM,
-    pub asset: AssetVM,
-    pub lua: LuaVM,
-    pub cpp: CppVM,
-    pub missive: MissiveVM,
+    /// **六服务域已迁出根**（task 5.x, design D29）：状态住在主 crate 的
+    /// 实体壳 `TerminalApp.<域>_vm: Entity<XxxVM>` —— 一域一实体，无关域
+    /// 翻转不唤醒本域（spec "notify their own observers only"）。
+    ///
+    /// 根只留 **transport 事实**：六域 watch 握手的一次性守卫（原分散在
+    /// 各域 VM 的 `*_watch_sent` —— 握手要 `manager.tell`，域 VM 摸不到
+    /// transport，故归根；D25 分区）。`agent_ready` 同理（app 据它补推主题）。
+    pub watch: WatchLedger,
     /// GUI 域（task 1.2 补建；填充分别在 2.6 / 1.2 / 5.5）。
     pub workspace: WorkspaceVM,
     pub config: ConfigVM,
@@ -372,12 +404,7 @@ impl ViewModelRoot {
             missive_id,
             events_seen: 0,
             states: HashMap::new(),
-            sessions: SessionsVM::default(),
-            solution: SolutionVM::default(),
-            asset: AssetVM::default(),
-            lua: LuaVM::default(),
-            cpp: CppVM::default(),
-            missive: MissiveVM::default(),
+            watch: WatchLedger::default(),
             workspace: WorkspaceVM::default(),
             config: ConfigVM::default(),
             tabs: TabsVM::default(),
@@ -403,6 +430,9 @@ pub struct InboundBatch {
     pub missive: Vec<Envelope>,
     pub config: Vec<Envelope>,
     pub transport: Vec<Envelope>,
+    /// 本轮产生的失败提示（配置回执 + 各域 `on_event` + route error 认领）。
+    /// drain 只生不落（`bus_health` 也是域），由 dispatch 收尾时统一回灌。
+    pub notices: Vec<Notice>,
 }
 
 impl InboundBatch {
@@ -416,25 +446,27 @@ impl InboundBatch {
             && self.missive.is_empty()
             && self.config.is_empty()
             && self.transport.is_empty()
+            && self.notices.is_empty()
     }
 }
 
 impl ViewModelRoot {
-    /// 一次泵：drain mailbox → 按 KIND 分发落地 → 返回按域归组的入站件。
+    /// 一次 **drain**：拉 mailbox → 按 KIND 归组 → 返回按域的入站件。
     ///
-    /// **分发按台账归属（design D3 例外，task 1.3 选项 B）**：
-    /// - 域镜像臂 → 各域 `on_event`（一行分发）；
-    /// - 控制台账族（CONTROL / LUA_OP / CPP_OP reply）→ `sessions.on_event`
-    ///   —— 载荷可属 lua/cpp，但配对的台账 `pending_ops` 归控制面；
-    /// - 三个跨域臂留本 transport 层：`STATE_CHANGE` 触碰六域 watch 守卫
-    ///   且要发握手（manager 归 transport）、`ROUTE_ERROR` 横扫五张台账、
-    ///   配置回执先行配对（载荷形状归 service-config）。
+    /// **只分发归属、不落地状态**（design D29）：域状态住在实体壳里，
+    /// 根摸不到 —— 落地由调用方按桶做（生产 = `TerminalApp::dispatch`
+    /// 走 `Entity::update`；测试 = `Domains::dispatch`）。空桶即零唤醒，
+    /// 这是 spec "an unrelated domain flip does not wake a domain" 的
+    /// **结构性兑现**（不是纪律）。
     ///
-    /// `events_seen` 在循环顶逐件计数（原每臂 `+= 1` 的等价合并：每件
-    /// 恰好计一次）。先 `collect` 再处理：`drain` 的可变借用不跨循环体
-    /// ——域方法调用是整体借用，与 `listener` 字段冲突（原代码为此把
-    /// 载荷提取内联，迁移后不再需要）。
-    pub fn pump_once(&mut self) -> InboundBatch {
+    /// 根自己落的三件事（D25: transport 事实归 transport 层）：
+    /// - `events_seen` 计数（循环顶逐件，每件恰好计一次）；
+    /// - 配置回执按 corr 配对（`config` 台账留根 —— 配对就在本循环内）；
+    /// - `STATE_CHANGE` → 本地状态快照 + 六域 watch 握手补发。
+    ///
+    /// `ROUTE_ERROR` 只入 `transport` 桶：配对键分属各域，由 dispatch
+    /// 逐域试配（各域 `note_route_error` 自查，非本域 corr = no-op）。
+    pub fn drain(&mut self) -> InboundBatch {
         if !self.listener.poll() {
             return InboundBatch::default();
         }
@@ -454,16 +486,12 @@ impl ViewModelRoot {
             {
                 match env.downcast::<ConfigOpResult>() {
                     Ok(Ok(())) => {}
-                    Ok(Err(e)) => {
-                        push_notice(&mut self.bus_health.queue, None, format!("{label}失败: {e}"));
-                    }
-                    Err(_) => {
-                        push_notice(
-                            &mut self.bus_health.queue,
-                            None,
-                            format!("{label}失败: 回执类型不匹配"),
-                        );
-                    }
+                    Ok(Err(e)) => push_notice(&mut batch.notices, None, format!("{label}失败: {e}")),
+                    Err(_) => push_notice(
+                        &mut batch.notices,
+                        None,
+                        format!("{label}失败: 回执类型不匹配"),
+                    ),
                 }
                 batch.config.push(env);
                 continue;
@@ -474,51 +502,31 @@ impl ViewModelRoot {
                     self.on_state_change(&env, &watch_from);
                     batch.transport.push(env);
                 }
-                KIND_ROUTE_ERROR => {
-                    self.on_route_error(&env);
-                    batch.transport.push(env);
-                }
                 // ---- 控制台账族: 台账拥有者 (sessions) 配对 (选项 B) ----
                 KIND_SESSIONS_CHANGED
                 | KIND_CONTROL_REPLY
                 | KIND_LUA_OP_REPLY
-                | KIND_CPP_OP_REPLY => {
-                    self.sessions.on_event(&env, &mut self.bus_health.queue);
-                    batch.sessions.push(env);
-                }
+                | KIND_CPP_OP_REPLY => batch.sessions.push(env),
                 // ---- solution: 树镜像 + 操作回执 + git 完成 ----
                 KIND_SOLUTION_CHANGED | KIND_SOLUTION_REPLY | KIND_GIT_OP_FINISHED => {
-                    self.solution.on_event(&env, &mut self.bus_health.queue);
-                    batch.solution.push(env);
+                    batch.solution.push(env)
                 }
                 // ---- asset: 资产视图镜像 ----
-                KIND_ASSET_CHANGED => {
-                    self.asset.on_event(&env, &mut self.bus_health.queue);
-                    batch.asset.push(env);
-                }
+                KIND_ASSET_CHANGED => batch.asset.push(env),
                 // ---- lua: 索引快照 + 搜索回执 (陈旧丢弃) ----
-                KIND_LUA_INDEX_CHANGED | KIND_LUA_SEARCH_REPLY => {
-                    self.lua.on_event(&env, &mut self.bus_health.queue);
-                    batch.lua.push(env);
-                }
+                KIND_LUA_INDEX_CHANGED | KIND_LUA_SEARCH_REPLY => batch.lua.push(env),
                 // ---- cpp: 索引快照 + 搜索回执 (陈旧丢弃) ----
-                KIND_CPP_INDEX_CHANGED | KIND_CPP_SEARCH_REPLY => {
-                    self.cpp.on_event(&env, &mut self.bus_health.queue);
-                    batch.cpp.push(env);
-                }
+                KIND_CPP_INDEX_CHANGED | KIND_CPP_SEARCH_REPLY => batch.cpp.push(env),
                 // ---- missive: 镜像 + debug 回执 ----
-                KIND_MISSIVE_CHANGED | KIND_MISSIVE_REPLY => {
-                    self.missive.on_event(&env, &mut self.bus_health.queue);
-                    batch.missive.push(env);
-                }
-                _ => {
-                    // 未知 kind: 已计数, 归 transport 桶 (原 catch-all 臂)
-                    batch.transport.push(env);
-                }
+                KIND_MISSIVE_CHANGED | KIND_MISSIVE_REPLY => batch.missive.push(env),
+                // ROUTE_ERROR 与未知 kind: 归 transport 桶 (前者待 dispatch
+                // 逐域试配, 后者原 catch-all 臂)
+                _ => batch.transport.push(env),
             }
         }
         batch
     }
+
 
     /// `KIND_STATE_CHANGE` 臂（跨域，选项 B 留 transport 层）：本地状态
     /// 快照 + 六域 watch 握手（Available 后补发，一次性守卫）——握手要
@@ -529,7 +537,7 @@ impl ViewModelRoot {
         };
         self.states.insert(change.instance, change.to);
         // agent 就绪 → 补发 watch 握手 (D3: from 即订阅身份)
-        if !self.sessions.watch_sent
+        if !self.watch.agent_watch_sent
             && change.instance == self.agent_id
             && change.to == ServiceState::Available
         {
@@ -540,12 +548,12 @@ impl ViewModelRoot {
                 Payload::new(WatchReq),
             );
             if self.manager.tell(watch).is_ok() {
-                self.sessions.watch_sent = true;
-                self.sessions.agent_ready = true; // 一次性: app 补推主题
+                self.watch.agent_watch_sent = true;
+                self.watch.agent_ready = true; // 一次性: app 补推主题
             }
         }
         // change solution-service 2.2: solution watch 握手同款时序
-        if !self.solution.solution_watch_sent
+        if !self.watch.solution_watch_sent
             && change.instance == self.solution_id
             && change.to == ServiceState::Available
         {
@@ -556,11 +564,11 @@ impl ViewModelRoot {
                 Payload::new(SolWatchReq),
             );
             if self.manager.tell(watch).is_ok() {
-                self.solution.solution_watch_sent = true;
+                self.watch.solution_watch_sent = true;
             }
         }
         // change asset-service 4.3: asset watch 握手同款时序
-        if !self.asset.asset_watch_sent
+        if !self.watch.asset_watch_sent
             && change.instance == self.asset_id
             && change.to == ServiceState::Available
         {
@@ -571,12 +579,12 @@ impl ViewModelRoot {
                 Payload::new(AssetWatchReq),
             );
             if self.manager.tell(watch).is_ok() {
-                self.asset.asset_watch_sent = true;
+                self.watch.asset_watch_sent = true;
             }
         }
         // change lua-language-service-bus 2.2: lua watch 握手同款时序
         // (Available 后补发, 一次性守卫)。
-        if !self.lua.lua_watch_sent
+        if !self.watch.lua_watch_sent
             && change.instance == self.lua_id
             && change.to == ServiceState::Available
         {
@@ -587,13 +595,13 @@ impl ViewModelRoot {
                 Payload::new(LuaWatchReq),
             );
             if self.manager.tell(watch).is_ok() {
-                self.lua.lua_watch_sent = true;
+                self.watch.lua_watch_sent = true;
             }
         }
         // change cpp-language-service 4.1: cpp watch 握手同款时序
         // (Available 后补发, 一次性守卫)。workspace_dir=None — 绑定由
         // 配置面板开面板时带 ws 补发 (design D10)。
-        if !self.cpp.cpp_watch_sent
+        if !self.watch.cpp_watch_sent
             && change.instance == self.cpp_id
             && change.to == ServiceState::Available
         {
@@ -606,12 +614,12 @@ impl ViewModelRoot {
                 }),
             );
             if self.manager.tell(watch).is_ok() {
-                self.cpp.cpp_watch_sent = true;
+                self.watch.cpp_watch_sent = true;
             }
         }
         // change add-missive-service 4.1: missives watch 握手同款时序
         // （Available 后补发, 一次性守卫）。
-        if !self.missive.missive_watch_sent
+        if !self.watch.missive_watch_sent
             && change.instance == self.missive_id
             && change.to == ServiceState::Available
         {
@@ -622,80 +630,7 @@ impl ViewModelRoot {
                 Payload::new(MissiveWatchReq),
             );
             if self.manager.tell(watch).is_ok() {
-                self.missive.missive_watch_sent = true;
-            }
-        }
-    }
-
-    /// `KIND_ROUTE_ERROR` 臂（横扫五张台账，选项 B 留 transport 层）：
-    /// ask 失败/超时按 corr 逐台账配对点名 —— 配对键分属各域，路由归根。
-    pub(crate) fn on_route_error(&mut self, env: &Envelope) {
-        let msg = env
-            .downcast::<RouteError>()
-            .map(|e| e.to_string())
-            .unwrap_or_else(|_| "route error".to_string());
-        // debug 书信调用: 路由失败同样成为可见回执（视图展示）。
-        if env.corr.is_some() && env.corr == self.missive.pending_missive_debug {
-            self.missive.pending_missive_debug = None;
-            self.missive.missive_debug_seq += 1;
-            self.missive.missive_debug_result = Some((
-                self.missive.missive_debug_seq,
-                Err(missive_service::contract::OpError::Store(msg)),
-            ));
-            return;
-        }
-        match env.corr.and_then(|c| self.sessions.pending_ops.remove(&c)) {
-            Some((op, label)) => {
-                if matches!(op, CtrlOp::Attach) {
-                    // attach 路由失败同静默 (过渡期老后端无目标方法)
-                    if let Some(c) = env.corr {
-                        self.sessions.pending_attach.remove(&c);
-                    }
-                    log::warn!("attach 路由失败: {msg}");
-                } else {
-                    push_notice(&mut self.bus_health.queue, None, format!("{label}失败: {msg}"));
-                }
-            }
-            None => {
-                // solution 动作台账 (design D7): route_error 与回执
-                // 同款配对 —— 按 action_id 点名 (不落笼统文案),
-                // 台账同步销账 (不悬挂泄漏)。
-                if let Some((action_id, label)) =
-                    env.corr.and_then(|c| self.solution.pending_sol_ops.remove(&c))
-                {
-                    push_notice(
-                        &mut self.bus_health.queue,
-                        Some(action_id.as_str()),
-                        format!("{label}失败: {msg}"),
-                    );
-                } else if let Some(label) =
-                    env.corr.and_then(|c| self.config.pending_config.remove(&c))
-                {
-                    // 配置 ask 路由失败 (service-config D5): 同样点名操作
-                    push_notice(&mut self.bus_health.queue, None, format!("{label}失败: {msg}"));
-                } else if env
-                    .corr
-                    .is_some_and(|c| self.lua.pending_search.remove(&c).is_some())
-                {
-                    // search 失败: 静默——spec: no error is shown;
-                    // 空列表由视图按"无回执"呈现 (design D3)。
-                } else if let Some(c) =
-                    env.corr.filter(|c| self.solution.pending_loads.remove(c))
-                {
-                    // load 链路: 路由失败也进回执队列 (打开流程统一收口)
-                    self.solution.load_results.push((
-                        c,
-                        Err(SolOpError::Persist(format!(
-                            "solution 服务请求失败: {msg}"
-                        ))),
-                    ));
-                } else {
-                    push_notice(
-                        &mut self.bus_health.queue,
-                        None,
-                        format!("服务请求失败: {msg}"),
-                    );
-                }
+                self.watch.missive_watch_sent = true;
             }
         }
     }

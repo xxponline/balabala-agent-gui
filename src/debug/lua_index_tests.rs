@@ -102,7 +102,7 @@ fn wait_lua_snapshot(
     loop {
         cx.run_until_parked();
         app.update(cx, |app, cx| app.poll_sessions(cx));
-        let snap = cx.update(|cx| app.read(cx).service_layer.lua_view().cloned());
+        let snap = cx.update(|cx| app.read(cx).service_layer.lua_view(None, ).cloned());
         if let Some(s) = snap {
             if pred(&s) {
                 return s;
@@ -154,7 +154,7 @@ fn lua_index_section_open_dedup_and_render(cx: &mut TestAppContext) {
     // 一律 ask) → 服务后台索引 → 推送落镜像 ----
     app.update(cx, |app, _| {
         app.service_layer
-            .submit_lua_set_roots(vec![dir.clone()])
+            .submit_lua_set_roots(None, vec![dir.clone()])
             .expect("注入 ask 已受理 (lua Available)");
     });
     let snap = wait_lua_snapshot(cx, &app, |s| s.status.phase == IndexPhase::Idle, "Idle");

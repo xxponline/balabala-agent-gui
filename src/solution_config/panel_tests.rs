@@ -429,7 +429,7 @@ fn submit_success_closes_tab_and_appends(cx: &mut TestAppContext) {
     wait_for(
         cx,
         &app,
-        |a, _| a.service_layer.tree_view().is_some_and(|t| t.tree().projects.len() == 1),
+        |a, _| a.service_layer.tree_view(None, ).is_some_and(|t| t.tree().projects.len() == 1),
         "create 落定",
     );
     // 成功自关 (spec: Successful creation closes the tab)
@@ -478,7 +478,7 @@ fn duplicate_root_blocks_second_submit(cx: &mut TestAppContext) {
     wait_for(
         cx,
         &app,
-        |a, _| a.service_layer.tree_view().is_some_and(|t| t.tree().projects.len() == 1),
+        |a, _| a.service_layer.tree_view(None, ).is_some_and(|t| t.tree().projects.len() == 1),
         "首次 create 落定",
     );
 
@@ -509,7 +509,7 @@ fn duplicate_root_blocks_second_submit(cx: &mut TestAppContext) {
     wait_for(cx, &app, |_, _| true, "泵一轮");
     cx.update(|cx| {
         let a = app.read(cx);
-        let t = a.service_layer.tree_view().expect("镜像在场");
+        let t = a.service_layer.tree_view(None, ).expect("镜像在场");
         assert_eq!(t.tree().projects.len(), 1, "重复提交零变化 (spec: Re-adding …)");
     });
     let json = solutions_json(&ws);
@@ -553,7 +553,7 @@ fn submit_passes_checkbox_values(cx: &mut TestAppContext) {
         &app,
         |a, _| {
             a.service_layer
-                .tree_view()
+                .tree_view(None, )
                 .is_some_and(|t| t.solutions.len() == 1)
         },
         "默认勾选提交落定",
@@ -589,7 +589,7 @@ fn submit_passes_checkbox_values(cx: &mut TestAppContext) {
         &app,
         |a, _| {
             a.service_layer
-                .tree_view()
+                .tree_view(None, )
                 .is_some_and(|t| t.solutions.len() == 2)
         },
         "取消勾选后提交落定",
@@ -639,7 +639,7 @@ fn unchecking_registration_keeps_project_out_of_asset_tree(cx: &mut TestAppConte
         &app,
         |a, _| {
             a.service_layer
-                .tree_view()
+                .tree_view(None, )
                 .is_some_and(|t| t.tree().projects.iter().any(|p| p.root == canon))
         },
         "create 落定",
@@ -666,7 +666,7 @@ fn unchecking_registration_keeps_project_out_of_asset_tree(cx: &mut TestAppConte
     }
     cx.update(|cx| {
         let a = app.read(cx);
-        match a.service_layer.asset_view().map(|s| s.state.clone()) {
+        match a.service_layer.asset_view(None, ).map(|s| s.state.clone()) {
             None | Some(AssetState::Empty) => {}
             Some(AssetState::Forest { nodes }) => {
                 panic!("未注册却落树: {nodes:?}")
@@ -685,7 +685,7 @@ fn unchecking_registration_keeps_project_out_of_asset_tree(cx: &mut TestAppConte
         &app,
         |a, _| {
             a.service_layer
-                .asset_view()
+                .asset_view(None, )
                 .is_some_and(|s| matches!(s.state, AssetState::Forest { .. }))
         },
         "对照项照常注册落树",
@@ -711,7 +711,7 @@ fn close_without_submit_writes_nothing(cx: &mut TestAppContext) {
         let a = app.read(cx);
         assert!(
             a.service_layer
-                .tree_view()
+                .tree_view(None, )
                 .is_none_or(|t| t.tree().projects.is_empty()),
             "无项目行出现"
         );
@@ -756,7 +756,7 @@ fn write_failure_shows_inline_and_tab_stays(cx: &mut TestAppContext) {
         assert!(!a.sol_config_inflight, "失败回执清 inflight");
         assert!(
             a.service_layer
-                .tree_view()
+                .tree_view(None, )
                 .is_some_and(|t| t.tree().projects.len() == 1),
             "内存变更保留 (spec: in-memory state keeps the change)"
         );
@@ -814,7 +814,7 @@ fn failure_reply_after_close_still_surfaces_notice(cx: &mut TestAppContext) {
         assert!(!a.sol_config_inflight, "回执已消费");
         assert!(
             a.service_layer
-                .tree_view()
+                .tree_view(None, )
                 .is_some_and(|t| t.tree().projects.len() == 1),
             "内存变更保留 (spec)"
         );

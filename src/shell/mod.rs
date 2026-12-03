@@ -55,7 +55,7 @@ impl AssetHost for AppAssetHost {
             .upgrade()?
             .read(cx)
             .service_layer
-            .asset_view()
+            .asset_view(Some(cx), )
             .cloned()
     }
 
@@ -110,7 +110,7 @@ impl MissiveHost for AppMissiveHost {
             .upgrade()?
             .read(cx)
             .service_layer
-            .missive_view()
+            .missive_view(Some(cx), )
             .cloned()
     }
 
@@ -148,7 +148,7 @@ impl view_model_layer::types::missive::MissivesDebugHost for AppMissivesDebugHos
             .upgrade()?
             .read(cx)
             .service_layer
-            .missive_view()
+            .missive_view(Some(cx), )
             .cloned()
     }
 
@@ -172,9 +172,9 @@ impl view_model_layer::types::missive::MissivesDebugHost for AppMissivesDebugHos
         // 服务拒绝经回执通道回到视图（spec: visible error）；同步发送失败
         // （服务未装载/离线）直接作为可见错误返回。
         self.app
-            .update(cx, |app, _| {
+            .update(cx, |app, cx| {
                 app.service_layer
-                    .submit_missive_op(kind, payload)
+                    .submit_missive_op(Some(cx), kind, payload)
                     .map(|_| ())
             })
             .map_err(|_| "app unavailable".to_string())?
@@ -186,7 +186,7 @@ impl view_model_layer::types::missive::MissivesDebugHost for AppMissivesDebugHos
             .upgrade()?
             .read(cx)
             .service_layer
-            .missive_debug_result()
+            .missive_debug_result(Some(cx), )
     }
 }
 
@@ -215,7 +215,7 @@ impl view_model_layer::types::lua::LuaHost for AppLuaHost {
             .upgrade()?
             .read(cx)
             .service_layer
-            .lua_view()
+            .lua_view(Some(cx), )
             .cloned()
     }
 
@@ -224,7 +224,7 @@ impl view_model_layer::types::lua::LuaHost for AppLuaHost {
             .upgrade()?
             .read(cx)
             .service_layer
-            .lua_hits()
+            .lua_hits(Some(cx), )
             .cloned()
     }
 
@@ -233,13 +233,13 @@ impl view_model_layer::types::lua::LuaHost for AppLuaHost {
         // 受理回执由 pump 配对。
         let _ = self
             .app
-            .update(cx, |app, _| app.service_layer.submit_lua_set_roots(roots));
+            .update(cx, |app, cx| app.service_layer.submit_lua_set_roots(Some(cx), roots));
     }
 
     fn search(&self, query: String, cx: &mut App) {
         // search 失败静默 (spec: no error is shown)。
-        let _ = self.app.update(cx, |app, _| {
-            let _ = app.service_layer.submit_lua_search(query);
+        let _ = self.app.update(cx, |app, cx| {
+            let _ = app.service_layer.submit_lua_search(Some(cx), query);
         });
     }
 }
@@ -266,7 +266,7 @@ impl view_model_layer::types::cpp::CppHost for AppCppHost {
             .upgrade()?
             .read(cx)
             .service_layer
-            .cpp_view()
+            .cpp_view(Some(cx), )
             .cloned()
     }
 
@@ -275,7 +275,7 @@ impl view_model_layer::types::cpp::CppHost for AppCppHost {
             .upgrade()?
             .read(cx)
             .service_layer
-            .cpp_hits()
+            .cpp_hits(Some(cx), )
             .cloned()
     }
 
@@ -286,15 +286,15 @@ impl view_model_layer::types::cpp::CppHost for AppCppHost {
             .app
             .upgrade()
             .and_then(|a| a.read(cx).service_layer.workspace.workspace.as_ref().map(|w| w.path.clone()));
-        let _ = self.app.update(cx, |app, _| {
-            app.service_layer.submit_cpp_set_roots(roots, ws)
+        let _ = self.app.update(cx, |app, cx| {
+            app.service_layer.submit_cpp_set_roots(Some(cx), roots, ws)
         });
     }
 
     fn search(&self, query: String, cx: &mut App) {
         // search 同步失败静默 (lua 同款 — 服务常驻, 实际不发生)。
-        let _ = self.app.update(cx, |app, _| {
-            let _ = app.service_layer.submit_cpp_search(query);
+        let _ = self.app.update(cx, |app, cx| {
+            let _ = app.service_layer.submit_cpp_search(Some(cx), query);
         });
     }
 }
@@ -318,7 +318,7 @@ impl view_model_layer::types::cpp::ClangdConfigHost for AppClangdHost {
             .upgrade()?
             .read(cx)
             .service_layer
-            .cpp_view()
+            .cpp_view(Some(cx), )
             .cloned()
     }
 
@@ -344,8 +344,8 @@ impl view_model_layer::types::cpp::ClangdConfigHost for AppClangdHost {
             .upgrade()
             .and_then(|a| a.read(cx).service_layer.workspace.workspace.as_ref().map(|w| w.path.clone()))
             .unwrap_or_default();
-        let _ = self.app.update(cx, |app, _| {
-            let _ = app.service_layer.submit_cpp_set_clangd_path(ws, clangd_dir);
+        let _ = self.app.update(cx, |app, cx| {
+            let _ = app.service_layer.submit_cpp_set_clangd_path(Some(cx), ws, clangd_dir);
         });
     }
 }
@@ -370,7 +370,7 @@ pub struct ShellParts {
 /// 在 `TerminalApp::new(window, cx, None)` 内调用。
 ///
 /// DockSkin 的 Rc 由 DockArea 持有（`with_renderer`），此处不保留。
-/// 面板数据源 = `service_layer.asset_view()` 镜像 (change asset-service 4.4)
+/// 面板数据源 = `service_layer.asset_view(Some(cx), )` 镜像 (change asset-service 4.4)
 /// — 不再注入 `AssetManager`。
 pub fn build(
     weak_app: WeakEntity<TerminalApp>,

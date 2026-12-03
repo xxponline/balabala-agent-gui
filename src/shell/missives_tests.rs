@@ -142,7 +142,7 @@ fn missive_panel_renders_a_missive_from_the_service_mirror(cx: &mut TestAppConte
     cx.update(|cx| {
         app.update(cx, |app, _| {
             app.service_layer
-                .submit_missive_op(
+                .submit_missive_op(None,
                     KIND_CREATE,
                     Payload::new(CreateReq {
                         title: "mirror visible".into(),
@@ -170,7 +170,7 @@ fn missive_panel_renders_a_missive_from_the_service_mirror(cx: &mut TestAppConte
                 app.update(cx, |app, cx| {
                     app.poll_sessions(cx);
                     app.service_layer
-                        .missive_view()
+                        .missive_view(None, )
                         .is_some_and(|v| v.missives.iter().any(|t| t.title == "mirror visible"))
                 })
             })

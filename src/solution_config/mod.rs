@@ -125,7 +125,7 @@ impl SolutionConfigPanel {
         let tree = self
             .app
             .upgrade()
-            .and_then(|app| app.read(cx).service_layer.tree_view().cloned());
+            .and_then(|app| app.read(cx).service_layer.tree_view(Some(cx), ).cloned());
         Prechecks::compute(&self.path_value(cx), tree.as_ref())
     }
 

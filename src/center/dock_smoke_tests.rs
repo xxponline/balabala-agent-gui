@@ -12,7 +12,7 @@
 use gpui_kit::base::dock::layout::PaneRef;
 use gpui_kit::base::dock::{DockArea, DockEvent, PanelEvent, PanelId};
 use gpui_kit::component::dock::{
-    BasePanel, DockLayout, DockPlacement, DockSkin, Panel as ComponentPanel, panel_handle,
+    BasePanel, DockPlacement, DockSkin, Panel as ComponentPanel, panel_handle,
 };
 use gpui_kit::{
     AnyWindowHandle, App, AppContext, Bounds, Context, Entity, EventEmitter, FocusHandle,

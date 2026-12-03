@@ -96,7 +96,7 @@ fn wait_cpp_snapshot(
     loop {
         cx.run_until_parked();
         app.update(cx, |app, cx| app.poll_sessions(cx));
-        let snap = cx.update(|cx| app.read(cx).service_layer.cpp_view().cloned());
+        let snap = cx.update(|cx| app.read(cx).service_layer.cpp_view(None, ).cloned());
         if let Some(s) = snap {
             if pred(&s) {
                 return s;
@@ -152,14 +152,14 @@ fn cpp_index_section_open_configure_inject_and_render(cx: &mut TestAppContext) {
     // 受理与否由下方 `source == Configured` + 末尾零 notice 双兑底 ----
     app.update(cx, |app, _| {
         app.service_layer
-            .submit_cpp_set_clangd_path(ws.clone(), stub.clone())
+            .submit_cpp_set_clangd_path(None, ws.clone(), stub.clone())
             .expect("配置 ask 已受理 (cpp Available)");
     });
 
     // ---- 注入 ask 经 service_layer (workspace 随 ask 携带, D10) ----
     app.update(cx, |app, _| {
         app.service_layer
-            .submit_cpp_set_roots(vec![fx.clone()], Some(ws.clone()))
+            .submit_cpp_set_roots(None, vec![fx.clone()], Some(ws.clone()))
             .expect("注入 ask 已受理");
     });
     let snap = wait_cpp_snapshot(cx, &app, |s| s.status.phase == CppPhase::Idle, "Idle");

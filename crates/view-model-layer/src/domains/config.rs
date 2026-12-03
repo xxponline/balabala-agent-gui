@@ -12,3 +12,16 @@ pub struct ConfigVM {
     /// 回执 kind 归各服务契约, 按 corr 配对即可）。
     pub pending_config: HashMap<Corr, &'static str>,
 }
+
+impl ConfigVM {
+    /// ROUTE_ERROR 试配臂 (design D29): 配置 ask 的路由失败点名操作。
+    pub fn note_route_error(&mut self, corr: Option<Corr>, msg: &str) -> crate::RouteErr {
+        let Some(c) = corr else {
+            return crate::RouteErr::Unclaimed;
+        };
+        if let Some(label) = self.pending_config.remove(&c) {
+            return crate::RouteErr::Claimed(Some((None, format!("{label}失败: {msg}"))));
+        }
+        crate::RouteErr::Unclaimed
+    }
+}

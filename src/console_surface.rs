@@ -83,13 +83,13 @@ impl ConsoleSurface {
             return (false, None, false, None);
         };
         let app = app.read(cx);
-        let Some(active) = app.active_session() else {
+        let Some(active) = app.active_session(cx) else {
             return (false, None, false, None);
         };
         let comp = self.components.get(&active).cloned();
         let info = app
             .service_layer
-            .sessions_view()
+            .sessions_view(Some(cx), )
             .and_then(|v| v.sessions.iter().find(|s| s.id == active).cloned());
         let starting = info
             .as_ref()

@@ -5,7 +5,7 @@
 use agent_service::contract::{AttachReq, SessionId, KIND_ATTACH};
 use service_manager::{Corr, Payload, Route, RouteError};
 
-use crate::CtrlOp;
+use crate::{CtrlOp, SessionsVM};
 
 /// 会话身份 actor 的强引用柄 (S2: 表内存柄, 掉表即 drop, actor 自停)。
 /// 字段 pub(crate): 只有本 crate 能取用底层 actor 发信封。
@@ -32,10 +32,16 @@ impl SinkRef {
 impl crate::ViewModelRoot {
     /// 控制面 ask 提交 (自 `ServiceLayer::submit_control` 下沉, task 4.5:
     /// attach 的载荷构造需要 SinkRef, 台账配对归 root)。
+    ///
+    /// **`sessions` 由调用方传入** (design D29): 域状态已迁出根、住在
+    /// 实体壳里 —— 生产传 `Entity<SessionsVM>` 里的 vm, 测试传
+    /// `Domains::sessions`。台账 `pending_ops`/`pending_attach` 是域状态,
+    /// 发信封 (`listener`) 才是 transport 事实, 两者在此汇合。
     /// 语义逐字: 先取 attach id → submit → pending_ops 入账 →
     /// pending_attach 反查表登记。
     pub fn submit_control(
         &mut self,
+        sessions: &mut SessionsVM,
         route: Route,
         op: CtrlOp,
         kind: &'static str,
@@ -48,22 +54,27 @@ impl crate::ViewModelRoot {
             None
         };
         let corr = self.listener.submit(route, kind, payload)?;
-        self.sessions.pending_ops.insert(corr, (op, label));
+        sessions.pending_ops.insert(corr, (op, label));
         if let Some(id) = attach_id {
-            self.sessions.pending_attach.insert(corr, id);
+            sessions.pending_attach.insert(corr, id);
         }
         Ok(corr)
     }
 
     /// 对齐臂① 的转口: 起 sink + 提交 Attach ask, 返回柄与 corr
-    /// (壳把柄入 `sinks` 表, corr 台账已在内)。
-    pub fn spawn_and_attach(&mut self, id: SessionId) -> Result<(SinkRef, Corr), RouteError> {
+    /// (壳把柄入 `sinks` 表, corr 台账已在内)。`sessions` 同上由调用方传。
+    pub fn spawn_and_attach(
+        &mut self,
+        sessions: &mut SessionsVM,
+        id: SessionId,
+    ) -> Result<(SinkRef, Corr), RouteError> {
         let sink = SinkRef::spawn(id);
         let payload = Payload::new(AttachReq {
             id,
             sink: sink.actor.clone(),
         });
         let corr = self.submit_control(
+            sessions,
             Route::Service("agent".into()),
             CtrlOp::Attach,
             KIND_ATTACH,

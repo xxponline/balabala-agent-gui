@@ -46,7 +46,7 @@ fn bootstrap_loads_core_and_six_services() {
     }
 }
 
-/// task 4.1 断言下移: 六域 watch 握手补发在 **root.pump_once** 层的无头钉
+/// task 4.1 断言下移: 六域 watch 握手补发在 **root.drain** 层的无头钉
 /// —— 刚 load 的实例仍 loading, tell 被 fail-fast 拒; Available 状态
 /// 事件到达的那拍补发 (一次性守卫)。主 crate 同款测试保留其装配位。
 #[test]
@@ -57,12 +57,12 @@ fn pump_once_resends_watches_after_available() {
             .expect("bootstrap");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
     loop {
-        root.pump_once();
-        let done = root.sessions.watch_sent
-            && root.solution.solution_watch_sent
-            && root.lua.lua_watch_sent
-            && root.cpp.cpp_watch_sent
-            && root.missive.missive_watch_sent;
+        root.drain();
+        let done = root.watch.agent_watch_sent
+            && root.watch.solution_watch_sent
+            && root.watch.lua_watch_sent
+            && root.watch.cpp_watch_sent
+            && root.watch.missive_watch_sent;
         if done {
             break;
         }
@@ -71,13 +71,14 @@ fn pump_once_resends_watches_after_available() {
     }
     // 二次守卫: 已发位不因再泵翻转 (一次性)
     for _ in 0..3 {
-        root.pump_once();
+        root.drain();
     }
-    assert!(root.sessions.watch_sent && root.lua.lua_watch_sent);
+    assert!(root.watch.agent_watch_sent && root.watch.lua_watch_sent);
 }
 
-/// task 4.2 断言下移: 配置 ask 的 route_error 配对 (根级台账横扫臂的
-/// config 分支) —— 点名 label、销账、无悬挂。
+/// task 4.2 断言下移: 配置 ask 的 route_error 配对 —— **design D29**:
+/// 根不再横扫五张台账, 改由各域 `note_route_error` 自查 (corr 全局唯一
+/// ⇒ 台账互不相交)。此处钉 config 分支: 点名 label、销账、无悬挂。
 #[test]
 fn route_error_pairs_config_ledger() {
     let dir = temp_scan("cfgerr");
@@ -90,21 +91,26 @@ fn route_error_pairs_config_ledger() {
         let c = Corr(4242);
         root.config.pending_config.insert(c, "主题设置");
         let from = root.listener.address().clone();
-        let env = Envelope::new(
+        let _env = Envelope::new(
             Route::Service("config-fake".into()),
             from,
             service_manager::KIND_ROUTE_ERROR,
             Payload::new(service_manager::RouteError::Timeout),
         )
         .with_corr(c);
-        root.on_route_error(&env);
+        let claim = root
+            .config
+            .note_route_error(Some(c), &service_manager::RouteError::Timeout.to_string());
         assert!(!root.config.pending_config.contains_key(&c), "配对销账");
-        let hit = root
-            .bus_health
-            .queue
-            .iter()
-            .any(|(_, t)| t.contains("主题设置") && t.contains("失败"));
-        assert!(hit, "按 label 点名: {:?}", root.bus_health.queue);
+        match claim {
+            crate::RouteErr::Claimed(Some((_, text))) => {
+                assert!(
+                    text.contains("主题设置") && text.contains("失败"),
+                    "按 label 点名: {text}"
+                );
+            }
+            other => panic!("config 应认领并点名, 得到 {other:?}"),
+        }
         c
     };
     let _ = corr;

@@ -273,12 +273,12 @@ fn project_row(
 ///
 /// 层级来自 `TreeSnapshot::hierarchy` (change solution-overview D1):
 /// solution 行 → 其 project 行 → agent 行。
-fn snapshot(app: &TerminalApp, _cx: &App) -> SidebarSnapshot {
+fn snapshot(app: &TerminalApp, cx: &App) -> SidebarSnapshot {
     let ws = app.service_layer.workspace.workspace.as_ref().map(|ws| {
-        let sessions = app.service_layer.sessions_view();
+        let sessions = app.service_layer.sessions_view(Some(cx), );
         let solutions = app
             .service_layer
-            .tree_view()
+            .tree_view(Some(cx), )
             .map(|t| {
                 t.hierarchy
                     .iter()
@@ -295,9 +295,9 @@ fn snapshot(app: &TerminalApp, _cx: &App) -> SidebarSnapshot {
                                     let mut row = project_row(p, ws, sessions);
                                     // 行徽标回填 (solution-git-sync D4): 读
                                     // service_layer 的观测表, 快照刷新不丢
-                                    row.badge = app.service_layer.repo_badge(&row.root);
+                                    row.badge = app.service_layer.repo_badge(Some(cx), &row.root);
                                     for wt in &mut row.worktrees {
-                                        wt.badge = app.service_layer.repo_badge(&wt.path);
+                                        wt.badge = app.service_layer.repo_badge(Some(cx), &wt.path);
                                     }
                                     row
                                 })

@@ -317,8 +317,21 @@
 > ③`service_layer.rs` 纯测试保留但改直构域 VM(更纯, 非重写)。
 > 逐域顺序 lua/cpp → missive → solution → asset → sessions →
 > theme_pref → workspace → bus_health, 每域一提交。
-> **未开工**:开工需一次性吃掉 6–8 小时连续改造, 半途停会留下不编译
-> 的树; 故在 26/31 的干净点上定格, 由下一轮按图施工。
+> **进度(2026-12-03 第二轮): 六服务域已全部迁入实体壳(施工图核心步)**
+> —— `ViewModelRoot` 不再持 `sessions/solution/asset/lua/cpp/missive`,
+> 六域状态住在 `ServiceLayer` 的 `Entity<XxxVM>`(生产) / 同名纯值字段
+> (测试)。落地与唤醒在 `ServiceLayer::dispatch(cx, batch)` 单点:
+> 空桶 `continue` ⇒ 无关域零唤醒成为结构事实; `with_*_mut` 内显式
+> `cx.notify()` 兑现 R4。**两态同签名**是本轮的关键裁定 ——
+> `foo(Some(cx))`(生产)/ `foo(None)`(测试), 因为本 crate 的生产代码在
+> `cargo test` 里同样要编译, `cfg` 分裂签名会当场炸。
+> watch 握手守卫收拢到 `root.watch`(D25: 握手是 transport 事实);
+> route_error 改各域 `note_route_error` 自查(corr 全局唯一 ⇒ 台账互不
+> 相交, 试配顺序不影响结果)。回归 602/0, `cargo build` 零告警。
+>
+> **剩余**: workspace/theme_pref/bus_health 三域仍是 root 字段(5.5 的
+> BusHealthVM 实体化 + 脏门未动); 5.1–5.4 的视图注入(删 `service_layer`
+> 现读)未动。
 > 编号已改 5.x(原 2.x)以消除校验告警;源码注释中的旧引用同步改写。
 
 - [ ] 5.1 `solution_overview` 改注入(原 2.1) SessionsVM/SolutionVM 句柄:删除渲染时
