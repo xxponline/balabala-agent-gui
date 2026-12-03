@@ -167,6 +167,27 @@ import。用户裁定取最严:编译期清零。
 "一条 50ms 泵 + 一个 drain 循环"是既有 D9 拉模式纪律。分发即今天
 `pump()` 的 match,搬进 transport 后每臂缩为一行 `vm.on_event(env)`。
 
+**实施修正(2026-12-02,task 1.3 选项 B)——分发按「台账归属」而非
+「载荷归属」**:三个臂与域边界不对齐,例外登记如下:
+
+```
+控制台账族 (CONTROL / LUA_OP / CPP_OP reply) → sessions.on_event
+    载荷可属 lua/cpp, 但配对的台账 pending_ops 归控制面 (这俩 op 走
+    submit_control) —— 台账拥有者配对, 故 sessions 会 downcast 邻居载荷
+STATE_CHANGE → 留 root (transport 层)
+    触碰六域 watch 守卫 + 要 manager.tell 发握手 —— 域 VM 摸不到 transport
+ROUTE_ERROR → 留 root (transport 层)
+    一个臂横扫五张台账 (pending_ops / sol_ops / config / search / loads)
+配置回执先行配对 → 留 root (transport 层)
+    载荷形状归 service-config, 配对键在 root.config
+```
+
+其余 15 臂(纯镜像写入)按设计逐域一行分发。另:`pump_once` 先
+`collect` 再逐件处理——`drain` 的可变借用不跨循环体,域方法调用(整体
+借用)才能与 `listener` 字段并存(原代码为此把载荷提取内联,迁移后不再
+需要);`events_seen` 合并到循环顶逐件计数(原每臂 `+=1` 的等价)。
+返回的 `InboundBatch` 按域归组(含 transport/config 桶),无 effects 字段。
+
 ### D4  Entity 包装壳:每域一 Entity,root 单泵
 
 主 crate 为每个域 VM 建薄壳 `Entity<DomainModel>`(内含 D1 的纯 VM),
@@ -190,6 +211,19 @@ app.update:                                  // 一次更新:纯状态
 
 `notify` 在同一次更新内按实体去重(追加实证 5),故高频回执不需要额外合并
 机制;`is_changed` 门只为**跨拍**省唤醒(BusHealthVM 这类每拍都采样的域必需,D14)。
+
+**实施修正(2026-12-02, task 1.5 裁示 B)——宿主暂留 root, 状态迁壳并入 4.x**:
+上图"状态住 Entity"是终态, 落地时撞两堵墙: ①`ServiceLayer` 的
+bootstrap/submit/take/getter 全是**无 cx 同步方法**, 状态进壳则 ~30 个
+方法签名 + ~60 个调用点全要穿 cx; ②`service_layer` 的 ~1800 行测试是
+**零 gpui 纯测试**(50+ 处 `ServiceLayer::bootstrap(&dir)` 连 App 都没有),
+状态进壳即断 —— 等于把 4.1/4.2 的测试搬迁提前到现在。且 task 4.1 验收
+文字"`root.pump_once()` + stub 服务驱动 corr 配对"本就假定状态在 root。
+故本次落位的是**机制**: 壳类型 + `apply`/`Changed` + 隔离通知测试
+(`src/domain_shells.rs`, spec 场景 "An unrelated domain flip does not wake
+a domain" 有测试钉); 生产状态仍在 root、`pump_once` 在 root 落地; 状态
+迁壳与 cx 改造随 4.x 测试搬迁一并做(那时纯测试本来就要重写)。
+spec "实体壳承载其状态" 在 change 归档前(4.x)兑现。
 
 VM crate 全程零 gpui 类型,可无头测(直接对 `SessionsVM` 喂 `apply`);
 `apply` 返回 `Changed` 位,壳据此决定是否 notify。
@@ -692,6 +726,19 @@ begin_open(path):
 后两者已由 D14 BusHealthVM 覆盖)。同理 `shell/mod.rs` 的六条缝(D9)均需
 覆盖,不能只做 proposal 点名的三条。
 
+**实施期清单（task 1.0 完成时盘点,`grep -rn "service_layer\.\(manager\|listener\)" src`
+全命中,交 2.x 逐条销）**：
+
+```
+src/debug/threads_pipeline.rs:77-78   生产读 (pending_count/len)     → 5.5 BusHealthVM(原 2.5)
+src/app.rs:2118、2912                测试读 (trace_entries 观测)    → 4.x 测试下移
+src/service_layer/test_sessions.rs:159 测试 helper                    → 1.2 随域迁走
+src/app.rs:610-613 裸 manager.tell      生产写                        → 1.0 已销
+                                                (收敛为 close_all_sessions())
+```
+
+收敛后生产面零命中（只剩 `threads_pipeline` 两行待 5.5）。
+
 ### D25  VM 职责四件、零 IO,以及第四个区「宿主能力」
 
 **定义(用户裁示,本设计的分级基础)**:
@@ -763,6 +810,58 @@ let canon = |p| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
 规范后的路径作为命令参数交给 SolutionVM,判决本体退化为纯路径比较。
 **不开"这算输入归一化不算 IO"的白名单** —— 一旦开了,下一个特例永远存在。
 
+### D27  零 IO 门的测试例外面:fixture 住 `*_tests.rs`
+
+实施期发现(选项 2 全量体检, 2026-12-02):冒烟测试需要真实存在的
+`scan_dir`(`ServiceManager::new` 走 `std::fs::read_dir`,目录缺失 =
+`UnreadableDir` = bootstrap 直接 Err),故 `temp_scan()` 里有
+`create_dir_all` + `process::id`。这是**调用方**的 fixture,不是 VM 逻辑 ——
+外部事实以命令参数进 VM 这条原则未被破坏(参数由测试代码备好)。
+
+处置(二选一时取前者,后者会逼出 fake manager 这种第二套装载面):
+- 测试模块从 `lib.rs` 内联 `mod tests` 提为独立文件
+  `crates/view-model-layer/src/bootstrap_tests.rs`(`#[cfg(test)] mod
+  bootstrap_tests;`),命名跟主 crate 既有惯例(`*_tests.rs`,如
+  `service_layer/test_sessions.rs`、`settings/panel_tests.rs`);
+- 门命令改为**排除测试文件**,而不是放过 IO:
+
+```sh
+grep -rn "std::fs::\|rfd::\|process::" crates/view-model-layer/src \
+  --include=*.rs | grep -v "_tests.rs"      # 期望零命中
+```
+
+**不开 `#[cfg(test)]` 行级豁免** —— grep 读不懂作用域,行级判断会退化成
+"人眼审";文件级例外能被命令本身表达,且新写测试想偷 IO 就得改名越门,
+改名在 review 里显眼。日后若测试增多,统一进 `tests/` 目录(该目录本就在
+门路径之外),`src/` 下保持生产码纯净。
+
+### D28  "零 gpui"门的落地口径:直接依赖零命中,不是传递闭包
+
+选项 2 体检(2026-12-02)实测:`cargo tree -p view-model-layer` 里
+**gpui-kit 经服务侧 crate 传递流入**(`agent-service` /
+`asset-service` / `cpp-language-service` / `lua-language-service` /
+`missive-service` 均直接依赖 gpui-kit —— 它们是自带渲染层的服务,
+见 `crates/agent-service/Cargo.toml:8` 注释"gpui-kit 为 AgentTerminal
+渲染层预置")。
+
+判定:这**不算**违反 spec"域 view-model SHALL 是不含任何 gpui 类型的
+纯状态机,可不开窗口驱动与断言" —— spec 的判据是**类型面 + 可无头驱动**,
+不是依赖图闭包。三条可执行门:
+
+```sh
+grep -n "^gpui\|gpui-kit\|gpui" crates/view-model-layer/Cargo.toml \
+  | grep -v "^9:\|^10:\|^#"                 # 声明面零命中
+grep -rnw "Entity\|Context\|Window\|AsyncApp\|TestAppContext" \
+  crates/view-model-layer/src --include=*.rs | grep -v "_tests.rs" \
+  | grep -v ":[0-9]*: *//"                  # 类型面零命中(注释面提及不算)
+cargo test -p view-model-layer              # 无头可驱动(已绿)
+```
+
+不在本 change 切传递链:"服务 crate 零改动"是 Non-Goal,把 gpui 从
+服务 crate 剔出去(契约与渲染分 crate)是另一场变革,已挂
+`Docs/glossary.md`【待定】同批候选。副作用需盯:gpui 在图里 = 编译期变重
+且**测试里碰 gpui 类型不会报错**,故类型面那条 grep 是硬门不可省。
+
 ## Migration Plan
 
 分四段,每段结束 `cargo test` 全绿(行为合同不变的承诺兑现处):
@@ -805,6 +904,9 @@ let canon = |p| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
   newtype 一次写死。
 - [VM 层多一跳,极端高频回执的下帧时延] → 回执仍同拍消费;notify 同拍
   去重免费(实证 5);帧流已豁免(D7);无逐键路径变更。
+- [gpui-kit 经服务 crate 传递进 VM 依赖图(选项 2 体检发现)] → 直接依赖
+  零命中即达标,类型面 + 无头测试两条硬门守;切链需拆服务 crate,超出
+  Non-Goal(D28)。
 - ["签关状态续存"显式定案可能暴露旧隐式依赖(重开全量重拉)] → 迁移第 2
   段先落 spec 场景测试,行为差异当场可见。
 - [Trade-off:VM 纯状态 + Entity 壳 = 双结构样板] → 换来域测试无头化与
@@ -826,7 +928,9 @@ let canon = |p| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
 - [IO 越界可能藏在"看起来像模型"的模块里] → 实测三处:`project_model::files`、
   `theme_preference::load_at/save_at`、`worktree_delete_blocked` 的
   `canonicalize`(D26)。靠一条 grep 门守住:
-  `grep -rn "std::fs::\|rfd::\|process::" crates/view-model-layer/src` 零命中。
+  `grep -rn "std::fs::\|rfd::\|process::" crates/view-model-layer/src
+  --include=*.rs | grep -v "_tests.rs"` 零命中(测试 fixture 的文件级例外
+  与理由见 D27)。
 
 ## Open Questions
 

@@ -157,7 +157,7 @@ fn seed_and_open(cx: &mut TestAppContext, app: &Entity<TerminalApp>, tag: &str) 
     let ws = temp_dir(tag);
     project_model::create_workspace_files(&ws).unwrap();
     app.update(cx, |app, cx| app.begin_open(ws.clone(), cx));
-    wait_for(cx, app, |a| a.workspace.is_some(), "打开空工作区");
+    wait_for(cx, app, |a| a.service_layer.workspace.workspace.is_some(), "打开空工作区");
     ws
 }
 

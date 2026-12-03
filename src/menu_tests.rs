@@ -31,7 +31,7 @@ fn open_app(cx: &mut TestAppContext) -> (AnyWindowHandle, gpui_kit::Entity<Termi
         .expect("open test window")
     });
     app.update(cx, |app, _| {
-        app.workspace = None;
+        app.service_layer.workspace.workspace = None;
     });
     (handle, app)
 }
@@ -790,7 +790,7 @@ fn copy_disabled_follows_selection(cx: &mut TestAppContext) {
     std::fs::write(root.join(".rpc_bin"), stub.to_str().unwrap()).unwrap();
     let _ = crate::service_layer::test_sessions::create_session(cx, &app, &root);
     let deadline = Instant::now() + Duration::from_secs(5);
-    while cx.update(|cx| app.read(cx).components.len()) < 1 {
+    while cx.update(|cx| app.read(cx).console_surface.read(cx).components.len()) < 1 {
         cx.run_until_parked();
         app.update(cx, |app, cx| app.poll_sessions(cx));
         assert!(Instant::now() < deadline, "组件未挂载");
@@ -967,7 +967,7 @@ fn render_reruns_on_selection_change_without_manual_render(cx: &mut TestAppConte
     std::fs::write(root.join(".rpc_bin"), stub.to_str().unwrap()).unwrap();
     let _ = crate::service_layer::test_sessions::create_session(cx, &app, &root);
     let deadline = Instant::now() + Duration::from_secs(5);
-    while cx.update(|cx| app.read(cx).components.len()) < 1 {
+    while cx.update(|cx| app.read(cx).console_surface.read(cx).components.len()) < 1 {
         cx.run_until_parked();
         app.update(cx, |app, cx| app.poll_sessions(cx));
         assert!(Instant::now() < deadline, "组件未挂载");
@@ -1043,7 +1043,7 @@ fn focus_outside_console_does_not_disable_copy(cx: &mut TestAppContext) {
     std::fs::write(root.join(".rpc_bin"), stub.to_str().unwrap()).unwrap();
     let _ = crate::service_layer::test_sessions::create_session(cx, &app, &root);
     let deadline = Instant::now() + Duration::from_secs(5);
-    while cx.update(|cx| app.read(cx).components.len()) < 1 {
+    while cx.update(|cx| app.read(cx).console_surface.read(cx).components.len()) < 1 {
         cx.run_until_parked();
         app.update(cx, |app, cx| app.poll_sessions(cx));
         assert!(Instant::now() < deadline, "组件未挂载");

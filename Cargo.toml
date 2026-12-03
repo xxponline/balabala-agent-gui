@@ -45,6 +45,10 @@ directories = "6.0.0"
 # 作为 pi-shell-rs 数据面句柄穿过 (RpcActor ActorRef / CommandSender)。
 contracts = { path = "crates/contracts" }
 service-manager = { path = "crates/service-manager" }
+# change introduce-view-model-layer task 1.1: GUI 侧 view-model 层 ——
+# ViewModelRoot (transport 骨架, 随 1.2 收域五件套); 主 crate 经它转口
+# 总线, 4.5 起删 kameo / service-manager / 六服务 crate 直接依赖。
+view-model-layer = { path = "crates/view-model-layer" }
 # change agent-service task 1.3: GUI -> agent-service -> service-core (design D7)
 agent-service = { path = "crates/agent-service" }
 # change solution-service task 2.2: GUI -> solution-service (design D1/D7)

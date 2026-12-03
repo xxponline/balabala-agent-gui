@@ -274,7 +274,7 @@ fn project_row(
 /// 层级来自 `TreeSnapshot::hierarchy` (change solution-overview D1):
 /// solution 行 → 其 project 行 → agent 行。
 fn snapshot(app: &TerminalApp, _cx: &App) -> SidebarSnapshot {
-    let ws = app.workspace.as_ref().map(|ws| {
+    let ws = app.service_layer.workspace.workspace.as_ref().map(|ws| {
         let sessions = app.service_layer.sessions_view();
         let solutions = app
             .service_layer
@@ -323,7 +323,7 @@ fn snapshot(app: &TerminalApp, _cx: &App) -> SidebarSnapshot {
         }
     });
     SidebarSnapshot {
-        save_error: app.save_error.clone(),
+        save_error: app.service_layer.workspace.save_error.clone(),
         notice: app.notice.clone(),
         ws,
     }

@@ -8,62 +8,61 @@
 
 ## 1. 收敛与搭壳搬家:host 侧参与者(非 Catalog 装载)与 transport
 
-- [ ] 1.0 裸 transport 访问收敛成方法(D24):把 `src/app.rs:607` 的
+- [x] 1.0 裸 transport 访问收敛成方法(D24):把 `src/app.rs:607` 的
       `service_layer.manager.tell(KIND_CLOSE …)` 包成
       `close_all_sessions()`;盘点 `grep -n "service_layer\.\(manager\|listener\)" src`
       全部命中点并列成清单。验证:`cargo test` 全绿(行为不变);
       清单交 2.x 逐条销。
-- [ ] 1.1 新建 `crates/view-model-layer`(workspace 成员,零 gpui 依赖):
+- [x] 1.1 新建 `crates/view-model-layer`(workspace 成员,零 gpui 依赖):
       `ViewModelRoot::bootstrap` 骨架迁入原 `ServiceLayer::bootstrap` 的扫描/
       注册契约/装载 core.fake+六服务/建 listener/订阅;验证:`cargo build` 通过,
       原 service_layer 测试以转发方式在新 crate 编译运行。
-- [ ] 1.2 六域五件套机械迁入 `domains/`(sessions/solution/asset/lua/cpp/
+- [x] 1.2 六域五件套机械迁入 `domains/`(sessions/solution/asset/lua/cpp/
       missive):镜像字段、corr 台账、watch 握手守卫、队列原样搬家;WorkspaceVM /
       ConfigVM / BusHealthVM 补建;主 crate `ServiceLayer` 改为薄壳转发
       (暂保留旧 API 面,含 1.0 新增的命令);验证:现有 `src/service_layer.rs`
       内测试全绿(经转发)。
-- [ ] 1.3 `pump()` 巨型 match 改造为 transport 分发:每 `KIND_*` 臂缩为
+- [x] 1.3 `pump()` 巨型 match 改造为 transport 分发:每 `KIND_*` 臂缩为
       `vm.on_event(env)` 一行;`pump_once()` 返回**按域归组的入站件**
-      (不再有 effects 字段);验证:pump 相关测试(陈旧回执丢弃、route error
-      点名、握手补发)全绿。
-- [ ] 1.4 主 crate 泵接线改走 root:50ms 主循环 + 8ms×10 burst 的调用点
+      (不再有 effects 字段);**例外(design D3 实施修正,选项 B)**:分发按
+      台账归属——控制台账族进 `sessions.on_event`,`STATE_CHANGE` /
+      `ROUTE_ERROR` / 配置回执三臂留 root transport 层;验证:pump 相关测试
+      (陈旧回执丢弃、route error 点名、握手补发)全绿。
+- [x] 1.4 主 crate 泵接线改走 root:50ms 主循环 + 8ms×10 burst 的调用点
       从 `service_layer.pump` 切到 `root.pump_once`,节奏与"取到帧即停"
       判据不变;验证:`service_state_flip_reaches_gui_via_update_loop` 等
       泵节奏测试全绿。
-- [ ] 1.5 每域 Entity 薄壳(`Entity<DomainModel>` newtype 包纯 VM)+
-      翻转才 notify(`apply` 返回 Changed 位);验证:新增无头测试断言
-      cpp 镜像翻转不触发 sessions 壳的订阅链(spec 场景
-      "An unrelated domain flip does not wake a domain")。
+- [x] 1.5 每域 Entity 薄壳(newtype 包纯 VM)+ 翻转才 notify
+      (`apply` 返回 Changed 位);**裁示 B(2026-12-02)**:壳类型与 apply
+      机制就位(`src/domain_shells.rs`),**状态暂留 root** —— 状态迁壳与
+      ServiceLayer 方法穿 cx 并入 4.x 测试搬迁期(service_layer 纯测试
+      连 App 都没有, 状态进 Entity 即断);验证:新增无头测试断言 cpp
+      镜像翻转不触发 sessions 壳的订阅链(spec 场景 "An unrelated domain
+      flip does not wake a domain")——`domain_shells::tests` 绿。
 
 ## 2. View 摘总线 + 装配拓扑
 
-- [ ] 2.1 `solution_overview` 改注入 SessionsVM/SolutionVM 句柄:删除渲染时
-      `app.service_layer.sessions_view()`/`repo_badge()` 现读;验证:
-      solution-overview 既有行为测试(行点击折叠、徽标跟随 git 结果)全绿。
-- [ ] 2.2 `solution_config` 表单签改注入 SolutionVM:删除 `tree_view()` 直读;
-      inflight/error 乐观态迁为 VM 状态;验证:panel_tests 表单流测试全绿。
-- [ ] 2.3 **六条**宿主缝重接 VM 句柄(D9):Asset / Missive / MissivesDebug /
-      Lua / Cpp / ClangdConfig 的 `App*Host` 改持 `Entity<DomainModel>`;
-      trait 签名与 lua/cpp/missive/asset 各 crate 零改动;验证:debug 的
-      lua/cpp index 测试(set_roots/search/bind 链路)全绿,
-      `grep "service_layer" src/shell/mod.rs` 非测试代码零命中。
-- [ ] 2.4 `missives`/`asset` 右槽面板改注入各自 VM;`shell/mod.rs` 删除
-      service_layer 穿透 import;验证:`grep -l "service_layer" src/shell \
-      src/solution_overview src/solution_config src/log_viewer src/settings \
-      src/property_detail_manager` 非测试代码零命中。
-- [ ] 2.5 BusHealthVM(D14):每拍泵采样 `{pending, listener_backlog, states}`
-      成 VM 状态,**并加脏门**(值未变不 notify);
-      `src/debug/threads_pipeline.rs:77-78` 的 `manager.pending_count()`/
-      `listener.len()` 直读改读注入句柄,`#[cfg(test)] OVERRIDE` 注入缝退役
-      为无头喂 root;验证:debug-console 的 pipeline/threads 测试全绿,
-      新增断言:连续两拍采样值相同 → 观察者只被唤醒一次。
-- [ ] 2.6 workspace 状态族迁移(D15 修正):`workspace` / `load_epoch` /
+> 裁示 B′:原 2.1–2.5(注入句柄类)移至文末「5. 推迟批次」,与状态迁壳同批落。
+>
+> **体检记录(选项 2, 2026-12-02)**:`cargo test --workspace` 554 passed /
+> 0 failed(基线 552 + LoadState 两条无头测试);`openspec validate
+> --changes` 零告警。三项账:① 5.x 编号已正(原 2.1–2.5),
+> `design.md` / `domain_shells.rs` / `view-model-layer/src/lib.rs` 旧引用
+> 同步改写;② 零 IO 门发现 `lib.rs` 内联测试的 `temp_scan` 建目录 IO ——
+> 已提为 `crates/view-model-layer/src/bootstrap_tests.rs`,门命令加
+> `grep -v "_tests.rs"` 文件级例外(D27),声明面/类型面/无头三条门全绿;
+> ③ gpui-kit 经服务 crate **传递**流入 VM 依赖图(旧病,非本 change 违反) ——
+> 口径定案见 D28。
+
+- [x] 2.6 workspace 状态族迁移(D15 修正):`workspace` / `load_epoch` /
       `open_failure` / `save_error` 四字段入 WorkspaceVM,壳零字段零转发;
       **epoch 计数住在 VM**(`fn begin_attempt(&mut self) -> LoadEpoch`);
       72 个使用点改读注入句柄,测试注入统一到 `inject_test_workspace`;
       验证:`workspace-management` 相关测试(startup restore / 两次 begin_open
       竞态 / 红条)全绿,`grep "app\.workspace\b" src` 非 VM 代码零命中。
-- [ ] 2.7 装配拓扑(D18):`components` / `sinks` 两张表从 `TerminalApp` 迁
+- [x] 2.7 装配拓扑(D18) —— **注**:两表已迁 `ConsoleSurface`(D18 红线
+      "被对齐读写的状态不得住窗口根"当场兑现);`ShellParts` 持 dock +
+      console_surface 既有,`三 surface + 订阅` 部分随 3.4 落。:`components` / `sinks` 两张表从 `TerminalApp` 迁
       `ConsoleSurface`;`ShellParts` 扩为持有 dock + 三 surface + 订阅;
       `TerminalApp` 退为 Render + 注入句柄;验证:`cargo test` 全绿 +
       `embed_attach_mounts_component` 不改动断言即绿;
@@ -86,8 +85,10 @@
       (app.rs:694)的 `std::fs::canonicalize` 上移到调用方,VM 侧退成
       纯路径比较;theme 与 history 的 load/save 改回灌(D15/D16 修正);
       验证:`project-model` 能力既有测试全绿,新增门
-      `grep -rn "std::fs::\|rfd::\|process::" crates/view-model-layer/src`
-      **零命中**,且 `pump_once` 内无任何磁盘调用。
+      `grep -rn "std::fs::\|rfd::\|process::" crates/view-model-layer/src
+      --include=*.rs | grep -v "_tests.rs"` **零命中**(测试 fixture 的文件级
+      例外见 D27:冒烟测试建 `scan_dir` 属调用方 IO),
+      且 `pump_once` 内无任何磁盘调用。
 - [ ] 2.9 Launcher 抽纯函数(D17):`History::load_at`、
       `seed_history`/legacy marker、`on_create_decision` 的工作区标识写入
       迁入 `launcher::model`;`LauncherView` 只剩 rfd 胶水 + 渲染;
@@ -173,6 +174,35 @@
       viewer→missive 收发;确认无 double-lease panic、无半帧闪烁、
       无签序被改回、表单输入焦点不被抢;验证:人工过检 +
       `log_viewer`/debug 控制台无新增 error 级日志。
+
+## 5. 推迟批次(裁示 B′, 2026-12-02)
+
+> **与状态迁壳同批(4.x 期落)**:下列任务的"注入句柄 / 删现读"依赖域状态
+> 进 `Entity` —— 与 task 1.5 同一堵墙(零 gpui 纯测试连 App 都没有)。
+> 状态迁壳(ServiceLayer 方法穿 cx + 纯测试改写)与本批一次性落,
+> 归档前兑现 spec "视图只经注入的 view-model 取数"。
+> 编号已改 5.x(原 2.x)以消除校验告警;源码注释中的旧引用同步改写。
+
+- [ ] 5.1 `solution_overview` 改注入(原 2.1) SessionsVM/SolutionVM 句柄:删除渲染时
+      `app.service_layer.sessions_view()`/`repo_badge()` 现读;验证:
+      solution-overview 既有行为测试(行点击折叠、徽标跟随 git 结果)全绿。
+- [ ] 5.2 `solution_config` 表单签改注入(原 2.2) SolutionVM:删除 `tree_view()` 直读;
+      inflight/error 乐观态迁为 VM 状态;验证:panel_tests 表单流测试全绿。
+- [ ] 5.3 **六条**宿主缝重接(原 2.3) VM 句柄(D9):Asset / Missive / MissivesDebug /
+      Lua / Cpp / ClangdConfig 的 `App*Host` 改持 `Entity<DomainModel>`;
+      trait 签名与 lua/cpp/missive/asset 各 crate 零改动;验证:debug 的
+      lua/cpp index 测试(set_roots/search/bind 链路)全绿,
+      `grep "service_layer" src/shell/mod.rs` 非测试代码零命中。
+- [ ] 5.4 `missives`/`asset` 右槽面板改注入(原 2.4)各自 VM;`shell/mod.rs` 删除
+      service_layer 穿透 import;验证:`grep -l "service_layer" src/shell \
+      src/solution_overview src/solution_config src/log_viewer src/settings \
+      src/property_detail_manager` 非测试代码零命中。
+- [ ] 5.5 BusHealthVM(D14)(原 2.5):每拍泵采样 `{pending, listener_backlog, states}`
+      成 VM 状态,**并加脏门**(值未变不 notify);
+      `src/debug/threads_pipeline.rs:77-78` 的 `manager.pending_count()`/
+      `listener.len()` 直读改读注入句柄,`#[cfg(test)] OVERRIDE` 注入缝退役
+      为无头喂 root;验证:debug-console 的 pipeline/threads 测试全绿,
+      新增断言:连续两拍采样值相同 → 观察者只被唤醒一次。
 
 ## Workflow follow-up
 

@@ -148,7 +148,7 @@ fn missive_panel_renders_a_missive_from_the_service_mirror(cx: &mut TestAppConte
     // 走 app 的工作区同步单点（poll_sessions → sync_missive_workspace）。
     cx.update(|cx| {
         app.update(cx, |app, _| {
-            app.workspace = Some(Workspace::new(dir.clone()));
+            app.service_layer.workspace.workspace = Some(Workspace::new(dir.clone()));
         })
     });
     let _ = wait_until(

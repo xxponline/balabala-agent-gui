@@ -113,7 +113,7 @@ mod tests {
             .expect("open test window")
         });
         app.update(cx, |app, _| {
-            app.workspace = None;
+            app.service_layer.workspace.workspace = None;
         });
         (handle, app)
     }

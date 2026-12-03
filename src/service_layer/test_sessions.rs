@@ -178,7 +178,7 @@ pub fn create_session(
                         dead,
                         mgr.pending_count(),
                         create_trace,
-                        app.service_layer.watch_sent,
+                        app.service_layer.sessions.watch_sent,
                         app.service_layer.events_seen,
                         state_sent,
                     )

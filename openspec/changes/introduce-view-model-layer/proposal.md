@@ -104,6 +104,8 @@ log_viewer 各持一张 dedup 表 + 一遍"查表→add/select→显式交焦"�
   `embed_data_plane_bypasses_envelope` 等既有行为钉保持不变(豁免的镜像)。
   无头层新增两类断言:对齐的**幂等/收敛**性质(假面 = 库自己的 `PaneTree`),
   以及 3~5 条真 dock 冒烟钉库语义一致性;新增硬门
-  `grep "std::fs::\|rfd::\|process::" crates/view-model-layer/src` 零命中。
+  `grep "std::fs::\|rfd::\|process::" crates/view-model-layer/src
+  --include=*.rs | grep -v "_tests.rs"` 零命中(测试 fixture 文件级例外,
+  见 design D27)。
 - **规格**:`service-routing` / `service-lifecycle` 无需求变化(总线合同
   原样,VM 只是新参与者);`agent-shell` 渲染与数据面行为不变。

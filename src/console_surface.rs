@@ -16,10 +16,16 @@ use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::dock::{BasePanel, Panel as ComponentPanel};
 use gpui_kit::base::TestTextExt;
 use gpui_kit::{
-    App, Context, EventEmitter, Focusable, FocusHandle, InteractiveElement, IntoElement,
+    App, Context, Entity, EventEmitter, Focusable, FocusHandle, InteractiveElement, IntoElement,
     ParentElement, Render, Styled, TestSupportExt, WeakEntity, Window,
     div,
 };
+
+use agent_service::contract::SessionId;
+use agent_service::pairing::TerminalSink;
+use kameo::actor::ActorRef;
+use pi_shell_rs::gpui_agent::terminal::GPUIAgentTerminal;
+use std::collections::HashMap;
 
 use crate::app::TerminalApp;
 
@@ -30,6 +36,13 @@ pub const STARTING_PLACEHOLDER: &str = "waiting for pi to start…";
 pub struct ConsoleSurface {
     app: WeakEntity<TerminalApp>,
     focus: FocusHandle,
+    /// 常驻组件表（task 2.7 迁自 `TerminalApp`, embed change design D5；
+    /// D18: 被对齐读写的状态不得住窗口根）：session -> 上游组件实体；
+    /// 投影掉行即摘（实体销毁 → 自订阅随亡）。
+    pub components: HashMap<SessionId, Entity<GPUIAgentTerminal>>,
+    /// 组件身份强引用（S2：强引用住 GUI 映射表——投影掉行脱落即 sink
+    /// actor 自停；服务侧配对表 upgrade→None = 陈旧，attach 时替换）。
+    pub sinks: HashMap<SessionId, ActorRef<TerminalSink>>,
     /// 诊断/测试观测（task 4.4）：最近一次 render 读到的全局 Theme mode。
     /// 主题切换后重绘落新值 —— "控制台随全局 Theme 热切换"（spec:
     /// Theme change updates live sessions）的可观测面（test kit 无
@@ -43,6 +56,8 @@ impl ConsoleSurface {
         Self {
             app,
             focus: cx.focus_handle(),
+            components: HashMap::new(),
+            sinks: HashMap::new(),
             #[cfg(test)]
             rendered_mode: gpui_kit::component::theme::ThemeMode::default(),
         }
@@ -68,7 +83,7 @@ impl ConsoleSurface {
         let Some(active) = app.active_session() else {
             return (false, None, false, None);
         };
-        let comp = app.components.get(&active).cloned();
+        let comp = self.components.get(&active).cloned();
         let info = app
             .service_layer
             .sessions_view()

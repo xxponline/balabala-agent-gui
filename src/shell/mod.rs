@@ -285,7 +285,7 @@ impl cpp_language_service::CppHost for AppCppHost {
         let ws = self
             .app
             .upgrade()
-            .and_then(|a| a.read(cx).workspace.as_ref().map(|w| w.path.clone()));
+            .and_then(|a| a.read(cx).service_layer.workspace.workspace.as_ref().map(|w| w.path.clone()));
         let _ = self.app.update(cx, |app, _| {
             app.service_layer.submit_cpp_set_roots(roots, ws)
         });
@@ -329,7 +329,7 @@ impl cpp_language_service::ClangdConfigHost for AppClangdHost {
         let ws = self
             .app
             .upgrade()
-            .and_then(|a| a.read(cx).workspace.as_ref().map(|w| w.path.clone()));
+            .and_then(|a| a.read(cx).service_layer.workspace.workspace.as_ref().map(|w| w.path.clone()));
         let _ = self.app.update(cx, |app, _| {
             let _ = app.service_layer.submit_cpp_watch(ws);
         });
@@ -342,7 +342,7 @@ impl cpp_language_service::ClangdConfigHost for AppClangdHost {
         let ws = self
             .app
             .upgrade()
-            .and_then(|a| a.read(cx).workspace.as_ref().map(|w| w.path.clone()))
+            .and_then(|a| a.read(cx).service_layer.workspace.workspace.as_ref().map(|w| w.path.clone()))
             .unwrap_or_default();
         let _ = self.app.update(cx, |app, _| {
             let _ = app.service_layer.submit_cpp_set_clangd_path(ws, clangd_dir);
@@ -360,7 +360,7 @@ pub struct ShellParts {
     pub console_surface: Entity<crate::console_surface::ConsoleSurface>,
     /// 资产树面板 (notify 转发名单 + 一步焦点目标; app 持实体)。
     /// 改名 `asset_view` → `asset_overview`（task 5.3：与镜像字段
-    /// `service_layer.asset_view` 区分开 —— 那个才是数据）。
+    /// `service_layer.asset.asset_view` 区分开 —— 那个才是数据）。
     pub asset_overview: Entity<AssetOverview>,
     /// 书信面板（change add-missive-service task 4.4/5.2）：右槽 tab group
     /// 的第二签，读 service_layer 书信镜像。

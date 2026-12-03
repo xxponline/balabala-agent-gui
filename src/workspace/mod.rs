@@ -8,34 +8,7 @@
 pub mod history;
 pub mod store;
 
-use std::collections::HashSet;
-use std::path::PathBuf;
-
-/// 当前打开的工作区: 目录 + UI 折叠态。
-///
-/// 会话与 active 不在此存 — 一律读 AgentService 投影
-/// (`sessions_view()`, change solution-overview); 所属 Project 由
-/// `AgentEntity::project_root()` 即 cwd 决定 (spec: Session working
-/// directory)。
-pub struct Workspace {
-    /// 工作区目录绝对路径 (去重身份; 右树扫描根)。
-    pub path: PathBuf,
-    /// 折叠的 Project 行 (易失, 不持久化 — 对齐"折叠态不持久化"立场;
-    /// 纯 UI 层状态, 留本地 — 定案 2026-11-23)。
-    pub collapsed_projects: HashSet<PathBuf>,
-    /// 折叠的 Solution 行 (同上: 易失、不持久化)。
-    ///
-    /// 键 = `solution://<path>` 节点 id (change solution-overview D2 —
-    /// 与 project 行的裸路径键不同命名空间, 不会撞)。
-    pub collapsed_solutions: HashSet<String>,
-}
-
-impl Workspace {
-    pub fn new(path: PathBuf) -> Self {
-        Self {
-            path,
-            collapsed_projects: HashSet::new(),
-            collapsed_solutions: HashSet::new(),
-        }
-    }
-}
+// task 2.6 (D15): `Workspace` 实体迁 `view-model-layer`（模型区, 零 gpui）
+// —— 它是 `WorkspaceVM` 的字段类型, 与域状态同居; 本模块保留原路径
+// 兼容（`crate::workspace::Workspace`）与持久化分工（history/store）。
+pub use view_model_layer::Workspace;
