@@ -924,6 +924,87 @@ cargo test -p view-model-layer              # 无头可驱动(已绿)
 `Docs/glossary.md`【待定】同批候选。副作用需盯:gpui 在图里 = 编译期变重
 且**测试里碰 gpui 类型不会报错**,故类型面那条 grep 是硬门不可省。
 
+### D29  5.x 施工图:域 VM 直接当 `Entity`,pump 拆成 drain/dispatch 两段
+
+5.1–5.5 是同一堵墙(spec "每个域 SHALL 有一个薄 gpui 实体壳承载其状态"
++ "无关域翻转不得唤醒"):**六域状态必须从 `ViewModelRoot` 搬进 6 个
+gpui 实体**。体量实测:主 crate 185 处 `service_layer.<域>` 访问点
+(workspace 105 / bus_health 37 / asset 11 / sessions 15 / theme_pref 12)、
+`src/service_layer.rs` 2360 行含 293 处 `root.` 纯测试引用。
+
+**关键简化(省掉一层壳)**:不需要新写 `XxxShell { vm: XxxVM }` 包装
+—— `Entity<T>` 只要求 `T: 'static`,不要求 `Render`。因此
+`cx.new(|_| SessionsVM::default())` 直接得到 `Entity<SessionsVM>`,
+`Render` 仅视图需要。仓内已有先例:`TerminalApp.tabs:
+Entity<view_model_layer::TabsVM>`(3.2 落地)。**照抄该范式即可**。
+
+**pump 重组(这是唯一有设计决策的部分)**——现状 `root.pump_once()`
+既内部按台账归属分发、又返回 `InboundBatch`;状态搬走后 root 摸不到
+域台账,必须拆两段:
+
+```
+① root.drain() -> InboundBatch        // transport 只做三件事:
+   - mailbox drain + events_seen 计数
+   - STATE_CHANGE 臂: 更新 root.states, 并把"该补发哪个域的握手"
+     记进 root.watch(Domain -> bool) —— watch_sent 本就是 transport
+     事实(握手时序), 不是域状态, 迁 root 反而更贴 D25 分区
+   - 按 KIND 归组: 六域桶照旧; CONTROL/LUA_OP/CPP_OP → sessions 桶
+     (台账归属不变); ROUTE_ERROR → transport 桶
+② shell.dispatch(batch)                // 在 TerminalApp 里, 有 cx:
+   for (entity, bucket) in [...] {
+       if bucket.is_empty() { continue }          // ← 无关域零唤醒
+       let mut queue = vec![];
+       entity.update(cx, |vm, cx| {
+           for env in bucket { vm.on_event(&env, &mut queue); }
+           cx.notify();                            // ← 本域订阅者才醒
+       });
+       queue.drain(..).for_each(|n| self.bus_health...);   // notice 回根
+   }
+   // transport 桶: ROUTE_ERROR 逐域试配对(各域自查自己台账, 非本域
+   // corr = no-op), 未命中才落通用 notice; STATE_CHANGE 的补发用
+   // root.watch 判据发握手(manager 仍在 root)。
+```
+
+**逐域施工顺序**(每域一次提交,`cargo test` 绿再下一个;从
+"访问点最少"到"最多",让范式先在小域上定型):
+
+| 序 | 域 | 访问点 | 备注 |
+|---|---|---|---|
+| 1 | `lua` / `cpp` | 0(仅 root 内) | 纯搬家,先练兵 |
+| 2 | `missive` | 0 | 同上 |
+| 3 | `solution` | ~10 | `tree_view()` 读口改 `read(cx)` |
+| 4 | `asset` | 11 | `asset_view()` 同上 |
+| 5 | `sessions` | 15 | 含 `pending_select` / attach 三臂 |
+| 6 | `theme_pref` | 12 | 5.2 表单签名对齐 |
+| 7 | `workspace` | 105 | 压轴(69 处 `workspace.workspace`) |
+| 8 | `bus_health` | 37 | 5.5 压最后: 采样+脏门+threads_pipeline 注入 |
+
+**测试面策略(避免一次性重写 2360 行)**:
+- `service_layer.rs` 内的纯测试**保留原样**, 但被测对象从
+  `ServiceLayer`(会缩成薄壳)改为**直接构造域 VM** ——
+  `let mut vm = SessionsVM::default(); vm.on_event(...)`。这些测试本就
+  零 gpui, 搬完反而更纯(对齐 4.1/4.2 已完成的方向)。
+- 主 crate 侧测试里 `app.service_layer.<域>.<字段>` → 
+  `app.<域>_vm.read(cx).<字段>`; 已有大量测试在 `cx.update(|cx| …)`
+  闭包内, cx 唾手可得 —— 实测 185 处里约 8 成在闭包内。
+- 保留 `ServiceLayer` 作为**过渡门面**(Deref 转发), 但只转 transport
+  成员; 域字段留给新 Entity, 编译器会把遗漏点全部报出来。
+
+**验收门(与 5.x 任务原文一致)**:
+```
+grep -rn "service_layer\.\(sessions\|solution\|asset\|lua\|cpp\|missive\)"
+  src --include=*.rs | grep -v "^\S*test"        → 0
+grep -rn "service_layer" src/shell/mod.rs src/solution_overview \
+  src/solution_config src/log_viewer src/settings \
+  src/property_detail_manager                      → 0(目录已退役)
++ 新增: 连续两拍 bus_health 采样同值 → 观察者只唤醒一次 (5.5 脏门)
++ 既有: embed_* / center-tabs / theme_switch_* 断言零改写全绿
+```
+
+**为何单独立此图而不边做边定**:pump 的 drain/dispatch 切线是唯一的
+全局决策(watch_sent 归 root、ROUTE_ERROR 广播试配对), 定错了会在
+第 7 个域返工; 而定对之后每一步都是机械替换 + 编译器兜底。
+
 ## Migration Plan
 
 分四段,每段结束 `cargo test` 全绿(行为合同不变的承诺兑现处):

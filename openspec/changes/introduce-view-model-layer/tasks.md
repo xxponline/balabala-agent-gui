@@ -306,6 +306,19 @@
 > 进 `Entity` —— 与 task 1.5 同一堵墙(零 gpui 纯测试连 App 都没有)。
 > 状态迁壳(ServiceLayer 方法穿 cx + 纯测试改写)与本批一次性落,
 > 归档前兑现 spec "视图只经注入的 view-model 取数"。
+>
+> **施工图已定(2026-12-03, design D29)** —— 体量实测:185 处
+> `service_layer.<域>` 访问点 + `service_layer.rs` 2360 行含 293 处
+> 纯测试引用。三条关键裁定:①**不写 `XxxShell` 包装** ——
+> `Entity<T>` 只要求 `T: 'static`,域 VM 直接当实体
+> (`cx.new(|_| SessionsVM::default())`,先例 = 3.2 的 `tabs`);
+> ②pump 拆 `root.drain()`(transport 三件事 + `watch: Domain->bool`
+> 归 root)与 `shell.dispatch(batch)`(空桶零唤醒 + 本域 notify);
+> ③`service_layer.rs` 纯测试保留但改直构域 VM(更纯, 非重写)。
+> 逐域顺序 lua/cpp → missive → solution → asset → sessions →
+> theme_pref → workspace → bus_health, 每域一提交。
+> **未开工**:开工需一次性吃掉 6–8 小时连续改造, 半途停会留下不编译
+> 的树; 故在 26/31 的干净点上定格, 由下一轮按图施工。
 > 编号已改 5.x(原 2.x)以消除校验告警;源码注释中的旧引用同步改写。
 
 - [ ] 5.1 `solution_overview` 改注入(原 2.1) SessionsVM/SolutionVM 句柄:删除渲染时
