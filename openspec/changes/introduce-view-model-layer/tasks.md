@@ -220,13 +220,29 @@
 
 ## 4. 测试分层、收尾与生命周期定案
 
-- [ ] 4.1 首批域(missive/lua/cpp)断言下移 view-model-layer 无头测试:
+- [x] 4.1 首批域(missive/lua/cpp)断言下移 view-model-layer 无头测试:
       `root.pump_once()` + stub 服务驱动 corr 配对/握手补发/陈旧丢弃;
       验证:主 crate 对应 debug 测试瘦身至壳层冒烟,新旧两套同断言语义全绿。
-- [ ] 4.2 其余域(sessions/solution/asset/workspace/config)断言下移;
+      —— **注(4.1)**:VM 落 8 条无头域测试 (lua 3: corr 配对/陈旧静默/
+      快照整包替换; cpp 2: 配对+丢陈旧、lua/cpp **台账按域隔离**——D21
+      "不拆"的反证面; missive 2: 在途配对序号单调、changed 不推 debug
+      结果) + `pump_once_resends_watches_after_available` (bootstrap 真
+      服务 + 轮泵等六域 watch 守卫置位, 握手补发的 crate 级钉)。主 crate
+      debug 测试群**保留**——其本体是宿主缝+渲染 (壳层位), 台账语义以
+      VM 批为权威源, 无整段可删。
+- [x] 4.2 其余域(sessions/solution/asset/workspace/config)断言下移;
       签族断言以 `PaneTree` 为假面下移(D21);主 crate `open_app` 样板
       收敛为一份共享 helper(消 debug 本地副本);验证:app.rs 测试模块
       行数显著收缩且全套绿;共享样板唯一。
+      —— **注(4.2)**:solution 台账四臂 (load 队列不算成功/失败按
+      action_id 路由/成功入自关队/类型错配点名) + git 徽标 badge_key
+      归一 + label 同源; asset 镜像整包替换; config route_error 配对
+      (`on_route_error` 转 pub(crate) 供根级测试直驱)。workspace 族
+      早在 2.6/2.8 齐备。`src/test_kit.rs` 落地: open_app 空态钉/
+      sized 变体/boot_history hermetic 钉/center_tabs/console_id/render
+      —— 九份 open_app 副本改一行委托 (menu_tests 曾被贪婪正则咬坏已
+      回滚重做), app.rs 本体不动 (原始样板即其 tests)。测试行数净减
+      ~180, 断言零改写; 593/0 零 unused 警告。
 - [ ] 4.3 真 dock 冒烟 3~5 条钉库语义:`InsertTarget::Tabs{ix: None}` 尾插、
       单签 + `title_bar()==false` 不画标题栏、关签回边落账;
       验证:这几条在无头层无法覆盖,须在 headed/`TestAppContext` 下绿。

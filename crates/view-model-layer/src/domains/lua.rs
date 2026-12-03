@@ -49,3 +49,75 @@ impl LuaVM {
         }
     }
 }
+
+#[cfg(test)]
+mod ledger_tests {
+    //! task 4.1 断言下移: lua 台账的 VM 级钉 (无窗、无总线, 合成信封)。
+    //! 主 crate `debug::lua_index_tests` 保留其壳层位 (宿主缝 + 渲染),
+    //! 台账语义以本批为权威源。
+
+    use super::*;
+    use service_manager::{Address, InstanceId, Payload, Route, ServiceName};
+
+    fn reply<T: 'static + Send + Sync>(corr: Corr, kind: &'static str, payload: T) -> Envelope {
+        Envelope::new(
+            Route::Service(ServiceName::from("gui")),
+            Address::instance(InstanceId(9)),
+            kind,
+            Payload::new(payload),
+        )
+        .with_corr(corr)
+    }
+
+    fn hits(query: &str) -> SearchHits {
+        SearchHits { query: query.to_string(), hits: Vec::new() }
+    }
+
+    /// corr 配对: 在途回执落镜像并销账; 同 corr 重放不再落 (双保险 1)。
+    #[test]
+    fn search_reply_pairs_by_corr_and_single_lands() {
+        let mut vm = LuaVM::default();
+        vm.pending_search.insert(Corr(1), "foo".into());
+        let mut n = Vec::new();
+        vm.on_event(&reply(Corr(1), KIND_LUA_SEARCH_REPLY, hits("foo")), &mut n);
+        assert_eq!(vm.lua_hits.as_ref().map(|(q, _)| q.as_str()), Some("foo"));
+        assert!(vm.pending_search.is_empty(), "落账即销");
+        vm.on_event(&reply(Corr(1), KIND_LUA_SEARCH_REPLY, hits("foo")), &mut n);
+        assert_eq!(n.len(), 0, "本域失败静默");
+    }
+
+    /// 陈旧丢弃: 未入账 corr (被新 submit 覆盖/迟到旧件) → 不碰镜像
+    /// 不进 notice (spec: 陈旧回执不覆盖当前查询, no error is shown)。
+    #[test]
+    fn stale_reply_is_swallowed() {
+        let mut vm = LuaVM::default();
+        vm.pending_search.insert(Corr(2), "bar".into());
+        let mut n = Vec::new();
+        vm.on_event(&reply(Corr(1), KIND_LUA_SEARCH_REPLY, hits("old")), &mut n);
+        assert!(vm.lua_hits.is_none(), "陈旧件不落镜像");
+        assert!(vm.pending_search.contains_key(&Corr(2)), "在途台账不动");
+        assert!(n.is_empty());
+    }
+
+    /// 索引快照镜像: index_changed 整包替换 (推送自带全量, 无合并逻辑)。
+    #[test]
+    fn index_changed_replaces_mirror() {
+        let mut vm = LuaVM::default();
+        let snap = IndexSnapshot {
+            status: lua_language_service::IndexStatus {
+                roots: vec![std::path::PathBuf::from("/l")],
+                file_count: 3,
+                elapsed_ms: Some(7),
+                phase: lua_language_service::IndexPhase::Idle,
+                error: None,
+            },
+            diagnostics: std::sync::Arc::from(Vec::new().into_boxed_slice()),
+        };
+        let mut n = Vec::new();
+        vm.on_event(
+            &reply(Corr(5), KIND_LUA_INDEX_CHANGED, snap.clone()),
+            &mut n,
+        );
+        assert_eq!(vm.lua_view.as_ref(), Some(&snap));
+    }
+}

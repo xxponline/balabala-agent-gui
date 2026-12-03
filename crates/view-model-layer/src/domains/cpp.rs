@@ -47,3 +47,71 @@ impl CppVM {
         }
     }
 }
+
+#[cfg(test)]
+mod ledger_tests {
+    //! task 4.1 断言下移: cpp 台账 VM 级钉 (lua 同款, **独立台账** ——
+    //! 两会话互不清账, design D21"不拆"的反证面: 拆了才要跨实体对齐)。
+
+    use super::*;
+    use service_manager::{Address, InstanceId, Payload, Route, ServiceName};
+
+    fn reply<T: 'static + Send + Sync>(corr: Corr, kind: &'static str, payload: T) -> Envelope {
+        Envelope::new(
+            Route::Service(ServiceName::from("gui")),
+            Address::instance(InstanceId(9)),
+            kind,
+            Payload::new(payload),
+        )
+        .with_corr(corr)
+    }
+
+    /// cpp 搜索回执按 corr 配对; 未入账陈旧件静默丢。
+    #[test]
+    fn cpp_search_pairing_and_stale_drop() {
+        let mut vm = CppVM::default();
+        vm.pending_cpp_search.insert(Corr(11), "Widget".into());
+        let mut n = Vec::new();
+        vm.on_event(
+            &reply(
+                Corr(9),
+                KIND_CPP_SEARCH_REPLY,
+                CppSearchHits { query: "stale".into(), hits: Vec::new() },
+            ),
+            &mut n,
+        );
+        assert!(vm.cpp_hits.is_none(), "陈旧不落");
+        vm.on_event(
+            &reply(
+                Corr(11),
+                KIND_CPP_SEARCH_REPLY,
+                CppSearchHits { query: "Widget".into(), hits: Vec::new() },
+            ),
+            &mut n,
+        );
+        assert_eq!(vm.cpp_hits.as_ref().map(|(q, _)| q.as_str()), Some("Widget"));
+        assert!(vm.pending_cpp_search.is_empty());
+    }
+
+    /// lua/cpp 台账互不干扰: 同一 Corr 号在两域各自独立配对。
+    #[test]
+    fn ledgers_are_independent_across_domains() {
+        let mut cpp = CppVM::default();
+        let mut lua = crate::domains::lua::LuaVM::default();
+        cpp.pending_cpp_search.insert(Corr(1), "c".into());
+        lua.pending_search.insert(Corr(1), "l".into());
+        let mut n = Vec::new();
+        cpp.on_event(
+            &reply(
+                Corr(1),
+                KIND_CPP_SEARCH_REPLY,
+                CppSearchHits { query: "c".into(), hits: Vec::new() },
+            ),
+            &mut n,
+        );
+        // lua 的 corr(1) 未被 cpp 消费 —— 仍在其台账
+        assert!(lua.pending_search.contains_key(&Corr(1)), "台账按域隔离");
+        assert!(cpp.cpp_hits.is_some());
+        assert!(lua.lua_hits.is_none());
+    }
+}

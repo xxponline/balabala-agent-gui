@@ -15,32 +15,12 @@ use gpui_kit::base::dock::PanelId;
 use gpui_kit::base::dock::layout::PaneRef;
 use gpui_kit::component::dock::DockPlacement;
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{
-    AnyWindowHandle, AppContext, Bounds, Entity, Point, TestAppContext, WindowBounds,
-    WindowOptions, px, size,
-};
+use gpui_kit::{AnyWindowHandle, AppContext, Entity, TestAppContext};
 use service_manager::ServiceState;
 
 use crate::app::TerminalApp;
 use crate::workspace::Workspace;
 
-fn open_app(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<TerminalApp>) {
-    cx.update(gpui_kit::init);
-    cx.update(|cx| {
-        gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds {
-                    origin: Point::default(),
-                    size: size(px(1100.), px(700.)),
-                })),
-                ..Default::default()
-            },
-            cx,
-            |window, cx| cx.new(|cx| TerminalApp::new(window, cx, None).expect("app 启动")),
-        )
-        .expect("open test window")
-    })
-}
 
 fn render_texts(handle: AnyWindowHandle, cx: &mut TestAppContext) -> Vec<String> {
     cx.update_window(handle, |_, window, cx| {
@@ -301,4 +281,9 @@ fn view_menu_assets_entry_reopens_with_asset_tab(cx: &mut TestAppContext) {
     });
     assert!(open, "重开右槽");
     assert_eq!(active, Some(asset_id), "资产签 active");
+}
+
+fn open_app(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<TerminalApp>) {
+    // task 4.2: 原 1100×700 口径经 kit 定尺寸 (不清 workspace)
+    crate::test_kit::open_app_sized(cx, 1100., 700.)
 }

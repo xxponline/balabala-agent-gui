@@ -626,7 +626,7 @@ impl ViewModelRoot {
 
     /// `KIND_ROUTE_ERROR` 臂（横扫五张台账，选项 B 留 transport 层）：
     /// ask 失败/超时按 corr 逐台账配对点名 —— 配对键分属各域，路由归根。
-    fn on_route_error(&mut self, env: &Envelope) {
+    pub(crate) fn on_route_error(&mut self, env: &Envelope) {
         let msg = env
             .downcast::<RouteError>()
             .map(|e| e.to_string())

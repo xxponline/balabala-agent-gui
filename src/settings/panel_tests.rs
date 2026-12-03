@@ -8,11 +8,7 @@ use gpui_kit::base::dock::PanelId;
 use gpui_kit::App;
 use gpui_kit::component::dock::{DockPlacement, PanelHandle};
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{
-    AnyView, AnyWindowHandle, AppContext, Bounds, Context, Entity, Focusable, IntoElement,
-    OwnedMenuItem, ParentElement, Point, Render, TestAppContext, Window, WindowBounds,
-    WindowOptions, div, px, size,
-};
+use gpui_kit::{AnyView, AnyWindowHandle, AppContext, Context, Entity, Focusable, IntoElement, OwnedMenuItem, ParentElement, Render, TestAppContext, Window, div};
 
 use crate::app::TerminalApp;
 use crate::settings::{self, ConfigPanel, OpenConfigPanel, panel::SettingsPanel};
@@ -42,27 +38,6 @@ fn register_stub(id: &'static str, title: &'static str) {
 
 // ---------- 样板 (menu_tests/panel_tests 同款, 本地副本) ----------
 
-fn open_app(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<TerminalApp>) {
-    cx.update(gpui_kit::init);
-    let (handle, app) = cx.update(|cx| {
-        gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds {
-                    origin: Point::default(),
-                    size: size(px(1000.), px(600.)),
-                })),
-                ..Default::default()
-            },
-            cx,
-            |window, cx| cx.new(|cx| TerminalApp::new(window, cx, None).expect("app 启动")),
-        )
-        .expect("open test window")
-    });
-    app.update(cx, |app, _| {
-        app.service_layer.workspace.workspace = None;
-    });
-    (handle, app)
-}
 
 /// 中心 tab 组 (panels 预序, active_ix) — 签序断言的观测口。
 fn center_tabs(cx: &mut TestAppContext, app: &Entity<TerminalApp>) -> (Vec<PanelId>, usize) {
@@ -320,4 +295,9 @@ fn cpp_clangd_panel_lists_in_menu_and_opens_via_action(cx: &mut TestAppContext) 
     let panel = panel_entity(cx, &app, "cpp.clangd");
     let title = cx.update(|cx| panel.read(cx).title.clone());
     assert_eq!(title.as_str(), "C++ (clangd)", "签标题 = 注册标题");
+}
+
+fn open_app(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<TerminalApp>) {
+    // task 4.2: 样板单源 `crate::test_kit` (空态钉口径)
+    crate::test_kit::open_app(cx)
 }

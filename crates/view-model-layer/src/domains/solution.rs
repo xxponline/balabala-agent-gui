@@ -183,3 +183,116 @@ mod gate_tests {
         assert_eq!(worktree_gate(PathBuf::from("/stray").as_path(), &p, &s2), None);
     }
 }
+
+#[cfg(test)]
+mod ledger_tests {
+    //! task 4.2 断言下移: solution 台账四臂 (load 队列 / 成功自关 /
+    //! 失败按 id 路由 / git 徽标+文案) 的 VM 级权威钉。
+
+    use super::*;
+    use service_manager::{Address, InstanceId, Payload, Route, ServiceName};
+    use solution_service::contract::{OpError, RepoStatus, KIND_OP_REPLY};
+
+    fn reply<T: 'static + Send + Sync>(corr: Corr, payload: T) -> Envelope {
+        Envelope::new(
+            Route::Service(ServiceName::from("gui")),
+            Address::instance(InstanceId(9)),
+            KIND_OP_REPLY,
+            Payload::new(payload),
+        )
+        .with_corr(corr)
+    }
+    fn tell<T: 'static + Send + Sync>(kind: &'static str, payload: T) -> Envelope {
+        Envelope::new(
+            Route::Service(ServiceName::from("gui")),
+            Address::instance(InstanceId(9)),
+            kind,
+            Payload::new(payload),
+        )
+    }
+
+    /// load 臂: pending_loads 在册的回执进 load_results 队列 (打开链路
+    /// pull 消费), 不入成功队列; 镜像随回执自带快照零回程。
+    #[test]
+    fn load_reply_lands_queue_not_successes() {
+        let mut vm = SolutionVM::default();
+        vm.pending_loads.insert(Corr(1));
+        let mut n = Vec::new();
+        vm.on_event(&reply::<SolOpResult>(Corr(1), Ok(TreeSnapshot::default())), &mut n);
+        assert_eq!(vm.load_results.len(), 1, "队列落账");
+        assert!(vm.sol_successes.is_empty(), "load 不算操作成功");
+        assert!(vm.tree_view.is_some(), "回执自带镜像");
+        assert!(n.is_empty());
+    }
+
+    /// 失败臂: notice 路由键 = action_id (非文案), label 只进文本 (D7)。
+    #[test]
+    fn failure_routes_by_action_id_not_label() {
+        let mut vm = SolutionVM::default();
+        vm.pending_sol_ops
+            .insert(Corr(2), ("add-solution".into(), "添加 solution".into()));
+        let mut n = Vec::new();
+        vm.on_event(
+            &reply::<SolOpResult>(Corr(2), Err(OpError::Persist("boom".into()))),
+            &mut n,
+        );
+        let (id, text) = n.pop().expect("notice 落账");
+        assert_eq!(id.as_deref(), Some("add-solution"), "路由按 id");
+        assert!(text.contains("添加 solution") && text.contains("boom"), "文案含 label+原因");
+        assert!(vm.pending_sol_ops.is_empty(), "销账");
+    }
+
+    /// 成功臂: 非 load 的 Ok 配对 → 成功队列 (表单签自关的判据)。
+    #[test]
+    fn success_enqueues_action_id() {
+        let mut vm = SolutionVM::default();
+        vm.pending_sol_ops
+            .insert(Corr(3), ("add-solution".into(), "添加 solution".into()));
+        let mut n = Vec::new();
+        vm.on_event(&reply::<SolOpResult>(Corr(3), Ok(TreeSnapshot::default())), &mut n);
+        assert_eq!(vm.sol_successes, vec!["add-solution".to_string()]);
+        assert!(n.is_empty(), "成功零噪音");
+    }
+
+    /// 类型错配臂: 载荷下不对 → 按 id 点名"回执类型不匹配", 不 panic。
+    #[test]
+    fn type_mismatch_names_action() {
+        let mut vm = SolutionVM::default();
+        vm.pending_sol_ops
+            .insert(Corr(4), ("git.pull".into(), "拉取".into()));
+        let mut n = Vec::new();
+        vm.on_event(&reply(Corr(4), 42u32), &mut n);
+        assert!(n.iter().any(|(id, t)| id.as_deref() == Some("git.pull")
+            && t.contains("类型不匹配")), "{n:?}");
+    }
+
+    /// git 完成 tell: 徽标键经 badge_key 归一 (正反斜杠同键) + 文案走
+    /// action_label 同源表 (未知 id 回退裸 id)。
+    #[test]
+    fn git_finished_badges_and_label() {
+        let mut vm = SolutionVM::default();
+        let mut n = Vec::new();
+        vm.on_event(
+            &tell(
+                KIND_GIT_OP_FINISHED,
+                GitOpFinished {
+                    action_id: "git.push".into(),
+                    target: "C:\\repo\\wt".into(),
+                    ok: false,
+                    detail: "rejected".into(),
+                    statuses: vec![
+                        RepoStatus { path: "C:\\repo\\wt".into(), state: RepoState::Conflict },
+                        RepoStatus { path: "C:/repo/wt".into(), state: RepoState::Clean },
+                    ],
+                },
+            ),
+            &mut n,
+        );
+        let k = badge_key("C:/repo/wt");
+        assert_eq!(vm.repo_status.get(&k), Some(&RepoState::Clean), "同键覆盖, 不双记");
+        assert_eq!(vm.repo_status.len(), 1, "归一后单键");
+        let (id, text) = n.pop().expect("失败点名");
+        assert_eq!(id.as_deref(), Some("git.push"));
+        assert!(text.contains("rejected"));
+    }
+}

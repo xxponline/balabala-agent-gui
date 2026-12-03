@@ -20,10 +20,7 @@ use std::time::Duration;
 use gpui_kit::base::dock::PanelId;
 use gpui_kit::component::dock::PanelHandle;
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{
-    AnyWindowHandle, AppContext, Bounds, Entity, Point, TestAppContext, WindowBounds, WindowOptions,
-    px, size,
-};
+use gpui_kit::{AnyWindowHandle, AppContext, Entity, TestAppContext};
 
 use crate::app::TerminalApp;
 use crate::debug::DebugSection;
@@ -59,27 +56,6 @@ fn clear_inject() {
 
 // ---------- helper (panel_tests 同款副本) ----------
 
-fn open_app(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<TerminalApp>) {
-    cx.update(gpui_kit::init);
-    let (handle, app) = cx.update(|cx| {
-        gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds {
-                    origin: Point::default(),
-                    size: size(px(1000.), px(600.)),
-                })),
-                ..Default::default()
-            },
-            cx,
-            |window, cx| cx.new(|cx| TerminalApp::new(window, cx, None).expect("app 启动")),
-        )
-        .expect("open test window")
-    });
-    app.update(cx, |app, _| {
-        app.service_layer.workspace.workspace = None;
-    });
-    (handle, app)
-}
 
 /// 走平行入口开一个 section (真实调用链: update_window → app.update)。
 fn open_section_in(
@@ -242,4 +218,9 @@ fn renders_metrics_unavailable_and_invisible_stops_sampling(cx: &mut TestAppCont
     cx.executor().advance_clock(Duration::from_secs(3));
     cx.run_until_parked();
     assert_eq!(os_query_calls(), closed_base, "关闭页签即不采样 (closed)");
+}
+
+fn open_app(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<TerminalApp>) {
+    // task 4.2: 样板单源 `crate::test_kit` (空态钉口径)
+    crate::test_kit::open_app(cx)
 }

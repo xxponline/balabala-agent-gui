@@ -827,7 +827,6 @@ fn failure_reply_after_close_still_surfaces_notice(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn unrelated_align_keeps_form_input_focus(cx: &mut TestAppContext) {
     use gpui_kit::Focusable;
-    use gpui_kit::test::TestWindowExt;
 
     let (handle, app) = open_app(cx);
     cx.run_until_parked();

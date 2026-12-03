@@ -18,10 +18,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::component::dock::PanelHandle;
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{
-    AnyWindowHandle, AppContext, Bounds, Entity, Point, TestAppContext, WindowBounds,
-    WindowOptions, px, size,
-};
+use gpui_kit::{AnyWindowHandle, AppContext, Entity, TestAppContext};
 
 use crate::app::TerminalApp;
 use crate::debug::panel::DebugSectionPanel;
@@ -30,27 +27,6 @@ use cpp_language_service::IndexPhase as CppPhase;
 
 // ---------- helper (lua_index_tests 同款副本) ----------
 
-fn open_app(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<TerminalApp>) {
-    cx.update(gpui_kit::init);
-    let (handle, app) = cx.update(|cx| {
-        gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds {
-                    origin: Point::default(),
-                    size: size(px(1000.), px(600.)),
-                })),
-                ..Default::default()
-            },
-            cx,
-            |window, cx| cx.new(|cx| TerminalApp::new(window, cx, None).expect("app 启动")),
-        )
-        .expect("open test window")
-    });
-    app.update(cx, |app, _| {
-        app.service_layer.workspace.workspace = None;
-    });
-    (handle, app)
-}
 
 /// 走平行入口开一个 section (真实调用链)。
 fn open_section_in(
@@ -244,4 +220,9 @@ fn cpp_index_section_open_configure_inject_and_render(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(&ws);
     let _ = std::fs::remove_dir_all(&fx);
     let _ = std::fs::remove_dir_all(&stub);
+}
+
+fn open_app(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<TerminalApp>) {
+    // task 4.2: 样板单源 `crate::test_kit` (空态钉口径)
+    crate::test_kit::open_app(cx)
 }

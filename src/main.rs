@@ -27,6 +27,7 @@ mod console_surface;
 mod shell;
 mod solution_overview;
 mod theme_preference;
+mod test_kit; // 共享测试样板 (task 4.2, cfg(test))
 mod ui;
 mod workspace;
 // 启动关卡 (launcher-startup): 启动阶段唯一窗口, 先于主窗

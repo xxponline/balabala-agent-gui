@@ -29,3 +29,39 @@ impl AssetVM {
         }
     }
 }
+
+#[cfg(test)]
+mod mirror_tests {
+    //! task 4.2 断言下移: asset 镜像整包替换语义 (无合并、无失败面)。
+
+    use super::*;
+    use service_manager::{Address, InstanceId, Payload, Route, ServiceName};
+
+    #[test]
+    fn tree_changed_replaces_mirror_wholesale() {
+        let mut vm = AssetVM::default();
+        let env = Envelope::new(
+            Route::Service(ServiceName::from("gui")),
+            Address::instance(InstanceId(9)),
+            KIND_ASSET_CHANGED,
+            Payload::new(AstTreeChanged(asset_service::contract::TreeSnapshot {
+                state: asset_service::contract::AssetState::Forest { nodes: Vec::new() },
+                generation: 1,
+            })),
+        );
+        let mut n = Vec::new();
+        vm.on_event(&env, &mut n);
+        assert!(vm.asset_view.is_some(), "changed 落镜像");
+        // 其它 kind 一律不动
+        let other = Envelope::new(
+            Route::Service(ServiceName::from("gui")),
+            Address::instance(InstanceId(9)),
+            "unrelated",
+            Payload::new(0u8),
+        );
+        let before = vm.asset_view.is_some();
+        vm.on_event(&other, &mut n);
+        assert_eq!(vm.asset_view.is_some(), before);
+        assert!(n.is_empty(), "本域零 notice 面");
+    }
+}

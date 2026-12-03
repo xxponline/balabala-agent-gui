@@ -45,3 +45,67 @@ fn bootstrap_loads_core_and_six_services() {
         let _ = root.listener.drain();
     }
 }
+
+/// task 4.1 断言下移: 六域 watch 握手补发在 **root.pump_once** 层的无头钉
+/// —— 刚 load 的实例仍 loading, tell 被 fail-fast 拒; Available 状态
+/// 事件到达的那拍补发 (一次性守卫)。主 crate 同款测试保留其装配位。
+#[test]
+fn pump_once_resends_watches_after_available() {
+    let dir = temp_scan("watch");
+    let mut root =
+        ViewModelRoot::bootstrap(&dir, agent_service::service::agent_service_factory)
+            .expect("bootstrap");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    loop {
+        root.pump_once();
+        let done = root.sessions.watch_sent
+            && root.solution.solution_watch_sent
+            && root.lua.lua_watch_sent
+            && root.cpp.cpp_watch_sent
+            && root.missive.missive_watch_sent;
+        if done {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "watch 握手未在窗口内补齐");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    // 二次守卫: 已发位不因再泵翻转 (一次性)
+    for _ in 0..3 {
+        root.pump_once();
+    }
+    assert!(root.sessions.watch_sent && root.lua.lua_watch_sent);
+}
+
+/// task 4.2 断言下移: 配置 ask 的 route_error 配对 (根级台账横扫臂的
+/// config 分支) —— 点名 label、销账、无悬挂。
+#[test]
+fn route_error_pairs_config_ledger() {
+    let dir = temp_scan("cfgerr");
+    let mut root =
+        ViewModelRoot::bootstrap(&dir, agent_service::service::agent_service_factory)
+            .expect("bootstrap");
+    let corr = {
+        use service_manager::{Corr, Payload, Route};
+        // 直接入账模拟 submit 后态 (总线往返属主 crate 集成层)
+        let c = Corr(4242);
+        root.config.pending_config.insert(c, "主题设置");
+        let from = root.listener.address().clone();
+        let env = Envelope::new(
+            Route::Service("config-fake".into()),
+            from,
+            service_manager::KIND_ROUTE_ERROR,
+            Payload::new(service_manager::RouteError::Timeout),
+        )
+        .with_corr(c);
+        root.on_route_error(&env);
+        assert!(!root.config.pending_config.contains_key(&c), "配对销账");
+        let hit = root
+            .bus_health
+            .queue
+            .iter()
+            .any(|(_, t)| t.contains("主题设置") && t.contains("失败"));
+        assert!(hit, "按 label 点名: {:?}", root.bus_health.queue);
+        c
+    };
+    let _ = corr;
+}

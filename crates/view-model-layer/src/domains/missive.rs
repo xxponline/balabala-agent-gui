@@ -57,3 +57,49 @@ impl MissiveVM {
         }
     }
 }
+
+#[cfg(test)]
+mod ledger_tests {
+    //! task 4.1 断言下移: missive debug 调用台账的 VM 级钉 —— 在途配对、
+    //! 非在途静默、序号单调 (视图按序号 O(1) 失效检测的真值源)。
+
+    use super::*;
+    use service_manager::{Address, InstanceId, Payload, Route, ServiceName};
+
+    fn reply<T: 'static + Send + Sync>(corr: Corr, kind: &'static str, payload: T) -> Envelope {
+        Envelope::new(
+            Route::Service(ServiceName::from("gui")),
+            Address::instance(InstanceId(9)),
+            kind,
+            Payload::new(payload),
+        )
+        .with_corr(corr)
+    }
+
+    /// 在途 debug 回执: 销账 + 序号 +1 + 结果落位; 同 corr 重放不再加序。
+    #[test]
+    fn debug_reply_pairs_and_seq_monotonic() {
+        let mut vm = MissiveVM::default();
+        vm.pending_missive_debug = Some(Corr(4));
+        let mut n = Vec::new();
+        let ok: MissiveOpResult = Ok(MissiveSnapshot::default());
+        vm.on_event(&reply(Corr(4), KIND_MISSIVE_REPLY, ok.clone()), &mut n);
+        assert!(vm.pending_missive_debug.is_none(), "配对销账");
+        assert_eq!(vm.missive_debug_seq, 1);
+        assert!(vm.missive_debug_result.as_ref().is_some_and(|(s, _)| *s == 1));
+        vm.on_event(&reply(Corr(4), KIND_MISSIVE_REPLY, ok), &mut n);
+        assert_eq!(vm.missive_debug_seq, 1, "非在途 corr 静默 (重放无害)");
+    }
+
+    /// 视图镜像整包替换 + 序号隔离 (changed 不推 debug 结果)。
+    #[test]
+    fn changed_updates_view_only() {
+        let mut vm = MissiveVM::default();
+        let mut snap = MissiveSnapshot::default();
+        snap.generation = 7;
+        let mut n = Vec::new();
+        vm.on_event(&reply(Corr(1), KIND_MISSIVE_CHANGED, MissivesChanged(snap.clone())), &mut n);
+        assert_eq!(vm.missive_view.as_ref().map(|s| s.generation), Some(7));
+        assert_eq!(vm.missive_debug_seq, 0, "changed 不动 debug 序号");
+    }
+}

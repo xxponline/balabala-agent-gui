@@ -14,11 +14,7 @@ use gpui_kit::App;
 use gpui_kit::base::dock::PanelId;
 use gpui_kit::component::dock::{BasePanel, DockPlacement, PanelHandle};
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{
-    AnyView, AnyWindowHandle, AppContext, Bounds, Context, Entity, Focusable, IntoElement,
-    ParentElement, Point, Render, TestAppContext, Window, WindowBounds, WindowOptions, div, px,
-    size,
-};
+use gpui_kit::{AnyView, AnyWindowHandle, AppContext, Context, Entity, Focusable, IntoElement, ParentElement, Render, TestAppContext, Window, div};
 
 use crate::app::TerminalApp;
 use crate::debug::panel::DebugSectionPanel;
@@ -53,30 +49,6 @@ fn register_stub(id: &'static str, title: &'static str) {
 }
 
 // ---------- 样板 (center tab_tests 同款, 本地副本; 4.2 收敛共享) ----------
-
-/// 起完整 app (隔离全局历史/外部配置, pdm open_app 同款)。
-fn open_app(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<TerminalApp>) {
-    cx.update(gpui_kit::init);
-    let (handle, app) = cx.update(|cx| {
-        gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds {
-                    origin: Point::default(),
-                    size: size(px(1000.), px(600.)),
-                })),
-                ..Default::default()
-            },
-            cx,
-            |window, cx| cx.new(|cx| TerminalApp::new(window, cx, None).expect("app 启动")),
-        )
-        .expect("open test window")
-    });
-    app.update(cx, |app, _| {
-        app.service_layer.workspace.workspace = None;
-    });
-    (handle, app)
-}
-
 /// 中心 tab 组 (panels 预序, active_ix) — 签序断言的观测口。
 fn center_tabs(cx: &mut TestAppContext, app: &Entity<TerminalApp>) -> (Vec<PanelId>, usize) {
     cx.update(|cx| {
@@ -419,4 +391,9 @@ fn missives_section_opens_as_a_center_tab(cx: &mut TestAppContext) {
             "missives section 须含 {expect:?}: {texts:?}"
         );
     }
+}
+
+fn open_app(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<TerminalApp>) {
+    // task 4.2: 样板单源 `crate::test_kit` (空态钉口径)
+    crate::test_kit::open_app(cx)
 }

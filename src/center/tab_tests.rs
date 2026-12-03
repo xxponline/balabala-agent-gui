@@ -9,44 +9,8 @@ use crate::app::TerminalApp;
 use gpui_kit::component::dock::BasePanel;
 use gpui_kit::component::dock::PanelHandle;
 use gpui_kit::test::{TestQueryExt, TestWindowExt};
-use gpui_kit::{
-    AnyWindowHandle, AppContext, Bounds, Focusable, Point, TestAppContext, WindowBounds,
-    WindowOptions, px, size,
-};
+use gpui_kit::{AnyWindowHandle, AppContext, Focusable, TestAppContext};
 use std::path::PathBuf;
-
-/// 起完整 app（隔离全局历史/外部配置, 模式同 tree tests）。
-fn open_app(
-    cx: &mut TestAppContext,
-) -> (AnyWindowHandle, gpui_kit::Entity<TerminalApp>) {
-    cx.update(gpui_kit::init);
-    let (handle, app) = cx.update(|cx| {
-        gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds {
-                    origin: Point::default(),
-                    size: size(px(1000.), px(600.)),
-                })),
-                ..Default::default()
-            },
-            cx,
-            |window, cx| cx.new(|cx| TerminalApp::new(window, cx, None).expect("app 启动")),
-        )
-        .expect("open test window")
-    });
-    app.update(cx, |app, _| {
-        app.service_layer.workspace.workspace = None;
-    });
-    (handle, app)
-}
-
-fn render(handle: AnyWindowHandle, cx: &mut TestAppContext) {
-    cx.update_window(handle, |_, window, cx| {
-        window.render_frame(cx);
-    })
-    .expect("update window");
-    cx.run_until_parked();
-}
 
 /// 中心 tab 组 (panels 预序, active_ix) — 签序断言的观测口。
 fn center_tabs(
@@ -818,3 +782,16 @@ fn md_rendered_view_renders_format(cx: &mut TestAppContext) {
 
 // ---------- 5.x 焦点/键盘跟随 active tab ----------
 
+fn open_app(
+    cx: &mut TestAppContext,
+) -> (
+    AnyWindowHandle,
+    gpui_kit::Entity<TerminalApp>,
+) {
+    // task 4.2: 样板单源 `crate::test_kit`
+    crate::test_kit::open_app(cx)
+}
+
+fn render(handle: AnyWindowHandle, cx: &mut TestAppContext) {
+    crate::test_kit::render(handle, cx)
+}

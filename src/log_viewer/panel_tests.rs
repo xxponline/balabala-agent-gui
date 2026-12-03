@@ -15,10 +15,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use gpui_kit::base::dock::PanelId;
 use gpui_kit::component::dock::DockPlacement;
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{
-    AnyWindowHandle, AppContext, Bounds, Entity, Point, TestAppContext, WindowBounds,
-    WindowOptions, px, size,
-};
+use gpui_kit::{AnyWindowHandle, AppContext, Entity, TestAppContext};
 
 use crate::app::TerminalApp;
 use crate::log_viewer::{FilterState, LOG_VIEWER_TAB_KEY, filtered};
@@ -34,36 +31,6 @@ fn fresh_history_path() -> std::path::PathBuf {
     p
 }
 
-fn open_app(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<TerminalApp>) {
-    cx.update(gpui_kit::init);
-    let history = fresh_history_path();
-    let (handle, app) = cx.update(|cx| {
-        gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds {
-                    origin: Point::default(),
-                    size: size(px(1000.), px(600.)),
-                })),
-                ..Default::default()
-            },
-            cx,
-            |window, cx| {
-                cx.new(|cx| {
-                    TerminalApp::new_inner(
-                        window,
-                        cx,
-                        history.clone(),
-                        crate::theme_preference::default_path(),
-                        None,
-                    )
-                    .expect("app 启动")
-                })
-            },
-        )
-        .expect("open test window")
-    });
-    (handle, app)
-}
 
 /// 中心 tab 组（panels 预序, active_ix）— 签序断言观测口。
 fn center_tabs(cx: &mut TestAppContext, app: &Entity<TerminalApp>) -> (Vec<PanelId>, usize) {
@@ -354,4 +321,9 @@ fn live_tail_appends_new_records(cx: &mut TestAppContext) {
         texts.iter().any(|t| t.contains("live tail probe arrives")),
         "开签后新记录经 tick 追加并渲染: {texts:?}"
     );
+}
+
+fn open_app(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<TerminalApp>) {
+    // task 4.2: hermetic 历史钉经 kit (原 new_inner 直构口径)
+    crate::test_kit::boot_history(cx, fresh_history_path())
 }
