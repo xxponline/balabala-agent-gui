@@ -308,7 +308,9 @@ impl TerminalApp {
         }
         // 历史列表回灌 (D15 修正 2): 读盘归宿主, 置顶/去重判决在 VM ——
         // `commit_open` 的写侧用 `push_history` 返回整表交壳落盘。
-        service_layer.workspace.note_history_loaded(History::load_at(&history_path).recent);
+        service_layer.with_workspace_mut(Some(cx), |vm| {
+            vm.note_history_loaded(History::load_at(&history_path).recent);
+        });
         let weak_for_theme = cx.weak_entity();
         let appearance_subscription = window.observe_window_appearance(move |window, cx| {
             // 门控在实体方法 (design D4); 实体不在 (窗口收尾) → 无事可做。
@@ -389,29 +391,33 @@ impl TerminalApp {
 
     /// 点 project 行: 只切该行折叠状态 (spec: Project row collapse
     /// toggle — 不切 active/tab, 不抢焦点; 载荷 = root PathBuf 稳定身份)。
-    pub fn toggle_project_collapse(&mut self, root: &Path) {
-        if let Some(ws) = self.service_layer.workspace.workspace.as_mut() {
-            if !ws.collapsed_projects.remove(root) {
-                ws.collapsed_projects.insert(root.to_path_buf());
+    pub fn toggle_project_collapse(&mut self, root: &Path, cx: &mut Context<Self>) {
+        self.service_layer.with_workspace_mut(Some(&mut *cx), |vm| {
+            if let Some(ws) = vm.workspace.as_mut() {
+                if !ws.collapsed_projects.remove(root) {
+                    ws.collapsed_projects.insert(root.to_path_buf());
+                }
             }
-        }
+        });
     }
 
     /// 用户点了 Solution 行: 只切该行折叠 (change solution-overview D2 —
     /// 分组头左键 = 纯折叠, 无打开语义; 易失不持久化)。
-    pub fn toggle_solution_collapse(&mut self, solution_id: &str) {
-        if let Some(ws) = self.service_layer.workspace.workspace.as_mut() {
-            if !ws.collapsed_solutions.remove(solution_id) {
-                ws.collapsed_solutions.insert(solution_id.to_string());
+    pub fn toggle_solution_collapse(&mut self, solution_id: &str, cx: &mut Context<Self>) {
+        self.service_layer.with_workspace_mut(Some(&mut *cx), |vm| {
+            if let Some(ws) = vm.workspace.as_mut() {
+                if !ws.collapsed_solutions.remove(solution_id) {
+                    ws.collapsed_solutions.insert(solution_id.to_string());
+                }
             }
-        }
+        });
     }
 
     /// 用户点了某 Project 行下的 "[+ agent]": 经服务创建 (ask, D6 —
     /// 命名/active 归服务; 成功回执由 pump 切 console, 失败 notice 点名,
     /// spec: Project session creation + spec delta 场景 3)。
     pub fn create_agent(&mut self, root: &Path, cx: &mut Context<Self>) {
-        if self.service_layer.workspace.workspace.is_none() {
+        if self.service_layer.workspace_of(Some(cx)).workspace.is_none() {
             return; // 无工作区 (按钮本不该渲染)
         }
         let result = self.service_layer.submit_control(Some(cx), 
@@ -522,8 +528,9 @@ impl TerminalApp {
         // SUBMIT_TRIES×50ms / REPLY_TRIES×5ms 两个轮询循环删除,
         // 提交重试/回执拉取/超时判据由 poll_sessions 每拍推一格。
         self.open_fatal = None; // 上一次的延后对话框作废
-        let (epoch, stale_corr) =
-            self.service_layer.workspace.open_now(path.clone(), Instant::now());
+        let (epoch, stale_corr) = self
+            .service_layer
+            .with_workspace_mut(Some(&mut *cx), |vm| vm.open_now(path.clone(), Instant::now()));
         if let Some(c) = stale_corr {
             self.service_layer.abandon_load(Some(cx), c); // 被覆盖 attempt 的在途台账, 换页即清
         }
@@ -536,8 +543,9 @@ impl TerminalApp {
                 OpenProbe::Valid => {
                     // 死线自 probe 通过起算 —— 原实现 submit 轮询也在 probe
                     // 后开跑, 5s 预算口径不变。
-                    this.update(cx, |app, _| {
-                        app.service_layer.workspace.note_probe_ok(epoch, Instant::now())
+                    this.update(cx, |app, cx| {
+                        app.service_layer
+                            .with_workspace_mut(Some(cx), |vm| vm.note_probe_ok(epoch, Instant::now()))
                     })
                     .ok();
                 }
@@ -545,8 +553,9 @@ impl TerminalApp {
                     // epoch 守卫 + open_failure 记录合一次 update;
                     // 对话框在 lease 外 (D8)。
                     let fresh = this
-                        .update(cx, |app, _| {
-                            app.service_layer.workspace.note_probe_failed(epoch, &msg)
+                        .update(cx, |app, cx| {
+                            app.service_layer
+                                .with_workspace_mut(Some(cx), |vm| vm.note_probe_failed(epoch, &msg))
                         })
                         .unwrap_or(false);
                     if fresh {
@@ -567,7 +576,10 @@ impl TerminalApp {
     fn advance_open(&mut self, cx: &mut Context<Self>) {
         let now = Instant::now();
         // 1) 超时臂: 死线过线, 或 submit 重试烧穿且无 corr (点名口径同今天)
-        if let Some((abandon, msg, _epoch)) = self.service_layer.workspace.note_expired(now) {
+        if let Some((abandon, msg, _epoch)) =
+            self.service_layer
+                .with_workspace_mut(Some(&mut *cx), |vm| vm.note_expired(now))
+        {
             if let Some(c) = abandon {
                 self.service_layer.abandon_load(Some(cx), c);
             }
@@ -575,26 +587,36 @@ impl TerminalApp {
             return;
         }
         // 2) submit 重试 (时间闸 50ms — 8ms burst 期不会提前烧完余次)
-        if let Some((epoch, path)) = self.service_layer.workspace.next_try(now) {
+        if let Some((epoch, path)) =
+            self.service_layer
+                .with_workspace_mut(Some(&mut *cx), |vm| vm.next_try(now))
+        {
             match self
                 .service_layer
                 .submit_solution_load(Some(cx), Payload::new(LoadReq { workspace_dir: path }))
             {
-                Ok(corr) => self.service_layer.workspace.note_submitted(epoch, corr),
-                Err(e) => self
-                    .service_layer
-                    .workspace
-                    .note_submit_err(epoch, format!("solution 服务不可达: {e}")),
+                Ok(corr) => {
+                    self.service_layer
+                        .with_workspace_mut(Some(&mut *cx), |vm| vm.note_submitted(epoch, corr));
+                }
+                Err(e) => {
+                    self.service_layer.with_workspace_mut(Some(&mut *cx), |vm| {
+                        vm.note_submit_err(epoch, format!("solution 服务不可达: {e}"))
+                    });
+                }
             }
             return;
         }
         // 3) 回执拉取 (mailbox pull — 无跨线程唤醒; 无件 = 本拍无事)
-        if let Some((epoch, corr)) = self.service_layer.workspace.poll_corr() {
+        if let Some((epoch, corr)) = self.service_layer.workspace_of(Some(cx)).poll_corr() {
             let Some(res) = self.service_layer.take_load_result(Some(cx), corr) else {
                 return;
             };
             let mapped = res.map_err(|e| e.to_string());
-            if let Some(resolved) = self.service_layer.workspace.note_reply(epoch, mapped) {
+            let resolved = self.service_layer.with_workspace_mut(Some(&mut *cx), |vm| {
+                vm.note_reply(epoch, mapped)
+            });
+            if let Some(resolved) = resolved {
                 match resolved {
                     LoadResolved::Ready { epoch, path, snapshot } => {
                         // 快照一次过喂 commit, 不在 VM 驻留 (D23 偏差注记)
@@ -618,14 +640,18 @@ impl TerminalApp {
         outcome: OpenOutcome,
         cx: &mut Context<Self>,
     ) -> bool {
-        if epoch != self.service_layer.workspace.load_epoch {
+        if epoch != self.service_layer.workspace_of(Some(cx)).load_epoch {
             return false; // 过期结果 (4.2 竞态守卫)
         }
         match outcome {
             OpenOutcome::Ready(_snap) => {
                 // 清场: 旧会话全部关停 (切换语义: exited 屏幕随切走丢弃,
                 // spec: confirmation … discarded; 活动会话已被门控拦下)
-                if self.service_layer.workspace.workspace.take().is_some() {
+                if self
+                    .service_layer
+                    .with_workspace_mut(Some(&mut *cx), |vm| vm.workspace.take())
+                    .is_some()
+                {
                     // 会话本体归服务: 逐 id 关闭 (切换清场, D6 静默)。
                     // id 清单读投影 (solution-overview 2.1: 无本地 agents
                     // 拷贝; 投影为活数据, 比旧 poll 拷贝更新鲜);
@@ -636,13 +662,17 @@ impl TerminalApp {
                 // 历史置顶 (便利数据: 失败仅日志, 不红条 — 非 workspace 配置)。
                 // task 2.10 (D15 修正 2): 判决在 VM `push_history`, 写盘走宿主
                 // `History::save_recent_at` (保留 version/legacy_seeded)。
-                let entries = self.service_layer.workspace.push_history(path.clone());
+                let entries = self
+                    .service_layer
+                    .with_workspace_mut(Some(&mut *cx), |vm| vm.push_history(path.clone()));
                 if let Err(e) = History::save_recent_at(&self.history_path, &entries) {
                     log::warn!("workspace history save failed: {e}");
                 }
                 // Solution/Project 域状态归服务镜像 (5.4: 视图读镜像,
                 // GUI 不持本地副本); 资产注册经装配单点 (handoff 交树)
-                self.service_layer.workspace.workspace = Some(Workspace::new(path.clone()));
+                self.service_layer.with_workspace_mut(Some(&mut *cx), |vm| {
+                    vm.workspace = Some(Workspace::new(path.clone()));
+                });
                 self.sync_asset_registration(cx);
                 self.sync_missive_workspace(cx);
             }
@@ -752,7 +782,7 @@ impl TerminalApp {
         cx: &mut Context<Self>,
     ) {
         // 落盘目标由服务持有的绑定给出 (design D5) — 这里只需确认有工作区。
-        if self.service_layer.workspace.workspace.is_none() {
+        if self.service_layer.workspace_of(Some(cx)).workspace.is_none() {
             return;
         }
         let dup = self.service_layer.tree_view(Some(cx), ).is_some_and(|t| {
@@ -796,7 +826,13 @@ impl TerminalApp {
         let Some(handoff) = self.service_layer.tree_view(Some(cx), ).map(|s| s.handoff()) else {
             return;
         };
-        let Some(path) = self.service_layer.workspace.workspace.as_ref().map(|w| w.path.clone()) else {
+        let Some(path) = self
+            .service_layer
+            .workspace_of(Some(cx))
+            .workspace
+            .as_ref()
+            .map(|w| w.path.clone())
+        else {
             return;
         };
         if matches!(&self.last_handoff, Some((p, h)) if *p == path && *h == handoff) {
@@ -852,7 +888,13 @@ impl TerminalApp {
     /// 同值零动作；服务尚未 Available 时 tell 失败且**不记状态** ⇒ 下个
     /// pump 周期自动重试（asset 注册同款自愈纪律）。
     fn sync_missive_workspace(&mut self, cx: &mut gpui_kit::App) {
-        let Some(path) = self.service_layer.workspace.workspace.as_ref().map(|w| w.path.clone()) else {
+        let Some(path) = self
+            .service_layer
+            .workspace_of(Some(cx))
+            .workspace
+            .as_ref()
+            .map(|w| w.path.clone())
+        else {
             return;
         };
         let _ = self.service_layer.submit_missive_set_workspace(Some(cx), path);
@@ -1099,9 +1141,9 @@ impl TerminalApp {
                 self.open_solution_config_tab(window, cx);
                 return;
             }
-            SolutionOverviewEvent::ToggleSolutionCollapse(id) => self.toggle_solution_collapse(&id),
+            SolutionOverviewEvent::ToggleSolutionCollapse(id) => self.toggle_solution_collapse(&id, cx),
             SolutionOverviewEvent::ToggleProjectCollapse(root) => {
-                self.toggle_project_collapse(&root)
+                self.toggle_project_collapse(&root, cx)
             }
             SolutionOverviewEvent::NewAgent(root) => self.create_agent(&root, cx),
             SolutionOverviewEvent::SelectAgent(id) => {

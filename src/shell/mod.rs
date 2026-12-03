@@ -285,7 +285,7 @@ impl view_model_layer::types::cpp::CppHost for AppCppHost {
         let ws = self
             .app
             .upgrade()
-            .and_then(|a| a.read(cx).service_layer.workspace.workspace.as_ref().map(|w| w.path.clone()));
+            .and_then(|a| a.read(cx).service_layer.workspace_of(Some(cx)).workspace.as_ref().map(|w| w.path.clone()));
         let _ = self.app.update(cx, |app, cx| {
             app.service_layer.submit_cpp_set_roots(Some(cx), roots, ws)
         });
@@ -329,7 +329,7 @@ impl view_model_layer::types::cpp::ClangdConfigHost for AppClangdHost {
         let ws = self
             .app
             .upgrade()
-            .and_then(|a| a.read(cx).service_layer.workspace.workspace.as_ref().map(|w| w.path.clone()));
+            .and_then(|a| a.read(cx).service_layer.workspace_of(Some(cx)).workspace.as_ref().map(|w| w.path.clone()));
         let _ = self.app.update(cx, |app, _| {
             let _ = app.service_layer.submit_cpp_watch(ws);
         });
@@ -342,7 +342,7 @@ impl view_model_layer::types::cpp::ClangdConfigHost for AppClangdHost {
         let ws = self
             .app
             .upgrade()
-            .and_then(|a| a.read(cx).service_layer.workspace.workspace.as_ref().map(|w| w.path.clone()))
+            .and_then(|a| a.read(cx).service_layer.workspace_of(Some(cx)).workspace.as_ref().map(|w| w.path.clone()))
             .unwrap_or_default();
         let _ = self.app.update(cx, |app, cx| {
             let _ = app.service_layer.submit_cpp_set_clangd_path(Some(cx), ws, clangd_dir);

@@ -68,7 +68,7 @@ use view_model_layer::types::missive::contract::{
 // 契约类型与 CtrlOp (控制台账值类型) 迁 view-model-layer (模型区, 零 gpui)。
 use view_model_layer::{
     AssetVM, CorePing, CorePong, CppVM, InboundBatch, LuaVM, MissiveVM, RouteErr, SessionsVM,
-    SinkRef, SolutionVM, ThemePrefVM, ViewModelRoot, push_notice,
+    SinkRef, SolutionVM, ThemePrefVM, ViewModelRoot, WorkspaceVM, push_notice,
 };
 use gpui_kit::App;
 #[cfg(not(test))]
@@ -202,6 +202,11 @@ pub struct ServiceLayer {
     pub theme_pref: Entity<ThemePrefVM>,
     #[cfg(test)]
     pub theme_pref: ThemePrefVM,
+    /// 工作区域（task 2.6）：打开编排 `LoadState` + 折叠集 + 历史判决。
+    #[cfg(not(test))]
+    pub workspace: Entity<WorkspaceVM>,
+    #[cfg(test)]
+    pub workspace: WorkspaceVM,
 }
 
 // task 1.2 薄壳转发：字段直读经 Deref 落到 root（过渡期 API 面，4.5 随
@@ -492,6 +497,42 @@ impl ServiceLayer {
         }
     }
 
+    /// `workspace` 域读口（共享借用）。
+    pub fn workspace_of<'a>(&'a self, cx: Option<&'a App>) -> &'a WorkspaceVM {
+        #[cfg(not(test))]
+        {
+            self.workspace.read(cx.expect("生产侧读 workspace 域必须带 cx"))
+        }
+        #[cfg(test)]
+        {
+            let _ = cx;
+            &self.workspace
+        }
+    }
+
+    /// `workspace` 域写口（独占借用）。
+    pub fn with_workspace_mut<R>(
+        &mut self,
+        cx: Option<&mut App>,
+        f: impl FnOnce(&mut WorkspaceVM) -> R,
+    ) -> R {
+        #[cfg(not(test))]
+        {
+            // R4: 翻转才 notify 本域订阅者。
+            self.workspace
+                .update(cx.expect("生产侧写 workspace 域必须带 cx"), |vm, cx| {
+                    let out = f(vm);
+                    cx.notify();
+                    out
+                })
+        }
+        #[cfg(test)]
+        {
+            let _ = cx;
+            f(&mut self.workspace)
+        }
+    }
+
     /// 启动接线：扫描 `scan_dir`（= 设计中的 `plugins/` 落点）建 Catalog，
     /// 注册并装载核心假服务，注册 GUI mailbox、订阅其状态翻转。
     /// `cx`：生产传 `Some(cx)`（六域在此升格为**实体壳**），测试无窗口
@@ -541,6 +582,10 @@ impl ServiceLayer {
             theme_pref: cx.new(|_| ThemePrefVM::default()),
             #[cfg(test)]
             theme_pref: ThemePrefVM::default(),
+            #[cfg(not(test))]
+            workspace: cx.new(|_| WorkspaceVM::default()),
+            #[cfg(test)]
+            workspace: WorkspaceVM::default(),
             #[cfg(test)]
             missive: MissiveVM::default(),
             #[cfg(test)]

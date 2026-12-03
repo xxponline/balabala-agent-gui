@@ -248,8 +248,9 @@ pub struct ViewModelRoot {
     /// 各域 VM 的 `*_watch_sent` —— 握手要 `manager.tell`，域 VM 摸不到
     /// transport，故归根；D25 分区）。`agent_ready` 同理（app 据它补推主题）。
     pub watch: WatchLedger,
-    /// GUI 域（task 1.2 补建；填充分别在 2.6 / 1.2 / 5.5）。
-    pub workspace: WorkspaceVM,
+    /// GUI 域（task 1.2 补建；填充分别在 1.2 / 5.5）。
+    /// `workspace` 已迁实体壳（D29 逐域施工）：打开编排 + 折叠集 + 历史
+    /// 判决都不在 transport 路径上，且有视图订阅 ⇒ 一域一实体。
     pub config: ConfigVM,
     /// 签账本域（task 3.2, D8/D19/D20）：四槽分区成员账本，一个实体
     /// 三格 surface 共订阅。
@@ -403,7 +404,6 @@ impl ViewModelRoot {
             events_seen: 0,
             states: HashMap::new(),
             watch: WatchLedger::default(),
-            workspace: WorkspaceVM::default(),
             config: ConfigVM::default(),
             tabs: TabsVM::default(),
             bus_health: BusHealthVM::default(),
