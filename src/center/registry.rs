@@ -65,6 +65,8 @@ impl TabRegistry {
     /// 现并为一族 `File`, 族内按扩展名分支建面, 判定逐字同今); 其余族的
     /// 表内顺序只影响 `metas()` 枚举, 不影响行为 (各族互不认领)。
     pub fn builtin() -> Self {
+        // mut 只为 debug 行的 push 存在 — release 无该语句
+        #[cfg_attr(not(debug_assertions), allow(unused_mut))]
         let mut metas = vec![
             KindMeta {
                 kind: TabKind::Console,
@@ -242,8 +244,8 @@ fn build_config_panel(
     Some(built(panel))
 }
 
-/// DebugSection: 同 `open_debug_section` 的建面段; release 空壳 (表里
-/// 也不挂该行)。
+/// DebugSection: 同 `open_debug_section` 的建面段; 仅 debug 编译 —
+/// release 表里不挂该行, 建面器也整支不编 (无消费方)。
 #[cfg(debug_assertions)]
 fn build_debug_section(
     this: &mut TabSurface,
@@ -258,16 +260,6 @@ fn build_debug_section(
         crate::debug::panel::DebugSectionPanel::new(section.title, view, app, cx)
     });
     Some(built(panel))
-}
-
-#[cfg(not(debug_assertions))]
-fn build_debug_section(
-    _this: &mut TabSurface,
-    _spec: &TabKey,
-    _window: &mut Window,
-    _cx: &mut gpui_kit::Context<TabSurface>,
-) -> Option<BuiltPanel> {
-    None
 }
 
 // pinned/boot 三族: 建面 = 交回启动期实体 (surface 构造期存好的 boot

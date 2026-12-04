@@ -1190,7 +1190,9 @@ impl TerminalApp {
             .count()
     }
 
-    /// 成员键的现场句柄 (旧 dedup 表 value 的替身)。
+    #[cfg(any(test, debug_assertions))]
+    /// 成员键的现场句柄 (旧 dedup 表 value 的替身)。消费方: debug 的
+    /// `is_section_visible` + 各测试 — release 非测试构建无, 随门控消。
     pub(crate) fn tab_panel_id(
         &self,
         kind: view_model_layer::TabKind,

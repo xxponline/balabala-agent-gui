@@ -346,7 +346,9 @@ impl TabSurface {
         dock.update(cx, |area, cx| area.select_panel(panel, window, cx));
     }
 
-    /// 句柄查询 (测试与旧 API 兼容缝)。
+    #[cfg(any(test, debug_assertions))]
+    /// 句柄查询 (测试与旧 API 兼容缝)。唯一消费方 `tab_panel_id` —
+    /// 同门控, release 非测试构建无。
     pub fn panel_id(&self, key: &TabKey) -> Option<PanelId> {
         self.site.get(key).map(|e| e.panel_id)
     }
