@@ -5,8 +5,11 @@
 //! 外部事实一律作命令参数进 VM, D25)。
 //!
 //! 本区住户按现家住处点名(物理归拢挂 glossary【待定】的 `hosts/` 命名):
-//! - `launcher::model` —— 历史读取 / legacy 播种 / 工作区标识落盘 (D17, task 2.9)
-//! - `project_model::files` —— marker / solutions 两文件契约 (D26, task 2.10)
+//! - `launcher::{history, store}` —— 全局历史读写 / legacy 播种 (B 类,
+//!   change merge-workspace-domain 2.1 归位 launcher 区)
+//! - `launcher::model` —— picker 路径规范化 (D17, task 2.9)
+//! - `project_model::files` —— marker / solutions 两文件契约的 re-export 缝
+//!   (实现已迁 `workspace-service::lifecycle`, merge-workspace-domain 1.2)
 //! - `theme_preference::{load_at, save_at}` —— 偏好文件镜像 IO (D16 修正)
 //! - 本模块 —— 路径规范化的通用件
 //!

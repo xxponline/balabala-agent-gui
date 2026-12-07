@@ -1,4 +1,4 @@
-//! crate 内单测替身（`solution-service::testkit` 同款形态）：出站信封全量
+//! crate 内单测替身（`workspace-service::testkit` 同款形态）：出站信封全量
 //! 捕获，供回执 / 视图事件 / reject 断言使用。
 
 use service_core::{Address, CallFuture, Envelope, InstanceId, Messaging, Payload, RouteError, TaskFuture};

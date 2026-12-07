@@ -15,7 +15,7 @@
 #![allow(dead_code)]
 
 use view_model_layer::types::Envelope;
-use view_model_layer::{SessionsVM, SolutionVM};
+use view_model_layer::{SessionsVM, WorkspaceVM};
 
 /// `apply` 的返回位：状态是否翻转（design D4a —— 翻转才 `notify`）。
 ///
@@ -37,9 +37,10 @@ pub struct SessionsModel {
     pub vm: SessionsVM,
 }
 
-/// solution 域壳。
-pub struct SolutionModel {
-    pub vm: SolutionVM,
+/// workspace 域壳（change merge-workspace-domain 3.1: 原 solution 域壳
+/// `SolutionModel` 随 SolutionVM 并入 WorkspaceVM 而改型改名）。
+pub struct WorkspaceModel {
+    pub vm: WorkspaceVM,
 }
 
 // change asset-kameo-actor-pilot: asset 域壳退役 —— 状态住 worker 线程的
@@ -58,10 +59,10 @@ impl Default for SessionsModel {
         }
     }
 }
-impl Default for SolutionModel {
+impl Default for WorkspaceModel {
     fn default() -> Self {
         Self {
-            vm: SolutionVM::default(),
+            vm: WorkspaceVM::default(),
         }
     }
 }
@@ -82,7 +83,7 @@ impl SessionsModel {
     }
 }
 
-impl SolutionModel {
+impl WorkspaceModel {
     pub fn apply(&mut self, items: &[Envelope]) -> Changed {
         if items.is_empty() {
             return Changed(false);
@@ -108,7 +109,7 @@ mod tests {
 
     /// 构造一个 solution 树快照入站件（route/address 仅占位 —— on_event
     /// 只读 kind / corr / payload）。
-    fn solution_tree_env() -> Envelope {
+    fn workspace_tree_env() -> Envelope {
         Envelope::new(
             Route::Instance(InstanceId(1)),
             Address::instance(InstanceId(2)),
@@ -122,20 +123,20 @@ mod tests {
     /// 同时钉 D4a 的循环体形状：`apply` 返回 Changed 才 `notify`。
     #[gpui_kit::test]
     fn unrelated_domain_flip_does_not_wake_a_domain(cx: &mut TestAppContext) {
-        let solution = cx.new(|_| SolutionModel::default());
+        let workspace = cx.new(|_| WorkspaceModel::default());
         let sessions = cx.new(|_| SessionsModel::default());
-        let solution_wakes = Rc::new(Cell::new(0u32));
+        let workspace_wakes = Rc::new(Cell::new(0u32));
         let sessions_wakes = Rc::new(Cell::new(0u32));
-        let (a, b) = (solution_wakes.clone(), sessions_wakes.clone());
+        let (a, b) = (workspace_wakes.clone(), sessions_wakes.clone());
         // Subscription 必须被持有 — 丢弃即退订。
-        let _sub_solution = cx.update(|cx| cx.observe(&solution, move |_, _| a.set(a.get() + 1)));
+        let _sub_workspace = cx.update(|cx| cx.observe(&workspace, move |_, _| a.set(a.get() + 1)));
         let _sub_sessions = cx.update(|cx| cx.observe(&sessions, move |_, _| b.set(b.get() + 1)));
 
         // D4a 循环体（生产接线 4.x 落位，此处先行钉形状）：
         // 只更新有件的域，翻转才 notify。
-        let env = solution_tree_env();
+        let env = workspace_tree_env();
         let changed = cx.update(|cx| {
-            solution.update(cx, |m, cx| {
+            workspace.update(cx, |m, cx| {
                 if m.apply(std::slice::from_ref(&env)).is_changed() {
                     cx.notify();
                 }
@@ -144,7 +145,7 @@ mod tests {
         let _ = changed;
         cx.run_until_parked();
 
-        assert_eq!(solution_wakes.get(), 1, "solution 壳应被本域翻转唤醒一次");
+        assert_eq!(workspace_wakes.get(), 1, "workspace 壳应被本域翻转唤醒一次");
         assert_eq!(
             sessions_wakes.get(),
             0,
@@ -153,13 +154,13 @@ mod tests {
 
         // 幂等侧：空批次不翻转、不产生第二次唤醒。
         cx.update(|cx| {
-            solution.update(cx, |m, cx| {
+            workspace.update(cx, |m, cx| {
                 if m.apply(&[]).is_changed() {
                     cx.notify();
                 }
             })
         });
         cx.run_until_parked();
-        assert_eq!(solution_wakes.get(), 1, "空批次不 notify（差集为空即不动作）");
+        assert_eq!(workspace_wakes.get(), 1, "空批次不 notify（差集为空即不动作）");
     }
 }

@@ -1,14 +1,70 @@
-# solution-service Specification
+# Spec Delta
 
 ## Purpose
 
-Owns the workspace's solution and project domain as a bus service: loading
-and resolving solutions into projects, solution configuration (asset
-registration and git management), and the project-level handoff the asset
-side builds on. View layers share its idempotent checkers instead of keeping
-parallel state.
+Owns the workspace domain behind a single workspace root and the persistent
+dataset inside it: the marker identity, `balabala.solutions.json`, the
+solution/project structure, and git-managed worktrees. This capability
+absorbs the former solution service plus the workspace-lifecycle
+persistence contract; its boundary is the data boundary (root + contained
+persistence). App-level data (workspace history, the legacy store) is out
+of scope — it never lives inside a workspace root.
 
-## Requirements
+## ADDED Requirements
+
+### Requirement: Persistence write failure surfacing
+
+If writing a workspace-scoped configuration file fails (e.g. disk full,
+permission denied), the system SHALL keep the in-memory state intact and
+SHALL surface the failure to the user as an on-screen error indicator (red
+status bar or tooltip). It SHALL NOT panic and SHALL NOT roll back the
+in-memory change.
+
+#### Scenario: Save failure shown in UI
+
+- **WHEN** the user adds a solution and the subsequent write to the
+  workspace's solutions file fails
+- **THEN** the in-memory state keeps the change, and a red error indicator
+  is visible explaining the save failure
+
+### Requirement: Workspace creation writes identity and solutions files
+
+Confirming creation SHALL write `.balabala.workspace.json` (with a format
+version) and an empty `balabala.solutions.json` into the chosen directory,
+then open it as the current workspace. Creation SHALL be atomic from the
+user's perspective: if either write fails, no workspace is opened and the
+failure is surfaced per the write-failure contract.
+
+#### Scenario: Confirmed creation opens the workspace
+
+- **WHEN** the user confirms creation for `/a/new`
+- **THEN** `/a/new/.balabala.workspace.json` and
+  `/a/new/balabala.solutions.json` exist and the workspace opens empty
+
+#### Scenario: Write failure surfaces without opening
+
+- **WHEN** creation is confirmed but writing the solutions file fails
+- **THEN** the failure is surfaced as an on-screen error and no workspace is
+  opened
+### Requirement: Workspace data lives in the workspace directory
+
+All workspace-scoped state SHALL be stored inside the workspace directory:
+marker and configuration files now, and git worktree working copies under
+the workspace's `.balabala.worktrees` directory. The application root SHALL
+NOT store workspace configuration.
+
+#### Scenario: Config written inside workspace
+
+- **WHEN** workspace configuration changes after the workspace is open
+- **THEN** the write lands in files under the workspace directory, and no
+  workspace file in the application root is modified
+
+#### Scenario: Worktrees written inside workspace
+
+- **WHEN** a worktree is created for a project of the open workspace
+- **THEN** its working copy exists under the workspace directory's
+  `.balabala.worktrees`, not under the application root and not beside the
+  project's own files
 
 ### Requirement: Solution and project state lives in the service
 

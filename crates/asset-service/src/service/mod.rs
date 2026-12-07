@@ -635,7 +635,7 @@ impl Service for AssetServiceAdapter {
     }
 }
 
-/// 工厂（对齐 `solution_service_factory`；`ServiceOrigin::Internal`
+/// 工厂（对齐 `workspace_service_factory`；`ServiceOrigin::Internal`
 /// 编译期函数指针）。装载流程 / Supervisor 状态机 / `StateChange` 事件全部照旧
 /// （design D11），变的只是数据消息的道。
 pub fn asset_service_factory(ctx: ServiceCtx) -> Box<dyn Service> {

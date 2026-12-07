@@ -12,7 +12,7 @@ description = "GUI 侧 view-model 层 (change introduce-view-model-layer): ViewM
 service-manager = { path = "../service-manager" }
 contracts = { path = "../contracts" }
 agent-service = { path = "../agent-service" }
-solution-service = { path = "../solution-service" }
+workspace-service = { path = "../workspace-service" }
 asset-service = { path = "../asset-service" }
 lua-language-service = { path = "../lua-language-service" }
 cpp-language-service = { path = "../cpp-language-service" }

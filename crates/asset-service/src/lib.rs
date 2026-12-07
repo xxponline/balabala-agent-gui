@@ -6,7 +6,7 @@
 //! `gpui-kit` —— 这是本项目既定先例（`agent-service` 为 `AgentTerminal`
 //! 渲染层同样预置了 `gpui-kit`）。
 //!
-//! 职责链（同构 `solution-service`）：
+//! 职责链（同构 `workspace-service`）：
 //!
 //! ```text
 //! GUI ── asset.register (ask, DTO) ──▶ AssetService

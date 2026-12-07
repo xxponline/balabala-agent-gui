@@ -9,7 +9,7 @@ edition.workspace = true
 crash-probe = []
 
 [dependencies]
-# design D1 依赖边: asset-service -> service-core (对齐 agent/solution-service,
+# design D1 依赖边: asset-service -> service-core (对齐 agent/workspace-service,
 # 不含 service-manager —— 骨架侧职责不进服务 crate)。
 service-core = { path = "../service-core" }
 # `ActionDesc`/`ExecutedBy` 的中立来源 (change asset-service design D6) —

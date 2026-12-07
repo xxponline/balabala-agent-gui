@@ -39,12 +39,12 @@ use service_manager::{
     ServiceCtx, ServiceFactory, ServiceFuture, ServiceManager, ServiceState, StateChange,
     KIND_STATE_CHANGE,
 };
-use solution_service::contract::{
+use workspace_service::contract::{
     KIND_GIT_OP_FINISHED, KIND_OP_REPLY as KIND_SOLUTION_REPLY,
     KIND_TREE_CHANGED as KIND_SOLUTION_CHANGED, KIND_WATCH as KIND_SOLUTION_WATCH,
     SolutionContract, WatchReq as SolWatchReq,
 };
-use solution_service::service::solution_service_factory;
+use workspace_service::service::workspace_service_factory;
 
 pub mod domains;
 
@@ -53,11 +53,12 @@ pub mod sink;
 pub mod types;
 
 pub use domains::{
-    plan, apply_to_site, ActorDomainCounts, AssetCounters, AssetDomain, AssetSnapshot, AssetVM, BusHealthVM,
+    AgentRow, plan, apply_to_site, ActorDomainCounts, AssetCounters, AssetDomain, AssetSnapshot, AssetVM, BusHealthVM,
     CppCounters, CppDomain, CppEffect, CppVM, CppVmSnapshot, LoadResolved, LoadState, LuaCounters, LuaDomain, LuaEffect, LuaVM, LuaVmSnapshot,
     MissiveCounters, MissiveDomain, MissiveVM,
-    MissiveVmSnapshot, SessionsVM, SolutionVM, Slot, SlotLedger,
-    TabEdit, TabKey, TabKind, TabsVM, VmEffect, Workspace, WorkspaceVM,
+    MissiveVmSnapshot, ProjectRow, SessionsVM, Slot, SlotLedger,
+    SolutionRow, TabEdit, TabKey, TabKind, TabsVM, VmEffect, Workspace, WorkspaceVM, WsView,
+    WorktreeRow,
 };
 pub use domains::solution::worktree_gate;
 pub use domains::theme_pref::{Appearance, ThemePreference, ThemePrefVM};
@@ -279,7 +280,7 @@ impl ViewModelRoot {
         manager
             .register_internal(
                 "solution",
-                solution_service_factory,
+                workspace_service_factory,
                 ContractId::of::<SolutionContract>(),
             )
             .map_err(|e| format!("register solution: {e}"))?;

@@ -9,38 +9,6 @@ forwards user input.
 
 ## Requirements
 
-### Requirement: Session item display
-
-Each agent item in the solution-overview SHALL be indented under its parent
-project row and SHALL display the session's prefixed name (e.g. `foo/pi-1`),
-a status badge, and a close button that is visible on hover. The status badge
-SHALL reflect one of three states: `starting` (session created but no output
-yet), `running` (session has produced output and its agent connection is
-still open), or `exited` (the session's `pi` process has ended its agent
-connection).
-
-#### Scenario: Newly created session shows starting
-
-- **WHEN** a session is created and has not yet produced any output
-- **THEN** the sidebar item shows the prefixed name with a `starting` badge
-
-#### Scenario: Running session shows running
-
-- **WHEN** a session has emitted output and its agent connection is still
-  open
-- **THEN** the sidebar item shows a `running` badge
-
-#### Scenario: Exited session shows exited
-
-- **WHEN** a session's `pi` process ends its agent connection
-- **THEN** the sidebar item switches its badge to `exited` and remains in
-  the sidebar until the user closes it
-
-#### Scenario: Close button on hover
-
-- **WHEN** the user hovers the pointer over a sidebar agent item
-- **THEN** a close button (`x`) becomes visible on that item
-
 ### Requirement: Active session startup placeholder
 
 While a newly created session is in the `starting` state, the main pane SHALL
@@ -389,41 +357,6 @@ the shortcut SHALL NOT write to the clipboard.
   active selection in the console pane
 - **THEN** the selection is copied to the clipboard
 
-### Requirement: Project session creation
-
-The system SHALL provide a `[+ agent]` button at the bottom of each project
-row's agent list. Clicking it SHALL create a new agent session inside that
-project, assign a per-project auto-incrementing name `pi-N` (N starts at 1
-per project and is never reused within it), display it as `<project>/pi-N`,
-start an embedded session driving the `pi` agent process, and make it the
-active session in the main pane. If no project exists, no `[+ agent]` button
-SHALL render.
-
-#### Scenario: First session
-
-- **WHEN** the user expands a previously empty project `foo` rooted at
-  `/Users/me/code/foo` and clicks `[+ agent]`
-- **THEN** a new item labelled `foo/pi-1` appears indented under the project,
-  the main pane shows that session's output area, and the session's `pi`
-  process runs with cwd `/Users/me/code/foo`
-
-#### Scenario: Multiple sessions
-
-- **WHEN** the user clicks `[+ agent]` twice in a row inside project `foo`
-- **THEN** the sidebar contains `foo/pi-1` and `foo/pi-2`, and `foo/pi-2` is
-  the active session shown in the main pane
-
-#### Scenario: Independent counters per project
-
-- **WHEN** the user creates one agent in project `foo` and one agent in
-  project `bar`
-- **THEN** the sidebar shows both `foo/pi-1` and `bar/pi-1` as separate items
-
-#### Scenario: No project renders no button
-
-- **WHEN** the workspace has zero projects
-- **THEN** no `[+ agent]` button is rendered anywhere in the sidebar
-
 ### Requirement: Session working directory
 
 A newly created session's embedded `pi` process SHALL run with its working
@@ -446,88 +379,6 @@ worktree's path for sessions created from a worktree row.
   `/Users/me/ws/.balabala.worktrees/feat-x`, not the project root and not
   the workspace directory
 
-### Requirement: Worktree session creation
-
-The system SHALL provide a `[+ agent]` button at the bottom of each
-worktree row's agent list. Clicking it SHALL create a new agent session
-rooted at that worktree's path, assign a per-worktree auto-incrementing
-name `pi-N` (independent of the owning project's counter), display it as
-`<worktree>/pi-N` indented under the worktree row, and make it the active
-session in the main pane. A project whose worktree layer is empty renders
-no such button.
-
-#### Scenario: First session in a worktree
-
-- **WHEN** the user expands project `foo`, whose worktree `feat-x` has no
-  sessions, and clicks that worktree's `[+ agent]`
-- **THEN** an item labelled `feat-x/pi-1` appears indented under the
-  worktree row `feat-x`, and the session's `pi` process runs with cwd
-  `/Users/me/ws/.balabala.worktrees/feat-x`
-
-#### Scenario: Counters are independent per container
-
-- **WHEN** the user creates one session in project `foo` and one session
-  in its worktree `feat-x`
-- **THEN** the sidebar shows `foo/pi-1` under the project row and
-  `feat-x/pi-1` under the worktree row as separate items
-
-#### Scenario: Worktree session renders under its worktree row
-
-- **WHEN** a session exists with a root equal to a registered worktree
-  path while the owning project also has its own sessions
-- **THEN** the worktree's session renders beneath the worktree row, not
-  among the project-level agent rows
-
-#### Scenario: Project block precedes worktree blocks
-
-- **WHEN** a project has agent sessions and one or more worktree
-  sessions
-- **THEN** the project's agent rows and its `[+ agent]` render
-  immediately after the project row, and each worktree row with its
-  agent rows and its own `[+ agent]` renders after the project block
-
-#### Scenario: Empty worktree layer renders no button
-
-- **WHEN** the workspace has a project with an empty worktree layer
-- **THEN** no worktree-level `[+ agent]` button renders for that project
-
-### Requirement: Project row and session selection focus model
-
-The center slot SHALL render as a tab group whose content is the active tab;
-the console tab SHALL always render the currently selected agent session.
-Clicking an agent item in the solution-overview SHALL switch to the console
-tab, display that session, and make it the recipient of keyboard input.
-Clicking a project row SHALL switch only that row's expanded state and SHALL
-NOT switch the active tab.
-
-#### Scenario: Click sidebar item switches active session
-
-- **WHEN** the user clicks sidebar item `bar/pi-1` while `foo/pi-1` is active
-- **THEN** the console tab becomes the active tab rendering `bar/pi-1`,
-  subsequent keystrokes are sent to `bar/pi-1`, and the status bar shows
-  bar's project root path followed by `— pi-1 [Running]`
-
-#### Scenario: Click sidebar item returns from a viewer tab
-
-- **WHEN** the user views `main.rs` in a viewer tab and then clicks sidebar
-  item `foo/pi-1`
-- **THEN** the center slot switches back to the console tab, which renders
-  `foo/pi-1`, and keystrokes are delivered to that session
-
-#### Scenario: Click project row does not switch main pane
-
-- **WHEN** the user clicks a project row while an agent of a different
-  project is active
-- **THEN** the active tab continues to display what it displayed before, and
-  only the clicked project row's expansion state changes
-
-#### Scenario: Active session visual emphasis
-
-- **WHEN** a session is active
-- **THEN** its sidebar item is visually highlighted, and the console tab
-  shows a highlighted border or status bar indicating which session is
-  displayed
-
 ### Requirement: Console status bar content
 
 The console tab's status bar SHALL display the active session's project root
@@ -539,24 +390,6 @@ absolute path, its prefixed agent name, and its status — for example
 - **WHEN** session `pi-1` of project `foo` rooted at `/Users/me/code/foo` is
   active and running
 - **THEN** the status bar reads `/Users/me/code/foo — pi-1 [Running]`
-
-### Requirement: Project row collapse toggle
-
-Each project row SHALL expose a collapse toggle that hides or reveals its
-agent rows. Toggling SHALL NOT change the active session, SHALL NOT switch
-the active tab, and SHALL NOT steal keyboard focus from the current pane.
-
-#### Scenario: Collapsed project hides its agents
-
-- **WHEN** the user collapses a project row that lists two agent items
-- **THEN** the two agent items are hidden while the project row remains
-  visible
-
-#### Scenario: Toggle preserves active session
-
-- **WHEN** the user collapses the project owning the active session
-- **THEN** the main pane still renders that session and keystrokes still
-  reach it
 
 ### Requirement: Session control failure feedback
 
@@ -586,90 +419,6 @@ fire-and-forget and SHALL NOT emit failure notices.
 - **WHEN** the user clicks `[+ agent]` but creating the session fails (for
   example the `pi` binary cannot be started)
 - **THEN** no new session row appears and a notice names the failed creation
-
-### Requirement: Solution rows group their projects
-
-Each solution SHALL render as a row above its projects in the
-solution-overview, and rows SHALL be ordered by their position in the
-solution configuration.
-
-#### Scenario: Solution row sits above its project
-
-- **WHEN** the workspace has one `simple` solution at `/Users/me/code/foo`
-  resolving to project `foo`
-- **THEN** a solution row renders directly above the project row `foo`
-
-#### Scenario: Multiple solutions order by configuration
-
-- **WHEN** the solutions file lists two solutions
-- **THEN** their rows appear in the same order as the file lists them
-
-### Requirement: Solution row identity and label
-
-A solution row SHALL be labelled with the solution's name and its type
-marker, so it is distinguishable from the project row beneath it — v1
-`simple` solutions resolve to a project rooted at the solution's own path,
-so the two rows otherwise carry the same directory name. Its identity SHALL
-use a namespace distinct from any path-based row identity, so a solution
-and its project never collide as tree entries.
-
-#### Scenario: Type marker distinguishes the twin rows
-
-- **WHEN** a `simple` solution at `/Users/me/code/foo` and its project `foo`
-  are both rendered
-- **THEN** the solution row's label carries a type marker the project row
-  does not
-
-#### Scenario: Solution and project rows are distinct entries
-
-- **WHEN** the solution and its project are both present
-- **THEN** they occupy separate rows with distinct identities, and neither
-  shadows the other's selection, expansion, or menu
-
-### Requirement: Solution row collapse toggle
-
-Each solution row SHALL toggle the visibility of its projects (and their
-agent rows) when clicked. Toggling SHALL NOT change the active session,
-SHALL NOT switch the active tab, and SHALL NOT steal keyboard focus from the
-current pane. Collapse state SHALL be held per solution in the view and SHALL
-NOT be persisted across restarts.
-
-#### Scenario: Collapsed solution hides its projects
-
-- **WHEN** the user collapses a solution row whose projects list agent items
-- **THEN** those project and agent rows are hidden while the solution row
-  remains visible
-
-#### Scenario: Toggle preserves active session
-
-- **WHEN** the user collapses the solution owning the active session
-- **THEN** the main pane still renders that session and keystrokes still
-  reach it
-
-#### Scenario: Collapse state does not survive restart
-
-- **WHEN** the user collapses a solution row and restarts the application
-- **THEN** the solution row is expanded again after the workspace opens
-
-### Requirement: Solution row context menu offers declared actions
-
-Right-clicking a solution row SHALL open a context menu whose entries are
-the actions the solution service declared for that node, built from the
-snapshot without contacting the service. Activating an entry SHALL send the
-invoke message for that action and node; the solution row SHALL have no
-default-open behavior on left click beyond the collapse toggle.
-
-#### Scenario: Menu comes from the service's declarations
-
-- **WHEN** the user right-clicks a solution row for which the service
-  declared configuration actions
-- **THEN** a menu lists exactly those actions with the service's labels
-
-#### Scenario: Left click toggles rather than opens
-
-- **WHEN** the user left-clicks a solution row
-- **THEN** its collapse state toggles and no tab, viewer, or external
-  program is opened
 
 ### Requirement: 原生控制台渲染
 

@@ -5,7 +5,7 @@
 //!
 //! **id 一律不透明**：`from.id` / `to.id` 是不做解析的字符串（身份解析
 //! 属未来 AgentEntity）；`solution` / `project` 存既有节点 id 形式
-//! （`solution://<path>` / `project://<path>`，solution-service 约定），
+//! （`solution://<path>` / `project://<path>`，workspace-service 约定），
 //! 记录但**不参与**视图过滤。
 //!
 //! actor 通路（clean-batch design D5）：操作 = `OpCall`（嵌入式回执通道，

@@ -1,14 +1,17 @@
-//! `solution-service` — Solution/Project 域的总线服务（change solution-service,
+//! `workspace-service` — Solution/Project 域的总线服务（change solution-service,
 //! design D1/D2）：加载/解析 `balabala.solutions.json`、配置语义（注册门控 /
 //! git 口子）、向资产侧交出 Project 描述树；**对 module 与资产零感知**。
 //!
 //! 形态对齐 `agent-service`：`contract`（线合同）+ `service`（Service impl）+
 //! `valid_checker`（幂等工具，View/Server 共用）+ `loader`（解析内核，
 //! design D8 同步入口）+ `git`（系统 git 统一出口, change
-//! solution-git-worktree design D6）。
+//! solution-git-worktree design D6）+ `lifecycle`（workspace 生命周期纯
+//! 函数：两文件契约 / marker 校验 / 创建落盘 / launcher 预检判决，
+//! change merge-workspace-domain 1.2 —— 服务未起也可调）。
 
 pub mod contract;
 pub mod git;
+pub mod lifecycle;
 pub mod loader;
 pub mod service;
 pub mod valid_checker;

@@ -1,4 +1,4 @@
-//! 外壳装配：DockArea 三槽（左 solution-overview | 中心终端 |
+//! 外壳装配：DockArea 三槽（左 workspace-overview | 中心终端 |
 //! 右 asset-overview 资产树）。
 //!
 //! design D1（采用 gpui-component DockArea）/ D5（左 dock 不可关）/
@@ -21,7 +21,7 @@ use gpui_kit::*;
 
 use crate::app::TerminalApp;
 use crate::center::OpenObject;
-use crate::solution_overview::SolutionOverviewPanel;
+use crate::workspace_overview::WorkspaceOverviewPanel;
 use view_model_layer::types::asset::contract::{AssetKind, TreeSnapshot};
 use view_model_layer::types::asset::view::{AssetHost, AssetOverview};
 use view_model_layer::types::missive::contract::MissiveSnapshot;
@@ -316,10 +316,10 @@ impl view_model_layer::types::cpp::ClangdConfigHost for AppClangdHost {
 }
 
 /// `shell::build` 的产出；TerminalApp 保存实体句柄
-/// （solution-overview 用于 notify 转发，console 容器用于一步切焦点/关闭右 dock 后回焦点）。
+/// （workspace-overview 用于 notify 转发，console 容器用于一步切焦点/关闭右 dock 后回焦点）。
 pub struct ShellParts {
     pub dock_area: Entity<DockArea>,
-    pub solution_overview: Entity<SolutionOverviewPanel>,
+    pub workspace_overview: Entity<WorkspaceOverviewPanel>,
     /// console 容器面板（embed change task 2.4）：**embed group4 起即中槽
     /// 主面板**（旧终端已删，容器直挂中心签；组件挂载前渲染占位行）。
     pub console_surface: Entity<crate::console_surface::ConsoleSurface>,
@@ -350,8 +350,8 @@ pub fn build(
     // 仍是 `closable`, console (closable=false) 不会出 ×。
     skin.set_close_button_visible(true, cx);
 
-    let solution_overview = cx.new(|cx| {
-        SolutionOverviewPanel::new(weak_app.clone(), handles.clone(), cx)
+    let workspace_overview = cx.new(|cx| {
+        WorkspaceOverviewPanel::new(weak_app.clone(), handles.clone(), cx)
     });
     let console_surface =
         cx.new(|cx| crate::console_surface::ConsoleSurface::new(weak_app.clone(), cx));
@@ -364,9 +364,9 @@ pub fn build(
         // 必须 panel_handle 包装（spike §10.5）；先 add 建 dock,
         // 再 set_collapsible（对不存在的 dock 是 no-op）
         area.add_panel_view(
-            panel_handle(solution_overview.clone()),
+            panel_handle(workspace_overview.clone()),
             DockPlacement::Left,
-            Some(px(240.)), // = 现 solution-overview 宽 (design D7 播种)
+            Some(px(240.)), // = 现 workspace-overview 宽 (design D7 播种)
             window,
             cx,
         );
@@ -400,7 +400,7 @@ pub fn build(
 
     ShellParts {
         dock_area,
-        solution_overview,
+        workspace_overview,
         console_surface,
         asset_overview: right,
         missives_panel: missives,

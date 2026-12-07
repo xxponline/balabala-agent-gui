@@ -7,7 +7,7 @@
 //! （空 / 重名 / 合法=存在且为目录）门控提交，提交成功自关、未提交关闭零
 //! 写入。
 //!
-//! 提交仍走 solution-service `Create` ask（app 缝 `request_create_solution`,
+//! 提交仍走 workspace-service `Create` ask（app 缝 `request_create_solution`,
 //! design D3）；成功回执由 `poll_sessions` 消费并 **defer 关签** —
 //! 直接嵌套 `remove_panel` 会在 `on_removed` 里重入 TerminalApp，撞 gpui
 //! `double_lease_panic`（cannot update … while it is already being updated）；
@@ -273,7 +273,7 @@ impl Render for SolutionConfigPanel {
             format!("{label}: {}", status(ok))
         };
         // child 才是绘制, test_text 只是记录 (texts() 只收录 test_text) —
-        // 双挂: 真机有字 + 测试可断言 (solution-overview 同款; 只挂 test_text 会
+        // 双挂: 真机有字 + 测试可断言 (workspace-overview 同款; 只挂 test_text 会
         // 变空壳: 2026-11-23 headed 冒烟实测按钮无字)
         let row_empty = row("path not empty", pre.not_empty);
         let row_uniq = row("unique solution", pre.unique);
@@ -407,7 +407,8 @@ impl TerminalApp {
             cx,
         );
         if fresh {
-            // 陈错不跨签存续 (同今) —— 乐观态已随 task 5.2 迁 SolutionVM。
+            // 陈错不跨签存续 (同今) —— 乐观态已随 task 5.2 迁入域 VM
+            // (3.1 起住 WorkspaceVM)。
             // task 5.4: 经注入句柄写, 本文件不再触服务门面。
             self.domain_handles.clear_solution_form_error(cx);
         }

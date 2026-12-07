@@ -1115,8 +1115,8 @@ fn focus_outside_console_does_not_disable_copy(cx: &mut TestAppContext) {
         "前置: 有选区 + 焦点在 console, Copy 应可用"
     );
 
-    // ③ 焦点移至 solution-overview 面板 (程序化 — 不经鼠标, console 不收焦)
-    let overview_focus = cx.update(|cx| app.read(cx).solution_overview.read(cx).focus_handle(cx));
+    // ③ 焦点移至 workspace-overview 面板 (程序化 — 不经鼠标, console 不收焦)
+    let overview_focus = cx.update(|cx| app.read(cx).workspace_overview.read(cx).focus_handle(cx));
     cx.update_window(handle, |_, window, cx| overview_focus.focus(window, cx))
         .expect("focus solution-overview");
     let _ = render(handle, cx);

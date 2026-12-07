@@ -439,7 +439,7 @@ fn submit_success_closes_tab_and_appends(cx: &mut TestAppContext) {
         |a, cx| !a.tab_open(TabKind::SolutionForm, SOLUTION_CONFIG_TAB_KEY, cx),
         "成功自关签",
     );
-    assert!(!cx.update(|cx| app.read(cx).service_layer.solution.sol_config_inflight), "inflight 已清");
+    assert!(!cx.update(|cx| app.read(cx).service_layer.workspace.sol_config_inflight), "inflight 已清");
     assert_eq!(center_tabs(cx, &app).0.len(), 1, "签已移除, 回 console 单签");
     // 文件落盘 (spec: append + Root outside the workspace is accepted)
     let json = solutions_json(&ws);
@@ -461,7 +461,7 @@ fn submit_success_closes_tab_and_appends(cx: &mut TestAppContext) {
             .any(|p| Path::new(p) == outside.as_path() || Path::new(p) == outside_canon),
         "solutions 文件应含该 root: outside={outside:?} paths={paths:?}"
     );
-    assert!(cx.update(|cx| app.read(cx).service_layer.solution.sol_config_error.is_none()), "成功无行内错误");
+    assert!(cx.update(|cx| app.read(cx).service_layer.workspace.sol_config_error.is_none()), "成功无行内错误");
 }
 
 // ---------- 3.3: 重名预检 → 重复提交零变化 ----------
@@ -745,15 +745,15 @@ fn write_failure_shows_inline_and_tab_stays(cx: &mut TestAppContext) {
         let a = app.read(cx);
         // 路由按 action_id (design D7) — 落签即证明, 不再匹配文案
         assert!(
-            a.service_layer.solution.sol_config_error.is_some(),
+            a.service_layer.workspace.sol_config_error.is_some(),
             "行内错误落签 (spec: failure → error shown in the tab): {:?}",
-            a.service_layer.solution.sol_config_error
+            a.service_layer.workspace.sol_config_error
         );
         assert!(
             a.tab_open(TabKind::SolutionForm, SOLUTION_CONFIG_TAB_KEY, cx),
             "失败时签保留 (spec: the tab stays)"
         );
-        assert!(!a.service_layer.solution.sol_config_inflight, "失败回执清 inflight");
+        assert!(!a.service_layer.workspace.sol_config_inflight, "失败回执清 inflight");
         assert!(
             a.service_layer
                 .tree_view(None, )
@@ -803,15 +803,15 @@ fn failure_reply_after_close_still_surfaces_notice(cx: &mut TestAppContext) {
         );
         // 路由按 action_id (design D7): 签虽已关, 行内错误仍按 id 落定
         assert!(
-            a.service_layer.solution.sol_config_error.is_some(),
+            a.service_layer.workspace.sol_config_error.is_some(),
             "失败按 action_id 路由到表单签: {:?}",
-            a.service_layer.solution.sol_config_error
+            a.service_layer.workspace.sol_config_error
         );
         assert!(
             !a.tab_open(TabKind::SolutionForm, SOLUTION_CONFIG_TAB_KEY, cx),
             "签已关"
         );
-        assert!(!a.service_layer.solution.sol_config_inflight, "回执已消费");
+        assert!(!a.service_layer.workspace.sol_config_inflight, "回执已消费");
         assert!(
             a.service_layer
                 .tree_view(None, )

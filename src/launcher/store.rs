@@ -11,7 +11,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::workspace::history::History;
+use crate::launcher::history::History;
 
 /// legacy 持久化文件 (app 根; 当前进程 cwd 即 app 根)。
 /// 仅正式构建的播种分支调用 (cfg(not(test))) — 测试目标放行未用。

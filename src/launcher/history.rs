@@ -81,8 +81,8 @@ impl History {
         std::fs::write(path, json).map_err(|e| format!("write {}: {e}", path.display()))
     }
 
-    /// 宿主能力写缝 (task 2.10, D15 修正 2): 用 VM 交出的列表覆盖 `recent`
-    /// 再落盘 —— 置顶/去重/封顶的**判决在 `WorkspaceVM::push_history`**,
+    /// 宿主能力写缝 (task 2.10, D15 修正 2): 用调用方交出的列表覆盖 `recent`
+    /// 再落盘 —— 置顶/去重/封顶的**判决在 [`push_mru`]**,
     /// 本函数只管磁盘并保留文件里的 `version`/`legacy_seeded`。
     pub fn save_recent_at(path: &Path, recent: &[PathBuf]) -> Result<(), String> {
         let mut h = History::load_at(path);
@@ -90,11 +90,9 @@ impl History {
         h.save_at(path)
     }
 
-    /// 记一次打开: 置顶 + 去重 + 封顶。
+    /// 记一次打开: 置顶 + 去重 + 封顶 (判决委托 [`push_mru`])。
     pub fn push(&mut self, dir: PathBuf) {
-        self.recent.retain(|p| *p != dir);
-        self.recent.insert(0, dir);
-        self.recent.truncate(MAX_RECENT);
+        push_mru(&mut self.recent, dir);
     }
 
     /// most-recent-first 的第一条 (最近打开的工作区)。
@@ -106,6 +104,22 @@ impl History {
     pub fn most_recent(&self) -> Option<&Path> {
         self.recent.first().map(|p| p.as_path())
     }
+}
+
+/// MRU 判决纯函数: 置顶 + 去重 + 封顶 (change merge-workspace-domain 2.2)。
+///
+/// **B 类数据的判决住这里**, 不住 VM —— 历史是 app 级便利数据 (P2:
+/// 住应用数据目录, 不在 workspace 根内), 与 VM 的域状态无关。原
+/// `WorkspaceVM::push_history` 的内联逻辑逐字平移于此; [`History::push`]
+/// 与 commit 链都委托本函数 (消掉两处重复实现)。
+///
+/// 返回**整表** —— 调用方 (壳) 拿它经 [`History::save_recent_at`] 落盘,
+/// 磁盘读写不进本函数。
+pub fn push_mru(recent: &mut Vec<PathBuf>, dir: PathBuf) -> Vec<PathBuf> {
+    recent.retain(|p| *p != dir);
+    recent.insert(0, dir);
+    recent.truncate(MAX_RECENT);
+    recent.clone()
 }
 
 #[cfg(test)]
@@ -176,5 +190,28 @@ mod tests {
             name.starts_with("balabala-history-") && name.ends_with(".json"),
             "意外的历史文件名: {name}"
         );
+    }
+
+    /// D15 修正 2 验收: 置顶/去重/封顶判决在纯函数内完成, 磁盘零参与
+    /// (返回整表是给壳落盘的"回灌回程")。
+    ///
+    /// change merge-workspace-domain 2.2 自 vml `domains/workspace.rs`
+    /// 迁入 —— B 类数据出列 VM, 判决归 `push_mru`。前两断言逐字平移;
+    /// 后两断言仅 subject 绑定随 API 适配 (期望值逐字, 见 tasks 验收总纲
+    /// 例外口径)。
+    #[test]
+    fn push_history_decides_order_dedup_and_cap() {
+        let mut history = vec![PathBuf::from("/a"), PathBuf::from("/b")];
+        let after = push_mru(&mut history, PathBuf::from("/c"));
+        assert_eq!(after, vec![PathBuf::from("/c"), PathBuf::from("/a"), PathBuf::from("/b")]);
+        // 重复打开 → 置顶不重复
+        let after = push_mru(&mut history, PathBuf::from("/b"));
+        assert_eq!(after, vec![PathBuf::from("/b"), PathBuf::from("/c"), PathBuf::from("/a")]);
+        // 封顶
+        for i in 0..15 {
+            push_mru(&mut history, PathBuf::from(format!("/x{i}")));
+        }
+        assert_eq!(history.len(), MAX_RECENT);
+        assert_eq!(history[0], PathBuf::from("/x14"));
     }
 }

@@ -13,7 +13,7 @@
 //!   状态), 仅当树 active **翻转**时交焦一次 —— 无关对齐不抢焦。
 //!
 //! 野签纪律: 树上经 site 映射不出 `TabKey` 的面板 (左槽固定
-//! solution-overview、布局恢复带入的外部签) 对 plan/reconcile 都**不可
+//! workspace-overview、布局恢复带入的外部签) 对 plan/reconcile 都**不可
 //! 见** —— 既不被摘, 也不会被重复插。
 //!
 //! `remove_panel` 的 typed 墙: 库签名只吃 `Entity<P: Panel>` (具体

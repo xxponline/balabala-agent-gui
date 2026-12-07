@@ -1,29 +1,29 @@
-# view-model-layer Specification
+# Spec Delta
 
 ## Purpose
-定义 GUI 内服务总线与视图层之间的中间层:唯一挂总线资格、View 与
-view-model 的关联合同、界面侧把模型状态落成现实的**对齐 (alignment)** 机制
-(取代早期的"副作用工单队列"设想)、终端数据面的显式豁免边界,以及
-"区 (shell) / 模型世界 (VM) / 产房门 (Launcher)" 三分的归属。
 
-> 2026-12-02 修订说明:本能力的原两条需求
-> "View-model influence on the interface flows only through effects" 与
-> "Effects are one-shot and tolerant of a moved-on view world" 经探索
-> 证伪其必要性(见 design.md D5-D8、D20-D22),重写为
-> "View-models hold no interface handles; the interface aligns to model
-> state" 与 "Alignment is idempotent, convergent and memoryless",
-> 并新增 "Alignment distinguishes convergence from edge-following"。
+定义 GUI 内服务总线与视图之间的纪律中间面:唯一挂总线资格、View 与
+view-model 的关联合同、模型状态落成现实的**对齐 (alignment)** 机制、
+view-model 之间的交往纪律,以及"界面区 / 模型世界 / 宿主能力 /
+launcher 门"四区的归属。
 
-## Requirements
+> 更名自 `view-model-layer`:VM 结构将随 actor 迁移消亡(VM 直挂总线),
+> 纪律归于**角色**而非代码层,能力名不再指涉会消失的结构。本能力的
+> 两条需求同时措辞修正("层"→"角色"、单写者双形态),新增一条
+> VM 间交往纪律;其余需求行为逐字平移。
 
-### Requirement: Bus access is exclusive to the view-model layer
+## ADDED Requirements
 
-服务总线的消息收发资格 SHALL 只属于 view-model 层。View 层(shell 区内的一切
+### Requirement: Bus access is exclusive to the view-model role
+
+服务总线的消息收发资格 SHALL 只属于 view-model 角色。View 层(shell 区内的一切
 实体与面板)SHALL NOT 直接向总线提交 envelope,SHALL NOT 持有总线句柄,
 SHALL NOT 经由外壳实体跳板触达总线。**裸取 transport 成员
 (`manager.tell` / `manager.pending_count` / `listener.address()`)与调用
 `submit_*` 同罪**——收敛面必须包含它们,否则"依赖清零"名存实亡。
 视图发起的一切服务交互 SHALL 以命令形式经由 view-model 转达。
+一个 view-model SHALL 可与多个服务交往(跨域双关联),资格按角色判定,
+不按代码归属判定。
 
 #### Scenario: A panel triggers a service operation only through its view-model
 
@@ -85,30 +85,33 @@ SHALL 来自 view-model 状态,而非总线或宿主跳板。
   such data must arrive via the panel's own view-model or a shell-level
   composition
 
-### Requirement: View-model state lives in gpui-free domain actors
+
+### Requirement: View-model state lives in a gpui-free single writer
 
 域 view-model SHALL 是不含任何 gpui 类型的状态机,可不开窗口驱动与断言。
-每个域 SHALL 由一个域 actor 承载其状态:**写操作 SHALL 只发生在该 actor
-自身的逻辑执行流上**(信箱顺序处理、状态独占、无跨线程可变共享),其它
-执行流 SHALL NOT 直接修改域状态;跨线程交往遵循"Cross-thread contact is
-snapshots, commands and effect messages"。窗口根实体 SHALL NOT 持有任何
-被对齐逻辑读写的域状态——对齐回调运行在窗口根的租约之内,根上的字段在该
-时刻不可达。域 actor 的崩溃 SHALL 只上报恢复权威,SHALL NOT 自行重启。
+每个域 SHALL 由一个**单写者**承载其状态:服务域(与服务成对迁移的域)
+SHALL 由域 actor 承载(信箱顺序处理、状态独占、无跨线程可变共享);
+GUI 纯态域(无服务对面的界面偏好/布局域)SHALL 由主线程单写者实体承载。
+写操作 SHALL 只发生在该单写者自身的逻辑执行流上,其它执行流 SHALL NOT
+直接修改域状态;跨线程交往遵循"Cross-thread contact is snapshots,
+commands and effect messages"。窗口根实体 SHALL NOT 持有任何被对齐逻辑
+读写的域状态——对齐回调运行在窗口根的租约之内,根上的字段在该时刻
+不可达。域 actor 的崩溃 SHALL 只上报恢复权威,SHALL NOT 自行重启。
 
 #### Scenario: Domain logic is testable without a window
 
 - **WHEN** a test needs to exercise reply pairing, subscription handshake,
   or stale-result rejection
-- **THEN** it drives the domain actor (or its pure core) directly — feed
-  messages, advance the clock — with no window, no dock and no gpui context
+- **THEN** it drives the domain single-writer (or its pure core) directly —
+  feed messages, advance the clock — with no window, no dock and no gpui
+  context
 
 #### Scenario: Writes are single-threaded by construction
 
 - **WHEN** a command from the interface and a push from a service arrive
   close together
-- **THEN** both are processed sequentially on the domain actor's own
-  execution flow in mailbox order, and no lock guards the domain's mutable
-  state
+- **THEN** both are processed sequentially on the domain's single-writer
+  flow in mailbox order, and no lock guards the domain's mutable state
 
 #### Scenario: Aligned state is reachable from the alignment callback
 
@@ -209,6 +212,35 @@ SHALL 合并为一次重绘。观察者 SHALL 以版本比对判新旧(渲染时
   domain's single view-model, even though two different views read
   disjoint parts of it
 
+
+### Requirement: View-models contact each other only through lightweight notifications
+
+view-model 之间 SHALL NOT 互相拉取或搬运数据,SHALL NOT 形成请求-应答
+长链;VM 间接触 SHALL 限于**轻量的通知性调用**(状态翻转提示、效果转达
+等单向告知),不要求也不等待对方回执。需要跨域数据的 view-model SHALL
+自行向该数据的来源(对应服务的订阅或投影)取得,SHALL NOT 经第三方
+view-model 转手。
+
+#### Scenario: Session rows aggregate by independent subscription
+
+- **WHEN** the workspace tree needs session rows while the session domain
+  holds the session projection
+- **THEN** each view-model subscribes to the session projection itself,
+  and neither pulls a copy through the other
+
+#### Scenario: Notification is one-way and shallow
+
+- **WHEN** one view-model must tell another that something happened
+- **THEN** the contact is a single notification with no reply awaited and
+  no intermediate hop
+
+#### Scenario: No chained request-reply between view-models
+
+- **WHEN** a view-model is tempted to ask a sibling view-model to fetch
+  data on its behalf
+- **THEN** the request is refused by construction: the needy view-model
+  opens its own subscription to the source instead
+
 ### Requirement: View-models hold no interface handles and the interface aligns to model state
 
 view-model SHALL NOT 持有任何窗口、dock、面板、焦点或实体句柄,SHALL NOT
@@ -293,7 +325,8 @@ NOT 被任何界面侧实体持有或声称拥有:用户在非签控件(树、�
 - **THEN** the component and its sink are released by the next alignment
   pass without any explicit removal command being queued
 
-### Requirement: Terminal frame delivery is exempt from the view-model layer
+
+### Requirement: Terminal frame delivery is exempt from the view-model role
 
 终端帧数据面 SHALL 显式豁免于本能力,且 SHALL 是**唯一**的面板级豁免:会话
 挂载后,帧流由服务侧直通终端组件,不经 view-model 状态、不逐帧产生界面动作。
@@ -318,6 +351,7 @@ view-model。
   continuous high-rate frame delivery
 - **THEN** the request is refused: it reads injected view-model state or a
   command entry only
+
 
 ### Requirement: View-models perform no IO and external facts enter as parameters
 
@@ -349,30 +383,34 @@ VM SHALL NOT 主动调用宿主能力——宿主结果 SHALL 由 shell 侧取�
   invocation reachable from grep, and no disk access happens inside any
   domain actor's message handling
 
+
 ### Requirement: The main window world, the model world, the host capability and the launcher door are four zones
 
-应用内的代码 SHALL 按**执行流归属 + 可持有句柄**归区:域模型区 = 各域 actor
-的逻辑执行流(状态与写操作的唯一居所),SHALL NOT 触碰 gpui 句柄;界面区
-(shell) = 主线程(渲染、对齐、效果应用),SHALL 包含主工作台窗口的窗口根
-视图、槽位 surface、面板视图、菜单、终端组件、以及"帧数据面豁免"的两张
-现场表;SHALL NOT 包含总线 transport 与域判决。宿主能力区 SHALL 只暴露可
-无头验证的 IO 出口,并被 shell 侧调用。Launcher SHALL NOT 属于界面区,也
-SHALL NOT 属于模型区——它先于界面区与总线存在、交棒即亡,其磁盘行为 SHALL
-抽为纯函数,其交互胶水 SHALL 自持,不享有任何豁免通道。
+应用内的代码 SHALL 按**执行流归属 + 可持有句柄**归区:域模型区 = 各域
+单写者的逻辑执行流(状态与写操作的唯一居所),SHALL NOT 触碰 gpui 句柄;
+界面区(shell) = 主线程(渲染、对齐、效果应用),SHALL 包含主工作台窗口的
+窗口根视图、槽位 surface、面板视图、菜单、终端组件、以及"帧数据面豁免"
+的两张现场表;SHALL NOT 包含总线 transport 与域判决。宿主能力区 SHALL
+只暴露可无头验证的 IO 出口,并被 shell 侧调用。Launcher 门 SHALL NOT
+属于界面区——它先于界面区与总线存在、交棒即亡;其内部同样遵循
+view → LauncherVM → 纯函数的纪律:LauncherVM 只持 app 级数据(历史等
+边界外数据)与视图态、不挂总线,其磁盘行为 SHALL 抽为纯函数,由其
+内部壳层调用后作为命令参数回灌,不享有任何豁免通道。
 
 #### Scenario: Being on the main thread does not make code view-layer
 
-- **WHEN** code runs inside a domain actor's message handling
+- **WHEN** code runs inside a domain single-writer's message handling
 - **THEN** it is model-side even though it never touches the main thread;
   code that runs on the main thread is view-side once it may hold gpui
   handles, and bus access rules apply accordingly
 
-#### Scenario: The launcher needs no view-model
+#### Scenario: The launcher's view-model holds no bus access
 
 - **WHEN** the launcher picks a folder, writes history, or marks a legacy
   workspace
 - **THEN** those effects come from a pure function module addressable in
-  headless tests, and no launcher view-model is created
+  headless tests and enter the launcher view-model only as command
+  parameters; the launcher view-model holds no bus contact
 
 ### Requirement: View-model lifetime is independent of the GUI lifecycle
 

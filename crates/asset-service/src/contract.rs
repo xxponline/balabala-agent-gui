@@ -1,8 +1,8 @@
 //! 消息契约（design D1/D3）：kind 常量、注册 DTO 与视图快照——GUI 与
-//! `AssetService` 之间唯一的共享词汇。形态对齐 `solution_service::contract`。
+//! `AssetService` 之间唯一的共享词汇。形态对齐 `workspace_service::contract`。
 //!
 //! **DTO 是 `Project`/`Module` 与服务之间的边界**（design D3 修订）：
-//! `src/project_model/` 被 launcher / workspace / solution_overview /
+//! `src/project_model/` 被 launcher / workspace / workspace_overview /
 //! service_layer / app 广泛使用，**不能整体搬进本 crate**；而枚举与过滤
 //! 是纯逻辑，应随服务走。
 //!
@@ -184,7 +184,7 @@ pub struct TreeSnapshot {
 pub struct TreeChanged(pub TreeSnapshot);
 // ---------- 回执 ----------
 
-/// 结构化回执错误（对齐 `solution_service::OpError` 的三路归因思路）。
+/// 结构化回执错误（对齐 `workspace_service::OpError` 的三路归因思路）。
 #[derive(Debug, Clone, PartialEq)]
 pub enum OpError {
     /// 注册从未到达就收到 refresh/action — 调用顺序 bug，以红条暴露

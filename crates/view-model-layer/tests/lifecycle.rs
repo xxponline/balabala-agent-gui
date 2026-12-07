@@ -9,11 +9,11 @@
 use missive_service::contract::ClaimReq;
 use missive_service::ops::ParsedRequest;
 use service_manager::{Address, Corr, Envelope, InstanceId, Payload, Route, ServiceName};
-use solution_service::contract::{
+use workspace_service::contract::{
     TreeSnapshot, KIND_OP_REPLY as KIND_SOL_REPLY,
 };
 use view_model_layer::{
-    plan, LuaDomain, LuaEffect, MissiveDomain, Slot, SolutionVM, TabKey, TabKind, TabsVM,
+    plan, LuaDomain, LuaEffect, MissiveDomain, Slot, TabKey, TabKind, TabsVM, WorkspaceVM,
 };
 
 fn env<T: 'static + Send + Sync>(kind: &'static str, corr: Option<Corr>, payload: T) -> Envelope {
@@ -37,7 +37,7 @@ fn solution_reply_pairs_after_all_views_closed() {
     let mut tabs = TabsVM::default();
     let form = TabKey::new(TabKind::SolutionForm, "solution-config");
     tabs.open(Slot::Center, form.clone());
-    let mut sol = SolutionVM::default();
+    let mut sol = WorkspaceVM::default();
     sol.pending_sol_ops
         .insert(Corr(3), ("add-solution".into(), "添加 solution".into()));
 
@@ -51,7 +51,7 @@ fn solution_reply_pairs_after_all_views_closed() {
         &env(
             KIND_SOL_REPLY,
             Some(Corr(3)),
-            Ok::<TreeSnapshot, solution_service::contract::OpError>(TreeSnapshot::default()),
+            Ok::<TreeSnapshot, workspace_service::contract::OpError>(TreeSnapshot::default()),
         ),
         &mut n,
     );

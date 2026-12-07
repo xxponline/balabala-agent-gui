@@ -52,7 +52,7 @@ impl fmt::Debug for Module {
 
 /// 一个项目: 名字 + 根目录 + 模块树。
 ///
-/// 身份 = `root` 路径 (design D2: solution-overview 事件载荷/会话挂载键)。
+/// 身份 = `root` 路径 (design D2: workspace-overview 事件载荷/会话挂载键)。
 /// 会话命名 (`pi-N`) 真值在 AgentService (change agent-service 3.2,
 /// 需求归属 agent-shell spec) — model 层不持计数 (change solution-service
 /// 5.3 退役遗留锚点)。
@@ -96,7 +96,7 @@ impl Project {
 
     /// 交树描述 → Project (change solution-service: `is_git` 为解析产出,
     /// 随描述下发 — design D3)。
-    pub fn from_desc(desc: &solution_service::ProjectDesc) -> Self {
+    pub fn from_desc(desc: &workspace_service::ProjectDesc) -> Self {
         Self::from_root_with_git(desc.root.clone(), desc.is_git)
     }
 

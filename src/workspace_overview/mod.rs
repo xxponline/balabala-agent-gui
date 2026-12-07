@@ -1,10 +1,10 @@
-//! solution-overview 面板：单工作区的左槽 — Solution/Project/Agent 树。
+//! workspace-overview 面板：单工作区的左槽 — Solution/Project/Agent 树。
 //!
-//! change: solution-overview (design D2) 三段式骨架:
+//! change: workspace-overview (design D2) 三段式骨架:
 //! `[solution 行 (▾ + 右键配置)] → [project 行 (▾ + [+ agent])] →
 //! [零 solution 动作]`。
-//! 事件仍经 **SolutionOverviewEvent 漏斗**进
-//! `TerminalApp::on_solution_overview_event` 单一入口 (design D3); 载荷只带
+//! 事件仍经 **WorkspaceOverviewEvent 漏斗**进
+//! `TerminalApp::on_workspace_overview_event` 单一入口 (design D3); 载荷只带
 //! 稳定身份 (solution = `solution://` 节点 id、project = root PathBuf、
 //! session = SessionId — 服务分配, change agent-service 3.2)。行数据每帧
 //! 快照成拥有值, listener 在调用点预构建后以值传入 (design D7 — RPIT
@@ -22,13 +22,16 @@ use std::path::PathBuf;
 
 use crate::app::TerminalApp;
 use crate::ui::widgets::TextTooltip;
-use view_model_layer::types::agent::contract::{SessionId, SessionStatus, SessionView};
-use view_model_layer::types::solution::{ActionDesc, RepoState, project_node_id, solution_node_id};
+use view_model_layer::types::agent::contract::{SessionId, SessionStatus};
+use view_model_layer::types::solution::{RepoState, project_node_id};
+// change merge-workspace-domain 3.3: 行类型与 join 已迁 `WorkspaceVM`
+// (view 只读快照) —— 此处只从 vml 取渲染数据形状。
+use view_model_layer::{AgentRow, ProjectRow, SolutionRow, WsView, WorktreeRow};
 
 /// 点击回调的统一类型 (拥有; 可存进元素树)。
 type ClickListener = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
-/// solution-overview → TerminalApp 事件漏斗（design D3）。
+/// workspace-overview → TerminalApp 事件漏斗（design D3）。
 /// 载荷只携带稳定身份：project = root PathBuf，session = SessionId。
 ///
 /// 5 变体 (launcher-startup 4.3): 工作区打开/切换两个事件变体已随切换口
@@ -36,7 +39,7 @@ type ClickListener = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 ///
 /// +1 = `ToggleSolutionCollapse` (change solution-overview 4.2) → 6 变体。
 #[derive(Debug)]
-pub enum SolutionOverviewEvent {
+pub enum WorkspaceOverviewEvent {
     /// 空工作区的 add-solution (spec: Solution creation via path picker)。
     AddSolution,
     /// 点 Solution 行: 只切该行折叠 (change solution-overview D2)。
@@ -50,7 +53,7 @@ pub enum SolutionOverviewEvent {
 }
 
 /// 左 dock 面板。
-pub struct SolutionOverviewPanel {
+pub struct WorkspaceOverviewPanel {
     app: WeakEntity<TerminalApp>,
     /// 构造期注入的域句柄 (task 5.1)。
     handles: crate::domain_handles::DomainHandles,
@@ -59,7 +62,7 @@ pub struct SolutionOverviewPanel {
     focus: FocusHandle,
 }
 
-impl SolutionOverviewPanel {
+impl WorkspaceOverviewPanel {
     pub fn new(
         app: WeakEntity<TerminalApp>,
         handles: crate::domain_handles::DomainHandles,
@@ -93,9 +96,9 @@ impl SolutionOverviewPanel {
     }
 }
 
-impl BasePanel for SolutionOverviewPanel {
+impl BasePanel for WorkspaceOverviewPanel {
     fn panel_name(&self) -> &'static str {
-        "solution-overview"
+        "workspace-overview"
     }
     fn closable(&self, _: &App) -> bool {
         false
@@ -105,7 +108,7 @@ impl BasePanel for SolutionOverviewPanel {
     }
 }
 
-impl Panel for SolutionOverviewPanel {
+impl Panel for WorkspaceOverviewPanel {
     fn title_bar(&self, _: &App) -> bool {
         false // spec: 切换入口/树自带布局, 不要 DockSkin 标题栏
     }
@@ -114,92 +117,12 @@ impl Panel for SolutionOverviewPanel {
     }
 }
 
-impl EventEmitter<PanelEvent> for SolutionOverviewPanel {}
+impl EventEmitter<PanelEvent> for WorkspaceOverviewPanel {}
 
-impl Focusable for SolutionOverviewPanel {
+impl Focusable for WorkspaceOverviewPanel {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
     }
-}
-
-/// 一个 project 行的渲染数据 (拥有值)。
-pub struct ProjectRow {
-    /// project root 绝对路径 (事件载荷 / 锚点 id; spec: 身份 = root)。
-    pub root: String,
-    /// 显示名 (project name = root 末段)。
-    pub name: String,
-    /// 是否折叠 (折叠隐藏 agent 行与 [+ agent], spec)
-    pub collapsed: bool,
-    /// 展开时渲染的 agent 行 (collapsed 时为空)
-    pub agents: Vec<AgentRow>,
-    /// 展开时渲染的 worktree 行 (hierarchy 第三层; collapsed 时为空)。
-    pub worktrees: Vec<WorktreeRow>,
-    /// 服务为该节点声明的动作 (右键菜单源, 恒含 拉取/推送/创建 worktree,
-    /// change solution-git-worktree design D5)。
-    pub actions: Vec<ActionDesc>,
-    /// 仓库状态徽标 (change solution-git-sync D4): None = 未观测 (灰)。
-    pub badge: Option<RepoState>,
-}
-
-/// 一个 worktree 行的渲染数据 (拥有值, change solution-git-worktree 5.3)。
-pub struct WorktreeRow {
-    /// worktree 绝对路径 (身份 / 锚点 id; solution-overview D2:
-    /// worktree 行用裸路径)。
-    pub path: String,
-    /// 显示名: 分支名 (detached → 目录末段)。
-    pub name: String,
-    /// 服务为该节点声明的动作 (右键菜单源, 恒含 delete, design D5)。
-    pub actions: Vec<ActionDesc>,
-    /// 展开时渲染的 agent 行 (change agent-worktree-sessions: worktree
-    /// 会话按 root 归到本行; project 折叠时为空)。
-    pub agents: Vec<AgentRow>,
-    /// 仓库状态徽标 (change solution-git-sync D4): None = 未观测 (灰)。
-    pub badge: Option<RepoState>,
-}
-
-/// 一个 agent 行的渲染数据 (拥有值)。
-pub struct AgentRow {
-    /// 稳定身份 (服务分配 SessionId; active 比较/选中/关闭用)。
-    pub id: SessionId,
-    /// 显示名 (如 "foo/pi-1")
-    pub name: String,
-    pub status: SessionStatus,
-    /// 是否是当前 active (高亮 + 粗体)
-    pub is_active: bool,
-}
-
-/// 当前工作区视图 (None = 未打开 → 无行)。
-///
-/// `display_name` / `full_path` 已随切换口删除 (launcher-startup 4.1)。
-pub struct WsView {
-    /// solution 行 — **每个 solution 一个**, 其下挂自己的 project 行
-    /// (change solution-overview D1: 层级来自 `TreeSnapshot::hierarchy`)。
-    pub solutions: Vec<SolutionRow>,
-    /// 零 solution 时渲染 add-solution 动作 (project-model delta:
-    /// 空态条件从零 project 改为零 solution)。
-    pub show_add_solution: bool,
-}
-
-/// 一个 Solution 行的渲染数据 (拥有值)。
-///
-/// 分组头 + 配置挂载点 (design D2): 左键纯折叠、无打开语义; 右键菜单
-/// 由服务声明的 `actions` 构建。
-pub struct SolutionRow {
-    /// `solution://<path>` — 命名空间化身份 (D2)。v1 的 solution path 与
-    /// project root 是同一目录, 裸路径会撞 id。
-    pub id: String,
-    /// `foo · simple` — 类型标记是与下方同名 project 行的唯一视觉区分。
-    pub label: String,
-    /// 完整 path (tooltip)。
-    pub tooltip: String,
-    /// 是否折叠 (折叠隐藏其下 project/agent 行)。
-    pub collapsed: bool,
-    /// 服务为该节点声明的动作 (右键菜单源, design D3 — 带 `checked` 供
-    /// 开关项渲染勾选态, 所以用契约的 `ActionDesc` 而非 asset 侧
-    /// 只有 id/label 的 `AssetMenu`)。
-    pub actions: Vec<ActionDesc>,
-    /// 该 solution 下的 project 行。
-    pub projects: Vec<ProjectRow>,
 }
 
 /// 每帧快照 (拥有值, 拆开借用后再建 listener)。
@@ -209,141 +132,19 @@ pub struct SidebarSnapshot {
     pub ws: Option<WsView>,
 }
 
-/// 按 root 把会话归成 agent 行 (project 行与 worktree 行共用 —— change
-/// agent-worktree-sessions: 会话按其 root 落到所属容器行; 裸等值、与
-/// 创建载荷同源, 不需要 badge_key 式归一)。
-fn agent_rows_for(sessions: Option<&SessionView>, root: &std::path::Path) -> Vec<AgentRow> {
-    sessions
-        .map(|v| {
-            v.sessions
-                .iter()
-                .filter(|s| s.project_root == root)
-                .map(|s| AgentRow {
-                    id: s.id,
-                    name: s.name.clone(),
-                    status: s.status,
-                    is_active: v.active == Some(s.id),
-                })
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default()
-}
-
-/// 组装一个 project 行 (含其 agent/worktree 行; project 折叠时两者为空)。
-fn project_row(
-    p: &view_model_layer::types::solution::ProjectNode,
-    ws: &crate::workspace::Workspace,
-    sessions: Option<&SessionView>,
-) -> ProjectRow {
-    let desc = &p.desc;
-    let collapsed = ws.collapsed_projects.contains(&desc.root);
-    let agents = if collapsed {
-        Vec::new()
-    } else {
-        agent_rows_for(sessions, &desc.root)
-    };
-    let worktrees = if collapsed {
-        Vec::new()
-    } else {
-        p.worktrees
-            .iter()
-            .map(|w| WorktreeRow {
-                path: w.path.to_string_lossy().into_owned(),
-                name: w
-                    .branch
-                    .clone()
-                    .unwrap_or_else(|| {
-                        w.path
-                            .file_name()
-                            .map(|s| s.to_string_lossy().into_owned())
-                            .unwrap_or_default()
-                    }),
-                actions: w.actions.to_vec(),
-                agents: agent_rows_for(sessions, &w.path),
-                badge: None, // 由 snapshot() 按徽标表回填
-            })
-            .collect::<Vec<_>>()
-    };
-    ProjectRow {
-        root: desc.root.to_string_lossy().into_owned(),
-        name: desc.name.clone(),
-        collapsed,
-        agents,
-        worktrees,
-        actions: p.actions.to_vec(),
-        badge: None, // 由 snapshot() 按徽标表回填
-    }
-}
-
-/// 从服务投影镜像快照 (render 内调用; 会话归 AgentService, solution/project
-/// 树归 solution 服务 — change solution-service 5.4: 视图读镜像, 无本地副本)。
-///
-/// 层级来自 `TreeSnapshot::hierarchy` (change solution-overview D1):
-/// solution 行 → 其 project 行 → agent 行。
+/// 从域 VM 快照取侧栏数据 (change merge-workspace-domain 3.3): **树 ×
+/// 会话 × 折叠态 × 徽标的 join 已迁 `WorkspaceVM::ws_view`** —— 本函数
+/// 只读三个 VM 快照拼外框, 不再自己拼行 (view 零 join 逻辑)。
 fn snapshot(
     app: &TerminalApp,
     cx: &App,
     handles: &crate::domain_handles::DomainHandles,
 ) -> SidebarSnapshot {
-    let ws = handles.workspace(app, cx).map(|ws| {
-        let sessions = handles.sessions_view(app, cx);
-        let solutions = handles
-            .tree_view(app, cx)
-            .map(|t| {
-                t.hierarchy
-                    .iter()
-                    .map(|node| {
-                        let id = solution_node_id(node.item.path());
-                        let collapsed = ws.collapsed_solutions.contains(&id);
-                        // 折叠时 project 行也不入树 (与 project 折叠隐藏 agent 同构)
-                        let projects = if collapsed {
-                            Vec::new()
-                        } else {
-                            node.projects
-                                .iter()
-                                .map(|p| {
-                                    let mut row = project_row(p, ws, sessions);
-                                    // 行徽标回填 (solution-git-sync D4): 读
-                                    // 注入句柄的观测表, 快照刷新不丢
-                                    row.badge = handles.repo_badge(app, cx, &row.root);
-                                    for wt in &mut row.worktrees {
-                                        wt.badge = handles.repo_badge(app, cx, &wt.path);
-                                    }
-                                    row
-                                })
-                                .collect::<Vec<_>>()
-                        };
-                        SolutionRow {
-                            id,
-                            label: format!("{} · {}", node_name(node.item.path()), node.item.type_name()),
-                            tooltip: node.item.path().to_string_lossy().into_owned(),
-                            collapsed,
-                            actions: node.actions.to_vec(),
-                            projects,
-                        }
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        // 空态条件 = 零 solution (project-model delta)
-        let show_add_solution = solutions.is_empty();
-        WsView {
-            solutions,
-            show_add_solution,
-        }
-    });
     SidebarSnapshot {
         save_error: handles.workspace_save_error(app, cx),
         notice: handles.bus_health_notice(app, cx),
-        ws,
+        ws: handles.workspace_ws_view(app, cx),
     }
-}
-
-/// 行内短名: 路径末段 (e.g. "foo" for "/Users/me/code/foo")。
-fn node_name(path: &std::path::Path) -> String {
-    path.file_name()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "/".to_string())
 }
 
 /// 行内仓库状态徽标 (change solution-git-sync D4): 灰未知 / 绿干净 /
@@ -352,7 +153,7 @@ fn node_name(path: &std::path::Path) -> String {
 fn badge_dot(
     badge: Option<RepoState>,
     path: &str,
-    cx: &mut Context<SolutionOverviewPanel>,
+    cx: &mut Context<WorkspaceOverviewPanel>,
 ) -> impl IntoElement {
     let (color, state) = match badge {
         None => (cx.theme().muted_foreground, "unknown"),
@@ -371,7 +172,7 @@ fn badge_dot(
         .bg(color)
 }
 
-impl Render for SolutionOverviewPanel {
+impl Render for WorkspaceOverviewPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(app) = self.app.upgrade() else {
             return div().into_any_element();
@@ -428,7 +229,7 @@ impl Render for SolutionOverviewPanel {
         }
 
         div()
-            .id("solution-overview-root")
+            .id("workspace-overview-root")
             .test_support() // 观测锚点 (无 test-support 特性时为 no-op)
             .flex()
             .flex_col()
@@ -477,7 +278,7 @@ impl Render for SolutionOverviewPanel {
 /// - 右键菜单由服务声明的 `actions` 构建 (4.3)。
 fn build_solution_row(
     sol: &SolutionRow,
-    cx: &mut Context<SolutionOverviewPanel>,
+    cx: &mut Context<WorkspaceOverviewPanel>,
 ) -> ContextMenu<Stateful<Div>> {
     let element_id = format!("solution-row-{}", sol.id);
     let group = format!("solution-{}", sol.id);
@@ -486,8 +287,8 @@ fn build_solution_row(
         move |this, _event: &ClickEvent, _window, cx| {
             let app = this.app.clone();
             app.update(cx, |app, cx| {
-                app.on_solution_overview_event(
-                    SolutionOverviewEvent::ToggleSolutionCollapse(toggle_id.clone()),
+                app.on_workspace_overview_event(
+                    WorkspaceOverviewEvent::ToggleSolutionCollapse(toggle_id.clone()),
                     _window,
                     cx,
                 )
@@ -578,7 +379,7 @@ fn build_solution_row(
 /// RPIT 会捕获 cx 的借用生命周期, 导致循环里无法多次调用。
 fn build_project_row(
     p: &ProjectRow,
-    cx: &mut Context<SolutionOverviewPanel>,
+    cx: &mut Context<WorkspaceOverviewPanel>,
 ) -> ContextMenu<Stateful<Div>> {
     // 载荷用 root PathBuf 稳定身份 (D3): 闭包捕获不随删除错位
     let root = PathBuf::from(&p.root);
@@ -588,8 +389,8 @@ fn build_project_row(
         move |this, _event: &ClickEvent, _window, cx| {
             let app = this.app.clone();
             app.update(cx, |app, cx| {
-                app.on_solution_overview_event(
-                    SolutionOverviewEvent::ToggleProjectCollapse(toggle_root.clone()),
+                app.on_workspace_overview_event(
+                    WorkspaceOverviewEvent::ToggleProjectCollapse(toggle_root.clone()),
                     _window,
                     cx,
                 )
@@ -722,7 +523,7 @@ fn build_project_row(
 ///   恒含 delete；无打开语义 (开终端归 agent-service, 本 change 边界外)。
 fn build_worktree_row(
     w: &WorktreeRow,
-    cx: &mut Context<SolutionOverviewPanel>,
+    cx: &mut Context<WorkspaceOverviewPanel>,
 ) -> ContextMenu<Stateful<Div>> {
     let element_id = format!("worktree-row-{}", w.path);
     let group = format!("worktree-{}", w.path);
@@ -798,7 +599,7 @@ fn build_worktree_row(
 }
 
 /// 构建一个 agent 行: 状态点 + 名字 (active 高亮) + hover 显隐 ×。
-fn build_agent_row(agent: &AgentRow, cx: &mut Context<SolutionOverviewPanel>) -> Stateful<Div> {
+fn build_agent_row(agent: &AgentRow, cx: &mut Context<WorkspaceOverviewPanel>) -> Stateful<Div> {
     let id = agent.id;
     let group = format!("agent-{id}");
 
@@ -807,7 +608,7 @@ fn build_agent_row(agent: &AgentRow, cx: &mut Context<SolutionOverviewPanel>) ->
             let app = this.app.clone();
             // 一步切焦点在 SelectAgent handler 内 (3.2): active + 焦点一次完成
             app.update(cx, |app, cx| {
-                app.on_solution_overview_event(SolutionOverviewEvent::SelectAgent(id), window, cx)
+                app.on_workspace_overview_event(WorkspaceOverviewEvent::SelectAgent(id), window, cx)
             })
             .ok();
         },
@@ -816,7 +617,7 @@ fn build_agent_row(agent: &AgentRow, cx: &mut Context<SolutionOverviewPanel>) ->
         move |this, _event: &ClickEvent, window, cx| {
             let app = this.app.clone();
             app.update(cx, |app, cx| {
-                app.on_solution_overview_event(SolutionOverviewEvent::CloseAgent(id), window, cx)
+                app.on_workspace_overview_event(WorkspaceOverviewEvent::CloseAgent(id), window, cx)
             })
             .ok();
             cx.stop_propagation(); // 别连带触发选中
@@ -886,7 +687,7 @@ fn build_agent_row(agent: &AgentRow, cx: &mut Context<SolutionOverviewPanel>) ->
 
 /// 展开的 project 底部的 "[+ agent]" 按钮 (spec: at the bottom of each
 /// project row's agent list; 无 project 则整体不渲染该行)。
-fn build_new_agent_button(root: String, cx: &mut Context<SolutionOverviewPanel>) -> Stateful<Div> {
+fn build_new_agent_button(root: String, cx: &mut Context<WorkspaceOverviewPanel>) -> Stateful<Div> {
     // 语义 token 快照 (Hsla: Copy) — 闭包捕获值 (design D3)
     let theme_hover = cx.theme().list_hover;
     let theme_muted = cx.theme().muted_foreground;
@@ -895,7 +696,7 @@ fn build_new_agent_button(root: String, cx: &mut Context<SolutionOverviewPanel>)
         move |this, _event: &ClickEvent, _window, cx| {
             let app = this.app.clone();
             app.update(cx, |app, cx| {
-                app.on_solution_overview_event(SolutionOverviewEvent::NewAgent(path.clone()), _window, cx)
+                app.on_workspace_overview_event(WorkspaceOverviewEvent::NewAgent(path.clone()), _window, cx)
             })
             .ok();
         },
@@ -924,14 +725,14 @@ fn build_new_agent_button(root: String, cx: &mut Context<SolutionOverviewPanel>)
 
 /// 零 project 工作区的 "+ add solution" 动作 (spec: Solution creation
 /// via path picker — 目录选择器 → simple item → project 行出现)。
-fn build_add_solution_button(cx: &mut Context<SolutionOverviewPanel>) -> Stateful<Div> {
+fn build_add_solution_button(cx: &mut Context<WorkspaceOverviewPanel>) -> Stateful<Div> {
     let theme_hover = cx.theme().list_hover;
     let theme_muted = cx.theme().muted_foreground;
     let on_add: ClickListener = Box::new(cx.listener(
         move |this, _event: &ClickEvent, _window, cx| {
             let app = this.app.clone();
             app.update(cx, |app, cx| {
-                app.on_solution_overview_event(SolutionOverviewEvent::AddSolution, _window, cx)
+                app.on_workspace_overview_event(WorkspaceOverviewEvent::AddSolution, _window, cx)
             })
             .ok();
         },
@@ -957,67 +758,4 @@ fn build_add_solution_button(cx: &mut Context<SolutionOverviewPanel>) -> Statefu
                 .child("+ add solution")
                 .test_text("+ add solution"),
         )
-}
-
-#[cfg(test)]
-mod tests {
-    // 显式导入, 不用 `use super::*` —— 顶层 `gpui_kit::*` 会把 `#[test]`
-    // 宏遮蔽掉 (launcher/mod.rs、app.rs 同款教训)。
-    use super::project_row;
-    use view_model_layer::types::agent::contract::{SessionId, SessionInfo, SessionStatus, SessionView};
-    use view_model_layer::types::solution::{ProjectDesc, ProjectNode, WorktreeNode};
-
-    fn mk_session(id: u64, name: &str, root: &std::path::Path) -> SessionInfo {
-        SessionInfo {
-            id: SessionId(id),
-            name: name.into(),
-            project_root: root.to_path_buf(),
-            status: SessionStatus::Running,
-        }
-    }
-
-    /// change agent-worktree-sessions 1.2 (spec 场景: Worktree session
-    /// renders under its worktree row): 会话按 root 分行 —— wt 会话落
-    /// wt 行, project 会话留 project 行, 互不串行。
-    #[test]
-    fn worktree_sessions_group_under_their_worktree_row() {
-        let proj = std::path::Path::new("/ws/foo");
-        let wt = std::path::Path::new("/ws/.balabala.worktrees/feat");
-        let ws = crate::workspace::Workspace::new(std::path::PathBuf::from("/ws"));
-        let p = ProjectNode {
-            desc: ProjectDesc {
-                name: "foo".into(),
-                root: proj.to_path_buf(),
-                is_git: true,
-            },
-            worktrees: std::sync::Arc::from(vec![WorktreeNode {
-                path: wt.to_path_buf(),
-                branch: Some("feat".into()),
-                actions: view_model_layer::types::solution::worktree_actions(),
-            }]),
-            actions: view_model_layer::types::solution::project_actions(&[]),
-        };
-        let sessions = Some(&SessionView {
-            sessions: std::sync::Arc::from(vec![
-                mk_session(1, "foo/pi-1", proj),
-                mk_session(2, "feat/pi-1", wt),
-            ]),
-            active: None,
-        });
-
-        let row = project_row(&p, &ws, sessions);
-        assert_eq!(row.agents.len(), 1, "project 行只收 project 根会话");
-        assert_eq!(row.agents[0].name, "foo/pi-1");
-        assert_eq!(row.worktrees.len(), 1);
-        let wtr = &row.worktrees[0];
-        assert_eq!(wtr.agents.len(), 1, "wt 行只收 wt 根会话 (不串行)");
-        assert_eq!(wtr.agents[0].name, "feat/pi-1");
-        assert_eq!(wtr.agents[0].id, SessionId(2));
-
-        // project 折叠 → 两层会话行都不入树 (既有折叠语义覆盖 wt 层)
-        let mut ws_collapsed = crate::workspace::Workspace::new(std::path::PathBuf::from("/ws"));
-        ws_collapsed.collapsed_projects.insert(proj.to_path_buf());
-        let row = project_row(&p, &ws_collapsed, sessions);
-        assert!(row.agents.is_empty() && row.worktrees.is_empty());
-    }
 }

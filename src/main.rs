@@ -26,7 +26,7 @@ mod log_viewer;
 // console 容器面板 (embed-gpui-agent-terminal task 2.4, design D5)
 mod console_surface;
 mod shell;
-mod solution_overview;
+mod workspace_overview;
 mod theme_preference;
 mod test_kit; // 共享测试样板 (task 4.2, cfg(test))
 mod ui;

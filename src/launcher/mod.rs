@@ -27,41 +27,45 @@ use gpui_kit::{
 
 use crate::app::TerminalApp;
 
+// change merge-workspace-domain 2.1 (P2): B 类数据归位 launcher 区 ——
+// 全局历史与 legacy 迁移源住应用数据目录 / app 根, 不在 workspace 根内。
+pub mod history;
+pub mod store;
+pub mod vm;
 mod model;
 
 /// Launcher 窗口实体。
 pub struct LauncherView {
-    /// most-recent-first 的历史条目 (构造时读一次, 不随外部变化刷新)。
-    ///
-    /// 读侧所有权归 Launcher: 构造前完成 legacy 播种 (design D2), 写侧
-    /// (`commit_open` 的 push) 仍归主窗 — 两窗不共享状态, 只交接 path。
-    entries: Vec<PathBuf>,
-    /// 就地校验错误 (design D4: 报错留在 Launcher, 不退出)。
-    error: Option<String>,
-    /// 在途对话框任务 (drop 即取消 — 窗口关闭即取消)。
+    /// 状态一律住 VM（change merge-workspace-domain T5）：view 只读它、
+    /// shell 经命令回灌，本视图不再自持 loose 状态字段。
+    vm: vm::LauncherVM,
+    /// 在途对话框任务 (drop 即取消 — 窗口关闭即取消)。gpui 资源, 归 view。
     _dialog_task: Option<Task<()>>,
 }
 
 impl LauncherView {
     /// 构造实体: 读一次历史 (fs, 无服务) —— 磁盘面在 `launcher::model`
-    /// (task 2.9, D17), 本视图只剩 rfd 胶水 + 渲染。
+    /// (task 2.9, D17 抽取; T5 起结果作参数回灌 VM)。本视图只剩 rfd
+    /// 胶水 + 渲染, 状态全在 `vm`。
     pub fn new(history_path: PathBuf, _cx: &mut Context<Self>) -> Self {
+        let mut vm = vm::LauncherVM::default();
+        // shell 区调纯函数 (fs), 结果作命令参数回灌 —— VM 不碰磁盘。
+        vm.set_entries(model::history_entries(&history_path));
         Self {
-            entries: model::history_entries(&history_path),
-            error: None,
+            vm,
             _dialog_task: None,
         }
     }
 
     /// 历史条目 (most-recent-first) — 渲染与测试的读口。
     pub fn history_entries(&self) -> &[PathBuf] {
-        &self.entries
+        &self.vm.entries
     }
 
     /// 就地错误的读口 (测试断言用; 渲染直接读字段)。
     #[cfg(test)]
     pub fn error(&self) -> Option<&str> {
-        self.error.as_deref()
+        self.vm.error.as_deref()
     }
 
     /// 选定一个工作区路径 (历史条目 / picker 回填都走这里)。
@@ -77,13 +81,17 @@ impl LauncherView {
         launcher: AnyWindowHandle,
         cx: &mut Context<Self>,
     ) {
-        self.error = None;
+        self.vm.clear_error();
+        // shell 调纯函数 (fs) → 判决作命令参数回灌 VM。
         match model::precheck(&path) {
             model::Choice::Error(msg) => {
-                self.error = Some(msg);
+                self.vm.note_error(msg);
                 cx.notify();
             }
-            model::Choice::CreateConfirm => self.confirm_create(path, launcher, cx),
+            model::Choice::CreateConfirm => {
+                self.vm.note_pending_create(path);
+                self.confirm_create(launcher, cx);
+            }
             model::Choice::Handoff => {
                 // 交棒放进 defer — 同步移除会在本 update 的 trail 里先
                 // 摘掉 Launcher, 早于主窗打开 (design D1)。
@@ -112,12 +120,11 @@ impl LauncherView {
     ///
     /// rfd 对话框是正式构建胶水, 无头不触碰 — 决策与副作用全部在
     /// [`Self::on_create_decision`], 这里只负责问 Yes/No。
-    fn confirm_create(
-        &mut self,
-        path: PathBuf,
-        launcher: AnyWindowHandle,
-        cx: &mut Context<Self>,
-    ) {
+    fn confirm_create(&mut self, launcher: AnyWindowHandle, cx: &mut Context<Self>) {
+        // 创建态在 VM (choose 已回灌); 文案与判决都以它为准。
+        let Some(path) = self.vm.pending_create.clone() else {
+            return;
+        };
         let task = cx.spawn(async move |this, cx: &mut AsyncApp| {
             let confirm = rfd::AsyncMessageDialog::new()
                 .set_title("Not a workspace")
@@ -149,9 +156,14 @@ impl LauncherView {
         launcher: &AnyWindowHandle,
         cx: &mut Context<Self>,
     ) {
+        // 判决落定 → 消费创建态 (一次消费, 不留陈旧)。拒绝即原地返回:
+        // 留在 Launcher, 无 workspace, 无文件 (spec: declining leaves the
+        // Launcher open with no workspace)。
+        self.vm.clear_pending_create();
         if !confirmed {
-            return; // 拒绝: 留在 Launcher, 什么都不发生
+            return;
         }
+        // shell 调纯函数 (fs) → 成功交棒, 失败文案回灌 VM。
         match model::create(&path) {
             Ok(()) => {
                 // 交棒顺序同 Valid 路径: 先开主窗, 再关 Launcher (design D1)
@@ -159,7 +171,7 @@ impl LauncherView {
                 cx.defer(move |app| handoff(path, launcher, app));
             }
             Err(e) => {
-                self.error = Some(e);
+                self.vm.note_error(e);
                 cx.notify();
             }
         }
@@ -170,8 +182,8 @@ impl LauncherView {
 pub fn open(cx: &mut App) -> AnyWindowHandle {
     open_inner(
         cx,
-        crate::workspace::history::default_path(),
-        crate::workspace::store::legacy_path(),
+        crate::launcher::history::default_path(),
+        crate::launcher::store::legacy_path(),
     )
 }
 
@@ -321,7 +333,7 @@ impl Render for LauncherView {
                     .test_text("balabala"),
             )
             // 就地错误 (design D4: 报错留在 Launcher, 不退出)
-            .children(self.error.clone().map(|msg| {
+            .children(self.vm.error.clone().map(|msg| {
                 div()
                     .id("launcher-error")
                     .test_support()
@@ -388,7 +400,7 @@ mod tests {
 
     use super::{LauncherView, open_with_history};
     use crate::project_model;
-    use crate::workspace::history::History;
+    use crate::launcher::history::History;
 
     /// 进程内序号 — 保证并发测试各自拿到不同历史文件。
     ///

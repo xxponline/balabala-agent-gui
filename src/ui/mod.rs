@@ -1,5 +1,5 @@
 //! UI 层: 共享小件 (widgets)。
-//! 终端面板已迁 agent-service::terminal (task 4.1), 左槽面板为 crate::solution_overview
+//! 终端面板已迁 agent-service::terminal (task 4.1), 左槽面板为 crate::workspace_overview
 //! (change: split-ui-modules-dockarea)。
 //!
 //! **双主题颜色体系 (add-light-dark-theme)**:

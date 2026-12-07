@@ -1,0 +1,6 @@
+schema: spec-driven
+created: 2026-12-07
+# solution-service / view-model-layer / workspace-management 为能力级退役
+# (REMOVED-only delta) — 归档时需要此标记才走退役路径, 否则 sync 会把
+# REMOVED-only 判为 sync-blocked (与 rename-tickets-to-missive 同款先例)。
+retire_capabilities: true

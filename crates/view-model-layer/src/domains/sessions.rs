@@ -15,7 +15,7 @@ use crate::{CtrlOp, failed_of, push_notice};
 /// sessions 域五件套（原 `ServiceLayer` 字段逐字搬家，task 1.2）。
 #[derive(Default)]
 pub struct SessionsVM {
-    /// `sessions_changed` 投影镜像（task 3.1；solution-overview/active 渲染源）。
+    /// `sessions_changed` 投影镜像（task 3.1；workspace-overview/active 渲染源）。
     pub sessions_view: Option<SessionView>,
     /// 已发控制台账: corr -> (操作, 标签)（回执/route_error 配对）。
     /// 跨 agent/lua/cpp 的控制通道共用一张表——CtrlOp 本就是控制面词汇。

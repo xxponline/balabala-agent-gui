@@ -29,10 +29,10 @@ use crate::project_model::{self, MarkerStatus};
 use crate::center::{OpenObject, active_center_panel_id};
 use crate::service_layer::CtrlOp;
 use crate::shell;
-use crate::solution_overview::{SolutionOverviewEvent, SolutionOverviewPanel};
+use crate::workspace_overview::{WorkspaceOverviewEvent, WorkspaceOverviewPanel};
 use crate::theme_preference::ThemePreference;
 use crate::workspace::Workspace;
-use crate::workspace::history::History;
+use crate::launcher::history::{History, push_mru};
 use view_model_layer::types::asset::view::AssetOverview;
 use view_model_layer::types::missive::panel::MissivesPanel;
 use pi_shell_rs::gpui_agent::terminal::GPUIAgentTerminal;
@@ -90,8 +90,8 @@ pub struct TerminalApp {
     menu_bar: Option<Entity<gpui_kit::component::menu::AppMenuBar>>,
     /// Copy 菜单项当前是否可用 = 有无选区 (design D2: 灰显只看选区, 焦点
     /// 不参与)。`render` 内比对翻转, **翻转才**重建菜单 (design D3)。
-    /// solution-overview 面板实体 (D2; notify 转发目标 — spike §10.5)
-    pub solution_overview: Entity<SolutionOverviewPanel>,
+    /// workspace-overview 面板实体 (D2; notify 转发目标 — spike §10.5)
+    pub workspace_overview: Entity<WorkspaceOverviewPanel>,
     /// 资产树面板实体 `asset-overview` (原右槽文件树, right-dock-file-tree;
     /// notify 转发名单成员) —— change asset-service 5.1/5.3 改名
     pub asset_overview: Entity<AssetOverview>,
@@ -222,7 +222,7 @@ impl TerminalApp {
         Self::new_inner(
             window,
             cx,
-            crate::workspace::history::default_path(),
+            crate::launcher::history::default_path(),
             crate::theme_preference::default_path(),
             startup,
         )
@@ -260,7 +260,6 @@ impl TerminalApp {
         #[cfg(not(test))]
         let domain_handles = crate::domain_handles::DomainHandles {
             sessions: Some(service_layer.sessions.clone()),
-            solution: Some(service_layer.solution.clone()),
             asset: Some(service_layer.asset.clone()),
             missive: Some(service_layer.missive.clone()),
             lua: Some(service_layer.lua.clone()),
@@ -274,7 +273,7 @@ impl TerminalApp {
         // 面板 (asset-package-merge design D7: 构造注入, 无兄弟跳)
         let shell::ShellParts {
             dock_area,
-            solution_overview,
+            workspace_overview,
             console_surface,
             asset_overview,
             missives_panel,
@@ -349,11 +348,6 @@ impl TerminalApp {
             crate::theme_preference::apply_theme_preference(theme_mode, Some(window), cx);
             service_layer.with_theme_pref_mut(Some(cx), |vm| vm.note_applied(target));
         }
-        // 历史列表回灌 (D15 修正 2): 读盘归宿主, 置顶/去重判决在 VM ——
-        // `commit_open` 的写侧用 `push_history` 返回整表交壳落盘。
-        service_layer.with_workspace_mut(Some(cx), |vm| {
-            vm.note_history_loaded(History::load_at(&history_path).recent);
-        });
         let weak_for_theme = cx.weak_entity();
         let appearance_subscription = window.observe_window_appearance(move |window, cx| {
             // 门控在实体方法 (design D4); 实体不在 (窗口收尾) → 无事可做。
@@ -509,7 +503,7 @@ impl TerminalApp {
             dock_area,
             menu_bar: None,      // 装配尾部由 menu::install 填入 (design D1)
             copy_enabled: false, // 装配期必无选区 (任务 3.2: 首帧即灰显)
-            solution_overview,
+            workspace_overview,
             asset_overview,
             missives_panel,
             service_layer,
@@ -817,21 +811,23 @@ impl TerminalApp {
                     .with_workspace_mut(Some(&mut *cx), |vm| vm.workspace.take())
                     .is_some()
                 {
-                    // 会话本体归服务: 逐 id 关闭 (切换清场, D6 静默)。
-                    // id 清单读投影 (solution-overview 2.1: 无本地 agents
-                    // 拷贝; 投影为活数据, 比旧 poll 拷贝更新鲜);
-                    // 裸 `manager.tell` 已收敛进门面方法 (task 1.0, D24)。
-                    self.service_layer.close_all_sessions(Some(&mut *cx));
+                    // 3.4 (B2): 判决 + 直调都在 VM —— 读它自持的投影算 id,
+                    // 经注入的 router 直发 agent-service (route 解析同旧
+                    // manager.tell)。**只读借用** (workspace_of, 非
+                    // with_*_mut): 不 update、不 notify —— 清场不是状态写入,
+                    // 投影由服务回推 sessions_changed 自然更新。
+                    // fire-and-forget (D6 静默), spec confirmation … discarded。
+                    self.service_layer.workspace_of(Some(cx)).clear_all_sessions();
                 }
                 self.service_layer.with_bus_health_mut(Some(&mut *cx), |vm| {
                     vm.notice = None;
                 });
                 // 历史置顶 (便利数据: 失败仅日志, 不红条 — 非 workspace 配置)。
-                // task 2.10 (D15 修正 2): 判决在 VM `push_history`, 写盘走宿主
-                // `History::save_recent_at` (保留 version/legacy_seeded)。
-                let entries = self
-                    .service_layer
-                    .with_workspace_mut(Some(&mut *cx), |vm| vm.push_history(path.clone()));
+                // merge-workspace-domain 2.2/2.3: **B 类数据不进 VM** —— 判决在
+                // 纯函数 `push_mru`, 读盘/写盘都是 shell 调用 (D25: shell 调 IO,
+                // 结果作参数); `save_recent_at` 保留文件里的 version/legacy_seeded。
+                let mut entries = History::load_at(&self.history_path).recent;
+                push_mru(&mut entries, path.clone());
                 if let Err(e) = History::save_recent_at(&self.history_path, &entries) {
                     log::warn!("workspace history save failed: {e}");
                 }
@@ -865,11 +861,21 @@ impl TerminalApp {
     ) {
         // delete-worktree 的会话前置门（change solution-git-worktree 5.1,
         // design D3 路线 A; agent-worktree-sessions D2 删前清场）：invoke
-        // **前**查 sessions_view 官方投影 —— 属主 project 或 worktree 根下
-        // 有会话（任何状态, 含 Exited）→ notice 拦下, 不发消息。
+        // **前**查会话投影 —— 属主 project 或 worktree 根下有会话（任何
+        // 状态, 含 Exited）→ notice 拦下, 不发消息。
         // 服务端只跑 git 自己的干净门（D2）, 两门各司其职。
+        //
+        // change merge-workspace-domain 3.2（方案 1）: **判决已迁
+        // `WorkspaceVM::worktree_delete_blocked`** —— 树镜像与会话投影
+        // 同手（3.3 双订阅后 VM 自持两份），shell 只转发命令。入参规范化
+        // 仍住这里（D26 事件边界先规范后入参: canon 读 symlink = IO,
+        // VM 禁 IO）。
         if action_id == view_model_layer::types::solution::ACTION_DELETE_WORKTREE {
-            if let Some(reason) = self.worktree_delete_blocked(cx, node) {
+            let wt_canon = crate::host::canonicalize_or_self(std::path::Path::new(node));
+            let reason = self
+                .service_layer
+                .with_workspace_mut(Some(&mut *cx), |vm| vm.worktree_delete_blocked(&wt_canon));
+            if let Some(reason) = reason {
                 self.service_layer.with_bus_health_mut(Some(&mut *cx), |vm| {
                     vm.notice = Some(format!("{label}失败: {reason}"));
                 });
@@ -895,44 +901,6 @@ impl TerminalApp {
         }
         cx.notify();
         self.notify_panels(cx);
-    }
-
-    /// 会话前置门判据（5.1, design D3 路线 A; change agent-worktree-sessions
-    /// D2 删前清场）：返回 `Some(原因)` = 应拦下。
-    ///
-    /// 属主 project = 树镜像里 worktree 层命中的那个 project；拦的条件 =
-    /// 该 project root **或 worktree 自身路径**下存在**任何状态**（含
-    /// Exited）的会话 —— 删前清场, 侧栏会话行先于 worktree 消失。镜像
-    /// 缺位/worktree 未登记 → `None` 放行 —— 未知不拦（服务端 git 门还会
-    /// 拒不存在的 worktree）。
-    fn worktree_delete_blocked(&self, cx: &gpui_kit::App, worktree_node: &str) -> Option<String> {
-        // task 2.10 (D26): 判决里混的 IO 拆干净 —— 规范化上移到本函数
-        // (宿主能力 `host::canonicalize_or_self`, 事件边界一次做齐),
-        // 判决本体退化为纯路径比较, 住在模型区
-        // (`view_model_layer::worktree_gate`), 无头可断。
-        let canon = crate::host::canonicalize_or_self;
-        let wt = canon(std::path::Path::new(worktree_node));
-        let tree = self.service_layer.tree_view(Some(cx), )?;
-        let projects: Vec<(String, Vec<std::path::PathBuf>, std::path::PathBuf)> = tree
-            .hierarchy
-            .iter()
-            .flat_map(|s| s.projects.iter())
-            .map(|p| {
-                (
-                    p.desc.name.clone(),
-                    p.worktrees.iter().map(|w| canon(&w.path)).collect(),
-                    canon(&p.desc.root),
-                )
-            })
-            .collect();
-        let sessions = self.service_layer.sessions_view(Some(cx), )?;
-        let sess: Vec<(String, std::path::PathBuf)> = sessions
-            .sessions
-            .iter()
-            .map(|s| (s.name.clone(), canon(&s.project_root)))
-            .collect();
-        view_model_layer::worktree_gate(&wt, &projects, &sess)
-            .map(|(owner, busy)| format!("{owner} 下有 agent 会话 ({busy})"))
     }
 
     /// Create ask 发送点（表单签提交与测试共用缝; change solution-service
@@ -975,14 +943,14 @@ impl TerminalApp {
         );
         match result {
             Ok(_) => {
-                self.service_layer.with_solution_mut(Some(&mut *cx), |vm| {
+                self.service_layer.with_workspace_mut(Some(&mut *cx), |vm| {
                     vm.sol_config_inflight = true;
                     vm.sol_config_error = None;
                 });
                 self.kick_input_drain(cx); // 快泵: 回执尽快达
             }
             Err(e) => {
-                self.service_layer.with_solution_mut(Some(&mut *cx), |vm| {
+                self.service_layer.with_workspace_mut(Some(&mut *cx), |vm| {
                     vm.sol_config_inflight = false;
                     vm.sol_config_error = Some(format!("添加 solution 失败: {e}"));
                 });
@@ -1365,32 +1333,32 @@ impl TerminalApp {
         handle.focus(window, cx);
     }
 
-    /// solution-overview 事件漏斗单一入口 (design D3): 面板的所有交互
+    /// workspace-overview 事件漏斗单一入口 (design D3): 面板的所有交互
     /// 经此进入 model；SelectAgent 的一步切焦点也收拢在此 (3.2, spec:
     /// one-step focus — 选中即把键盘/IME 焦点交给 pane)。
-    pub fn on_solution_overview_event(
+    pub fn on_workspace_overview_event(
         &mut self,
-        ev: SolutionOverviewEvent,
+        ev: WorkspaceOverviewEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         // 焦点交回 active tab 面板 (design D6): dock 的左 TabGroup 会把
-        // 面板内的点击焦点抢给 solution-overview, 不交回则键盘/IME 全断。
+        // 面板内的点击焦点抢给 workspace-overview, 不交回则键盘/IME 全断。
         // (console 切换已移至控制成功回执 — spec delta: 失败不切)
         self.focus_active_center_panel(window, cx);
         match ev {
-            SolutionOverviewEvent::AddSolution => {
+            WorkspaceOverviewEvent::AddSolution => {
                 // 入口动作 = 开应用内表单签 (specs/center-tabs delta; 旧 rfd
                 // 直连链已退役, task 2.2)
                 self.open_solution_config_tab(window, cx);
                 return;
             }
-            SolutionOverviewEvent::ToggleSolutionCollapse(id) => self.toggle_solution_collapse(&id, cx),
-            SolutionOverviewEvent::ToggleProjectCollapse(root) => {
+            WorkspaceOverviewEvent::ToggleSolutionCollapse(id) => self.toggle_solution_collapse(&id, cx),
+            WorkspaceOverviewEvent::ToggleProjectCollapse(root) => {
                 self.toggle_project_collapse(&root, cx)
             }
-            SolutionOverviewEvent::NewAgent(root) => self.create_agent(&root, cx),
-            SolutionOverviewEvent::SelectAgent(id) => {
+            WorkspaceOverviewEvent::NewAgent(root) => self.create_agent(&root, cx),
+            WorkspaceOverviewEvent::SelectAgent(id) => {
                 // ask 经服务 (D6): 成功回执切 console + active 镜像由投影
                 // 驱动; 失败 notice 点名 (spec delta 场景 2)
                 let result = self.service_layer.submit_control(Some(cx), 
@@ -1410,25 +1378,25 @@ impl TerminalApp {
                     Err(e) => self.service_layer.with_bus_health_mut(Some(&mut *cx), |vm| vm.notice = Some(format!("切换会话失败: {e}"))),
                 }
             }
-            SolutionOverviewEvent::CloseAgent(id) => self.close_agent(id, cx),
+            WorkspaceOverviewEvent::CloseAgent(id) => self.close_agent(id, cx),
         }
         cx.notify();
         self.notify_panels(cx);
     }
 
     /// 数据变化 → notify 展示该数据的面板 (spike §10.5 实测: 面板自读不
-    /// 重建, 必须显式转发)。转发列表: solution-overview (badge/列表) + terminal
+    /// 重建, 必须显式转发)。转发列表: workspace-overview (badge/列表) + terminal
     /// (输出滚动) + asset-overview (资产树: 读镜像/代数比对/同步 TreeState —
     /// right-dock-file-tree 3.2)。
     ///
     /// **必须 `cx.defer`**: 事件 listener 挂在面板 entity 上, listener
     /// 执行期间面板持有 update lease — 同步 `panel.update` 会重入 panic
-    /// (实测 crash: "cannot update SolutionOverviewPanel while it is already being
+    /// (实测 crash: "cannot update WorkspaceOverviewPanel while it is already being
     /// updated", entity_map lease)。`App::defer` 的 effect 只在**最外层**
     /// update 的 finish 时 flush (pending_updates 守卫), 此时面板 lease
     /// 已 end_lease → 安全。
     pub(crate) fn notify_panels(&self, cx: &mut Context<Self>) {
-        let panel = self.solution_overview.clone();
+        let panel = self.workspace_overview.clone();
         let console = self.console_surface.clone();
         // change asset-kameo-actor-pilot (task 4.3): asset 臂退役 ——
         // 树面板的重绘由 wake 前台任务按快照版本驱动 (design D6),
@@ -1681,10 +1649,10 @@ impl TerminalApp {
         // solution_config::close_solution_config_tab 文档。无签在场 = 空操作
         // (测试缝直调路径, inflight 照清)。
         let sol_oks = self.service_layer.take_sol_successes(Some(cx), );
-        let form_inflight = self.service_layer.solution_of(Some(cx)).sol_config_inflight;
+        let form_inflight = self.service_layer.workspace_of(Some(cx)).sol_config_inflight;
         if form_inflight && sol_oks.iter().any(|id| id == SOL_ACTION_CREATE) {
             self.service_layer
-                .with_solution_mut(Some(&mut *cx), |vm| vm.sol_config_inflight = false);
+                .with_workspace_mut(Some(&mut *cx), |vm| vm.sol_config_inflight = false);
             self.close_solution_config_tab(cx);
             changed = true;
         }
@@ -1696,9 +1664,9 @@ impl TerminalApp {
             // 冒烟可复制: 通知 (失败点名 / git 完成事件) 同步落日志
             // (debug 控制台镜像; release 落文件——旧 eprintln 在 GUI 子系统下丢失)。
             log::info!("[notice] {text}");
-            let form_inflight = self.service_layer.solution_of(Some(cx)).sol_config_inflight;
+            let form_inflight = self.service_layer.workspace_of(Some(cx)).sol_config_inflight;
             if form_inflight && action.as_deref() == Some(SOL_ACTION_CREATE) {
-                self.service_layer.with_solution_mut(Some(&mut *cx), |vm| {
+                self.service_layer.with_workspace_mut(Some(&mut *cx), |vm| {
                     vm.sol_config_inflight = false;
                     vm.sol_config_error = Some(text.clone());
                 });
@@ -1709,7 +1677,7 @@ impl TerminalApp {
             changed = true;
         }
         // 镜像同步进面板 (design D7 入站: set_view) — active/id 清单不再
-        // 本地拷贝 (solution-overview: 一律读投影; 变化由 pump 消费服务
+        // 本地拷贝 (workspace-overview: 一律读投影; 变化由 pump 消费服务
         // 事件置 changed, 通知链不丢 — design D4)
         if changed {
             self.notify_panels(cx);
@@ -2279,13 +2247,13 @@ pub(crate) mod tests {
         });
     }
 
-    /// 回归 (crash fix): solution-overview 行点击的 listener 在**面板 lease 内**执行,
+    /// 回归 (crash fix): workspace-overview 行点击的 listener 在**面板 lease 内**执行,
     /// funnel 的 notify_panels 必须 `cx.defer` — 同步 panel.update 会重入
-    /// panic/abort ("cannot update SolutionOverviewPanel while it is already being
+    /// panic/abort ("cannot update WorkspaceOverviewPanel while it is already being
     /// updated")。同时覆盖: 2.2 稳定身份载荷 +漏斗后面板确实重渲
     /// (defer 生效: 折叠后 [+ agent] 按钮从观测中消失)。
     #[gpui_kit::test]
-    fn solution_overview_row_click_toggles_collapse(cx: &mut TestAppContext) {
+    fn workspace_overview_row_click_toggles_collapse(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let (handle, app_entity) = cx.update(|cx| {
             gpui_kit::open_window(
@@ -2376,7 +2344,7 @@ pub(crate) mod tests {
 
     use super::OpenOutcome;
     use crate::project_model::{self};
-    use crate::workspace::history::History;
+    use crate::launcher::history::History;
     use view_model_layer::types::asset::contract::{AssetKind, AssetState, project_id};
     use view_model_layer::types::solution::contract::TreeSnapshot;
 
@@ -2416,7 +2384,7 @@ pub(crate) mod tests {
             .unwrap_or(AssetState::Empty)
     }
 
-    /// 测试内同步驱动 solution-service 的异步 git 出口 —— `spawn_blocking`
+    /// 测试内同步驱动 workspace-service 的异步 git 出口 —— `spawn_blocking`
     /// 需要 tokio 上下文（change solution-git-offload：同步 git 已模块
     /// 私有, 测试 setup 一律走异步出口 + 本 executor）。
     fn block_on_git<F: std::future::Future>(fut: F) -> F::Output {
@@ -2740,8 +2708,8 @@ pub(crate) mod tests {
         // 选 A → 键入 + Enter → A 流入内容（per-session 状态底料）
         cx.update_window(handle, |_, window, cx| {
             app_entity.update(cx, |app, cx| {
-                app.on_solution_overview_event(
-                    super::SolutionOverviewEvent::SelectAgent(a),
+                app.on_workspace_overview_event(
+                    super::WorkspaceOverviewEvent::SelectAgent(a),
                     window,
                     cx,
                 );
@@ -2863,8 +2831,8 @@ pub(crate) mod tests {
         for target in [b, a] {
             cx.update_window(handle, |_, window, cx| {
                 app_entity.update(cx, |app, cx| {
-                    app.on_solution_overview_event(
-                        super::SolutionOverviewEvent::SelectAgent(target),
+                    app.on_workspace_overview_event(
+                        super::WorkspaceOverviewEvent::SelectAgent(target),
                         window,
                         cx,
                     );
@@ -2956,8 +2924,8 @@ pub(crate) mod tests {
         let select = |cx: &mut TestAppContext, target: SessionId| {
             cx.update_window(handle, |_, window, cx| {
                 app_entity.update(cx, |app, cx| {
-                    app.on_solution_overview_event(
-                        super::SolutionOverviewEvent::SelectAgent(target),
+                    app.on_workspace_overview_event(
+                        super::WorkspaceOverviewEvent::SelectAgent(target),
                         window,
                         cx,
                     );
@@ -4579,7 +4547,7 @@ pub(crate) mod tests {
             assert!(!n.is_empty(), "失败产生 notice: {n}");
             // 路由按 action_id (design D7) — 落签即证明, 不再匹配文案
             assert!(
-                app.service_layer.solution.sol_config_error.is_some(),
+                app.service_layer.workspace.sol_config_error.is_some(),
                 "失败按 action_id 路由到表单签"
             );
             // 内存变更保留 (spec): 镜像仍含 p2
@@ -4665,17 +4633,17 @@ pub(crate) mod tests {
                     "ZZZ-unrelated-wording",
                 )
                 .expect("submit create");
-            app.service_layer.solution.sol_config_inflight = true;
+            app.service_layer.workspace.sol_config_inflight = true;
         });
         wait_sol_settled(
             cx,
             &app_entity,
-            |a| a.service_layer.solution.sol_config_error.is_some(),
+            |a| a.service_layer.workspace.sol_config_error.is_some(),
             "行内错误按 action_id 落签",
         );
         cx.update(|cx| {
             let app = app_entity.read(cx);
-            let err = app.service_layer.solution.sol_config_error.clone().expect("行内错误应落签");
+            let err = app.service_layer.workspace.sol_config_error.clone().expect("行内错误应落签");
             assert!(
                 err.contains("ZZZ-unrelated-wording"),
                 "文案原样显示 (label 只管显示): {err}"
@@ -4684,7 +4652,7 @@ pub(crate) mod tests {
                 app.tab_open(view_model_layer::TabKind::SolutionForm, crate::solution_config::SOLUTION_CONFIG_TAB_KEY, cx),
                 "失败时签保留 (spec: the tab stays)"
             );
-            assert!(!app.service_layer.solution.sol_config_inflight, "回执已消费");
+            assert!(!app.service_layer.workspace.sol_config_inflight, "回执已消费");
         });
     }
 
@@ -4720,12 +4688,12 @@ pub(crate) mod tests {
                     "ZZZ-unrelated-wording",
                 )
                 .expect("submit create");
-            app.service_layer.solution.sol_config_inflight = true;
+            app.service_layer.workspace.sol_config_inflight = true;
         });
         wait_sol_settled(
             cx,
             &app_entity,
-            |a| !a.service_layer.solution.sol_config_inflight,
+            |a| !a.service_layer.workspace.sol_config_inflight,
             "成功回执清 inflight",
         );
         cx.update(|cx| {
@@ -4797,7 +4765,7 @@ pub(crate) mod tests {
         app_entity.update(cx, |app, cx| {
             // 状态栏外部 root: 投影已置 active (服务新建即 active,
             // create_session 自举已 sync_terminal_view — 无需直写)
-            app.solution_overview.update(cx, |_, cx| cx.notify());
+            app.workspace_overview.update(cx, |_, cx| cx.notify());
         });
         cx.run_until_parked();
 
@@ -4847,7 +4815,7 @@ pub(crate) mod tests {
         );
         let agent_id = ids[0];
         app_entity.update(cx, |app, cx| {
-            app.solution_overview.update(cx, |_, cx| cx.notify());
+            app.workspace_overview.update(cx, |_, cx| cx.notify());
         });
         cx.run_until_parked();
         render_texts(handle, cx); // 首帧让行进观测注册表
@@ -5249,7 +5217,7 @@ pub(crate) mod tests {
             hierarchy[0].projects = projects.into();
             snap.hierarchy = hierarchy.into();
             app.service_layer.set_tree_view_for_test(snap);
-            app.solution_overview.update(cx, |_, cx| cx.notify());
+            app.workspace_overview.update(cx, |_, cx| cx.notify());
         });
         cx.run_until_parked();
         cx.update_window(handle, |_, window, cx| window.render_frame(cx))
@@ -5833,7 +5801,7 @@ pub(crate) mod tests {
     /// 4.1: 切换入口与空态提示两块渲染已删 (launcher-startup 4.1)。
     /// 按**元素 id** 断言 (文案会随文案改版漂移, id 不会)。
     #[gpui_kit::test]
-    fn solution_overview_renders_neither_switch_entry_nor_empty_hint(cx: &mut TestAppContext) {
+    fn workspace_overview_renders_neither_switch_entry_nor_empty_hint(cx: &mut TestAppContext) {
         use gpui_kit::test::TestQueryExt;
 
         fn element_ids(cx: &mut TestAppContext, handle: gpui_kit::AnyWindowHandle) -> Vec<String> {
@@ -5973,7 +5941,7 @@ pub(crate) mod tests {
     /// 指向坏二进制 (工厂 spawn 失败 — spec 场景原文 "pi cannot be started")。
     #[gpui_kit::test]
     fn control_failure_feedback_covers_delta_scenarios(cx: &mut TestAppContext) {
-        use crate::solution_overview::SolutionOverviewEvent;
+        use crate::workspace_overview::WorkspaceOverviewEvent;
         use view_model_layer::types::agent::contract::SessionId;
         use std::time::{Duration, Instant};
 
@@ -6014,8 +5982,8 @@ pub(crate) mod tests {
         cx.update_window(handle, |_, window, cx| {
             app_entity.update(cx, |app, cx| {
                 app.service_layer.bus_health.notice = None;
-                app.on_solution_overview_event(
-                    SolutionOverviewEvent::SelectAgent(SessionId(9999)),
+                app.on_workspace_overview_event(
+                    WorkspaceOverviewEvent::SelectAgent(SessionId(9999)),
                     window,
                     cx,
                 );
@@ -6127,7 +6095,7 @@ pub(crate) mod tests {
         project_model::create_workspace_files(&ws).unwrap();
         fs::write(project_model::files::solutions_path(&ws), "{oops").unwrap();
         {
-            let mut h = crate::workspace::history::History::load_at(&history);
+            let mut h = crate::launcher::history::History::load_at(&history);
             h.push(ws.clone());
             h.save_at(&history).unwrap();
         }
@@ -6380,6 +6348,97 @@ pub(crate) mod tests {
         });
     }
 
+    /// 3.4 (B2): 切换工作区 → 清场关停旧工作区的全部会话。
+    ///
+    /// **端到端钉投递路径** —— 既有 `switching_workspace_replaces_registration`
+    /// 虽走到清场分支, 但全程未建会话 (发 0 条), 清场行为无人钉。这里建两个
+    /// 真实会话再切走, 断言 (a) 旧 id 从投影消失 (agent 真关了会话并回推
+    /// `sessions_changed`), (b) 每个 id 恰发一条 `KIND_CLOSE` → agent-service
+    /// (router 出站 trace 逐条数)。
+    #[gpui_kit::test]
+    fn switching_workspace_clears_old_sessions(cx: &mut TestAppContext) {
+        use view_model_layer::types::agent::contract::{KIND_CLOSE, SessionStatus};
+        use view_model_layer::types::Route;
+
+        let history = fresh_history_path();
+        let (_handle, app_entity) = open_app(cx, history, None);
+
+        // 两个合法空工作区 (marker + `[]` solutions)
+        let ws1 = temp_dir("clear-old-1");
+        let ws2 = temp_dir("clear-old-2");
+        project_model::create_workspace_files(&ws1).unwrap();
+        project_model::create_workspace_files(&ws2).unwrap();
+
+        // 首开 ws1: 此前 `vm.workspace` 为 None → 不触发清场
+        app_entity.update(cx, |app, cx| app.begin_open(ws1.clone(), cx));
+        wait_startup_settled(
+            cx,
+            &app_entity,
+            |app| app.service_layer.workspace.workspace.is_some(),
+            "ws1 打开",
+        );
+
+        // ws1 下建两个**真实**会话 (经服务创建 —— 服务投影是 sessions_view
+        // 的唯一写者, 直写字段会被冷启动/事件投影覆盖)。
+        let old_ids = test_sessions::inject_view(
+            cx,
+            &app_entity,
+            vec![
+                (ws1.clone(), "pi-1".into(), SessionStatus::Running),
+                (ws1.clone(), "pi-2".into(), SessionStatus::Running),
+            ],
+            None,
+        );
+        assert_eq!(old_ids.len(), 2, "两会话创建");
+        let seeded = cx.update(|cx| {
+            app_entity
+                .read(cx)
+                .service_layer
+                .sessions_view(None)
+                .map(|v| v.sessions.len())
+                .unwrap_or_default()
+        });
+        assert_eq!(seeded, 2, "两会话入投影");
+
+        // 切到 ws2 → `commit_open` 检出 `vm.workspace == Some(ws1)` → 清场
+        app_entity.update(cx, |app, cx| app.begin_open(ws2.clone(), cx));
+        wait_startup_settled(
+            cx,
+            &app_entity,
+            |app| {
+                app.service_layer
+                    .workspace
+                    .workspace
+                    .as_ref()
+                    .is_some_and(|w| w.path == ws2)
+            },
+            "ws2 打开 (清场触发)",
+        );
+
+        // (a) 旧 id 必须从投影消失 —— 会话被真关掉
+        wait_startup_settled(
+            cx,
+            &app_entity,
+            |app| {
+                app.service_layer.sessions_view(None).is_some_and(|v| {
+                    v.sessions.iter().all(|s| !old_ids.contains(&s.id))
+                })
+            },
+            "清场后旧会话从投影消失",
+        );
+
+        // (b) 每个 id 恰发一条 KIND_CLOSE → agent-service (router 出站 trace)
+        let trace = cx.update(|cx| app_entity.read(cx).service_layer.manager.trace_entries());
+        let closes: Vec<_> = trace
+            .iter()
+            .filter(|t| {
+                t.kind == KIND_CLOSE
+                    && matches!(&t.to, Route::Service(n) if n.as_str() == "agent")
+            })
+            .collect();
+        assert_eq!(closes.len(), 2, "每个旧会话恰发一条 KIND_CLOSE → agent");
+    }
+
     /// change solution-git-worktree 5.1 + agent-worktree-sessions D2:
     /// delete-worktree 会话前置门 = **删前清场** —— 属主 project 或
     /// worktree 根下有**任何状态**（含 Exited）的会话即拦、零消息发出、
@@ -6445,8 +6504,7 @@ pub(crate) mod tests {
 
         // 态1: 属主 project 有 Running 会话 → 拦下 (原语义保持)
         app_entity.update(cx, |app, cx| {
-            app.service_layer.sessions.sessions_view =
-                Some(mk_sessions(&proj_root, "pi-1", SessionStatus::Running));
+            app.service_layer.set_sessions_view_for_test(mk_sessions(&proj_root, "pi-1", SessionStatus::Running));
             app.service_layer.bus_health.notice = None;
             app.invoke_solution_action(
                 &wt_path.to_string_lossy(),
@@ -6472,8 +6530,7 @@ pub(crate) mod tests {
 
         // 态2: 同 project 会话已 Exited → 也拦 (D2 任何状态) + 文案中性化
         app_entity.update(cx, |app, cx| {
-            app.service_layer.sessions.sessions_view =
-                Some(mk_sessions(&proj_root, "pi-1", SessionStatus::Exited));
+            app.service_layer.set_sessions_view_for_test(mk_sessions(&proj_root, "pi-1", SessionStatus::Exited));
             app.service_layer.bus_health.notice = None;
             app.invoke_solution_action(
                 &wt_path.to_string_lossy(),
@@ -6496,8 +6553,7 @@ pub(crate) mod tests {
 
         // 态3: wt 根会话 Exited → 也拦 (点名; spec: Exited in the worktree)
         app_entity.update(cx, |app, cx| {
-            app.service_layer.sessions.sessions_view =
-                Some(mk_sessions(&wt_path, "feat/pi-1", SessionStatus::Exited));
+            app.service_layer.set_sessions_view_for_test(mk_sessions(&wt_path, "feat/pi-1", SessionStatus::Exited));
             app.service_layer.bus_health.notice = None;
             app.invoke_solution_action(
                 &wt_path.to_string_lossy(),
@@ -6516,7 +6572,7 @@ pub(crate) mod tests {
 
         // 态4: 无任何会话 → 放行 (消息真的发出; spec: Clean idle)
         app_entity.update(cx, |app, cx| {
-            app.service_layer.sessions.sessions_view = Some(SessionView {
+            app.service_layer.set_sessions_view_for_test(SessionView {
                 sessions: std::sync::Arc::from(vec![]),
                 active: None,
             });
@@ -6542,7 +6598,7 @@ pub(crate) mod tests {
     /// change solution-git-worktree 5.3: hierarchy 第三层渲染 ——
     /// 有 worktree 的 project 展开见行、无 worktree 的 project 层为空。
     #[gpui_kit::test]
-    fn solution_overview_renders_worktree_rows(cx: &mut TestAppContext) {
+    fn workspace_overview_renders_worktree_rows(cx: &mut TestAppContext) {
         use view_model_layer::types::solution::{
             ProjectDesc, ProjectNode, SolutionItem, SolutionNode, TreeSnapshot, WorktreeNode,
         };
@@ -6597,7 +6653,7 @@ pub(crate) mod tests {
                 }]),
             });
             app.service_layer.workspace.workspace = Some(Workspace::new(ws_path.clone()));
-            app.solution_overview.update(cx, |_, cx| cx.notify());
+            app.workspace_overview.update(cx, |_, cx| cx.notify());
         });
         cx.run_until_parked();
 
@@ -6701,7 +6757,7 @@ pub(crate) mod tests {
             app.service_layer.workspace.workspace = Some(Workspace::new(ws_path.clone()));
             // 两层各一会话 (直设投影缝, 同 worktree_delete 门测试)
             use view_model_layer::types::agent::contract::{SessionId, SessionInfo, SessionStatus, SessionView};
-            app.service_layer.sessions.sessions_view = Some(SessionView {
+            app.service_layer.set_sessions_view_for_test(SessionView {
                 sessions: std::sync::Arc::from(vec![
                     SessionInfo {
                         id: SessionId(1),
@@ -6718,7 +6774,7 @@ pub(crate) mod tests {
                 ]),
                 active: None,
             });
-            app.solution_overview.update(cx, |_, cx| cx.notify());
+            app.workspace_overview.update(cx, |_, cx| cx.notify());
         });
         cx.run_until_parked();
 
@@ -6825,7 +6881,7 @@ pub(crate) mod tests {
                     actions: std::sync::Arc::from([]),
                 }]),
             });
-            app.solution_overview.update(cx, |_, cx| cx.notify());
+            app.workspace_overview.update(cx, |_, cx| cx.notify());
         });
         cx.run_until_parked();
 
@@ -6960,7 +7016,7 @@ pub(crate) mod tests {
                     actions: std::sync::Arc::from([]),
                 }]),
             });
-            app.solution_overview.update(cx, |_, cx| cx.notify());
+            app.workspace_overview.update(cx, |_, cx| cx.notify());
         });
         cx.run_until_parked();
 

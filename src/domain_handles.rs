@@ -15,8 +15,6 @@
 use gpui_kit::Entity;
 
 use crate::app::TerminalApp;
-use view_model_layer::types::agent::contract::SessionView;
-use view_model_layer::types::solution::RepoState;
 
 /// 域句柄集合（构造期注入；字段可按面板需要逐个补）。
 #[derive(Clone, Default)]
@@ -25,8 +23,6 @@ use view_model_layer::types::solution::RepoState;
 pub struct DomainHandles {
     /// 会话投影（`SessionsVM::sessions_view`）。
     pub sessions: Option<Entity<view_model_layer::SessionsVM>>,
-    /// solution 树镜像 + 仓徽标表 + 表单乐观态（`SolutionVM`）。
-    pub solution: Option<Entity<view_model_layer::SolutionVM>>,
     /// 资产域 handle（change asset-kameo-actor-pilot：视图态住 worker 上的
     /// VM actor，本字段是版本化快照的命令/读口）。
     pub asset: Option<view_model_layer::AssetDomain>,
@@ -37,7 +33,8 @@ pub struct DomainHandles {
     pub lua: Option<view_model_layer::LuaDomain>,
     /// C++ 域 handle（change clean-batch-actor-migration，asset 同款模板）。
     pub cpp: Option<view_model_layer::CppDomain>,
-    /// 工作区（`WorkspaceVM`）。
+    /// 工作区（`WorkspaceVM`）—— change merge-workspace-domain 3.1 起
+    /// 同时承载树镜像 / 仓徽标 / 表单乐观态（原 SolutionVM 并入）。
     pub workspace: Option<Entity<view_model_layer::WorkspaceVM>>,
     /// 主题偏好（`ThemePrefVM`）。
     pub theme_pref: Option<Entity<view_model_layer::ThemePrefVM>>,
@@ -46,54 +43,6 @@ pub struct DomainHandles {
 }
 
 impl DomainHandles {
-    /// 会话投影读口（两态：生产读注入实体，测试走 shell 组合）。
-    pub fn sessions_view<'a>(
-        &'a self,
-        app: &'a TerminalApp,
-        cx: &'a gpui_kit::App,
-    ) -> Option<&'a SessionView> {
-        #[cfg(not(test))]
-        {
-            let _ = app;
-            self.sessions
-                .as_ref()
-                .expect("生产装配须注入 SessionsVM 句柄")
-                .read(cx)
-                .sessions_view
-                .as_ref()
-        }
-        #[cfg(test)]
-        {
-            let _ = (self, cx);
-            app.service_layer.sessions_view(None)
-        }
-    }
-
-    /// 仓徽标读口（同上两态）。
-    pub fn repo_badge(
-        &self,
-        app: &TerminalApp,
-        cx: &gpui_kit::App,
-        path: &str,
-    ) -> Option<RepoState> {
-        #[cfg(not(test))]
-        {
-            let _ = app;
-            self.solution
-                .as_ref()
-                .expect("生产装配须注入 SolutionVM 句柄")
-                .read(cx)
-                .repo_status
-                .get(&view_model_layer::types::solution::contract::badge_key(path))
-                .copied()
-        }
-        #[cfg(test)]
-        {
-            let _ = (self, cx);
-            app.service_layer.repo_badge(None, path)
-        }
-    }
-
     /// solution 树镜像读口（表单预检用；同上两态）。
     pub fn tree_view(
         &self,
@@ -103,9 +52,9 @@ impl DomainHandles {
         #[cfg(not(test))]
         {
             let _ = app;
-            self.solution
+            self.workspace
                 .as_ref()
-                .expect("生产装配须注入 SolutionVM 句柄")
+                .expect("生产装配须注入 WorkspaceVM 句柄")
                 .read(cx)
                 .tree_view
                 .clone()
@@ -302,12 +251,13 @@ impl DomainHandles {
         }
     }
 
-    /// 工作区本体 (折叠集 + save_error; 借用口径 —— 视图不留副本)。
-    pub fn workspace<'a>(
-        &'a self,
-        app: &'a TerminalApp,
-        cx: &'a gpui_kit::App,
-    ) -> Option<&'a view_model_layer::Workspace> {
+    /// 左槽树快照 (change merge-workspace-domain 3.3): join 已在
+    /// `WorkspaceVM::ws_view` 完成, 本口只读 VM 快照 (两态同前)。
+    pub fn workspace_ws_view(
+        &self,
+        app: &TerminalApp,
+        cx: &gpui_kit::App,
+    ) -> Option<view_model_layer::WsView> {
         #[cfg(not(test))]
         {
             let _ = app;
@@ -315,13 +265,12 @@ impl DomainHandles {
                 .as_ref()
                 .expect("生产装配须注入 WorkspaceVM 句柄")
                 .read(cx)
-                .workspace
-                .as_ref()
+                .ws_view()
         }
         #[cfg(test)]
         {
             let _ = (self, cx);
-            app.service_layer.workspace_of(None).workspace.as_ref()
+            app.service_layer.workspace_of(None).ws_view()
         }
     }
 
@@ -380,9 +329,9 @@ impl DomainHandles {
         #[cfg(not(test))]
         {
             let _ = app;
-            self.solution
+            self.workspace
                 .as_ref()
-                .expect("生产装配须注入 SolutionVM 句柄")
+                .expect("生产装配须注入 WorkspaceVM 句柄")
                 .read(cx)
                 .sol_config_error
                 .clone()
@@ -390,7 +339,7 @@ impl DomainHandles {
         #[cfg(test)]
         {
             let _ = (self, cx);
-            app.service_layer.solution_of(None).sol_config_error.clone()
+            app.service_layer.workspace_of(None).sol_config_error.clone()
         }
     }
 
@@ -398,9 +347,9 @@ impl DomainHandles {
     pub fn clear_solution_form_error(&self, cx: &mut gpui_kit::App) {
         #[cfg(not(test))]
         {
-            self.solution
+            self.workspace
                 .as_ref()
-                .expect("生产装配须注入 SolutionVM 句柄")
+                .expect("生产装配须注入 WorkspaceVM 句柄")
                 .update(cx, |vm, cx| {
                     vm.sol_config_error = None;
                     cx.notify();

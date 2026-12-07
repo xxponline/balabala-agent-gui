@@ -31,7 +31,11 @@ pub use lua_language_service::vm::{LuaCounters, LuaDomain, LuaEffect, LuaVM, Lua
 // （asset 同款三块模板）; 本 crate 仅再导出, 读口路径不变。
 pub use missive_service::vm::{MissiveCounters, MissiveDomain, MissiveVM, MissiveVmSnapshot};
 pub use sessions::SessionsVM;
-pub use solution::SolutionVM;
+// change merge-workspace-domain 3.1: `SolutionVM` 退役 —— solution 域
+// 并入 workspace 域, 见 `workspace::WorkspaceVM`。
 pub use tabs::{plan, apply_to_site, Slot, SlotLedger, TabEdit, TabKey, TabKind, TabsVM};
 pub use theme_pref::{Appearance, ThemePreference, ThemePrefVM};
-pub use workspace::{LoadResolved, LoadState, Workspace, WorkspaceVM};
+pub use workspace::{
+    AgentRow, LoadResolved, LoadState, ProjectRow, SolutionRow, Workspace, WorkspaceVM, WsView,
+    WorktreeRow,
+};

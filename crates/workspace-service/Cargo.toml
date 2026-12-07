@@ -1,10 +1,10 @@
 [package]
-name = "solution-service"
+name = "workspace-service"
 version = "0.1.0"
 edition.workspace = true
 
 [dependencies]
-# design D7 依赖边: solution-service -> service-core (对齐 agent-service,
+# design D7 依赖边: workspace-service -> service-core (对齐 agent-service,
 # 不含 service-manager —— 骨架侧职责不进服务 crate)。
 service-core = { path = "../service-core" }
 # `ActionDesc`/`ExecutedBy` 落在中立命名空间 (change asset-service design D6):

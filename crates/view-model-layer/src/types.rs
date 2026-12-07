@@ -19,7 +19,7 @@ pub mod agent {
     pub use agent_service::*;
 }
 pub mod solution {
-    pub use solution_service::*;
+    pub use workspace_service::*;
 }
 pub mod asset {
     pub use asset_service::*;

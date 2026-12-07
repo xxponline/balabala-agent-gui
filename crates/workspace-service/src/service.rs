@@ -502,7 +502,7 @@ impl SolutionService {
         self.ctx.messaging.spawn_task(fut);
     }
 
-    /// `worktree.delete`（4.2）：node = worktree 裸路径（solution-overview
+    /// `worktree.delete`（4.2）：node = worktree 裸路径（workspace-overview
     /// D2: worktree 行用裸路径）。**服务端只跑 git 自己的门** ——
     /// `worktree remove` 无 `--force`，git 内置 `check_clean_worktree`
     /// 当裁判（design D2：先查后删原子, 脏则零字节不动）。会话门在校验1
@@ -992,7 +992,7 @@ impl Service for SolutionService {
 }
 
 /// 工厂（对齐 `agent_service_factory`；`ServiceOrigin::Internal` 编译期函数指针）。
-pub fn solution_service_factory(ctx: ServiceCtx) -> Box<dyn Service> {
+pub fn workspace_service_factory(ctx: ServiceCtx) -> Box<dyn Service> {
     Box::new(SolutionService::new(ctx))
 }
 
