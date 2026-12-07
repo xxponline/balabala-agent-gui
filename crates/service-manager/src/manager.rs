@@ -42,6 +42,15 @@ pub struct ServiceManager {
     pub(crate) runtime: LayerRuntime,
     /// 中心路由（全部消息过 Router，D3）。
     router: Arc<Router>,
+    /// 每实例的 actor 句柄槽（change asset-kameo-actor-pilot, design D7）：
+    /// actor 化工厂经 `Messaging::attach_actor` 挂载, manager
+    /// `actor_handle::<A>(id)` 读回 —— 随 manager 生死, 无进程级全局表。
+    pub(crate) actor_slots: Mutex<
+        std::collections::HashMap<
+            InstanceId,
+            Arc<std::sync::Mutex<Option<Arc<dyn std::any::Any + Send + Sync>>>>,
+        >,
+    >,
     /// DLL 库缓存：`ManuallyDrop` ⇒ **永不 dlclose**（D8 真回收 = 进程重启）。
     /// 不驱逐：同路径重载复用首载句柄（产物替换需重启进程才生效）。
     pub(crate) libs: Mutex<std::collections::HashMap<PathBuf, Arc<std::mem::ManuallyDrop<libloading::Library>>>>,
@@ -78,6 +87,7 @@ impl ServiceManager {
             instances,
             next_id: AtomicU64::new(1),
             supervisor: Arc::new(supervisor),
+            actor_slots: Mutex::new(std::collections::HashMap::new()),
             runtime,
             router,
             libs: Mutex::new(std::collections::HashMap::new()),
@@ -262,11 +272,37 @@ impl ServiceManager {
 
     /// 服务侧句柄（async 门）：给 driver/服务 actor 收发用。
     pub fn handle_for(&self, self_id: InstanceId) -> ServiceHandle {
+        // actor 句柄槽按实例共享 (load 与 respawn 走同一槽; retry 换 actor
+        // 只是重写槽内容)。
+        let slot = self
+            .actor_slots
+            .lock()
+            .expect("actor slots poisoned")
+            .entry(self_id)
+            .or_insert_with(|| std::sync::Arc::new(std::sync::Mutex::new(None)))
+            .clone();
         ServiceHandle {
             router: self.router.clone(),
             self_addr: Address::instance(self_id),
             supervisor: Arc::clone(&self.supervisor),
+            actor_slot: slot,
         }
+    }
+
+    /// 读回某实例挂载的 kameo actor 句柄（change asset-kameo-actor-pilot,
+    /// design D7/D11 接缝）：类型不符/未挂载 → `None`。
+    pub fn actor_handle<A: kameo::Actor + Send + Sync + 'static>(
+        &self,
+        id: InstanceId,
+    ) -> Option<kameo::actor::ActorRef<A>> {
+        let slot = self
+            .actor_slots
+            .lock()
+            .expect("actor slots poisoned")
+            .get(&id)
+            .cloned()?;
+        let guard = slot.lock().expect("actor slot poisoned");
+        guard.as_ref().and_then(|any| any.downcast_ref::<kameo::actor::ActorRef<A>>()).cloned()
     }
 
     // ---------- 观测面 ----------
@@ -327,9 +363,17 @@ pub struct ServiceHandle {
     router: Arc<Router>,
     self_addr: Address,
     supervisor: Arc<Supervisor>,
+    /// actor 句柄槽（同实例的 handle 克隆共享; attach/read 两侧）。
+    actor_slot: Arc<std::sync::Mutex<Option<Arc<dyn std::any::Any + Send + Sync>>>>,
 }
 
 impl ServiceHandle {
+    /// actor 工厂把 `ActorRef<A>` 挂到本实例槽（`Messaging` 默认口的
+    /// 实现半边; manager `actor_handle::<A>` 读回）。
+    pub fn attach_actor(&self, actor: Arc<dyn std::any::Any + Send + Sync>) {
+        *self.actor_slot.lock().expect("actor slot poisoned") = Some(actor);
+    }
+
     /// 本服务的地址（作 `from` / 回复方）。
     pub fn address(&self) -> &Address {
         &self.self_addr
@@ -406,6 +450,10 @@ impl ServiceHandle {
 impl Messaging for ServiceHandle {
     fn instance_id(&self) -> InstanceId {
         self.self_addr.instance_id()
+    }
+
+    fn attach_actor(&self, actor: Arc<dyn std::any::Any + Send + Sync>) {
+        ServiceHandle::attach_actor(self, actor);
     }
 
     fn self_address(&self) -> Address {

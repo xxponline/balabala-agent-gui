@@ -26,7 +26,7 @@ use view_model_layer::types::KIND_ROUTE_ERROR;
 #[cfg(test)]
 use view_model_layer::types::agent::contract::AgentContract;
 #[cfg(test)]
-use view_model_layer::types::{ContractId, ServiceFuture};
+use view_model_layer::types::ContractId;
 // change solution-service task 2.2: Solution/Project 域服务接入（design D1）。
 use view_model_layer::types::solution::contract::{
     ActionInvoke, KIND_ACTION as KIND_SOL_ACTION, KIND_LOAD, OpResult as SolOpResult, TreeSnapshot,
@@ -37,66 +37,42 @@ use view_model_layer::types::solution::contract::RepoState;
 // test-only: 回执错误配对断言 (git 完成用例在函数内自带 use)。
 #[cfg(test)]
 use view_model_layer::types::solution::contract::OpError as SolOpError;
-// change asset-service task 3.4: 右槽资产域服务 (design D1)。
-use view_model_layer::types::asset::contract::{
-    AssetRegistration, KIND_ACTION as KIND_ASSET_ACTION,
-    KIND_REFRESH as KIND_ASSET_REFRESH, KIND_REGISTER as KIND_ASSET_REGISTER,
-    RefreshReq as AssetRefreshReq, TreeSnapshot as AstTreeSnapshot,
-};
-// change lua-language-service-bus task 2.1–2.4: Lua 索引域服务 (design D1/D6/D7)。
-// test-only: lua_hits 读口 (task 5.3 起生产走 DomainHandles)。
+// change asset-kameo-actor-pilot (task 2.4): asset 域退出 envelope 通路 —
+// kind 常量与 ask 提交面随整对迁移退役; 面板镜像读 VM actor 快照口。
+use view_model_layer::types::asset::contract::AssetRegistration;
+#[cfg(test)]
+use view_model_layer::types::asset::contract::TreeSnapshot as AstTreeSnapshot;
+// change lua-language-service-bus task 2.1–2.4（clean-batch 改 actor 通路）。
+// test-only: lua_hits / lua_view 读口 (task 5.3 起生产走 DomainHandles)。
 #[cfg(test)]
 use view_model_layer::types::lua::SymbolHit;
-// 消费方 (submit_lua_*) 已随 debug-only 宿主一起 cfg(debug_assertions)。
-#[cfg(debug_assertions)]
-use view_model_layer::types::lua::contract::{
-    KIND_LUA_SEARCH, KIND_LUA_SET_ROOTS, SearchReq, SetRootsReq,
-};
-// test-only: lua_view 读口 (同上)。
 #[cfg(test)]
 use view_model_layer::types::lua::contract::IndexSnapshot;
-// test-only: 搜索陈旧丢弃/watch 握手断言。
-#[cfg(test)]
-use view_model_layer::types::lua::contract::{KIND_LUA_SEARCH_REPLY, KIND_LUA_WATCH, SearchHits};
-// change cpp-language-service task 4.1: C++ 索引域服务接入 (design D7 —
-// GUI 侧字段对齐 lua 模板: cpp_id / 镜像 / pending 台账 / watch 握手)。
+// change cpp-language-service task 4.1（clean-batch 改 actor 通路）。
 use view_model_layer::types::cpp::SymbolHit as CppSymbolHit;
-use view_model_layer::types::cpp::contract::{
-    IndexSnapshot as CppIndexSnapshot, KIND_CPP_SEARCH, KIND_CPP_SET_CLANGD_PATH,
-    KIND_CPP_SET_ROOTS, KIND_CPP_WATCH, SearchReq as CppSearchReq, SetClangdPathReq,
-    SetRootsReq as CppSetRootsReq, WatchReq as CppWatchReq,
-};
-// test-only: cpp 搜索陈旧丢弃断言。
-#[cfg(test)]
-use view_model_layer::types::cpp::contract::{KIND_CPP_SEARCH_REPLY, SearchHits as CppSearchHits};
-// change add-missive-service task 4.1/4.2: 书信域服务 (design D1/D2/D5).
-use view_model_layer::types::missive::contract::{
-    KIND_SET_WORKSPACE as KIND_MISSIVE_SET_WORKSPACE, SetWorkspaceReq as MissiveSetWorkspaceReq,
-};
-// test-only: missive_view / missive_debug_result 读口 (同上)。
+use view_model_layer::types::cpp::contract::IndexSnapshot as CppIndexSnapshot;
+// test-only: missive_view / missive_debug_result 读口 (clean-batch 后读
+// MissiveDomain 快照口, 返回 owned)。
 #[cfg(test)]
 use view_model_layer::types::missive::contract::{MissiveSnapshot, OpResult as MissiveOpResult};
 // change introduce-view-model-layer task 1.1/1.2: transport 骨架、core.fake
 // 契约类型与 CtrlOp (控制台账值类型) 迁 view-model-layer (模型区, 零 gpui)。
 use view_model_layer::{
-    AssetVM, BusHealthVM, CorePing, CorePong, CppVM, InboundBatch, LuaVM, MissiveVM, RouteErr,
+    BusHealthVM, CorePing, CorePong, CppDomain, InboundBatch, LuaDomain, MissiveDomain, RouteErr,
     SessionsVM,
     SinkRef, SolutionVM, ThemePrefVM, ViewModelRoot, WorkspaceVM, push_notice,
 };
 use gpui_kit::App;
 #[cfg(not(test))]
 use gpui_kit::{AppContext, Entity};
-// test-only: 测试配置服务的回执类型 (mod tests 经 use super::* 取)。
-#[cfg(test)]
-use view_model_layer::ConfigOpResult;
 // 旧 API 面保留: `crate::service_layer::CtrlOp` 路径不变 (app.rs 等现读点)。
 pub use view_model_layer::CtrlOp;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 
 // task 1.2/1.3 已迁 `view_model_layer` 的项：`CtrlOp`（上方 pub use）、
-// `ConfigOpResult` / `push_notice`（顶部 use 引入，本文件 submit_* 与
-// 测试仍用）；`failed_of` 随控制回执臂迁走，本文件不再需要。
+// `push_notice`（顶部 use 引入，本文件 submit_* 仍用）；`failed_of` 随控制
+// 回执臂迁走，本文件不再需要。
 
 /// 生产会话工厂: `RpcSession` 后端 (embed change task 2.4, design D2 ——
 /// 服务侧持有 RpcSession 生死, attach 三件来源)。原 PiAgentShell/EmbeddedApp
@@ -145,25 +121,9 @@ fn gui_test_agent_factory(ctx: ServiceCtx) -> Box<dyn Service> {
 pub struct ServiceLayer {
     /// 模型区根（transport + 六服务域 + GUI 域）。
     pub root: ViewModelRoot,
-    /// 测试观测面：`asset.register` 发送次数 —— 用于钉死
-    /// 「交树投影未变 ⇒ 零注册」的 O(1) 守卫（spec: Data-change
-    /// notification is O(1) … no per-node traversal）。
-    /// （cfg(test) 观测面留壳：域方法迁新 crate 后再随 1.3/4.x 归位，
-    /// 下游 crate 的 cfg(test) 看不见主 crate 的测试构建。）
-    #[cfg(test)]
-    pub(crate) asset_register_sends: usize,
-    /// 测试观测面：`asset.refresh` 发送次数（⟳ 在途是否仍发 = spec
-    /// *Explicit refresh still restarts* 的 GUI 侧判据）。
-    #[cfg(test)]
-    pub(crate) asset_refresh_sends: usize,
-    /// 测试观测面：`asset.action` 发送次数。
-    ///
-    /// asset 的两个动作全部 `ExecutedBy::View` ⇒ 视图本地执行、**不发
-    /// invoke** ⇒ 本计数恒 0（task 6.2 的不变量）。[`Self::submit_asset_action`]
-    /// 是服务侧动作未来的**唯一写入口** —— 谁加 invoke 谁就得递增它，
-    /// 于是那条断言会真的报警。
-    #[cfg(test)]
-    pub(crate) asset_action_sends: usize,
+    /// (change asset-kameo-actor-pilot: asset 受理计数移
+    /// `view_model_layer::AssetCounters` —— 见 `asset_register_sends()` 等
+    /// 方法; 旧 cfg(test) 字段随实体壳退役。)
     /// 测试观测面：`solution.action` 发送次数 —— task 5.1 会话前置门
     /// （design D3 路线 A; agent-worktree-sessions D2 删前清场）的判据：
     /// 有会话（任何状态, 含 Exited）拦下 ⇒ 本计数不增；无任何会话放行
@@ -194,22 +154,19 @@ pub struct ServiceLayer {
     pub solution: Entity<SolutionVM>,
     #[cfg(test)]
     pub solution: SolutionVM,
-    #[cfg(not(test))]
-    pub asset: Entity<AssetVM>,
-    #[cfg(test)]
-    pub asset: AssetVM,
-    #[cfg(not(test))]
-    pub lua: Entity<LuaVM>,
-    #[cfg(test)]
-    pub lua: LuaVM,
-    #[cfg(not(test))]
-    pub cpp: Entity<CppVM>,
-    #[cfg(test)]
-    pub cpp: CppVM,
-    #[cfg(not(test))]
-    pub missive: Entity<MissiveVM>,
-    #[cfg(test)]
-    pub missive: MissiveVM,
+    /// asset 域 handle（change asset-kameo-actor-pilot 试点）：状态住在
+    /// worker 线程的 VM actor, 本字段是唯一出入口 —— 两态同型, 实体壳
+    /// 对该域退役。
+    pub asset: view_model_layer::AssetDomain,
+    /// lua 域 handle（change clean-batch-actor-migration，asset 同款）：
+    /// 状态住 worker 线程的 VM actor, 本字段是唯一出入口 —— 两态同型。
+    pub lua: LuaDomain,
+    /// cpp 域 handle（change clean-batch-actor-migration，asset 同款）。
+    pub cpp: CppDomain,
+    /// missive 域 handle（change clean-batch-actor-migration，asset 同款）：
+    /// 状态住 worker 线程的 VM actor, 本字段是唯一出入口 —— 两态同型,
+    /// 实体壳对该域退役。
+    pub missive: MissiveDomain,
     /// 主题偏好域（task 2.10, D16 修正）：mode + 已应用位 + 存失败回灌。
     #[cfg(not(test))]
     pub theme_pref: Entity<ThemePrefVM>,
@@ -327,158 +284,25 @@ impl ServiceLayer {
         }
     }
 
-    /// `asset` 域读口（共享借用）。
-    pub fn asset_of<'a>(&'a self, cx: Option<&'a App>) -> &'a AssetVM {
-        #[cfg(not(test))]
-        {
-            self.asset.read(cx.expect("生产侧读 asset 域必须带 cx"))
-        }
-        #[cfg(test)]
-        {
-            let _ = cx;
-            &self.asset
-        }
-    }
+    // ---- asset 域（actor 化, change asset-kameo-actor-pilot）----
+    // 旧 `asset_of`/`with_asset_mut`（实体壳借用面）随迁移退役: 读 =
+    // `asset.snapshot()/asset.view()`（无锁快照）, 写 = 命令口
+    // `submit_asset_*`（try_send fail-fast）。
 
-    /// `asset` 域写口（独占借用；生产走 `Entity::update` = 落地 + 本域
-    /// notify，测试直接给 `&mut` 纯值）。
-    pub fn with_asset_mut<R>(
-        &mut self,
-        cx: Option<&mut App>,
-        f: impl FnOnce(&mut AssetVM) -> R,
-    ) -> R {
-        #[cfg(not(test))]
-        {
-            // R4「域状态翻转 SHALL 唤醒本域全部订阅者」—— 显式 notify
-            // (gpui 合并同实体同拍的重复 notify: 一拍一域只醒一次)。
-            self.asset
-                .update(cx.expect("生产侧写 asset 域必须带 cx"), |vm, cx| {
-                    let out = f(vm);
-                    cx.notify();
-                    out
-                })
-        }
-        #[cfg(test)]
-        {
-            let _ = cx;
-            f(&mut self.asset)
-        }
-    }
-
-    /// `lua` 域读口（共享借用）。
-    /// task 5.3 起**仅测试构建**: 生产读口已改走 `DomainHandles`。
+    /// 受理计数（旧 cfg(test) 字段的后继; task 5.1 观测口同源）。
+    /// **仅测试构建**：生产读面走 `asset.counters()`（bus_health 采样），
+    /// 这三个方法只被断言调用 —— cfg 门如实标注, 消 dead_code 警告。
     #[cfg(test)]
-    pub fn lua_of<'a>(&'a self, cx: Option<&'a App>) -> &'a LuaVM {
-        #[cfg(not(test))]
-        {
-            self.lua.read(cx.expect("生产侧读 lua 域必须带 cx"))
-        }
-        #[cfg(test)]
-        {
-            let _ = cx;
-            &self.lua
-        }
+    pub fn asset_register_sends(&self) -> usize {
+        self.asset.counters().register_sends
     }
-
-    /// `lua` 域写口（独占借用；生产走 `Entity::update` = 落地 + 本域
-    /// notify，测试直接给 `&mut` 纯值）。
-    pub fn with_lua_mut<R>(
-        &mut self,
-        cx: Option<&mut App>,
-        f: impl FnOnce(&mut LuaVM) -> R,
-    ) -> R {
-        #[cfg(not(test))]
-        {
-            // R4「域状态翻转 SHALL 唤醒本域全部订阅者」—— 显式 notify
-            // (gpui 合并同实体同拍的重复 notify: 一拍一域只醒一次)。
-            self.lua
-                .update(cx.expect("生产侧写 lua 域必须带 cx"), |vm, cx| {
-                    let out = f(vm);
-                    cx.notify();
-                    out
-                })
-        }
-        #[cfg(test)]
-        {
-            let _ = cx;
-            f(&mut self.lua)
-        }
+    #[cfg(test)]
+    pub fn asset_refresh_sends(&self) -> usize {
+        self.asset.counters().refresh_sends
     }
-
-    /// `cpp` 域读口（共享借用）。
-    pub fn cpp_of<'a>(&'a self, cx: Option<&'a App>) -> &'a CppVM {
-        #[cfg(not(test))]
-        {
-            self.cpp.read(cx.expect("生产侧读 cpp 域必须带 cx"))
-        }
-        #[cfg(test)]
-        {
-            let _ = cx;
-            &self.cpp
-        }
-    }
-
-    /// `cpp` 域写口（独占借用；生产走 `Entity::update` = 落地 + 本域
-    /// notify，测试直接给 `&mut` 纯值）。
-    pub fn with_cpp_mut<R>(
-        &mut self,
-        cx: Option<&mut App>,
-        f: impl FnOnce(&mut CppVM) -> R,
-    ) -> R {
-        #[cfg(not(test))]
-        {
-            // R4「域状态翻转 SHALL 唤醒本域全部订阅者」—— 显式 notify
-            // (gpui 合并同实体同拍的重复 notify: 一拍一域只醒一次)。
-            self.cpp
-                .update(cx.expect("生产侧写 cpp 域必须带 cx"), |vm, cx| {
-                    let out = f(vm);
-                    cx.notify();
-                    out
-                })
-        }
-        #[cfg(test)]
-        {
-            let _ = cx;
-            f(&mut self.cpp)
-        }
-    }
-
-    /// `missive` 域读口（共享借用）。
-    pub fn missive_of<'a>(&'a self, cx: Option<&'a App>) -> &'a MissiveVM {
-        #[cfg(not(test))]
-        {
-            self.missive.read(cx.expect("生产侧读 missive 域必须带 cx"))
-        }
-        #[cfg(test)]
-        {
-            let _ = cx;
-            &self.missive
-        }
-    }
-
-    /// `missive` 域写口（独占借用；生产走 `Entity::update` = 落地 + 本域
-    /// notify，测试直接给 `&mut` 纯值）。
-    pub fn with_missive_mut<R>(
-        &mut self,
-        cx: Option<&mut App>,
-        f: impl FnOnce(&mut MissiveVM) -> R,
-    ) -> R {
-        #[cfg(not(test))]
-        {
-            // R4「域状态翻转 SHALL 唤醒本域全部订阅者」—— 显式 notify
-            // (gpui 合并同实体同拍的重复 notify: 一拍一域只醒一次)。
-            self.missive
-                .update(cx.expect("生产侧写 missive 域必须带 cx"), |vm, cx| {
-                    let out = f(vm);
-                    cx.notify();
-                    out
-                })
-        }
-        #[cfg(test)]
-        {
-            let _ = cx;
-            f(&mut self.missive)
-        }
+    #[cfg(test)]
+    pub fn asset_action_sends(&self) -> usize {
+        self.asset.counters().action_sends
     }
 
     /// `theme_pref` 域读口（共享借用）。
@@ -652,6 +476,37 @@ impl ServiceLayer {
         }
     }
 
+    /// actor 路计数采样（按域；change clean-batch task 5.1）：域 VM/服务
+    /// 面失败计数 → BusHealthVM（debug 签总线健康读数语义等价、来源
+    /// 换位; 同脏门口径）。
+    pub fn sample_actor(
+        &mut self,
+        cx: Option<&mut App>,
+        domain: &'static str,
+        send_fails: usize,
+        ask_timeouts: usize,
+    ) -> bool {
+        #[cfg(not(test))]
+        let mut cx = cx;
+        #[cfg(not(test))]
+        {
+            let mut changed = false;
+            self.bus_health
+                .update(cx.as_deref_mut().expect("生产侧采样须带 cx"), |vm, cx| {
+                    if vm.sample_actor(domain, send_fails, ask_timeouts) {
+                        cx.notify();
+                        changed = true;
+                    }
+                });
+            changed
+        }
+        #[cfg(test)]
+        {
+            let _ = cx;
+            self.bus_health.sample_actor(domain, send_fails, ask_timeouts)
+        }
+    }
+
     /// 启动接线：扫描 `scan_dir`（= 设计中的 `plugins/` 落点）建 Catalog，
     /// 注册并装载核心假服务，注册 GUI mailbox、订阅其状态翻转。
     /// `cx`：生产传 `Some(cx)`（六域在此升格为**实体壳**），测试无窗口
@@ -673,8 +528,17 @@ impl ServiceLayer {
         let factory: view_model_layer::types::ServiceFactory = gui_test_agent_factory;
         // task 1.2 薄壳装配: 状态已随五件套迁 ViewModelRoot, 本函数只剩
         // 工厂选择与壳装配 (root 内含 transport + 六域 + GUI 域初始值)。
+        let root = ViewModelRoot::bootstrap(scan_dir, factory)?;
+        // asset 域 handle 随根装配 (VM actor 已在 worker 线程起, design D5)
+        let asset = root.asset.clone();
+        // missive 域 handle 随根装配 (clean-batch, asset 同款)
+        let missive = root.missive.clone();
+        // lua 域 handle 随根装配 (clean-batch, asset 同款)
+        let lua = root.lua.clone();
+        // cpp 域 handle 随根装配 (clean-batch, asset 同款)
+        let cpp = root.cpp.clone();
         Ok(ServiceLayer {
-            root: ViewModelRoot::bootstrap(scan_dir, factory)?,
+            root,
             #[cfg(not(test))]
             sessions: cx.new(|_| SessionsVM::default()),
             #[cfg(test)]
@@ -683,20 +547,10 @@ impl ServiceLayer {
             solution: cx.new(|_| SolutionVM::default()),
             #[cfg(test)]
             solution: SolutionVM::default(),
-            #[cfg(not(test))]
-            asset: cx.new(|_| AssetVM::default()),
-            #[cfg(test)]
-            asset: AssetVM::default(),
-            #[cfg(not(test))]
-            lua: cx.new(|_| LuaVM::default()),
-            #[cfg(test)]
-            lua: LuaVM::default(),
-            #[cfg(not(test))]
-            cpp: cx.new(|_| CppVM::default()),
-            #[cfg(test)]
-            cpp: CppVM::default(),
-            #[cfg(not(test))]
-            missive: cx.new(|_| MissiveVM::default()),
+            asset,
+            lua,
+            cpp,
+            missive,
             #[cfg(not(test))]
             theme_pref: cx.new(|_| ThemePrefVM::default()),
             #[cfg(test)]
@@ -709,14 +563,6 @@ impl ServiceLayer {
             bus_health: cx.new(|_| BusHealthVM::default()),
             #[cfg(test)]
             bus_health: BusHealthVM::default(),
-            #[cfg(test)]
-            missive: MissiveVM::default(),
-            #[cfg(test)]
-            asset_register_sends: 0,
-            #[cfg(test)]
-            asset_refresh_sends: 0,
-            #[cfg(test)]
-            asset_action_sends: 0,
             #[cfg(test)]
             sol_action_sends: 0,
             #[cfg(test)]
@@ -759,18 +605,12 @@ impl ServiceLayer {
         for env in &batch.solution {
             self.with_solution_mut(cx.as_deref_mut(), |vm| vm.on_event(env, &mut notices));
         }
-        for env in &batch.asset {
-            self.with_asset_mut(cx.as_deref_mut(), |vm| vm.on_event(env, &mut notices));
-        }
-        for env in &batch.lua {
-            self.with_lua_mut(cx.as_deref_mut(), |vm| vm.on_event(env, &mut notices));
-        }
-        for env in &batch.cpp {
-            self.with_cpp_mut(cx.as_deref_mut(), |vm| vm.on_event(env, &mut notices));
-        }
-        for env in &batch.missive {
-            self.with_missive_mut(cx.as_deref_mut(), |vm| vm.on_event(env, &mut notices));
-        }
+        // change asset-kameo-actor-pilot (task 2.4): asset 桶随整对迁移退役
+        // —— 服务推送经 typed tell 直达 VM actor, 不再过泵。
+        // change clean-batch-actor-migration: lua/cpp 桶随整对迁移退役 ——
+        // 服务推送经 typed tell 直达 VM actor, 不再过泵。
+        // change clean-batch-actor-migration: missive 桶随整对迁移退役 ——
+        // 服务推送经 typed tell 直达 VM actor, 不再过泵。
         for env in batch.transport.iter().filter(|e| e.kind == KIND_ROUTE_ERROR) {
             let msg = env
                 .downcast::<view_model_layer::types::RouteError>()
@@ -779,19 +619,10 @@ impl ServiceLayer {
             let corr = env.corr;
             let mut claim = RouteErr::Unclaimed;
             if let RouteErr::Unclaimed = claim {
-                claim = self.with_missive_mut(cx.as_deref_mut(), |vm| vm.note_route_error(corr, &msg));
-            }
-            if let RouteErr::Unclaimed = claim {
                 claim = self.with_sessions_mut(cx.as_deref_mut(), |vm| vm.note_route_error(corr, &msg));
             }
             if let RouteErr::Unclaimed = claim {
                 claim = self.with_solution_mut(cx.as_deref_mut(), |vm| vm.note_route_error(corr, &msg));
-            }
-            if let RouteErr::Unclaimed = claim {
-                claim = self.root.config.note_route_error(corr, &msg);
-            }
-            if let RouteErr::Unclaimed = claim {
-                claim = self.with_lua_mut(cx.as_deref_mut(), |vm| vm.note_route_error(corr, &msg));
             }
             match claim {
                 RouteErr::Claimed(Some(n)) => notices.push(n),
@@ -883,36 +714,6 @@ impl ServiceLayer {
         self.with_sessions_mut(cx, |vm| vm.note_live(live));
     }
 
-    /// 配置 ask 通道（service-config design D5）: 面板改配置**一律 ask**
-    /// (不直写文件 — 单一写者是服务), 台账记 label; 回执/route_error 由
-    /// `pump` 按 corr 配对 → `Err` 入 notice 点名操作 (spec: failure is
-    /// surfaced as a failure notice naming the operation)。回执 kind 归各
-    /// 服务契约 — GUI 按 corr 配对, 不需要认识 kind。
-    ///
-    /// 同步失败 (服务未装载/离线) 立即点名 — `submit_lua_set_roots` 同款。
-    #[allow(dead_code)] // 首个调用方: change cpp-language-service 面板
-    pub fn submit_config(
-        &mut self,
-        cx: Option<&mut App>,
-        route: Route,
-        kind: &'static str,
-        payload: Payload,
-        label: &'static str,
-    ) -> Result<Corr, view_model_layer::types::RouteError> {
-        match self.root.listener.submit(route, kind, payload) {
-            Ok(corr) => {
-                self.root.config.pending_config.insert(corr, label);
-                Ok(corr)
-            }
-            Err(e) => {
-                self.with_bus_health_mut(cx, |vm| {
-                    push_notice(&mut vm.queue, None, format!("{label}失败: {e}"));
-                });
-                Err(e)
-            }
-        }
-    }
-
     /// solution 动作 ask 通道（design D6 写入口单点 / D7 路由键）：
     /// 统一发 `solution.action`，台账记 `(action_id, label)` — 回执配对后
     /// **按 id 路由、label 只进显示文案**（改文案不得改行为）。
@@ -967,318 +768,178 @@ impl ServiceLayer {
             .copied()
     }
 
-    /// **资产视图镜像**（change asset-service task 4.2）——
-    /// `AssetOverview` 的唯一渲染源（服务发布, 本层只收不造）。
-    #[allow(dead_code)] // 任务 4.4 面板改读镜像后消费
-    pub fn asset_view<'a>(&'a self, cx: Option<&'a App>) -> Option<&'a AstTreeSnapshot> {
-        self.asset_of(cx).asset_view.as_ref()
+    /// **资产视图镜像**（change asset-service task 4.2; actor 化后继任）。
+    /// 生产渲染源 = `DomainHandles::asset_view` 直读 `AssetDomain` 快照口;
+    /// 本方法为**测试构建的同形读口**（旧两态签名兼容, 实参无用）。
+    #[cfg(test)]
+    pub fn asset_view(&self, _cx: Option<&App>) -> Option<AstTreeSnapshot> {
+        self.asset.view()
     }
 
-    /// 全量注册 ask（change asset-service 4.3）—— 取代对 `AssetManager`
-    /// 的直调。**提交失败（服务尚未 Available）返回 Err 且不记状态**，
-    /// 调用方下次 pump 重试（`sync_asset_registration` 的 `last_handoff`
-    /// 守卫按"成功才记"实现 ⇒ 天然自愈）。
-    pub fn submit_asset_register(
-        &mut self,
-        reg: AssetRegistration,
-    ) -> Result<Corr, view_model_layer::types::RouteError> {
-        #[cfg(test)]
-        {
-            self.asset_register_sends += 1;
+    /// 全量注册命令（change asset-kameo-actor-pilot task 4.3）：意图经
+    /// VM actor 命令口入信箱, **GUI 不再直接 submit 服务**。返回 `false`
+    /// = 投递即败（fail-fast, VM 信箱满/已停）—— 调用方不记 last_handoff,
+    /// 下一拍自愈重试（旧提交失败纪律逐字）。
+    pub fn submit_asset_register(&mut self, reg: AssetRegistration) -> Result<(), ()> {
+        if self.asset.register(reg) {
+            Ok(())
+        } else {
+            Err(())
         }
-        self.root.listener.submit(
-            Route::Service("asset".into()),
-            KIND_ASSET_REGISTER,
-            Payload::new(reg),
-        )
     }
 
-    /// 显式刷新 ask（⟳；supersede 在途、重读 filter 源）。
-    pub fn submit_asset_refresh(&mut self) -> Result<Corr, view_model_layer::types::RouteError> {
-        #[cfg(test)]
-        {
-            self.asset_refresh_sends += 1;
+    /// ⟳ 显式刷新命令（supersede 在途、重读 filter 源归服务; 失败点名
+    /// 回显走效果消息队列, 由 watcher 应用 —— task 4.1/4.2）。
+    pub fn submit_asset_refresh(&mut self) -> Result<(), ()> {
+        if self.asset.refresh() {
+            Ok(())
+        } else {
+            Err(())
         }
-        self.root.listener.submit(
-            Route::Service("asset".into()),
-            KIND_ASSET_REFRESH,
-            Payload::new(AssetRefreshReq),
-        )
     }
 
-    /// 服务侧资产动作的 ask 通道（`KIND_ASSET_ACTION`）。
-    ///
-    /// **当前无调用方**：asset 的两个动作都标 `ExecutedBy::View`，视图
-    /// 本地执行即可（design D5）。保留为未来服务侧动作的**唯一写入口**，
-    /// 好让 `asset_action_sends == 0` 这条不变量有确定的递增点。
-    #[allow(dead_code)] // 服务侧资产动作落地后由视图调用
+    /// 服务侧资产动作命令（**当前无调用方** —— 两动作均
+    /// `ExecutedBy::View`，视图本地执行；`action_sends` 恒 0 的不变量钉
+    /// 保持点, 旧 `submit_asset_action` 继任）。
+    #[allow(dead_code)]
     pub fn submit_asset_action(
         &mut self,
         node: Option<String>,
         action_id: String,
-    ) -> Result<Corr, view_model_layer::types::RouteError> {
-        #[cfg(test)]
-        {
-            self.asset_action_sends += 1;
-        }
-        self.root.listener.submit(
-            Route::Service("asset".into()),
-            KIND_ASSET_ACTION,
-            Payload::new(view_model_layer::types::asset::contract::ActionInvoke { node, action_id }),
-        )
-    }
-
-    /// lua 符号搜索 ask（实时搜索 = 每次输入变化一发；task 2.4）。**新
-    /// submit 覆盖清理旧 corr** — 旧回执/旧失败按陈旧处理（静默）。
-    /// 消费方在 `#![cfg(debug_assertions)]` 的 debug 模块 —— release 无调用点。
-    #[cfg(debug_assertions)]
-    pub fn submit_lua_search(
-        &mut self,
-        cx: Option<&mut App>,
-        query: String,
-    ) -> Result<Corr, view_model_layer::types::RouteError> {
-        let mut cx = cx;
-        self.with_lua_mut(cx.as_deref_mut(), |vm| vm.pending_search.clear());
-        let corr = self.root.listener.submit(
-            Route::Service("lua".into()),
-            KIND_LUA_SEARCH,
-            Payload::new(SearchReq {
-                query: query.clone(),
-            }),
-        )?;
-        self.with_lua_mut(cx.as_deref_mut(), |vm| {
-            vm.pending_search.insert(corr, query);
-        });
-        Ok(corr)
-    }
-
-    /// lua root 注入 ask（task 2.4；design D7）：用户操作一律 ask
-    /// （spec: GUI user operations report failures）——同步 fail-fast 与
-    /// 回执失败都点名进 notice；受理后索引经推送推进。
-    /// 消费方在 `#![cfg(debug_assertions)]` 的 debug 模块 —— release 无调用点。
-    #[cfg(debug_assertions)]
-    pub fn submit_lua_set_roots(
-        &mut self,
-        cx: Option<&mut App>,
-        roots: Vec<PathBuf>,
-    ) -> Result<Corr, view_model_layer::types::RouteError> {
-        let mut cx = cx;
-        match self.root.listener.submit(
-            Route::Service("lua".into()),
-            KIND_LUA_SET_ROOTS,
-            Payload::new(SetRootsReq { roots }),
-        ) {
-            Ok(corr) => {
-                self.with_sessions_mut(cx.as_deref_mut(), |vm| {
-                    vm.pending_ops.insert(corr, (CtrlOp::LuaSetRoots, "注入"));
-                });
-                Ok(corr)
-            }
-            Err(e) => {
-                // 同步失败 (loading/未装载/离线): 立即点名 — spec scenario
-                // "Injection while the service is unavailable"。
-                self.with_bus_health_mut(cx.as_deref_mut(), |vm| {
-                    push_notice(&mut vm.queue, None, format!("注入失败: {e}"));
-                });
-                Err(e)
-            }
+    ) -> Result<(), ()> {
+        if self.asset.action(node, action_id) {
+            Ok(())
+        } else {
+            Err(())
         }
     }
 
-    /// 书信视图镜像（`missive.changed` 落点；`MissivesPanel` 渲染源）。
+    /// lua 符号搜索命令出口（实时搜索 = 每次输入变化一发；clean-batch
+    /// 后走 VM actor 命令信箱，失败静默 — spec: no error is shown）。
+    /// 消费方在 `#![cfg(debug_assertions)]` 的 debug 模块 —— release 无调用点。
+    #[cfg(debug_assertions)]
+    pub fn submit_lua_search(&mut self, cx: Option<&mut App>, query: String) -> bool {
+        let _ = cx;
+        self.lua.search(query)
+    }
+
+    /// lua root 注入命令出口（clean-batch：用户操作一律经 VM actor ask
+    /// 服务）——失败点名经 VM 效果消息落红条（spec: naming the operation）；
+    /// 受理后索引经推送推进。消费方 debug-only —— release 无调用点。
+    #[cfg(debug_assertions)]
+    pub fn submit_lua_set_roots(&mut self, cx: Option<&mut App>, roots: Vec<PathBuf>) -> bool {
+        let _ = cx;
+        self.lua.set_roots(roots)
+    }
+
+    /// 书信视图镜像（clean-batch 后读 `MissiveDomain` 快照口；面板渲染源）。
     /// task 5.3 起**仅测试构建**: 生产读口已改走 `DomainHandles`。
     #[cfg(test)]
-    pub fn missive_view<'a>(&'a self, cx: Option<&'a App>) -> Option<&'a MissiveSnapshot> {
-        self.missive_of(cx).missive_view.as_ref()
+    pub fn missive_view(&self, cx: Option<&App>) -> Option<MissiveSnapshot> {
+        let _ = cx;
+        self.missive.view()
     }
 
-    /// 绑定/切换书信服务的工作区（tell）。
+    /// 绑定/切换书信服务的工作区（命令出口；域内同值去重 + 自愈重试）。
     ///
-    /// **成功才记** —— 服务尚未 Available 时 tell 会被 fail-fast 拒，
-    /// 调用方（pump 周期）下次自愈重试（asset 注册同款纪律）。
+    /// 返回 `false` = 投递即败（VM 信箱满 / actor 已停）—— 域内自愈
+    /// 重试（旧 submit 失败纪律逐字）。
     pub fn submit_missive_set_workspace(
         &mut self,
         cx: Option<&mut App>,
         workspace_dir: PathBuf,
-    ) -> Result<(), view_model_layer::types::RouteError> {
-        if self.missive_of(cx.as_deref()).missive_workspace.as_deref()
-            == Some(workspace_dir.as_path())
-        {
-            return Ok(());
-        }
-        let env = Envelope::new(
-            Route::Service("missive".into()),
-            self.root.listener.address().clone(),
-            KIND_MISSIVE_SET_WORKSPACE,
-            Payload::new(MissiveSetWorkspaceReq {
-                workspace_dir: workspace_dir.clone(),
-            }),
-        );
-        self.root.manager.tell(env)?;
-        self.with_missive_mut(cx, |vm| vm.missive_workspace = Some(workspace_dir));
-        Ok(())
+    ) -> bool {
+        let _ = cx;
+        self.missive.bind_workspace(workspace_dir)
     }
 
-    /// debug 结构化调用的 ask 通道（唯一书信写入口；本期只有 debug 消费）。
+    /// debug 结构化调用的命令出口（唯一书信写入口；本期只有 debug 消费）。
     ///
-    /// 在途 corr 入账 `pending_missive_debug` —— 回执 / 路由失败都落
-    /// `missive_debug_result` 供视图按序号消费（spec: 服务拒绝可见）。
-    /// 消费方在 `#![cfg(debug_assertions)]` 的 debug 模块 —— release 无调用点。
+    /// 回执经嵌入式通道落 `debug_result`（序号 + 结果）供视图按序号消费
+    /// （spec: 服务拒绝可见）。消费方在 `#![cfg(debug_assertions)]` 的
+    /// debug 模块 —— release 无调用点。
     #[cfg(debug_assertions)]
     pub fn submit_missive_op(
         &mut self,
         cx: Option<&mut App>,
-        kind: &'static str,
-        payload: Payload,
-    ) -> Result<Corr, view_model_layer::types::RouteError> {
-        let corr = self
-            .root.listener
-            .submit(Route::Service("missive".into()), kind, payload)?;
-        self.with_missive_mut(cx, |vm| vm.pending_missive_debug = Some(corr));
-        Ok(corr)
+        op: view_model_layer::types::missive::ops::ParsedRequest,
+    ) -> bool {
+        let _ = cx;
+        self.missive.debug_op(op)
     }
 
     /// debug 视图消费的最近回执 `(序号, 结果)`。
     /// task 5.3 起**仅测试构建**: 生产读口已改走 `DomainHandles`。
     #[cfg(test)]
-    pub fn missive_debug_result<'a>(&'a self, cx: Option<&'a App>) -> Option<(u64, MissiveOpResult)> {
-        self.missive_of(cx).missive_debug_result.clone()
+    pub fn missive_debug_result(&self, cx: Option<&App>) -> Option<(u64, MissiveOpResult)> {
+        let _ = cx;
+        self.missive.debug_result()
     }
 
-    /// lua 索引快照镜像（`lua.index_changed` 落点；`AppLuaHost` 读取源）。
+    /// lua 索引快照镜像（clean-batch 后读 `LuaDomain` 快照口）。
     /// task 5.3 起**仅测试构建**: 生产读口已改走 `DomainHandles`。
     #[cfg(test)]
-    pub fn lua_view<'a>(&'a self, cx: Option<&'a App>) -> Option<&'a IndexSnapshot> {
-        self.lua_of(cx).lua_view.as_ref()
+    pub fn lua_view(&self, cx: Option<&App>) -> Option<IndexSnapshot> {
+        let _ = cx;
+        self.lua.view()
     }
 
-    /// cpp root 注入 ask（change cpp-language-service 4.1；design D7/D10）：
-    /// workspace 随 ask 携带（服务据此读 `.balabala.clangd.json`）。同步
-    /// fail-fast 与回执失败都点名进 notice（lua 同款纪律）。
-    #[allow(dead_code)] // 生产首个消费方: 4.2 AppCppHost (release 构建 4.2 前仅测试用)
+    /// cpp root 注入命令出口（clean-batch：VM actor ask 服务，失败点名
+    /// 经效果消息）。workspace 随命令携带（服务据此读配置）。
     pub fn submit_cpp_set_roots(
         &mut self,
         cx: Option<&mut App>,
         roots: Vec<PathBuf>,
         workspace_dir: Option<PathBuf>,
-    ) -> Result<Corr, view_model_layer::types::RouteError> {
-        let mut cx = cx;
-        match self.root.listener.submit(
-            Route::Service("cpp".into()),
-            KIND_CPP_SET_ROOTS,
-            Payload::new(CppSetRootsReq {
-                roots,
-                workspace_dir,
-            }),
-        ) {
-            Ok(corr) => {
-                self.with_sessions_mut(cx.as_deref_mut(), |vm| {
-                    vm.pending_ops
-                        .insert(corr, (CtrlOp::CppSetRoots, "C++ 注入"));
-                });
-                Ok(corr)
-            }
-            Err(e) => {
-                self.with_bus_health_mut(cx.as_deref_mut(), |vm| {
-                    push_notice(&mut vm.queue, None, format!("C++ 注入失败: {e}"));
-                });
-                Err(e)
-            }
-        }
+    ) -> bool {
+        let _ = cx;
+        self.cpp.set_roots(roots, workspace_dir)
     }
 
-    /// cpp 符号搜索 ask（4.1；实时搜索 = 每次输入变化一发）。**新 submit
-    /// 只清本域台账** — cpp 与 lua 分账, 两会话互不清除对方在途 corr。
-    #[allow(dead_code)] // 生产首个消费方: 4.2 AppCppHost
-    pub fn submit_cpp_search(
-        &mut self,
-        cx: Option<&mut App>,
-        query: String,
-    ) -> Result<Corr, view_model_layer::types::RouteError> {
-        let mut cx = cx;
-        self.with_cpp_mut(cx.as_deref_mut(), |vm| vm.pending_cpp_search.clear());
-        let corr = self.root.listener.submit(
-            Route::Service("cpp".into()),
-            KIND_CPP_SEARCH,
-            Payload::new(CppSearchReq {
-                query: query.clone(),
-            }),
-        )?;
-        self.with_cpp_mut(cx.as_deref_mut(), |vm| {
-            vm.pending_cpp_search.insert(corr, query);
-        });
-        Ok(corr)
+    /// cpp 符号搜索命令出口（实时搜索；失败静默 — spec: no error is shown）。
+    pub fn submit_cpp_search(&mut self, cx: Option<&mut App>, query: String) -> bool {
+        let _ = cx;
+        self.cpp.search(query)
     }
 
-    /// clangd 安装目录配置 ask（4.1；design D6/D10）：面板无写路径 —
-    /// 校验/落盘全在服务，`Err` → notice 点名操作。
-    #[allow(dead_code)] // 生产首个消费方: 5.1 AppClangdHost
+    /// clangd 安装目录配置命令出口（design D6/D10：面板无写路径 —
+    /// 校验/落盘全在服务，失败经效果消息点名）。
     pub fn submit_cpp_set_clangd_path(
         &mut self,
         cx: Option<&mut App>,
         workspace_dir: PathBuf,
         clangd_dir: PathBuf,
-    ) -> Result<Corr, view_model_layer::types::RouteError> {
-        let mut cx = cx;
-        match self.root.listener.submit(
-            Route::Service("cpp".into()),
-            KIND_CPP_SET_CLANGD_PATH,
-            Payload::new(SetClangdPathReq {
-                workspace_dir,
-                clangd_dir,
-            }),
-        ) {
-            Ok(corr) => {
-                self.with_sessions_mut(cx.as_deref_mut(), |vm| {
-                    vm.pending_ops
-                        .insert(corr, (CtrlOp::CppSetClangdPath, "clangd 配置"));
-                });
-                Ok(corr)
-            }
-            Err(e) => {
-                self.with_bus_health_mut(cx.as_deref_mut(), |vm| {
-                    push_notice(&mut vm.queue, None, format!("clangd 配置失败: {e}"));
-                });
-                Err(e)
-            }
-        }
+    ) -> bool {
+        let _ = cx;
+        self.cpp.set_clangd_path(workspace_dir, clangd_dir)
     }
 
-    /// cpp watch 握手 tell（4.1）：Available 时由 pump 补发（ws=None）；
-    /// 配置面板开面板时带当前 workspace 补发（design D10 — 服务重载
-    /// 配置并即推快照，面板预填源）。
-    #[allow(dead_code)] // 生产首个消费方: 5.1 AppClangdHost::bind
-    pub fn submit_cpp_watch(
-        &mut self,
-        workspace_dir: Option<PathBuf>,
-    ) -> Result<(), view_model_layer::types::RouteError> {
-        let env = Envelope::new(
-            Route::Instance(self.root.cpp_id),
-            self.root.listener.address().clone(),
-            KIND_CPP_WATCH,
-            Payload::new(CppWatchReq { workspace_dir }),
-        );
-        self.root.manager.tell(env)
+    /// cpp watch 绑定命令（配置面板开面板时带 ws 补发 — 服务重载配置
+    /// 并即推快照，面板预填源；clean-batch 后走 VM actor）。
+    pub fn submit_cpp_watch(&mut self, workspace_dir: Option<PathBuf>) -> bool {
+        self.cpp.watch(workspace_dir)
     }
 
-    /// cpp 索引快照镜像（`cpp.index_changed` 落点；CppIndexView 与
-    /// clangd 配置面板读取源）。
-    #[allow(dead_code)] // 生产首个消费方: 4.2/5.1 宿主实现
-    pub fn cpp_view<'a>(&'a self, cx: Option<&'a App>) -> Option<&'a CppIndexSnapshot> {
-        self.cpp_of(cx).cpp_view.as_ref()
+    /// cpp 索引快照镜像（clean-batch 后读 `CppDomain` 快照口）。
+    #[allow(dead_code)] // 生产读口走 DomainHandles; 此口供测试/宿主缝
+    pub fn cpp_view(&self, cx: Option<&App>) -> Option<CppIndexSnapshot> {
+        let _ = cx;
+        self.cpp.view()
     }
 
     /// cpp 搜索结果镜像: (回显 query, 命中)——视图按当前输入比对新鲜度。
-    #[allow(dead_code)] // 生产首个消费方: 4.2 AppCppHost
-    pub fn cpp_hits<'a>(&'a self, cx: Option<&'a App>) -> Option<&'a (String, Vec<CppSymbolHit>)> {
-        self.cpp_of(cx).cpp_hits.as_ref()
+    #[allow(dead_code)]
+    pub fn cpp_hits(&self, cx: Option<&App>) -> Option<(String, Vec<CppSymbolHit>)> {
+        let _ = cx;
+        self.cpp.hits()
     }
 
     /// lua 搜索结果镜像: (回显 query, 命中)——视图按当前输入比对新鲜度。
     /// task 5.3 起**仅测试构建**: 生产读口已改走 `DomainHandles`。
     #[cfg(test)]
-    pub fn lua_hits<'a>(&'a self, cx: Option<&'a App>) -> Option<&'a (String, Vec<SymbolHit>)> {
-        self.lua_of(cx).lua_hits.as_ref()
+    pub fn lua_hits(&self, cx: Option<&App>) -> Option<(String, Vec<SymbolHit>)> {
+        let _ = cx;
+        self.lua.hits()
     }
 
     /// 测试缝: 注入项目树镜像 (无头测试不经真实 load 时的视图数据源;
@@ -1562,11 +1223,12 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// change add-missive-service task 4.2: `missive.changed` 收包 → 镜像可读
-    /// （**端到端**：真实服务真落 SQLite、经 watch 推达）。
+    /// change add-missive-service task 4.2（clean-batch 改 actor 链路）:
+    /// 绑定 + 创建命令 → 服务真落 SQLite → 推送直达 VM 快照口（零泵相位）。
     #[test]
     fn missive_changed_fills_the_mirror() {
-        use view_model_layer::types::missive::contract::{Actor, ActorType, CreateReq, KIND_CREATE};
+        use view_model_layer::types::missive::contract::{Actor, ActorType, CreateReq};
+        use view_model_layer::types::missive::ops::ParsedRequest;
 
         let dir = temp_scan("missives-mirror");
         let mut layer = ServiceLayer::bootstrap(&dir, None).expect("bootstrap");
@@ -1580,23 +1242,25 @@ mod tests {
             ),
             "missives 服务应可用"
         );
-        // 绑定工作区（tell）→ 服务在阻塞池内开库（给足落地时间）。
-        layer
-            .submit_missive_set_workspace(None, dir.clone())
-            .expect("bind workspace");
-        let _ = wait_until(
-            || {
-                layer.pump();
-                false
-            },
-            Duration::from_millis(300),
+        // 绑定工作区（命令）→ 服务在阻塞池内开库；等开库落地帧
+        // （清场 gen+1、开库完成 gen+1）再发写，避免 NoWorkspace 竞态。
+        assert!(
+            layer.submit_missive_set_workspace(None, dir.clone()),
+            "bind 命令受理"
         );
-        layer
-            .root.listener
-            .submit(
-                Route::Service("missive".into()),
-                KIND_CREATE,
-                Payload::new(CreateReq {
+        assert!(
+            wait_until(
+                || layer
+                    .missive_view(None)
+                    .is_some_and(|v| v.generation >= 2),
+                Duration::from_secs(5)
+            ),
+            "工作区绑定应落地"
+        );
+        assert!(
+            layer.submit_missive_op(
+                None,
+                ParsedRequest::Create(CreateReq {
                     title: "mirror missive".into(),
                     content: "c".into(),
                     from: Actor {
@@ -1611,89 +1275,29 @@ mod tests {
                     project: None,
                     prev: None,
                 }),
-            )
-            .expect("create submit");
+            ),
+            "create 命令受理"
+        );
 
         assert!(
             wait_until(
-                || {
-                    layer.pump();
-                    layer
-                        .missive_view(None, )
-                        .is_some_and(|v| v.missives.iter().any(|t| t.title == "mirror missive"))
-                },
+                || layer
+                    .missive_view(None)
+                    .is_some_and(|v| v.missives.iter().any(|t| t.title == "mirror missive")),
                 Duration::from_secs(5)
             ),
             "创建落地后镜像应可读, 当前 = {:?}",
-            layer.missive_view(None, )
+            layer.missive_view(None)
         );
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// change lua-language-service-bus task 2.2: lua watch 握手时序——
-    /// Available 前不发、Available 后恰好一次（`lua_watch_sent` 守卫）。
-    #[test]
-    fn lua_watch_handshake_sent_once_on_available() {
-        let dir = temp_scan("lua-watch");
-        let mut layer = ServiceLayer::bootstrap(&dir, None).expect("bootstrap");
-        let count = |layer: &ServiceLayer| {
-            layer
-                .root.manager
-                .trace_entries()
-                .iter()
-                .filter(|t| t.kind == KIND_LUA_WATCH && t.to == Route::Instance(layer.lua_id))
-                .count()
-        };
-        layer.pump();
-        // loading 期 (lua 尚未 Available) 不得发握手。
-        if layer.states.get(&layer.lua_id) != Some(&ServiceState::Available) {
-            assert_eq!(count(&layer), 0, "loading 期不发握手");
-        }
-        assert!(
-            wait_until(
-                || {
-                    layer.pump();
-                    count(&layer) >= 1
-                },
-                Duration::from_secs(3)
-            ),
-            "Available 后握手发出: {:?}",
-            layer.states
-        );
-        // 多泵几次 → 仍恰好一次（一次性守卫）。
-        for _ in 0..10 {
-            layer.pump();
-        }
-        assert_eq!(count(&layer), 1, "握手恰好一次");
-        std::fs::remove_dir_all(&dir).ok();
-    }
+    // ---------- change lua-language-service-bus 2.3/2.4（clean-batch 改 actor 链路） ----------
+    // watch 握手时序 / corr 陈旧丢弃 / route_error 静默的钉随整对迁移下移
+    // 域 crate（lua vm/service 测试）——旧 envelope 台账退役，此处留真链路。
 
-    // ---------- change lua-language-service-bus 2.3/2.4: 镜像与回执 ----------
-
-    /// 向 GUI mailbox 投一封构造信封并泵一次（端到端替身）。
-    ///
-    /// **corr = Some 走 Router pending 销账**（回复路径, D5/D6 不按 to
-    /// 寻址）——corr 不在 pending 表 = 未知回执, Router 层即拒（纵深防御）。
-    fn craft_and_pump(
-        layer: &mut ServiceLayer,
-        kind: &'static str,
-        payload: Payload,
-        corr: Corr,
-    ) -> Result<(), view_model_layer::types::RouteError> {
-        let env = Envelope::new(
-            Route::Instance(layer.listener.id()),
-            Address::instance(layer.lua_id),
-            kind,
-            payload,
-        )
-        .with_corr(corr);
-        layer.manager.tell(env)?;
-        layer.pump();
-        Ok(())
-    }
-
-    /// 端到端: 真服务真注入 → 推送经 pump 落镜像 (InProgress → Idle +
-    /// 诊断带内), 成功路径零噪音; 搜索回执落镜像且 query 回显。
+    /// 端到端: 真服务真注入 → 推送直达 VM 快照口 (InProgress → Idle +
+    /// 诊断带内), 成功路径零噪音; 搜索命中落镜像且 query 回显（零泵相位）。
     #[test]
     fn lua_injection_flow_fills_mirror_with_diagnostics() {
         let dir = temp_scan("lua-flow");
@@ -1709,31 +1313,27 @@ mod tests {
             "lua Available"
         );
 
-        // 带语法错误 + 可搜符号的 fixture。
         let ws = std::env::temp_dir().join(format!("lua-svc-flow-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&ws);
         std::fs::create_dir_all(&ws).expect("mkdir ws");
         std::fs::write(ws.join("broken.lua"), "local x = (\n").expect("write broken");
         std::fs::write(ws.join("good.lua"), "function mirror_hit_fn()\nend\n").expect("write good");
 
-        layer
-            .submit_lua_set_roots(None, vec![ws.clone()])
-            .expect("注入 ask 已受理");
+        assert!(
+            layer.submit_lua_set_roots(None, vec![ws.clone()]),
+            "注入命令受理"
+        );
         assert!(
             wait_until(
-                || {
-                    layer.pump();
-                    layer
-                        .lua.lua_view
-                        .as_ref()
-                        .is_some_and(|s| s.status.phase == IndexPhase::Idle)
-                },
+                || layer
+                    .lua_view(None)
+                    .is_some_and(|s| s.status.phase == IndexPhase::Idle),
                 Duration::from_secs(30)
             ),
             "镜像推进到 Idle: {:?}",
-            layer.lua.lua_view
+            layer.lua_view(None)
         );
-        let snap = layer.lua.lua_view.as_ref().expect("镜像在场");
+        let snap = layer.lua_view(None).expect("镜像在场");
         assert!(snap.status.file_count >= 1, "完成态含文件数");
         assert!(snap.status.elapsed_ms.is_some(), "完成态含耗时");
         assert!(!snap.diagnostics.is_empty(), "镜像携带诊断");
@@ -1744,174 +1344,22 @@ mod tests {
         );
         assert!(layer.take_notices(None).is_empty(), "成功路径零噪音");
 
-        // 搜索回执落镜像 (query 回显 + 命中)。
-        layer
-            .submit_lua_search(None, "mirror_hit".into())
-            .expect("search ask");
+        assert!(layer.submit_lua_search(None, "mirror_hit".into()), "search 命令受理");
         assert!(
-            wait_until(
-                || {
-                    layer.pump();
-                    layer.lua.lua_hits.is_some()
-                },
-                Duration::from_secs(5)
-            ),
-            "搜索回执落镜像"
+            wait_until(|| layer.lua_hits(None).is_some(), Duration::from_secs(5)),
+            "搜索命中落镜像"
         );
-        let (q, hits) = layer.lua.lua_hits.as_ref().expect("镜像在场");
+        let (q, hits) = layer.lua_hits(None).expect("镜像在场");
         assert_eq!(q, "mirror_hit", "query 回显");
-        assert!(
-            hits.iter().any(|h| h.name == "mirror_hit_fn"),
-            "命中真实符号: {hits:?}"
-        );
+        assert!(hits.iter().any(|h| h.name == "mirror_hit_fn"), "命中真实符号: {hits:?}");
 
         std::fs::remove_dir_all(&ws).ok();
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// 陈旧回执不覆盖: 新 submit 覆盖清理旧 corr → 旧回执一律丢
-    /// (design D3)。
-    ///
-    /// **确定性编排**: 两次哑 ask 打到 core.fake（未知 kind → reject,
-    /// 不回信封, corr 留在 Router pending），台账手工等价
-    /// `submit_lua_search` 的 clear+insert——回执全部由 craft 提供,
-    /// 消除与真服务回执的竞态（真路径由
-    /// `lua_injection_flow_fills_mirror_with_diagnostics` 覆盖）。
-    #[test]
-    fn stale_search_reply_is_dropped() {
-        let dir = temp_scan("lua-stale-reply");
-        let mut layer = ServiceLayer::bootstrap(&dir, None).expect("bootstrap");
-        assert!(
-            wait_until(
-                || {
-                    layer.pump();
-                    layer.states.get(&layer.lua_id) == Some(&ServiceState::Available)
-                },
-                Duration::from_secs(3)
-            ),
-            "lua Available"
-        );
-
-        let c1 = layer
-            .root.listener
-            .submit(
-                Route::Instance(layer.core_id),
-                "mystery.one",
-                Payload::new(1u8),
-            )
-            .expect("哑 ask c1");
-        layer.lua.pending_search.clear();
-        layer.lua.pending_search.insert(c1, "q1".into());
-        let c2 = layer
-            .root.listener
-            .submit(
-                Route::Instance(layer.core_id),
-                "mystery.two",
-                Payload::new(1u8),
-            )
-            .expect("哑 ask c2");
-        layer.lua.pending_search.clear(); // 新 submit 覆盖清理旧 corr
-        layer.lua.pending_search.insert(c2, "q2".into());
-        assert_ne!(c1, c2, "corr 单调");
-
-        // 迟到的 q1 回执 (corr 已被覆盖清理) → 丢, 镜像不动。
-        craft_and_pump(
-            &mut layer,
-            KIND_LUA_SEARCH_REPLY,
-            Payload::new(SearchHits {
-                query: "q1".into(),
-                hits: vec![],
-            }),
-            c1,
-        )
-        .expect("c1 仍在 Router pending — 回执可达 GUI");
-        assert!(layer.lua.lua_hits.is_none(), "陈旧回执不得落镜像");
-        assert!(layer.take_notices(None).is_empty(), "陈旧回执零噪音");
-
-        // 当前 corr 回执 → 落。
-        craft_and_pump(
-            &mut layer,
-            KIND_LUA_SEARCH_REPLY,
-            Payload::new(SearchHits {
-                query: "q2".into(),
-                hits: vec![],
-            }),
-            c2,
-        )
-        .expect("c2 回执可达 GUI");
-        assert_eq!(
-            layer.lua.lua_hits.as_ref().map(|(q, _)| q.as_str()),
-            Some("q2"),
-            "当前回执落镜像"
-        );
-
-        // 未知 corr 回执: Router 层即拒 (pending 表无此 corr) — GUI
-        // 永远收不到, 镜像不动; 这是 pending_search 之外的第二道防线。
-        craft_and_pump(
-            &mut layer,
-            KIND_LUA_SEARCH_REPLY,
-            Payload::new(SearchHits {
-                query: "q3".into(),
-                hits: vec![],
-            }),
-            Corr(999_999),
-        )
-        .expect_err("未知 corr 回执应被 Router 拒");
-        assert_eq!(
-            layer.lua.lua_hits.as_ref().map(|(q, _)| q.as_str()),
-            Some("q2"),
-            "未知 corr 回执不达 GUI"
-        );
-
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    /// search 失败 (route error) 静默: 零 notice、镜像不动 —
-    /// spec: no error is shown。（哑 ask 持 pending，同上消除竞态。）
-    #[test]
-    fn search_route_error_is_silent() {
-        let dir = temp_scan("lua-search-err");
-        let mut layer = ServiceLayer::bootstrap(&dir, None).expect("bootstrap");
-        assert!(
-            wait_until(
-                || {
-                    layer.pump();
-                    layer.states.get(&layer.lua_id) == Some(&ServiceState::Available)
-                },
-                Duration::from_secs(3)
-            ),
-            "lua Available"
-        );
-
-        let corr = layer
-            .root.listener
-            .submit(
-                Route::Instance(layer.core_id),
-                "mystery.search",
-                Payload::new(1u8),
-            )
-            .expect("哑 ask");
-        layer.lua.pending_search.clear();
-        layer.lua.pending_search.insert(corr, "q".into());
-        craft_and_pump(
-            &mut layer,
-            KIND_ROUTE_ERROR,
-            Payload::new(view_model_layer::types::RouteError::Timeout),
-            corr,
-        )
-        .expect("route error 经 pending 销账可达 GUI");
-        assert!(
-            layer.take_notices(None).is_empty(),
-            "search 失败零 notice (spec: no error is shown)"
-        );
-        assert!(layer.lua.lua_hits.is_none(), "失败不落镜像");
-
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    /// 注入失败点名: 服务离线时同步 fail-fast → "注入失败: …" notice
-    /// (spec: failure ... surfaced as a failure notice naming the
-    /// operation)。
+    /// 注入失败点名: 服务离线 → VM ask 失败 → 效果消息点名 "注入失败"
+    /// (spec: failure surfaced naming the operation)。效果由前台 watcher
+    /// 取件落红条；无头测试直读域效果队列。
     #[test]
     fn set_roots_unavailable_surfaces_named_notice() {
         let dir = temp_scan("lua-set-err");
@@ -1928,27 +1376,31 @@ mod tests {
         );
 
         layer.manager.disable(layer.lua_id).expect("disable lua");
-        layer
-            .submit_lua_set_roots(None, vec![PathBuf::from("/tmp")])
-            .expect_err("离线目标应同步失败");
-        let notices = layer.take_notices(None);
-        assert_eq!(notices.len(), 1, "点名一条失败 notice: {notices:?}");
         assert!(
-            notices[0].1.contains("注入失败"),
-            "文案点名操作: {:?}",
-            notices[0]
+            layer.submit_lua_set_roots(None, vec![PathBuf::from("/tmp")]),
+            "命令受理（投递面）"
         );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let named = loop {
+            let effs = layer.lua.take_effects();
+            if let Some(view_model_layer::LuaEffect::Notice(text)) = effs.first() {
+                break text.clone();
+            }
+            assert!(Instant::now() < deadline, "失败效果未在窗口内落地");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert!(named.contains("注入失败"), "文案点名操作: {named}");
 
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// change asset-service task 4.2: `asset.tree_changed` 收包 → 镜像可读
-    /// 且内容完整（**端到端**：真实服务真枚举、经 watch 推达）。
+    /// change asset-kameo-actor-pilot (task 3.2 端到端半边)：register 命令入
+    /// VM actor 信箱 → 自发握手 + ask 服务 → 枚举落地推送 → 版本化快照可读。
+    /// **全程不经泵**（wake 替换相位; 断言用等待循环, 无 notify 依赖）。
     #[test]
     fn asset_tree_changed_fills_the_mirror() {
         use view_model_layer::types::asset::contract::{
-            AssetRegistration, AssetState, KIND_WATCH, ModuleRegistration, ProjectRegistration,
-            WatchReq,
+            AssetRegistration, AssetState, ModuleRegistration, ProjectRegistration,
         };
 
         let dir = temp_scan("asset-mirror");
@@ -1968,14 +1420,7 @@ mod tests {
             "asset 服务应可用"
         );
 
-        // watch 握手（`from` = GUI mailbox ⇒ 服务记为订阅者）
-        let watch = Envelope::new(
-            Route::Instance(layer.asset_id),
-            layer.listener.address().clone(),
-            KIND_WATCH,
-            Payload::new(WatchReq),
-        );
-        layer.manager.tell(watch).expect("watch tell");
+        // (watch 握手已移入 VM actor 首条命令前自发, design D5 —— 无需手工)
 
         // 全量注册一个真实项目根
         let reg = AssetRegistration {
@@ -1992,29 +1437,21 @@ mod tests {
                 }],
             }],
         };
-        layer
-            .root.listener
-            .submit(
-                Route::Service("asset".into()),
-                view_model_layer::types::asset::contract::KIND_REGISTER,
-                Payload::new(reg),
-            )
-            .expect("register submit");
+        layer.submit_asset_register(reg).expect("命令受理 (fail-fast 口)");
 
-        // 枚举落地 → tell → pump → 镜像
+        // 枚举落地 → typed 推送直达 VM → 快照可读 (零泵拍)
         assert!(
             wait_until(
                 || {
-                    layer.pump();
                     matches!(
-                        layer.asset_view(None, ).map(|v| &v.state),
+                        layer.asset_view(None).map(|v| v.state),
                         Some(AssetState::Forest { .. })
                     )
                 },
                 Duration::from_secs(5)
             ),
             "枚举落地后镜像应可读, 当前 = {:?}",
-            layer.asset_view(None, ).map(|v| &v.state)
+            layer.asset_view(None).map(|v| v.state)
         );
 
         let snap = layer.asset_view(None, ).expect("镜像存在");
@@ -2601,172 +2038,12 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    // ---------- change service-config 4.1: 配置 ask 写路径端到端 ----------
+    // ---------- change cpp-language-service 4.1（clean-batch 改 actor 链路） ----------
+    // watch 一次性守卫 / corr 陈旧丢弃的钉随整对迁移下移域 crate；此处留
+    // 面板绑定路径 + 配置拒绝点名 + 真桩镜像链路。
 
-    /// 测试配置服务的写点 = workspace 下约定文件 (与面板同款路径约定,
-    /// 但**只有服务**调 `config_file::save` — 面板无写路径)。
-    fn cfgtest_file() -> PathBuf {
-        crate::settings::config_file::path(&std::env::temp_dir(), "cfgtest")
-    }
-
-    /// 测试配置服务收到的设置请求 (面板 ask 载荷)。
-    struct CfgSetReq {
-        value: String,
-    }
-
-    /// cfgtest 契约 marker (类身份, 与他服务判据互异)。
-    struct CfgTestContract;
-
-    /// 测试配置服务: 校验 → **服务侧唯一写点**落盘 → 回 [`ConfigOpResult`]。
-    /// `value == "bad"` 模拟校验拒绝 (不落盘)。
-    struct CfgTestService {
-        ctx: ServiceCtx,
-    }
-
-    impl Service for CfgTestService {
-        fn start(&mut self) -> Result<(), String> {
-            Ok(())
-        }
-
-        fn handle(&mut self, env: Envelope) -> ServiceFuture<'_> {
-            let Ok(req) = env.downcast::<CfgSetReq>() else {
-                let _ = self.ctx.messaging.reject(&env);
-                return Box::pin(std::future::ready(()));
-            };
-            let result: ConfigOpResult = if req.value == "bad" {
-                Err("非法值".into())
-            } else {
-                crate::settings::config_file::save(&cfgtest_file(), &req.value)
-            };
-            if env.corr.is_some() {
-                let _ = self
-                    .ctx
-                    .messaging
-                    .reply(&env, "cfgtest.op.reply", Payload::new(result));
-            }
-            Box::pin(std::future::ready(()))
-        }
-    }
-
-    fn cfgtest_factory(ctx: ServiceCtx) -> Box<dyn Service> {
-        Box::new(CfgTestService { ctx })
-    }
-
-    /// 面板侧的**唯一**改配置路径: ask (`submit_config`) — 测试面板借它
-    /// 发设置, 自身不碰文件 (spec: the panel never writes the file directly)。
-    fn panel_set_value(
-        layer: &mut ServiceLayer,
-        value: &str,
-    ) -> Result<Corr, view_model_layer::types::RouteError> {
-        layer.submit_config(None,
-            Route::Service("cfgtest".into()),
-            "cfgtest.set",
-            Payload::new(CfgSetReq {
-                value: value.into(),
-            }),
-            "配置修改",
-        )
-    }
-
-    /// task 4.1 端到端: 面板 ask → 服务校验/落盘 → `OpResult` 回执按 corr
-    /// 配对; `Err` → notice **点名操作**; 服务侧落盘单点 (面板无写路径)。
-    #[test]
-    fn config_ask_e2e_pairs_receipt_and_names_failure() {
-        let dir = temp_scan("cfg-e2e");
-        let mut layer = ServiceLayer::bootstrap(&dir, None).expect("bootstrap");
-
-        // 注册/装载测试配置服务 (与 bootstrap 各服务同流程)
-        layer
-            .root.manager
-            .register_internal(
-                "cfgtest",
-                cfgtest_factory,
-                ContractId::of::<CfgTestContract>(),
-            )
-            .expect("register cfgtest");
-        let id = layer.manager.load(&"cfgtest".into()).expect("load cfgtest");
-        assert!(
-            wait_until(
-                || {
-                    layer.pump();
-                    layer.manager.supervisor().state_of(id) == Some(ServiceState::Available)
-                },
-                Duration::from_secs(3)
-            ),
-            "cfgtest Available"
-        );
-        layer.take_notices(None); // 排干启动期噪音, 下述断言只看本链路
-
-        let file = cfgtest_file();
-        let _ = std::fs::remove_file(&file);
-
-        // ---- 合法值: 受理 → 服务落盘, 回执配对销账, 零噪音 ----
-        let corr = panel_set_value(&mut layer, "on").expect("ask 已发出");
-        assert!(layer.config.pending_config.contains_key(&corr), "发出即记台账");
-        assert!(
-            wait_until(
-                || {
-                    layer.pump();
-                    !layer.config.pending_config.contains_key(&corr)
-                },
-                Duration::from_secs(3)
-            ),
-            "回执按 corr 配对销账"
-        );
-        assert!(
-            layer.take_notices(None).is_empty(),
-            "受理 (Ok) 零噪音 — 服务已落盘"
-        );
-        assert_eq!(
-            crate::settings::config_file::load::<String>(&file),
-            Some("on".into()),
-            "服务侧落盘 (写点唯一在服务)"
-        );
-
-        // ---- 非法值: 服务拒绝 → notice 点名操作 + 带拒绝原因; 不落盘 ----
-        let corr = panel_set_value(&mut layer, "bad").expect("ask 已发出");
-        assert!(
-            wait_until(
-                || {
-                    layer.pump();
-                    !layer.config.pending_config.contains_key(&corr)
-                },
-                Duration::from_secs(3)
-            ),
-            "拒绝回执同样配对销账"
-        );
-        let notices = layer.take_notices(None);
-        assert_eq!(notices.len(), 1, "拒绝恰好一条 notice: {notices:?}");
-        let text = &notices[0].1;
-        assert!(text.starts_with("配置修改失败"), "notice 点名操作: {text}");
-        assert!(text.contains("非法值"), "带服务拒绝原因: {text}");
-        assert_eq!(
-            crate::settings::config_file::load::<String>(&file),
-            Some("on".into()),
-            "拒绝不落盘 — 文件保持上次受理值"
-        );
-
-        // ---- 面板无写路径 (结构断言): 面板/注册表源码零写调用 ----
-        // (落盘单点 = config_file::save, 只由服务调用)
-        for rel in ["src/settings/panel.rs", "src/settings/mod.rs"] {
-            let src =
-                std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(rel))
-                    .expect("读面板源码");
-            assert!(
-                !src.contains("config_file::save") && !src.contains("fs::write"),
-                "{rel} 不得有配置写路径 (服务是唯一写者)"
-            );
-        }
-
-        let _ = std::fs::remove_file(&file);
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    // ---------- change cpp-language-service 4.1: GUI 接线 ----------
-
-    /// 4.1 端到端 (便携): watch 握手恰好一次 + 面板绑定路径 (design D10,
-    /// watch 带 ws → 服务重载配置即推快照, 面板预填源) + 配置拒绝
-    /// notice **点名操作**。全程不 spawn (校验先行/无配置文件)。
+    /// 面板绑定路径 (design D10): watch 带 ws → 服务重载配置即推快照
+    /// (面板预填源) + 配置拒绝经 VM 效果点名操作。全程不 spawn。
     #[test]
     fn cpp_watch_bind_and_failure_notice() {
         use view_model_layer::types::cpp::ClangdSource;
@@ -2782,23 +2059,8 @@ mod tests {
             ),
             "cpp Available"
         );
-        // watch 握手恰好一次 (lua 同款一次性守卫)。
-        let watch_count = |layer: &ServiceLayer| {
-            layer
-                .root.manager
-                .trace_entries()
-                .iter()
-                .filter(|t| t.kind == KIND_CPP_WATCH && t.to == Route::Instance(layer.cpp_id))
-                .count()
-        };
-        for _ in 0..5 {
-            layer.pump();
-        }
-        assert_eq!(watch_count(&layer), 1, "Available 后握手恰好一次");
-        layer.take_notices(None);
 
-        // 面板绑定路径 (D10): 先落一份配置文件, watch 带 ws → 服务重载
-        // 配置并即推 — 快照携带 configured_dir (面板预填源)。
+        // 面板绑定路径: 先落配置文件, watch 带 ws → 服务重载即推。
         let ws = temp_scan("cpp-bind-ws");
         let cfg_dir = PathBuf::from("/opt/fake-llvm/bin");
         service_config::save(
@@ -2806,92 +2068,47 @@ mod tests {
             &cfg_dir.to_string_lossy().into_owned(),
         )
         .expect("写配置文件");
-        layer
-            .submit_cpp_watch(Some(ws.clone()))
-            .expect("watch tell 可达");
+        assert!(layer.submit_cpp_watch(Some(ws.clone())), "watch 命令受理");
         assert!(
             wait_until(
-                || {
-                    layer.pump();
-                    layer.cpp.cpp_view.as_ref().is_some_and(|s| {
-                        s.status.configured_dir.as_deref() == Some(cfg_dir.as_path())
-                    })
-                },
+                || layer
+                    .cpp_view(None)
+                    .is_some_and(|s| s.status.configured_dir.as_deref() == Some(cfg_dir.as_path())),
                 Duration::from_secs(3)
             ),
             "绑定后快照携带配置目录: {:?}",
-            layer.cpp.cpp_view
+            layer.cpp_view(None)
         );
-        assert_eq!(
-            layer
-                .cpp.cpp_view
-                .as_ref()
-                .and_then(|s| s.status.configured_dir.clone()),
-            Some(cfg_dir.clone()),
-            "快照携带配置目录 (spec: configured visible in status)"
-        );
-        assert_eq!(
-            layer.cpp.cpp_view.as_ref().map(|s| s.status.clangd_source),
-            Some(ClangdSource::Unresolved),
-            "未注入前 = 未解析"
-        );
+        let snap = layer.cpp_view(None).expect("镜像在场");
+        assert_eq!(snap.status.configured_dir, Some(cfg_dir.clone()), "配置目录可见");
+        assert_eq!(snap.status.clangd_source, ClangdSource::Unresolved, "未注入前 = 未解析");
 
-        // 配置 ask 被服务拒绝 (无 workspace) → notice 点名操作 + 原因。
-        let corr = layer
-            .submit_cpp_set_clangd_path(None, PathBuf::new(), PathBuf::from("/nowhere"))
-            .expect("ask 已发出");
+        // 配置命令被服务拒绝 (无 workspace) → VM 效果点名操作 + 原因。
         assert!(
-            wait_until(
-                || {
-                    layer.pump();
-                    !layer.sessions.pending_ops.contains_key(&corr)
-                },
-                Duration::from_secs(3)
-            ),
-            "回执按 corr 配对销账"
+            layer.submit_cpp_set_clangd_path(None, PathBuf::new(), PathBuf::from("/nowhere")),
+            "命令受理（投递面）"
         );
-        let notices = layer.take_notices(None);
-        assert_eq!(notices.len(), 1, "恰好一条 notice: {notices:?}");
-        assert!(
-            notices[0].1.starts_with("clangd 配置失败"),
-            "notice 点名操作: {:?}",
-            notices[0].1
-        );
-        assert!(
-            notices[0].1.contains("no workspace"),
-            "带拒绝原因: {:?}",
-            notices[0].1
-        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let named = loop {
+            let effs = layer.cpp.take_effects();
+            if let Some(view_model_layer::CppEffect::Notice(text)) = effs.first() {
+                break text.clone();
+            }
+            assert!(Instant::now() < deadline, "失败效果未在窗口内落地");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert!(named.starts_with("clangd 配置失败"), "点名操作: {named}");
+        assert!(named.contains("no workspace"), "带拒绝原因: {named}");
 
         std::fs::remove_dir_all(&ws).ok();
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// cpp 回执 craft (from=cpp 实例; corr 走 Router pending 销账 —
-    /// `craft_and_pump` 的 cpp 同款)。
-    fn craft_cpp_and_pump(
-        layer: &mut ServiceLayer,
-        payload: Payload,
-        corr: Corr,
-    ) -> Result<(), view_model_layer::types::RouteError> {
-        let env = Envelope::new(
-            Route::Instance(layer.listener.id()),
-            Address::instance(layer.cpp_id),
-            KIND_CPP_SEARCH_REPLY,
-            payload,
-        )
-        .with_corr(corr);
-        layer.manager.tell(env)?;
-        layer.pump();
-        Ok(())
-    }
-
-    /// 4.1 (unix, 需桩进程): 镜像落点 — 注入快照落 `cpp_view` (Idle +
-    /// 解析来源 + 诊断), 搜索回执 query 配对落 `cpp_hits`; 陈旧回执
-    /// (台账外 corr) 丢且零噪音 (lua 镜像测试同构)。
+    /// (unix, 需桩进程): 镜像落点 — 注入快照落 cpp_view (Idle + 解析来源
+    /// + 诊断), 搜索命中 query 回显落 cpp_hits（零泵相位）。
     #[cfg(unix)]
     #[test]
-    fn cpp_mirrors_land_and_stale_reply_is_dropped() {
+    fn cpp_mirrors_land_via_actor() {
         use view_model_layer::types::cpp::ClangdSource;
         use view_model_layer::types::cpp::IndexPhase as CppPhase;
 
@@ -2909,7 +2126,6 @@ mod tests {
         );
         layer.take_notices(None);
 
-        // 桩 (test-support feature — 单一桩写入器) + fixture + workspace。
         let tag = format!("w41-{}", std::process::id());
         let stub = view_model_layer::types::cpp::test_support::write_stub_clangd(
             &std::env::temp_dir().join(format!("cpp-stub-{tag}")),
@@ -2918,142 +2134,49 @@ mod tests {
         let fx = temp_scan(&format!("cpp-fx-{tag}"));
         std::fs::write(fx.join("a.cpp"), "int a;\n").expect("fixture");
 
-        // 配置 ask → 受理 (服务校验 + 落盘)。
-        let corr = layer
-            .submit_cpp_set_clangd_path(None, ws.clone(), stub.clone())
-            .expect("ask 已发出");
         assert!(
-            wait_until(
-                || {
-                    layer.pump();
-                    !layer.sessions.pending_ops.contains_key(&corr)
-                },
-                Duration::from_secs(3)
-            ),
-            "配置回执配对"
+            layer.submit_cpp_set_clangd_path(None, ws.clone(), stub.clone()),
+            "配置命令受理"
         );
-        assert!(layer.take_notices(None).is_empty(), "受理零噪音");
-
-        // 注入 → cpp_view 镜像落点 (Idle + Configured 来源)。
-        layer
-            .submit_cpp_set_roots(None, vec![fx.clone()], Some(ws.clone()))
-            .expect("注入 ask");
+        assert!(
+            layer.submit_cpp_set_roots(None, vec![fx.clone()], Some(ws.clone())),
+            "注入命令受理"
+        );
         assert!(
             wait_until(
-                || {
-                    layer.pump();
-                    layer
-                        .cpp.cpp_view
-                        .as_ref()
-                        .is_some_and(|s| s.status.phase == CppPhase::Idle)
-                },
+                || layer.cpp_view(None).is_some_and(|s| s.status.phase == CppPhase::Idle),
                 Duration::from_secs(30)
             ),
             "镜像推进 Idle: {:?}",
-            layer.cpp.cpp_view
+            layer.cpp_view(None)
         );
-        let snap = layer.cpp.cpp_view.as_ref().expect("镜像在场");
-        assert_eq!(
-            snap.status.clangd_source,
-            ClangdSource::Configured,
-            "配置命中落镜像"
-        );
+        let snap = layer.cpp_view(None).expect("镜像在场");
+        assert_eq!(snap.status.clangd_source, ClangdSource::Configured, "配置命中落镜像");
         assert!(snap.status.file_count >= 1, "文件数落镜像");
         assert!(snap.status.elapsed_ms.is_some(), "耗时落镜像");
-        // 诊断经 publishDiagnostics (+ 尾推) 到达镜像。
         assert!(
             wait_until(
-                || {
-                    layer.pump();
-                    layer
-                        .cpp.cpp_view
-                        .as_ref()
-                        .is_some_and(|s| !s.diagnostics.is_empty())
-                },
+                || layer.cpp_view(None).is_some_and(|s| !s.diagnostics.is_empty()),
                 Duration::from_secs(5)
             ),
             "诊断落镜像: {:?}",
-            layer.cpp.cpp_view
+            layer.cpp_view(None)
         );
         assert!(layer.take_notices(None).is_empty(), "成功路径零噪音");
 
-        // 搜索 → cpp_hits 落镜像 (query 回显)。
-        layer.submit_cpp_search(None, "stub".into()).expect("search ask");
+        assert!(layer.submit_cpp_search(None, "stub".into()), "search 命令受理");
         assert!(
-            wait_until(
-                || {
-                    layer.pump();
-                    layer.cpp.cpp_hits.is_some()
-                },
-                Duration::from_secs(5)
-            ),
-            "搜索回执落镜像"
+            wait_until(|| layer.cpp_hits(None).is_some(), Duration::from_secs(5)),
+            "搜索命中落镜像"
         );
-        let (q, hits) = layer.cpp.cpp_hits.as_ref().expect("镜像在场");
+        let (q, hits) = layer.cpp_hits(None).expect("镜像在场");
         assert_eq!(q, "stub", "query 回显");
-        assert!(
-            hits.iter().any(|h| h.name == "stub_connect"),
-            "命中真实符号: {hits:?}"
-        );
-
-        // 陈旧回执不覆盖 (lua 同款确定性编排): 哑 ask c1/c2 打到 core.fake
-        // (未知 kind → reject, 不回信封, corr 留 Router pending), 台账手工
-        // 等价 submit 的 clear+insert — 回执全由 craft 提供。
-        let before = layer.cpp.cpp_hits.clone();
-        let c1 = layer
-            .root.listener
-            .submit(
-                Route::Instance(layer.core_id),
-                "mystery.one",
-                Payload::new(1u8),
-            )
-            .expect("哑 ask c1");
-        layer.cpp.pending_cpp_search.clear();
-        layer.cpp.pending_cpp_search.insert(c1, "q1".into());
-        let c2 = layer
-            .root.listener
-            .submit(
-                Route::Instance(layer.core_id),
-                "mystery.two",
-                Payload::new(1u8),
-            )
-            .expect("哑 ask c2");
-        layer.cpp.pending_cpp_search.clear(); // 新 submit 只清本域台账
-        layer.cpp.pending_cpp_search.insert(c2, "q2".into());
-        assert_ne!(c1, c2, "corr 单调");
-
-        // 迟到的 q1 回执 (台账已覆盖清理) → 丢, 镜像不动, 零噪音。
-        craft_cpp_and_pump(
-            &mut layer,
-            Payload::new(CppSearchHits {
-                query: "q1".into(),
-                hits: vec![],
-            }),
-            c1,
-        )
-        .expect("c1 仍在 Router pending — 回执可达 GUI");
-        assert_eq!(layer.cpp.cpp_hits, before, "陈旧回执不得落镜像");
-        assert!(layer.take_notices(None).is_empty(), "陈旧回执零噪音");
-
-        // 当前 corr 回执 → 落。
-        craft_cpp_and_pump(
-            &mut layer,
-            Payload::new(CppSearchHits {
-                query: "q2".into(),
-                hits: vec![],
-            }),
-            c2,
-        )
-        .expect("c2 回执可达 GUI");
-        assert_eq!(
-            layer.cpp.cpp_hits.as_ref().map(|(q, _)| q.as_str()),
-            Some("q2"),
-            "当前回执落镜像"
-        );
+        assert!(hits.iter().any(|h| h.name == "stub_connect"), "命中真实符号: {hits:?}");
 
         std::fs::remove_dir_all(&ws).ok();
         std::fs::remove_dir_all(&fx).ok();
         std::fs::remove_dir_all(&stub).ok();
         std::fs::remove_dir_all(&dir).ok();
     }
+
 }

@@ -37,9 +37,10 @@
         (handle, app)
     }
 
-    // ==== `AssetManager` 观测面的继任者 (change asset-service 4.5) ====
-    // 代数/视图读**服务镜像**；拉视图次数读面板计数；枚举次数 = 总线上
-    // `asset.register` + `asset.refresh` 的发送数（每次发送都起一轮枚举）。
+    // ==== `AssetManager` 观测面的继任者 (change asset-service 4.5; actor
+    // 化改道: change asset-kameo-actor-pilot task 4.2) ====
+    // 代数/视图读**版本化快照**（VM actor 发布）；拉视图次数读面板计数；
+    // 枚举次数 = VM 命令口的 register/refresh 受理数（每次受理都起一轮枚举）。
 
     fn view_generation(app: &TerminalApp, _cx: &gpui_kit::App) -> u64 {
         app.service_layer
@@ -59,9 +60,9 @@
         app.asset_overview.read(cx).view_pulls
     }
 
-    // ==== 总线异步落地的等待（`AssetManager` 同步读的继任）====
-    // 生产侧由 50ms 泵自愈；测试必须显式泵到条件，否则断言抢在
-    // `asset.tree_changed` 之前（旧 manager 是同步 register, 无此问题）。
+    // ==== 异步落地的等待（`AssetManager` 同步读的继任）====
+    // actor 路推送直达 VM（无泵相位）；测试仍需等到快照落定 —— 断言
+    // 不得抢在 TreeChanged typed 推送之前（服务枚举在真实线程上跑）。
 
     fn asset_state_of(app: &TerminalApp, _cx: &gpui_kit::App) -> AssetState {
         app.service_layer
@@ -141,8 +142,8 @@
     fn enumerate_starts(app: &TerminalApp, _cx: &gpui_kit::App) -> u64 {
         #[cfg(test)]
         {
-            return (app.service_layer.asset_register_sends
-                + app.service_layer.asset_refresh_sends) as u64;
+            return (app.service_layer.asset_register_sends()
+                + app.service_layer.asset_refresh_sends()) as u64;
         }
         #[cfg(not(test))]
         0
@@ -208,7 +209,7 @@
             std::thread::sleep(std::time::Duration::from_millis(3));
             let landed = cx.update(|cx| {
                 matches!(
-                    app.read(cx).service_layer.asset_view(None, ).map(|s| &s.state),
+                    app.read(cx).service_layer.asset_view(None).map(|s| s.state.clone()),
                     Some(view_model_layer::types::asset::contract::AssetState::Forest { .. })
                 )
             });
@@ -552,8 +553,8 @@
         let (reg0, ref0) = cx.update(|cx| {
             let app = app.read(cx);
             (
-                app.service_layer.asset_register_sends,
-                app.service_layer.asset_refresh_sends,
+                app.service_layer.asset_register_sends(),
+                app.service_layer.asset_refresh_sends(),
             )
         });
 
@@ -584,9 +585,9 @@
         let (reg1, ref1, act) = cx.update(|cx| {
             let app = app.read(cx);
             (
-                app.service_layer.asset_register_sends,
-                app.service_layer.asset_refresh_sends,
-                app.service_layer.asset_action_sends,
+                app.service_layer.asset_register_sends(),
+                app.service_layer.asset_refresh_sends(),
+                app.service_layer.asset_action_sends(),
             )
         });
         assert_eq!(act, 0, "视图执行的动作不得发 invoke (design D5)");
@@ -668,6 +669,212 @@
         .expect("update window");
     }
 
+    /// change asset-kameo-actor-pilot task 4.1 (design D6): wake 前台任务 —
+    /// 版本翻转 → **一个查检间隔至多一次**同步 (burst 合并), 空闲拍零工作;
+    /// `advance_clock` 确定性驱动 (gpui 虚拟时钟, log_viewer 同款模板)。
+    #[gpui_kit::test]
+    fn wake_task_coalesces_burst_per_interval(cx: &mut TestAppContext) {
+        let (_handle, app) = open_app(cx);
+        let ws = temp_ws("wake");
+        std::fs::write(ws.join("w1.txt"), "x").unwrap();
+        std::fs::write(ws.join("w2.txt"), "y").unwrap();
+
+        register_ws(&app, &ws, cx);
+        // 服务端两版 (失效 +1、落地 +1) 在真实线程上发布 —— 墙钟等待落定
+        let t0 = std::time::Instant::now();
+        loop {
+            let ready = cx.update(|cx| {
+                app.read(cx)
+                    .service_layer
+                    .asset_view(None)
+                    .is_some_and(|t| matches!(t.state, AssetState::Forest { .. }))
+            });
+            if ready {
+                break;
+            }
+            assert!(
+                t0.elapsed() < std::time::Duration::from_secs(5),
+                "推送应直达 VM 快照 (无泵依赖)"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(4));
+        }
+        // 面板尚未同步 (wake 未走): 取基线
+        let pulls0 = cx.update(|cx| view_pulls(app.read(cx), cx));
+        // 推进一个查检间隔: 两版已积压 ⇒ **一次**同步 (合并判据)
+        cx.executor().advance_clock(std::time::Duration::from_millis(
+            crate::app::ASSET_WAKE_INTERVAL_MS + 5,
+        ));
+        cx.run_until_parked();
+        let pulls1 = cx.update(|cx| view_pulls(app.read(cx), cx));
+        assert_eq!(pulls1 - pulls0, 1, "burst 合并: 多版积压恰一次同步");
+        // 空闲拍: 无新版 → 零工作 (spec: burst … re-render once per interval)
+        cx.executor().advance_clock(std::time::Duration::from_millis(200));
+        cx.run_until_parked();
+        let pulls2 = cx.update(|cx| view_pulls(app.read(cx), cx));
+        assert_eq!(pulls2, pulls1, "空闲拍零唤醒");
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    /// change asset-kameo-actor-pilot task 6.1 **链 1 验收样本**: 服务推达
+    /// (VM 发布快照) → 面板上屏的**相位开销 ≤ 一个 wake 查检间隔** ——
+    /// 旧链要吃 B4 排队 (0-50ms 泵) + B5 通知相位 (再 0-50ms), 合计最多
+    /// 白等 100ms; 新链零泵依赖: 版本落定后推进**恰好一个间隔**的虚拟
+    /// 时钟, 同步必须已发生。
+    #[gpui_kit::test]
+    fn chain1_wake_phase_bounded_by_single_interval(cx: &mut TestAppContext) {
+        let (_handle, app) = open_app(cx);
+        let ws = temp_ws("phase");
+        std::fs::write(ws.join("p.txt"), "x").unwrap();
+        register_ws(&app, &ws, cx);
+        // 真实线程: 等到版本落定 (此刻面板必然还未同步 —— wake 未走)
+        let t0 = std::time::Instant::now();
+        loop {
+            let (ready, pulls) = cx.update(|cx| {
+                let a = app.read(cx);
+                (
+                    a.service_layer
+                        .asset_view(None)
+                        .is_some_and(|t| matches!(t.state, AssetState::Forest { .. })),
+                    view_pulls(a, cx),
+                )
+            });
+            if ready {
+                assert_eq!(pulls, 0, "版本刚落定、wake 拍未走 → 面板未同步");
+                break;
+            }
+            assert!(t0.elapsed() < std::time::Duration::from_secs(5), "推送应直达");
+            std::thread::sleep(std::time::Duration::from_millis(4));
+        }
+        // **一个查检间隔**内上屏 (旧链此段白等 50-100ms)
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(
+                crate::app::ASSET_WAKE_INTERVAL_MS + 5,
+            ));
+        cx.run_until_parked();
+        let pulls = cx.update(|cx| view_pulls(app.read(cx), cx));
+        assert_eq!(pulls, 1, "相位开销 ≤ 一个 wake 间隔 (链 1 验收)");
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    /// change asset-kameo-actor-pilot task 6.3 **fail-fast 端到端**:
+    /// VM 信箱灌满 → 命令**立即失败** (调用方不等待) → 观测口计数可见 +
+    /// 旧命令积压不清 (放行后照常消费, 有界不是死锁)。
+    #[gpui_kit::test]
+    fn vm_mailbox_overflow_fails_fast_end_to_end(cx: &mut TestAppContext) {
+        let (_handle, app) = open_app(cx);
+        let ws = temp_ws("ff-e2e");
+        std::fs::write(ws.join("a.txt"), "x").unwrap();
+        let reg = || {
+            view_model_layer::types::asset::contract::AssetRegistration {
+                workspace_dir: ws.clone(),
+                projects: vec![view_model_layer::types::asset::contract::ProjectRegistration {
+                    name: "p".into(),
+                    root: ws.clone(),
+                    is_git: false,
+                    modules: vec![view_model_layer::types::asset::contract::ModuleRegistration {
+                        name: "p".into(),
+                        root: ws.clone(),
+                        children: Vec::new(),
+                    }],
+                }],
+            }
+        };
+        // 紧循环灌命令 (不同输入绕开 VM 零动作短路): 满即败, 全程不等待
+        let start = std::time::Instant::now();
+        let mut accepted = 0usize;
+        let mut rejected = 0usize;
+        while rejected < 3 && accepted < 4096 {
+            let mut r = reg();
+            r.projects[0].name = format!("p{accepted}");
+            r.projects[0].modules[0].name = format!("p{accepted}");
+            if app.update(cx, |app, _cx| app.service_layer.submit_asset_register(r).is_ok()) {
+                accepted += 1;
+            } else {
+                rejected += 1;
+            }
+        }
+        let elapsed = start.elapsed();
+        assert!(rejected >= 3, "命令面必须有投递即败 (信箱 64 深), 实收 accepted={accepted}");
+        assert!(
+            elapsed < std::time::Duration::from_millis(200),
+            "满信箱不得让调用方等待 (fail-fast, design D4): {elapsed:?}"
+        );
+        let fails = cx.update(|cx| app.read(cx).service_layer.asset.counters().failed_sends);
+        assert!(fails >= 3, "投递失败计入薄观测口 (不留暗账), 实为 {fails}");
+        // 有界 ≠ 死锁: 放行后 VM 照常消费, 快照正常发布
+        let t0 = std::time::Instant::now();
+        loop {
+            let v = cx.update(|cx| app.read(cx).service_layer.asset.version());
+            if v > 0 {
+                break;
+            }
+            assert!(t0.elapsed() < std::time::Duration::from_secs(5), "积压必须被消费");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    /// change asset-kameo-actor-pilot task 5.1 (D9): actor 路故障不留暗账 —
+    /// 服务实例 unload 后 ⟳: **效果消息点名回显** (红条) + 投递/ask 失败
+    /// 计数进 BusHealthVM 采样 (debug 签总线健康语义等价、来源换位)。
+    #[gpui_kit::test]
+    fn actor_failures_surface_in_notice_and_health(cx: &mut TestAppContext) {
+        let (_handle, app) = open_app(cx);
+        let ws = temp_ws("failvis");
+        std::fs::write(ws.join("f.txt"), "x").unwrap();
+        register_ws(&app, &ws, cx);
+        wait_asset_state(
+            cx,
+            &app,
+            |st| matches!(st, AssetState::Forest { .. }),
+            "首注册落地",
+        );
+
+        // 故障注入: 摘掉 asset 实例 (VM 持旧句柄 ⇒ ask 即时失败)
+        let asset_id = cx.update(|cx| app.read(cx).service_layer.asset_id);
+        app.update(cx, |app, _cx| {
+            app.service_layer.manager.unload(asset_id).expect("unload ok");
+        });
+
+        // ⟳ → VM ask 失败 → 效果消息
+        app.update(cx, |app, cx| app.refresh_assets(cx));
+        // wake 拍取件 (前台任务 drain 效果 → bus_health 红条)
+        let t0 = std::time::Instant::now();
+        loop {
+            let notice = cx.update(|cx| {
+                app.read(cx)
+                    .service_layer
+                    .bus_health_of(None)
+                    .notice
+                    .clone()
+            });
+            if let Some(text) = notice {
+                assert!(
+                    text.contains("刷新资产失败"),
+                    "红条须点名操作, 实为 {text}"
+                );
+                break;
+            }
+            assert!(t0.elapsed() < std::time::Duration::from_secs(5), "效果消息须达红条");
+            cx.executor().advance_clock(std::time::Duration::from_millis(
+                crate::app::ASSET_WAKE_INTERVAL_MS + 5,
+            ));
+            cx.run_until_parked();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        // 观测口: ask 失败计数进 BusHealthVM 采样 (泵拍)
+        let fails0 = cx.update(|cx| app.read(cx).service_layer.asset.counters().failed_sends);
+        assert!(fails0 >= 1, "投递/ask 失败计入薄观测口");
+        app.update(cx, |app, cx| {
+            app.poll_sessions(cx);
+        });
+        cx.update(|cx| {
+            let vm = app.read(cx).service_layer.bus_health_of(None);
+            assert_eq!(vm.actor_counts.get("asset").map(|c| c.send_fails).unwrap_or(0), fails0, "debug 面读数 = actor 计数");
+        });
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
     /// 5.x (spec: In-flight enumeration is not restarted by notifications):
     /// 注册后枚举在途期间的连续数据通知 — 恰一次枚举、代数不动;
     /// pump 后单次落地上屏。
@@ -705,7 +912,15 @@
             (enumerate_starts(__app, cx), view_generation(__app, cx))
         });
         assert_eq!(starts1, 1, "在途枚举不得被通知重启 (恰一次)");
-        assert_eq!(gen_after, gen_inflight, "通知未触发失效 (代数不动)");
+        // actor 化后推送直达 (无泵相位): 真枚举可能在窗口内合法落地 ——
+        // 代数至多走完"清场 +1、落地 +1"两步; **通知本身零失效**是 spec
+        // "In-flight enumeration is not restarted by notifications" 的
+        // wake 协议等价判据 (旧断言"代数不动"吃的是泵滞后的运气)。
+        assert!(
+            gen_after - gen_inflight <= 2,
+            "通知不得触发现效: 窗口内至多 register 清场 + 一次落地, 实际增量={}",
+            gen_after - gen_inflight
+        );
 
         // 总线异步: 泵到镜像真含该文件 → 再断言"落地不增枚举数"
         wait_asset_state(

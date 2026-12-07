@@ -859,3 +859,28 @@ site 双表重绑 —— 是独立一票工作, 与 view-model 层正交。
   固有属性; 加成数据反而要维护"字段 ↔ 实际动作"的一致性, 且当前唯一会抢
   焦点的签 (console 换底) 已在代码里点名。
 
+## 只读 viewer 签的主线程同步读盘 (EditorPanel / MdPanel)
+
+**状态**: **挂账不修** (2026-12-04, 探索: 中槽/总线线程边界分析)。
+
+**现象**: 打开 `.rs`/`.lua`/`.md` 签走 `open_object → open_tab →
+TabSurface::align → registry::build_file → EditorPanel::new`
+(`src/center/editor_panel.rs:48`) / `MdPanel::new`
+(`src/center/md_panel.rs:65`), 构造函数里的 `std::fs::read_to_string`
+直接跑在 **gpui 主线程** —— 该链零线程边界, 也就没有 offload 护栏。
+
+**对照**: asset 枚举把 fs 赶进 `spawn_blocking`, 且有
+`asset-service/src/offload_tests.rs` 断言看守 (fs 线程 ≠ 单 worker);
+viewer 签这条例外没有等价物。demo 阶段项目源码文件小无感, 打开大文件
+(数百 MB) = 主线程阻塞一帧以上。
+
+**为何现在不修**: 线程边界分析里两条链分开记账 —— 链 1 (asset 注入→显示)
+的相位/线程账由 change `asset-kameo-actor-pilot` 处理; 链 2 (点击→editor 签)
+的"主线程阻塞读"是另一笔, 与 actor 化正交, 不混进试点。
+
+**候选路线** (评估时再定):
+1. 后台读 + 签内 loading 态 (读完 notify 替换 buffer);
+2. `new()` 只建空 state, 首帧前异步灌入;
+3. 接受现状 —— 若采此路, 留"文件大小超阈值才异步"的门。
+
+**验收**: 打开 >100MB 的 .rs 文件主线程帧不掉 (或明确记录接受掉帧)。

@@ -26,6 +26,11 @@ futures = "0.3"
 # 仅集成测试载荷 (D12 round-trip 要求宿主与插件认识同一契约类型);
 # **lib 依赖面不因此改变**: cargo tree (normal edges) 仍无 manager -> contracts
 contracts = { path = "../contracts" }
+# change asset-kameo-actor-pilot task 1.2: 真实 asset actor 适配壳的崩溃注入
+# (actor panic → spawn_task 重放 → monitor JoinErr → supervisor 落 error, D3/D7);
+# **仅测试集成** —— 正常边零依赖, 骨架侧不认识任何具体服务。
+# `crash-probe`: 注入钉随 feature 编译, 宿主生产边零表面。
+asset-service = { path = "../asset-service", features = ["crash-probe"] }
 
 # add-core-logging 3.3: 采纳 workspace print 守门
 [lints]

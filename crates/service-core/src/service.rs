@@ -31,6 +31,12 @@ pub trait Messaging: Send + Sync + 'static {
     fn instance_id(&self) -> InstanceId;
     /// 本服务地址（作 `from`）。
     fn self_address(&self) -> Address;
+    /// actor 句柄挂载口（change asset-kameo-actor-pilot, design D7）：
+    /// actor 化的服务工厂把起好的 `ActorRef<A>` 挂进自己的实例句柄；
+    /// manager 侧 `actor_handle::<A>(id)` 按类型读回 —— 句柄随**本 manager
+    /// 的实例槽**走, 无进程级全局表, 并行测试互不串扰。默认无操作
+    /// （envelope 版服务/测试替身无需挂载）。
+    fn attach_actor(&self, _actor: std::sync::Arc<dyn std::any::Any + Send + Sync>) {}
     /// tell（无同步反馈，D6）。
     fn tell(&self, env: Envelope) -> Result<(), RouteError>;
     /// ask（默认超时，急切分发，返回可任意 executor await 的 future，D9）。

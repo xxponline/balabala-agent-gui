@@ -40,6 +40,10 @@ fn known_snapshot() -> Snapshot {
         pending: 13,
         listener_backlog: 19,
         sessions: 23,
+        actor_counts: std::collections::BTreeMap::from([(
+            "asset",
+            view_model_layer::ActorDomainCounts { send_fails: 5, ask_timeouts: 2 },
+        )]),
     }
 }
 
@@ -55,6 +59,9 @@ fn feed(cx: &mut TestAppContext, app: &Entity<TerminalApp>, s: &Snapshot) {
                 &std::collections::HashMap::new(),
             );
             app.service_layer.sample_env(Some(cx), s.threads, s.dropped_frames, s.sessions);
+            for (domain, c) in &s.actor_counts {
+                app.service_layer.sample_actor(Some(cx), domain, c.send_fails, c.ask_timeouts);
+            }
         });
     });
 }

@@ -1,6 +1,6 @@
 //! bus_health 域（总线健康采样，design D14，task 5.5 落地）。
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use service_manager::{InstanceId, ServiceState};
 
@@ -43,9 +43,42 @@ pub struct BusHealthVM {
     /// 环境拍是否落过（首拍前 section 渲染"等待采样…" —— 与注入无关的
     /// 既有首屏口径，见 threads_pipeline render）。
     pub env_sampled: bool,
+    /// **actor 通路计数（按域归因）**（change clean-batch-actor-migration
+    /// task 5.1, D8）：四域（asset/lua/cpp/missive）VM/服务面的投递失败
+    /// 与 ask 超时。旧总线"死信/拒收"计数在 actor 路的等价物。
+    /// BTreeMap → debug 行文按域名稳定序。
+    pub actor_counts: BTreeMap<&'static str, ActorDomainCounts>,
+}
+
+/// 单域 actor 通路计数（fail-fast 即败 + 调用方截止命中）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ActorDomainCounts {
+    /// try_send 即败数（信箱满 / actor 已停 / ask 打不到死 actor）。
+    pub send_fails: usize,
+    /// ask/操作截止时限命中数。
+    pub ask_timeouts: usize,
 }
 
 impl BusHealthVM {
+    /// actor 路拍（按域；每拍泵, 与 `sample_bus` 同脏门口径）。逐项同值
+    /// → `false` 不 notify（计数只增不减 —— 增才醒）。
+    pub fn sample_actor(
+        &mut self,
+        domain: &'static str,
+        send_fails: usize,
+        ask_timeouts: usize,
+    ) -> bool {
+        let entry = self.actor_counts.entry(domain).or_default();
+        if entry.send_fails == send_fails && entry.ask_timeouts == ask_timeouts {
+            return false;
+        }
+        *entry = ActorDomainCounts {
+            send_fails,
+            ask_timeouts,
+        };
+        true
+    }
+
     /// 总线拍（每拍泵）。逐项同值 = 未翻转 → `false`（不 notify）。
     pub fn sample_bus(
         &mut self,
@@ -114,5 +147,21 @@ mod dirty_gate_tests {
         assert!(!vm.sample_env(Some(42), 17, 23), "同值不唤醒");
         assert!(vm.sample_env(Some(42), 17, 24), "sessions 变 → 唤醒");
         assert!(!vm.sample_env(Some(42), 17, 24), "再同值 → 不唤醒");
+    }
+
+    /// change clean-batch-actor-migration task 5.1: actor 路计数同脏门口径
+    /// (连续同值不唤醒; 任一计数翻转才醒; 按域独立)。
+    #[test]
+    fn actor_sample_shares_dirty_gate() {
+        let mut vm = BusHealthVM::default();
+        assert!(vm.sample_actor("asset", 1, 0), "首拍必翻转");
+        assert!(!vm.sample_actor("asset", 1, 0), "同值不唤醒");
+        assert!(vm.sample_actor("asset", 1, 1), "ask 超时计数变 → 唤醒");
+        assert!(vm.sample_actor("asset", 2, 1), "投递失败计数变 → 唤醒");
+        assert!(!vm.sample_actor("asset", 2, 1), "再同值 → 不唤醒");
+        // 按域独立: 异域计数翻转, 不踩 asset 读数。
+        assert!(vm.sample_actor("lua", 1, 0), "异域计数翻转");
+        assert_eq!(vm.actor_counts["asset"].send_fails, 2, "asset 不被异域踩");
+        assert_eq!(vm.actor_counts["lua"].send_fails, 1, "lua 独立计数");
     }
 }

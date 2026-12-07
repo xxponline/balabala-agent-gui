@@ -73,9 +73,10 @@ SHALL 来自 view-model 状态,而非总线或宿主跳板。
 #### Scenario: Debug introspection also goes through a view-model
 
 - **WHEN** a debug panel surfaces bus counters (in-flight requests,
-  listener backlog, per-instance service states)
-- **THEN** it reads them from a view-model snapshot refreshed by the pump,
-  holding no handle to the transport or the listener
+  mailbox backlogs, per-instance service states)
+- **THEN** it reads them from a view-model snapshot refreshed by that
+  domain's publication path (envelope pump or actor wake, per migration
+  state), holding no handle to the transport, the mailbox, or the listener
 
 #### Scenario: Reaching across domains is impossible by construction
 
@@ -84,19 +85,30 @@ SHALL 来自 view-model 状态,而非总线或宿主跳板。
   such data must arrive via the panel's own view-model or a shell-level
   composition
 
-### Requirement: View-model state lives in gpui-free machines bridged by entity shells
+### Requirement: View-model state lives in gpui-free domain actors
 
-域 view-model SHALL 是不含任何 gpui 类型的纯状态机,可不开窗口驱动与断言。
-每个域 SHALL 有一个薄 gpui 实体壳承载其状态并负责 notify;壳的宿主 SHALL
-在 shell 区内,但**窗口根实体不得持有任何被对齐逻辑读写的域状态**——对齐
-回调运行在窗口根的租约之内,根上的字段在该时刻不可达。
+域 view-model SHALL 是不含任何 gpui 类型的状态机,可不开窗口驱动与断言。
+每个域 SHALL 由一个域 actor 承载其状态:**写操作 SHALL 只发生在该 actor
+自身的逻辑执行流上**(信箱顺序处理、状态独占、无跨线程可变共享),其它
+执行流 SHALL NOT 直接修改域状态;跨线程交往遵循"Cross-thread contact is
+snapshots, commands and effect messages"。窗口根实体 SHALL NOT 持有任何
+被对齐逻辑读写的域状态——对齐回调运行在窗口根的租约之内,根上的字段在该
+时刻不可达。域 actor 的崩溃 SHALL 只上报恢复权威,SHALL NOT 自行重启。
 
 #### Scenario: Domain logic is testable without a window
 
-- **WHEN** a test needs to exercise correlation pairing, watch handshake,
-  or stale-receipt rejection
-- **THEN** it drives the pure view-model directly (feed envelopes, advance
-  ticks) with no window, no dock and no gpui context
+- **WHEN** a test needs to exercise reply pairing, subscription handshake,
+  or stale-result rejection
+- **THEN** it drives the domain actor (or its pure core) directly — feed
+  messages, advance the clock — with no window, no dock and no gpui context
+
+#### Scenario: Writes are single-threaded by construction
+
+- **WHEN** a command from the interface and a push from a service arrive
+  close together
+- **THEN** both are processed sequentially on the domain actor's own
+  execution flow in mailbox order, and no lock guards the domain's mutable
+  state
 
 #### Scenario: Aligned state is reachable from the alignment callback
 
@@ -105,42 +117,89 @@ SHALL 来自 view-model 状态,而非总线或宿主跳板。
 - **THEN** that table is owned by the surface entity performing the
   alignment, not by the window root view
 
+### Requirement: Cross-thread contact is snapshots, commands and effect messages
+
+域状态与其它执行流之间的交往 SHALL 限于三种形态:**版本化快照**——只读、
+不可变、发布端原子换版本,读者无锁,渲染路径 SHALL NOT 阻塞于域计算;
+**命令**——一切非只读意图 SHALL 以消息形式进入域 actor 的信箱,由其逻辑
+执行流处理;**效果消息**——域侧需要界面执行的动作 SHALL 以消息发给界面
+执行流在主线程应用,域 actor SHALL NOT 持有窗口、dock、面板、焦点或实体
+句柄。界面 SHALL NOT 经回调被域侧驱动:唤醒 SHALL 以共享通道表达,由界面
+侧前台任务自查快照版本后决定重绘。
+
+#### Scenario: Rendering never blocks on domain work
+
+- **WHEN** the interface renders while a domain actor is computing a large
+  projection
+- **THEN** the render reads the last published snapshot without waiting for
+  the domain's computation to finish
+
+#### Scenario: A non-read-only intent is a command
+
+- **WHEN** the user activates a refresh affordance in a panel
+- **THEN** the intent enters the domain actor as a command message and is
+  processed on its own execution flow; the panel holds no messaging handle
+  and performs no write
+
+#### Scenario: The domain asks the interface to act without holding it
+
+- **WHEN** a domain operation needs a dialog, a theme application, or a
+  layout effect
+- **THEN** it emits an effect message that the interface executes on the
+  main thread, and the domain actor holds no interface handle to call
+
+#### Scenario: No callback crosses into the interface
+
+- **WHEN** a domain state changes while the interface is idle
+- **THEN** the interface learns of it only through its own foreground
+  watcher observing a new snapshot version; no domain code executes on a
+  middleware or domain callback
+
 ### Requirement: Domain view-models notify their own observers only
 
-每个域的 view-model SHALL 是独立的被观察实体:该域状态翻转 SHALL 唤醒
-本域全部订阅者,且 SHALL NOT 唤醒其它域的订阅链。**同一实体在一次更新内的
-重复 notify SHALL 由框架合并为一次唤醒**(gpui 的 effect 队列按发出者去重),
-因此"一拍一域只 notify 一次"是实现事实而非需人守的纪律;进一步拆细实体
-SHALL NOT 被用于减少 notify 次数——拆分的唯一正当判据是**读者集合不相交**。
+每个域的 view-model SHALL 只唤醒本域的观察者:该域状态发布 SHALL 触发本域
+watcher,SHALL NOT 唤醒其它域的订阅链。发布以**版本化快照**为单位(单调
+递增版本号、快照不可变);唤醒只表达"有新版",一个唤醒间隔内到达的多个版本
+SHALL 合并为一次重绘。观察者 SHALL 以版本比对判新旧(渲染时把所绘快照的
+版本记为已绘版本),SHALL NOT 使用清位式标志——清位 SHALL NOT 出现在版本
+传递路径上。进一步拆细域 SHALL NOT 被用于减少唤醒次数——拆分的唯一正当
+判据是**读者集合不相交**。
 
 #### Scenario: An unrelated domain flip does not wake a domain
 
-- **WHEN** the pump lands an index snapshot for one domain while another
-  domain's state is unchanged
-- **THEN** only the first domain's observers re-render, and the second
+- **WHEN** an index snapshot lands for one domain while another domain's
+  state is unchanged
+- **THEN** only the first domain's watcher re-renders, and the second
   domain's render path is not invoked
 
 #### Scenario: All panels of a domain see one truth
 
-- **WHEN** two open panels consume the same domain's view-model and the
-  model's mirror updates
+- **WHEN** two open panels consume the same domain's snapshot and the
+  domain publishes a new version
 - **THEN** both panels reflect the new state on the next frame without
   inter-panel messaging
 
 #### Scenario: Burst replies are coalesced
 
-- **WHEN** a single pump tick delivers many index snapshots to one domain
-- **THEN** that domain's observers run once for the tick, not once per
-  envelope, and no additional entity split is required to achieve it
+- **WHEN** one wake interval delivers many snapshot versions to one domain
+- **THEN** that domain's views re-render once for the interval, not once
+  per version, and no additional domain split is required to achieve it
+
+#### Scenario: A version that lands between wake and paint is not lost
+
+- **WHEN** a new snapshot version is published after the watcher decided to
+  repaint but before the frame is drawn
+- **THEN** the frame paints the newer snapshot and records its version; no
+  update is dropped and no second wakeup is required
 
 #### Scenario: Entity boundaries follow business domains, not observer sets
 
-- **WHEN** a domain is proposed for splitting into two view-model entities
+- **WHEN** a domain is proposed for splitting into two view-model actors
 - **THEN** the proposal names a business invariant group that does not
   evolve together with the rest (primary), or an IO dependency that must
   stay outside the model (mandatory); a difference in reader sets alone is
-  not sufficient, because notifications are already coalesced per entity
-  per update
+  not sufficient, because wakeups are already coalesced per domain per
+  interval
 
 #### Scenario: Reporting the outcome of an operation stays with its domain
 
@@ -287,24 +346,26 @@ VM SHALL NOT 主动调用宿主能力——宿主结果 SHALL 由 shell 侧取�
 
 - **WHEN** the change is complete
 - **THEN** the view-model crate contains no filesystem, dialog, or process
-  invocation reachable from grep, and no disk access happens inside a pump
-  tick
+  invocation reachable from grep, and no disk access happens inside any
+  domain actor's message handling
 
 ### Requirement: The main window world, the model world, the host capability and the launcher door are four zones
 
-应用内的代码 SHALL 按**能否持有 gpui 句柄**归区,而非按线程:view-model 与
-界面区同线程同节拍,分界不在线程。界面区 (shell) SHALL 包含主工作台窗口的
-窗口根视图、槽位 surface、面板视图、菜单、终端组件、以及"帧数据面豁免"的
-两张现场表;SHALL NOT 包含总线 transport 与域判决。宿主能力区 SHALL 只
-暴露可无头验证的 IO 出口,并被 shell 侧调用。Launcher SHALL NOT 属于界面区,
-也 SHALL NOT 属于模型区——它先于界面区与总线存在、交棒即亡,其磁盘行为
-SHALL 抽为纯函数,其交互胶水 SHALL 自持,不享有任何豁免通道。
+应用内的代码 SHALL 按**执行流归属 + 可持有句柄**归区:域模型区 = 各域 actor
+的逻辑执行流(状态与写操作的唯一居所),SHALL NOT 触碰 gpui 句柄;界面区
+(shell) = 主线程(渲染、对齐、效果应用),SHALL 包含主工作台窗口的窗口根
+视图、槽位 surface、面板视图、菜单、终端组件、以及"帧数据面豁免"的两张
+现场表;SHALL NOT 包含总线 transport 与域判决。宿主能力区 SHALL 只暴露可
+无头验证的 IO 出口,并被 shell 侧调用。Launcher SHALL NOT 属于界面区,也
+SHALL NOT 属于模型区——它先于界面区与总线存在、交棒即亡,其磁盘行为 SHALL
+抽为纯函数,其交互胶水 SHALL 自持,不享有任何豁免通道。
 
 #### Scenario: Being on the main thread does not make code view-layer
 
-- **WHEN** code runs inside the pump tick on the main thread
-- **THEN** it is still model-side if it touches no gpui handle, and bus
-  access rules apply to it
+- **WHEN** code runs inside a domain actor's message handling
+- **THEN** it is model-side even though it never touches the main thread;
+  code that runs on the main thread is view-side once it may hold gpui
+  handles, and bus access rules apply accordingly
 
 #### Scenario: The launcher needs no view-model
 

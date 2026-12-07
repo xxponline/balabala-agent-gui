@@ -25,6 +25,14 @@ rusqlite = { version = "0.43", features = ["bundled"] }
 # **features 与 asset-service / agent-service / service-manager 完全一致**
 # (同一编译单元; 否则 TypeId 分叉)。
 tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"] }
+# change clean-batch-actor-migration: 服务/VM 本体 = kameo actor。
+# **features 与 asset-service / service-manager 完全一致**（同一编译单元;
+# 否则 TypeId 分叉）。
+kameo = "0.22.2"
+# vm 块: 版本化快照的无锁读面（asset 同款）。
+arc-swap = "1"
+# 满载重投/终失败留痕: 走 workspace 统一 log 漏斗。
+log = "0.4"
 # design D10: 书信面板住本 crate (asset-overview 形态) —— 仅 panel 用,
 # 服务核心不碰 GPUI。
 gpui-kit = "0.9.0"

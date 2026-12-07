@@ -27,14 +27,16 @@ pub struct DomainHandles {
     pub sessions: Option<Entity<view_model_layer::SessionsVM>>,
     /// solution 树镜像 + 仓徽标表 + 表单乐观态（`SolutionVM`）。
     pub solution: Option<Entity<view_model_layer::SolutionVM>>,
-    /// 资产视图镜像（`AssetVM`）。
-    pub asset: Option<Entity<view_model_layer::AssetVM>>,
-    /// 书信镜像（`MissiveVM`）。
-    pub missive: Option<Entity<view_model_layer::MissiveVM>>,
-    /// Lua 索引镜像（`LuaVM`）。
-    pub lua: Option<Entity<view_model_layer::LuaVM>>,
-    /// C++ 索引镜像（`CppVM`）。
-    pub cpp: Option<Entity<view_model_layer::CppVM>>,
+    /// 资产域 handle（change asset-kameo-actor-pilot：视图态住 worker 上的
+    /// VM actor，本字段是版本化快照的命令/读口）。
+    pub asset: Option<view_model_layer::AssetDomain>,
+    /// 书信域 handle（change clean-batch-actor-migration：视图态住 worker
+    /// 上的 VM actor，asset 同款模板）。
+    pub missive: Option<view_model_layer::MissiveDomain>,
+    /// Lua 域 handle（change clean-batch-actor-migration，asset 同款模板）。
+    pub lua: Option<view_model_layer::LuaDomain>,
+    /// C++ 域 handle（change clean-batch-actor-migration，asset 同款模板）。
+    pub cpp: Option<view_model_layer::CppDomain>,
     /// 工作区（`WorkspaceVM`）。
     pub workspace: Option<Entity<view_model_layer::WorkspaceVM>>,
     /// 主题偏好（`ThemePrefVM`）。
@@ -125,18 +127,16 @@ impl DomainHandles {
     ) -> Option<view_model_layer::types::asset::contract::TreeSnapshot> {
         #[cfg(not(test))]
         {
-            let _ = app;
+            let _ = (app, cx);
             self.asset
                 .as_ref()
-                .expect("生产装配须注入 AssetVM 句柄")
-                .read(cx)
-                .asset_view
-                .clone()
+                .expect("生产装配须注入 asset 域 handle")
+                .view()
         }
         #[cfg(test)]
         {
             let _ = (self, cx);
-            app.service_layer.asset_view(None).cloned()
+            app.service_layer.asset_view(None)
         }
     }
 
@@ -148,18 +148,16 @@ impl DomainHandles {
     ) -> Option<view_model_layer::types::missive::contract::MissiveSnapshot> {
         #[cfg(not(test))]
         {
-            let _ = app;
+            let _ = (app, cx);
             self.missive
                 .as_ref()
-                .expect("生产装配须注入 MissiveVM 句柄")
-                .read(cx)
-                .missive_view
-                .clone()
+                .expect("生产装配须注入 missive 域 handle")
+                .view()
         }
         #[cfg(test)]
         {
             let _ = (self, cx);
-            app.service_layer.missive_view(None).cloned()
+            app.service_layer.missive_view(None)
         }
     }
 
@@ -173,13 +171,11 @@ impl DomainHandles {
     ) -> Option<(u64, view_model_layer::types::missive::contract::OpResult)> {
         #[cfg(not(test))]
         {
-            let _ = app;
+            let _ = (app, cx);
             self.missive
                 .as_ref()
-                .expect("生产装配须注入 MissiveVM 句柄")
-                .read(cx)
-                .missive_debug_result
-                .clone()
+                .expect("生产装配须注入 missive 域 handle")
+                .debug_result()
         }
         #[cfg(test)]
         {
@@ -198,18 +194,16 @@ impl DomainHandles {
     ) -> Option<view_model_layer::types::lua::contract::IndexSnapshot> {
         #[cfg(not(test))]
         {
-            let _ = app;
+            let _ = (app, cx);
             self.lua
                 .as_ref()
-                .expect("生产装配须注入 LuaVM 句柄")
-                .read(cx)
-                .lua_view
-                .clone()
+                .expect("生产装配须注入 lua 域 handle")
+                .view()
         }
         #[cfg(test)]
         {
             let _ = (self, cx);
-            app.service_layer.lua_view(None).cloned()
+            app.service_layer.lua_view(None)
         }
     }
 
@@ -223,18 +217,16 @@ impl DomainHandles {
     ) -> Option<(String, Vec<view_model_layer::types::lua::SymbolHit>)> {
         #[cfg(not(test))]
         {
-            let _ = app;
+            let _ = (app, cx);
             self.lua
                 .as_ref()
-                .expect("生产装配须注入 LuaVM 句柄")
-                .read(cx)
-                .lua_hits
-                .clone()
+                .expect("生产装配须注入 lua 域 handle")
+                .hits()
         }
         #[cfg(test)]
         {
             let _ = (self, cx);
-            app.service_layer.lua_hits(None).cloned()
+            app.service_layer.lua_hits(None)
         }
     }
 
@@ -246,18 +238,16 @@ impl DomainHandles {
     ) -> Option<view_model_layer::types::cpp::contract::IndexSnapshot> {
         #[cfg(not(test))]
         {
-            let _ = app;
+            let _ = (app, cx);
             self.cpp
                 .as_ref()
-                .expect("生产装配须注入 CppVM 句柄")
-                .read(cx)
-                .cpp_view
-                .clone()
+                .expect("生产装配须注入 cpp 域 handle")
+                .view()
         }
         #[cfg(test)]
         {
             let _ = (self, cx);
-            app.service_layer.cpp_view(None).cloned()
+            app.service_layer.cpp_view(None)
         }
     }
 
@@ -271,18 +261,16 @@ impl DomainHandles {
     ) -> Option<(String, Vec<view_model_layer::types::cpp::SymbolHit>)> {
         #[cfg(not(test))]
         {
-            let _ = app;
+            let _ = (app, cx);
             self.cpp
                 .as_ref()
-                .expect("生产装配须注入 CppVM 句柄")
-                .read(cx)
-                .cpp_hits
-                .clone()
+                .expect("生产装配须注入 cpp 域 handle")
+                .hits()
         }
         #[cfg(test)]
         {
             let _ = (self, cx);
-            app.service_layer.cpp_hits(None).cloned()
+            app.service_layer.cpp_hits(None)
         }
     }
 

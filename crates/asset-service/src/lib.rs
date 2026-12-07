@@ -1,8 +1,8 @@
 //! `asset-service` — 右槽资产数据的总线服务 + 面板（change asset-service design D1）。
 //!
 //! **形态对齐 `agent-service`**：同一 crate 内既装总线服务
-//! （[`service`] 的 `impl Service for AssetService`）也装 GUI 面板
-//! （[`panel`] 的 `impl BasePanel for AssetOverview`），因此本 crate 依赖
+//! （[`service`] 的资产域 actor）也装 GUI 面板
+//! （[`view`] 的 `impl BasePanel for AssetOverview`），因此本 crate 依赖
 //! `gpui-kit` —— 这是本项目既定先例（`agent-service` 为 `AgentTerminal`
 //! 渲染层同样预置了 `gpui-kit`）。
 //!
@@ -15,17 +15,20 @@
 //! AssetOverview ◀── 读镜像 ── service_layer.rs
 //! ```
 //!
-//! 模块划分：
-//! - [`contract`] — 线合同：`AssetContract`、注册 DTO、`TreeSnapshot`/`TreeChanged`、kind 常量
-//! - [`service`] — `impl Service for AssetService`：注册集、三态视图、代数、`action_id` 分派
-//! - [`filter`] — `FileFilter` trait 与实现（自 `src/project_model/filter.rs` 迁入）
-//! - [`enumerate`] — 资产枚举（自 `src/project_model/enumerate.rs` 迁入，改操作 DTO）
-//! - [`panel`] — `AssetOverview` 右槽面板（自 `src/assets/panel.rs` 迁入）
+//! 模块划分（change asset-kameo-actor-pilot 定型模板：**一个域 = 三块**）：
+//! - [`contract`] — 线合同（共享词汇, 不属于任何一块）：`AssetContract`、
+//!   注册 DTO、`TreeSnapshot`/`TreeChanged`、typed 消息与 `VmHandle` 推口
+//! - [`service`] — 与 service 相关：`AssetService` actor（注册集、三态
+//!   视图、代数、supersede）、生命周期适配壳/工厂、`enumerate`（扫盘）、
+//!   `filter`（规则）与各测试组
+//! - [`vm`] — 与 vm 相关：`AssetVM` 域 actor（单写者、快照发布、效果消息）
+//!   与 `AssetDomain` handle（GUI 唯一入口）
+//! - [`view`] — 与 view 相关：`AssetOverview` 右槽面板与 `AssetHost` 窄缝
 //!
 //! 依赖方向：`src/`（二进制）→ 本 crate；`Project`/`Module` 留在
 //! `src/project_model/`，经注册 DTO 转换后交给服务（design D3）——
 //! 本 crate **不认识** `Project`，也不认识 GUI 实体（面板经
-//! [`panel::AssetHost`] 窄缝回访宿主）。
+//! [`view::AssetHost`] 窄缝回访宿主）。
 //!
 //! ## 执行归属跟着状态走（design D5 —— 本 crate 的核心判据）
 //!
@@ -41,19 +44,24 @@
 //! solution 动作忘标会让配置绕过服务、**绕过写入口单点**（design D6）。
 //!
 //! 判据的落点：[`contract::view_row_actions`]（服务声明的两条 View 动作）、
-//! [`panel`]（菜单从 `node.actions` 派生、效果在面板内落地 —— 全程 0 条
+//! [`view`]（菜单从 `node.actions` 派生、效果在面板内落地 —— 全程 0 条
 //! 服务消息）。
 
 /// 判据中的执行归属枚举 —— 重新导出便于文档链接。
 pub use contracts::shared::ExecutedBy;
 
+/// 共享词汇（三方唯一交集）：DTO、版本化载荷、typed 消息与回执、握手推口。
 pub mod contract;
-pub mod enumerate;
-pub mod filter;
-pub mod panel;
+/// **service 块**：资产域服务 actor（状态机 + 工厂/生命周期适配壳）与其
+/// 专属的枚举/过滤引擎、测试组。
 pub mod service;
+/// **vm 块**（change asset-kameo-actor-pilot 模板）：域 view-model actor —
+/// 版本化快照发布 / 命令出口 / 效果消息 / 薄观测计数；`AssetDomain` 是
+/// GUI 侧唯一入口。依赖方向 vm → service + contract（service 不认识 vm）。
+pub mod vm;
+/// **view 块**：`AssetOverview` 右槽面板（原 `panel/`；只读快照 + 命令
+/// 出口经宿主窄缝 `AssetHost` 回访, 零服务触碰）。
+pub mod view;
 
-#[cfg(test)]
-mod offload_tests;
 #[cfg(test)]
 mod testkit;

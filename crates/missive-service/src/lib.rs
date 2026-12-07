@@ -1,50 +1,47 @@
-//! `missive-service` — 书信域的总线服务（change add-missive-service）。
+//! `missive-service` — 书信域的总线服务 + 面板（change add-missive-service；
+//! change clean-batch-actor-migration 整对迁 kameo actor）。
 //!
-//! **形态对齐 asset/solution**：同一 crate 内既装总线服务
-//! （[`service::MissiveService`]）也装右槽面板（[`panel::MissivesPanel`]），
-//! 因此依赖 `gpui-kit`（既有先例：`asset-service`、`agent-service`）。
+//! **形态对齐 asset-service**：同一 crate 内既装总线服务
+//! （[`service`] 的书信域 actor）也装 GUI 面板（[`view`] 的
+//! `MissivesPanel` / debug 视图），因此依赖 `gpui-kit`（既定先例）。
 //!
-//! 职责链（同构 asset-service）：
+//! 职责链（actor 通路）：
 //!
 //! ```text
-//! GUI ── missive.set_workspace (tell) ──▶ MissiveService ── SQLite (阻塞池)
-//! GUI ── missive.create/... (ask)     ──▶ MissiveService ── 校验 + 落库 (阻塞池)
-//! MissiveService ── missive.changed (tell) ──▶ GUI 镜像
-//! MissivesPanel ◀── 读镜像 ── service_layer.rs
+//! GUI ── VmBindWorkspace / VmDebugOp (命令) ──▶ MissiveVM actor
+//! MissiveVM ── OpCall (oneshot 回执) / SetWorkspaceReq ──▶ MissiveService actor
+//! MissiveService ── spawn_blocking ──▶ SQLite   ← 单 worker, 不得内联
+//! MissiveService ── MissivesChanged (typed tell) ──▶ MissiveVM 快照
+//! MissivesPanel / debug 视图 ◀── 读版本化快照 ── MissiveDomain handle
 //! ```
 //!
-//! 模块划分：
-//! - [`contract`] — 线合同：`MissiveContract`、请求 DTO、状态机词汇、
-//!   `MissiveSnapshot` / `MissivesChanged`、kind 常量
-//! - [`store`] — `MissiveStore` 抽象 + SQLite 实现（`<workspace>/.balabala.missive.db`）
-//! - [`service`] — `impl Service for MissiveService`：不变量、阻塞池执行、
-//!   发布视图与 watch 推送
-//! - [`ops`] — 结构化操作规格（schema + 模板 + 校验分发）
-//! - [`panel`] — 右槽书信面板（读 service_layer 镜像）
-//! - [`view`] — debug 结构化调用视图（随 `debug_assertions` 门控）
+//! 模块划分（clean-batch 目录模板：**一个域 = 三块**，对齐 asset-service）：
+//! - [`contract`] — 共享词汇（不属于任何一块）：`MissiveContract`、请求
+//!   DTO、状态机、`MissiveSnapshot` / `MissivesChanged`、typed 消息
+//!   （`OpCall` / `GetState` / `WatchReq`）与 `VmHandle` 推口
+//! - [`ops`] — 结构化操作规格（schema + 模板 + 校验分发；共享词汇）
+//! - [`store`] — `MissiveStore` 抽象 + SQLite 实现（服务侧专属）
+//! - [`service`] — `MissiveService` actor（不变量、阻塞池执行、发布视图）
+//!   + 生命周期适配壳/工厂 + 测试组
+//! - [`vm`] — `MissiveVM` 域 actor（单写者、快照发布、绑定自愈）与
+//!   `MissiveDomain` handle（GUI 唯一入口）
+//! - [`view`] — 右槽书信面板 + debug 结构化调用视图（窄缝回访宿主）
 //!
-//! 依赖方向：`src/`（二进制）→ 本 crate；本 crate 不认识 GUI 实体 ——
-//! 面板/视图经窄缝 trait（[`MissiveHost`] / [`view::MissivesDebugHost`]）
-//! 回访宿主。
+//! 依赖方向：`vm → service + contract`、`view → contract (+ ops)`、
+//! `service → contract (+ store/ops)`，service 不认识 vm。
 
 pub mod contract;
 pub mod ops;
-pub mod panel;
 pub mod service;
 pub mod store;
-/// debug section 视图 — 随 debug_assertions 门控: release 构建的库不含
-/// 任何 debug section 代码 (spec: no debug section code retained)。
-#[cfg(debug_assertions)]
+pub mod vm;
 pub mod view;
 
-pub use panel::{MissiveHost, MissivesPanel};
-pub use service::{MissiveService, missive_service_factory};
+// 旧读口路径保持（types 门面纪律）：`missive::panel::*` 经 view 块转口。
+pub use view::panel;
+pub use view::{MissiveHost, MissivesPanel};
 #[cfg(debug_assertions)]
 pub use view::{MissivesDebugHost, MissivesDebugView};
 
-#[cfg(test)]
-#[path = "service_tests.rs"]
-mod service_tests;
-/// 实例态测试脚手架（`TestMessaging` + ctx 助手）。
-#[cfg(test)]
-mod testkit;
+pub use service::{MissiveService, missive_service_factory};
+pub use vm::{MissiveCounters, MissiveDomain, MissiveVM, MissiveVmSnapshot};

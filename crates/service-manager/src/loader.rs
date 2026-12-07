@@ -364,6 +364,9 @@ impl ServiceManager {
         if removed.is_none() {
             return Err(TransitionError::NoSuchInstance(id));
         }
+        // actor 句柄槽随实例离场 (change asset-kameo-actor-pilot: VM 侧持
+        // 旧句柄的 ask 会即时失败并点名; 重装载由 STATE_CHANGE→Available 重绑)。
+        self.actor_slots.lock().expect("actor slots poisoned").remove(&id);
         Ok(())
     }
 

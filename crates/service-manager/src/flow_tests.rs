@@ -873,3 +873,55 @@ fn task_3_4_driver_panic_reports_crash_without_auto_restart() {
         RouteError::TargetNotAvailable(ServiceState::Error)
     );
 }
+
+// ---------------- change asset-kameo-actor-pilot task 1.2 ----------------
+
+/// 真实 asset actor 适配壳走完整 Supervisor 通路（design D3/D11）：
+/// 装载 → `available`（start 恒 ok）→ actor 执行流内 panic →
+/// spawn_task 的 `watch_for_crash` 监视臂收 JoinErr → **落 `error`**；
+/// **无自动拉起**（此后保持 error；重建只经显式 retry/enable）。
+#[test]
+fn task_1_2_asset_actor_crash_lands_error_without_restart() {
+    let mgr = test_manager();
+    mgr.register_internal(
+        "asset",
+        asset_service::service::asset_service_factory,
+        service_core::ContractId::of::<asset_service::contract::AssetContract>(),
+    )
+    .unwrap();
+    let id = mgr.load(&"asset".into()).unwrap();
+    assert!(
+        wait_until(
+            || mgr.supervisor().state_of(id) == Some(ServiceState::Available),
+            Duration::from_secs(3)
+        ),
+        "适配壳 start 恒 ok → available (actor 本体无 init 依赖, D11)"
+    );
+
+    // 崩溃注入: typed tell (零信封) —— panic 发生在 actor 执行流内
+    let actor = asset_service::service::asset_actor_for(id).expect("工厂登记句柄");
+    actor
+        .tell(asset_service::contract::CrashProbe)
+        .try_send()
+        .expect("fail-fast 投递");
+
+    assert!(
+        wait_until(
+            || mgr.supervisor().state_of(id) == Some(ServiceState::Error),
+            Duration::from_secs(5)
+        ),
+        "actor panic 必须经 monitor 上报落 error (Supervisor 唯一恢复权威, D7)"
+    );
+    // 只上报不拉起: 观察窗内状态不再翻转, actor 不复活
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(
+        mgr.supervisor().state_of(id),
+        Some(ServiceState::Error),
+        "kameo 自动 restart 结构上不存在 (D3)"
+    );
+    assert!(!actor.is_alive(), "崩溃的 actor 不得自行复活");
+
+    // 恢复只经显式 retry（spec `service-lifecycle` Supervisor-only 语义不变）
+    mgr.supervisor().apply(id, crate::Action::Retry).unwrap();
+    assert_eq!(mgr.supervisor().state_of(id), Some(ServiceState::Loading));
+}

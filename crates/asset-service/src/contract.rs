@@ -14,6 +14,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use contracts::shared::{ActionDesc, ExecutedBy};
+// change asset-kameo-actor-pilot (task 1.3, design D7): 域整对迁入 actor
+// 通路 —— 载荷即消息 (`kameo::Message`), DTO 本体不变, kind 常量退役。
+use kameo::actor::ActorRef;
 
 // ---------- 视图状态（自 `src/assets/state.rs` 迁入 — task 3.1） ----------
 
@@ -106,16 +109,24 @@ pub struct AssetRegistration {
 }
 
 /// 显式刷新（⟳）— supersede 在途、重读 filter 源。
+#[derive(Clone, Copy)]
 pub struct RefreshReq;
 
 /// 视图变更订阅握手（单订阅者，对齐 solution/agent 的 watch 形态）。
-pub struct WatchReq;
+///
+/// actor 通路携带**推口**（原 envelope 版靠信封 `from` 身份；typed 消息
+/// 直接带 VM 自持的 `ActorRef` 包装）。
+#[derive(Clone)]
+pub struct WatchReq {
+    pub vm: VmHandle,
+}
 
 /// 节点动作调用 — **写入口单点**（对齐 `solution.action`）。
 ///
 /// asset 侧两个动作均标 `ExecutedBy::View`（design D5），所以本消息
 /// 目前只用于 **服务侧动作**；携带 `args` 位以备将来（`node-actions`:
 /// "arguments SHALL be absent for actions that need none"）。
+#[derive(Clone)]
 pub struct ActionInvoke {
     /// `solution://`/`project://`/裸路径 皆可 — 服务按树解析。
     pub node: Option<String>,
@@ -171,7 +182,6 @@ pub struct TreeSnapshot {
 /// 视图变更事件（tell 自带快照；载荷粒度 = 整视图）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct TreeChanged(pub TreeSnapshot);
-
 // ---------- 回执 ----------
 
 /// 结构化回执错误（对齐 `solution_service::OpError` 的三路归因思路）。
@@ -226,25 +236,55 @@ pub struct EnumerationDone {
     pub fs_thread: Option<std::thread::ThreadId>,
 }
 
-// ---------- kind 常量（Envelope.kind） ----------
+// ---------- 控制面消息面 (typed; 原 kind 常量随 actor 通路退役) ----------
+//
+// kameo 0.22 的 `Message<M>` 由**接收方 actor** 实现 (handler + Reply 同处
+// 定义, 编译期类型安全) —— 实现落 [`crate::service`]；本模块只留载荷类型
+// 与握手推口。
 
-/// 全量注册（ask）。
-pub const KIND_REGISTER: &str = "asset.register";
-/// 显式刷新（ask）。
-pub const KIND_REFRESH: &str = "asset.refresh";
-/// 节点动作写入口单点（ask）。
-pub const KIND_ACTION: &str = "asset.action";
-/// 读当前视图（ask）。
-pub const KIND_GET_STATE: &str = "asset.get_state";
-/// 视图订阅握手（tell）。
-pub const KIND_WATCH: &str = "asset.watch";
-/// 视图变更推送（**tell** — `corr = None`，形如 `solution.tree_changed`）。
-pub const KIND_TREE_CHANGED: &str = "asset.tree_changed";
-/// ask 回执。
-pub const KIND_OP_REPLY: &str = "asset.op_reply";
-/// 枚举完成回投（服务 → 服务自身，tell）—— 不是对外契约，但需一个
-/// kind 才能进 `dispatch`。
-pub const KIND_ENUM_DONE: &str = "asset.enum_done";
+/// ask 的统一回执型 (原 `asset.op_reply` 载荷)：控制命令一律回
+/// `Result<TreeSnapshot, OpError>` —— 成功带新快照, 失败点名归因。
+pub type AskReply = OpResult;
+
+/// 读当前视图 (原 `asset.get_state` ask, 无载荷 kind —— actor 通路以
+/// 独立消息类型表达)。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GetState;
+
+// ---------- VM 推口 (依赖方向钉死) ----------
+
+/// 服务 → VM 的**推口抽象**：asset-service 不知道 VM actor 类型
+/// (view-model-layer → asset-service 的依赖方向不可逆反)，握手时由 VM
+/// 自备实现 —— 内部就是 VM 自己持有的 `ActorRef`，typed 消息直投。
+///
+/// fail-fast (design D4)：`push` **不得等待**信箱空位；满载由 VM 侧
+/// 自行重试/丢弃并留痕，服务不背压。
+pub trait PushPort: Send + Sync + 'static {
+    fn push(&self, event: TreeChanged);
+}
+
+/// 握手携带的推口句柄 (类型擦除的 VM actor 引用)。
+#[derive(Clone)]
+pub struct VmHandle(pub Arc<dyn PushPort>);
+
+/// 通用实现：VM actor 侧直接以 `ActorRef<Vm>` 包进来 (Vm 实现
+/// `Message<TreeChanged, Reply = ()>` —— tell 语义, 无回执)。
+impl<Vm> PushPort for ActorRef<Vm>
+where
+    Vm: kameo::Actor + kameo::message::Message<TreeChanged, Reply = ()> + Send + Sync + 'static,
+{
+    fn push(&self, event: TreeChanged) {
+        // fail-fast: try_send 满即弃 (快照单调, 下一条必达 ⇒ 无旧态残留)
+        let _ = self.tell(event).try_send();
+    }
+}
+
+/// 测试钉 (task 1.2 崩溃注入)：往 actor 执行流投一条**必炸**消息 ——
+/// panic 在 actor 任务内发生，验证适配壳只上报不拉起 (design D3)。
+/// 仅测试或 `crash-probe` feature 编译 —— 正常边零生产表面。
+#[cfg(any(test, feature = "crash-probe"))]
+#[derive(Clone)]
+pub struct CrashProbe;
 
 // ---------- 动作 id 常量 ----------
 

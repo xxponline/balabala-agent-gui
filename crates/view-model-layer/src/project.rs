@@ -11,7 +11,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use asset_service::contract::{ModuleRegistration, ProjectRegistration};
-use asset_service::enumerate::{Enumerator, EnumeratorOwner};
+use asset_service::service::enumerate::{Enumerator, EnumeratorOwner};
 
 /// 模块树节点。引用 (跨 module/project 的 DAG 边) 当前不产生
 /// (v1 simple 单节点输出), 结构位留给后续 solution 类型。

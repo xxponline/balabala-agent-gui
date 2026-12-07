@@ -349,8 +349,11 @@ dependencies = [
 name = "asset-service"
 version = "0.1.0"
 dependencies = [
+ "arc-swap",
  "contracts",
  "gpui-kit",
+ "kameo",
+ "log",
  "service-core",
  "tokio",
 ]
@@ -1408,13 +1411,17 @@ checksum = "7704b5fdd17b18ae31c4c1da5a2e0305a2bf17b5249300a9ee9ed7b72114c636"
 name = "cpp-language-service"
 version = "0.1.0"
 dependencies = [
+ "arc-swap",
  "futures",
  "gpui-kit",
+ "kameo",
+ "log",
  "rfd",
  "serde",
  "serde_json",
  "service-config",
  "service-core",
+ "tokio",
 ]
 
 [[package]]
@@ -4826,13 +4833,17 @@ dependencies = [
 name = "lua-language-service"
 version = "0.1.0"
 dependencies = [
+ "arc-swap",
  "emmy_lsp_types",
  "emmylua_code_analysis",
  "emmylua_parser",
  "futures",
  "gpui-kit",
+ "kameo",
+ "log",
  "rfd",
  "service-core",
+ "tokio",
  "tokio-util",
 ]
 
@@ -5102,8 +5113,11 @@ dependencies = [
 name = "missive-service"
 version = "0.1.0"
 dependencies = [
+ "arc-swap",
  "futures",
  "gpui-kit",
+ "kameo",
+ "log",
  "op-schema",
  "rusqlite",
  "schemars 1.2.3",
@@ -7883,6 +7897,7 @@ dependencies = [
 name = "service-manager"
 version = "0.1.0"
 dependencies = [
+ "asset-service",
  "contracts",
  "futures",
  "kameo",

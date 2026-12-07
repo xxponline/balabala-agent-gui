@@ -96,7 +96,7 @@ fn wait_cpp_snapshot(
     loop {
         cx.run_until_parked();
         app.update(cx, |app, cx| app.poll_sessions(cx));
-        let snap = cx.update(|cx| app.read(cx).service_layer.cpp_view(None, ).cloned());
+        let snap = cx.update(|cx| app.read(cx).service_layer.cpp_view(None));
         if let Some(s) = snap {
             if pred(&s) {
                 return s;
@@ -151,16 +151,18 @@ fn cpp_index_section_open_configure_inject_and_render(cx: &mut TestAppContext) {
     // ---- 配置 ask (design D6: 面板无写路径 — 校验/落盘全在服务)：
     // 受理与否由下方 `source == Configured` + 末尾零 notice 双兑底 ----
     app.update(cx, |app, _| {
-        app.service_layer
-            .submit_cpp_set_clangd_path(None, ws.clone(), stub.clone())
-            .expect("配置 ask 已受理 (cpp Available)");
+        assert!(
+            app.service_layer.submit_cpp_set_clangd_path(None, ws.clone(), stub.clone()),
+            "配置命令受理 (cpp Available)"
+        );
     });
 
     // ---- 注入 ask 经 service_layer (workspace 随 ask 携带, D10) ----
     app.update(cx, |app, _| {
-        app.service_layer
-            .submit_cpp_set_roots(None, vec![fx.clone()], Some(ws.clone()))
-            .expect("注入 ask 已受理");
+        assert!(
+            app.service_layer.submit_cpp_set_roots(None, vec![fx.clone()], Some(ws.clone())),
+            "注入命令受理"
+        );
     });
     let snap = wait_cpp_snapshot(cx, &app, |s| s.status.phase == CppPhase::Idle, "Idle");
     assert_eq!(snap.status.file_count, 1, "源文件计入: {snap:?}");

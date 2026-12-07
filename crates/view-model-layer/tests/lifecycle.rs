@@ -6,16 +6,14 @@
 //!
 //! 走 `tests/` 集成位 (D27 预留): 只用公开面, 顺带证明公开面够用。
 
-use lua_language_service::contract::{SearchHits, KIND_LUA_SEARCH_REPLY};
-use missive_service::contract::{
-    KIND_OP_REPLY as KIND_MISSIVE_REPLY, MissiveSnapshot, OpResult as MissiveOpResult,
-};
+use missive_service::contract::ClaimReq;
+use missive_service::ops::ParsedRequest;
 use service_manager::{Address, Corr, Envelope, InstanceId, Payload, Route, ServiceName};
 use solution_service::contract::{
     TreeSnapshot, KIND_OP_REPLY as KIND_SOL_REPLY,
 };
 use view_model_layer::{
-    plan, LuaVM, MissiveVM, Slot, SolutionVM, TabKey, TabKind, TabsVM,
+    plan, LuaDomain, LuaEffect, MissiveDomain, Slot, SolutionVM, TabKey, TabKind, TabsVM,
 };
 
 fn env<T: 'static + Send + Sync>(kind: &'static str, corr: Option<Corr>, payload: T) -> Envelope {
@@ -62,43 +60,52 @@ fn solution_reply_pairs_after_all_views_closed() {
     assert!(n.is_empty(), "成功无噪音");
 }
 
-/// lua 同款: 签关后搜索回执仍按 corr 落台账 (销账), 无悬挂泄漏。
+/// lua 同款: 签摘后域仍独立运作（clean-batch 后域态住 VM actor，与签
+/// 账本结构上无关）——注入失败效果在签摘除后照样落地（成功路径的
+/// 在途配对钉在域 crate vm 测试）。
 #[test]
 fn lua_reply_pairs_after_tab_closed() {
     let mut tabs = TabsVM::default();
     let dbg = TabKey::new(TabKind::DebugSection, "lua-index");
     tabs.open(Slot::Center, dbg.clone());
-    let mut lua = LuaVM::default();
-    lua.pending_search.insert(Corr(8), "q".into());
+    let dom = LuaDomain::spawn(None);
+    assert!(dom.set_roots(vec![std::path::PathBuf::from("/tmp")]));
     tabs.close(&dbg);
-    let mut n = Vec::new();
-    lua.on_event(
-        &env(
-            KIND_LUA_SEARCH_REPLY,
-            Some(Corr(8)),
-            SearchHits { query: "q".into(), hits: Vec::new() },
-        ),
-        &mut n,
-    );
-    assert!(lua.pending_search.is_empty(), "配对销账不悬挂");
-    assert!(lua.lua_hits.is_some(), "回执照样落镜像");
+    // 效果在签摘除后落地: 域与视图存亡不相干。
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let named = loop {
+        if let Some(LuaEffect::Notice(text)) = dom.take_effects().first() {
+            break text.clone();
+        }
+        assert!(std::time::Instant::now() < deadline, "效果未在窗口内落地");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    assert!(named.contains("注入失败"), "点名操作: {named}");
 }
 
-/// missive debug 在途调用: 签摘后回执仍配对销账并落结果 (D21"不拆"的
-/// 生命周期红利: 台账与镜像同实体, 视图存亡不相干)。
+/// missive debug 在途调用: 签摘后回执仍落结果队列（clean-batch 后域态
+/// 住 VM actor，与签账本结构上无关 —— D21"不拆"的生命周期红利保持；
+/// 成功路径的在途配对钉在域 crate vm 测试）。此处用公开面：服务缺位
+/// 时操作落可见错误回执，签摘除后照样落地。
 #[test]
 fn missive_debug_reply_outlives_view() {
     let mut tabs = TabsVM::default();
     let key = TabKey::new(TabKind::Missives, "inbox");
     tabs.open(Slot::Right, key.clone());
-    let mut mv = MissiveVM::default();
-    mv.pending_missive_debug = Some(Corr(5));
+    let dom = MissiveDomain::spawn(None);
+    assert!(dom.debug_op(ParsedRequest::Claim(ClaimReq { id: 1 })));
     tabs.close(&key);
-    let mut n = Vec::new();
-    let ok: MissiveOpResult = Ok(MissiveSnapshot::default());
-    mv.on_event(&env(KIND_MISSIVE_REPLY, Some(Corr(5)), ok), &mut n);
-    assert!(mv.pending_missive_debug.is_none());
-    assert_eq!(mv.missive_debug_seq, 1, "结果仍上屏队列");
+    // 回执在签摘除后落地: 结果队列与视图存亡不相干。
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let (seq, result) = loop {
+        if let Some(r) = dom.debug_result() {
+            break r;
+        }
+        assert!(std::time::Instant::now() < deadline, "回执未在窗口内落地");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    assert_eq!(seq, 1, "结果仍上屏队列");
+    assert!(result.is_err(), "服务缺位落可见错误");
 }
 
 /// center-tabs "A close reported twice is harmless": 回边重放同集 →

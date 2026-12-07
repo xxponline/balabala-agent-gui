@@ -8,8 +8,6 @@ use agent_service::contract::{
     AttachOk, CloseOk, ControlResult, CreateOk, KIND_CONTROL_REPLY, KIND_SESSIONS_CHANGED,
     SelectOk, SessionId, SessionView, SessionsChanged,
 };
-use cpp_language_service::contract::{KIND_CPP_OP_REPLY, OpResult as CppOpResult};
-use lua_language_service::contract::{KIND_LUA_OP_REPLY, OpResult as LuaOpResult};
 use service_manager::{Corr, Envelope};
 
 use crate::{CtrlOp, failed_of, push_notice};
@@ -77,9 +75,8 @@ impl SessionsVM {
     ///
     /// - `KIND_SESSIONS_CHANGED`：投影镜像；
     /// - `KIND_CONTROL_REPLY`：控制回执配对（Select/Create/Close/Attach）；
-    /// - `KIND_LUA_OP_REPLY` / `KIND_CPP_OP_REPLY`：**载荷属 lua/cpp，
-    ///   台账 `pending_ops` 归控制面**（这俩 op 走 `submit_control`）——
-    ///   按台账拥有者分发，故本域 downcast 两个邻居的载荷。
+    /// - `KIND_CONTROL_REPLY`：控制回执配对（Select/Create/Close/Attach）。
+    ///   lua/cpp 注入与配置回执已随 clean-batch 迁 VM actor（ask 直答）。
     ///
     /// 失败文案经 `notices`（root 级队列）回传，由 `pump_once` 落地。
     pub fn on_event(&mut self, env: &Envelope, notices: &mut Vec<(Option<String>, String)>) {
@@ -97,12 +94,6 @@ impl SessionsVM {
                         CtrlOp::Create => failed_of::<CreateOk>(env),
                         CtrlOp::Close => failed_of::<CloseOk>(env),
                         CtrlOp::Attach => failed_of::<AttachOk>(env),
-                        // LuaSetRoots 的回执走 KIND_LUA_OP_REPLY 分支,
-                        // corr 唯一 ⇒ 本臂不可达; 防御性按无失败处理
-                        // (不 panic、不误报)。
-                        CtrlOp::LuaSetRoots => None,
-                        // Cpp 回执走 KIND_CPP_OP_REPLY 分支 — 同款防御。
-                        CtrlOp::CppSetRoots | CtrlOp::CppSetClangdPath => None,
                     };
                     match failed {
                         Some(err) => {
@@ -142,34 +133,6 @@ impl SessionsVM {
                             }
                             self.successes.push(op);
                         }
-                    }
-                }
-            }
-            KIND_LUA_OP_REPLY => {
-                let paired = env.corr.and_then(|c| self.pending_ops.remove(&c));
-                if let Some((_, label)) = paired {
-                    match env.downcast::<LuaOpResult>() {
-                        Ok(Ok(())) => {} // 受理: 索引结果经推送推进
-                        Ok(Err(e)) => push_notice(notices, None, format!("{label}失败: {e}")),
-                        Err(_) => push_notice(
-                            notices,
-                            None,
-                            format!("{label}失败: 回执类型不匹配"),
-                        ),
-                    }
-                }
-            }
-            KIND_CPP_OP_REPLY => {
-                let paired = env.corr.and_then(|c| self.pending_ops.remove(&c));
-                if let Some((_, label)) = paired {
-                    match env.downcast::<CppOpResult>() {
-                        Ok(Ok(())) => {} // 受理: 状态经推送推进
-                        Ok(Err(e)) => push_notice(notices, None, format!("{label}失败: {e}")),
-                        Err(_) => push_notice(
-                            notices,
-                            None,
-                            format!("{label}失败: 回执类型不匹配"),
-                        ),
                     }
                 }
             }

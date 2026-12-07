@@ -9,24 +9,27 @@
 //! 字段暂为 `pub`：主 crate 的泵与转发面在过渡期直读（1.2）；1.5 起经
 //! `Entity<域>` 薄壳收敛为读方法 + 命令。
 
-pub mod asset;
 pub mod bus_health;
-pub mod config;
-pub mod cpp;
-pub mod lua;
-pub mod missive;
 pub mod sessions;
 pub mod solution;
 pub mod tabs;
 pub mod theme_pref;
 pub mod workspace;
 
-pub use asset::AssetVM;
-pub use bus_health::BusHealthVM;
-pub use config::ConfigVM;
-pub use cpp::CppVM;
-pub use lua::LuaVM;
-pub use missive::MissiveVM;
+// change asset-kameo-actor-pilot (目录模板定案): asset 域 VM actor 随域 crate
+// 走 —— 三块结构 service/vm/view 同居 asset-service; 本 crate 仅再导出,
+// 使主 crate 的 `view_model_layer::AssetDomain` 读口路径不变 (types 门面纪律)。
+pub use asset_service::vm::{AssetCounters, AssetDomain, AssetSnapshot, AssetVM, VmEffect};
+pub use bus_health::{ActorDomainCounts, BusHealthVM};
+// change clean-batch-actor-migration: cpp 域 VM actor 随域 crate 走
+// （asset 同款三块模板）; 本 crate 仅再导出, 读口路径不变。
+pub use cpp_language_service::vm::{CppCounters, CppDomain, CppEffect, CppVM, CppVmSnapshot};
+// change clean-batch-actor-migration: lua 域 VM actor 随域 crate 走
+// （asset 同款三块模板）; 本 crate 仅再导出, 读口路径不变。
+pub use lua_language_service::vm::{LuaCounters, LuaDomain, LuaEffect, LuaVM, LuaVmSnapshot};
+// change clean-batch-actor-migration: missive 域 VM actor 随域 crate 走
+// （asset 同款三块模板）; 本 crate 仅再导出, 读口路径不变。
+pub use missive_service::vm::{MissiveCounters, MissiveDomain, MissiveVM, MissiveVmSnapshot};
 pub use sessions::SessionsVM;
 pub use solution::SolutionVM;
 pub use tabs::{plan, apply_to_site, Slot, SlotLedger, TabEdit, TabKey, TabKind, TabsVM};

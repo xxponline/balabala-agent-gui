@@ -54,6 +54,8 @@ struct Snapshot {
     listener_backlog: usize,
     /// 当前会话数 (sessions_view 镜像; 无快照 = 0)。
     sessions: usize,
+    /// actor 路计数（按域归因；change clean-batch task 5.1）。
+    actor_counts: std::collections::BTreeMap<&'static str, view_model_layer::ActorDomainCounts>,
 }
 
 /// 从 VM 快照折算五项 (渲染与采样同源)。
@@ -64,11 +66,26 @@ fn from_vm(vm: &view_model_layer::BusHealthVM) -> Snapshot {
         pending: vm.pending,
         listener_backlog: vm.listener_backlog,
         sessions: vm.sessions,
+        actor_counts: vm.actor_counts.clone(),
     }
 }
 
-/// 五行行文 — 渲染与测试断言同源 (值内嵌行文; 测试另按注入值独立再断)。
-fn rows(s: &Snapshot) -> [String; 5] {
+/// 六行文 — 渲染与测试断言同源 (值内嵌行文; 测试另按注入值独立再断)。
+/// 第六行 = actor 路计数按域展开 (change clean-batch task 5.1: 四域
+/// 失败可见, 语义等价旧总线死信读数、来源换位)。
+fn rows(s: &Snapshot) -> [String; 6] {
+    let actor_line = if s.actor_counts.is_empty() {
+        "actor通路: (未采样)".to_string()
+    } else {
+        let parts: Vec<String> = s
+            .actor_counts
+            .iter()
+            .map(|(domain, c)| {
+                format!("{domain} 失败={} 超时={}", c.send_fails, c.ask_timeouts)
+            })
+            .collect();
+        format!("actor通路: {}", parts.join(" | "))
+    };
     [
         match s.threads {
             Some(n) => format!("OS线程数={n}"),
@@ -78,6 +95,7 @@ fn rows(s: &Snapshot) -> [String; 5] {
         format!("pending={}", s.pending),
         format!("listener积压={}", s.listener_backlog),
         format!("sessions={}", s.sessions),
+        actor_line,
     ]
 }
 

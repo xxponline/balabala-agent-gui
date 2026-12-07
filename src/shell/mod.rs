@@ -18,13 +18,12 @@ use gpui_kit::component::dock::{DockArea, DockLayout, DockPlacement, DockSkin, p
 use gpui_kit::*;
 // 消费方 (AppMissivesDebugHost::dispatch) 是 debug-only —— release 无用点。
 #[cfg(debug_assertions)]
-use view_model_layer::types::Payload;
 
 use crate::app::TerminalApp;
 use crate::center::OpenObject;
 use crate::solution_overview::SolutionOverviewPanel;
 use view_model_layer::types::asset::contract::{AssetKind, TreeSnapshot};
-use view_model_layer::types::asset::panel::{AssetHost, AssetOverview};
+use view_model_layer::types::asset::view::{AssetHost, AssetOverview};
 use view_model_layer::types::missive::contract::MissiveSnapshot;
 use view_model_layer::types::missive::panel::{MissiveHost, MissivesPanel};
 use std::path::PathBuf;
@@ -153,24 +152,17 @@ impl view_model_layer::types::missive::MissivesDebugHost for AppMissivesDebugHos
         request: view_model_layer::types::missive::ops::ParsedRequest,
         cx: &mut App,
     ) -> Result<(), String> {
-        use view_model_layer::types::missive::contract::{
-            KIND_CLAIM, KIND_COMPLETE, KIND_CREATE, KIND_DELETE, KIND_FINALIZE, KIND_UPDATE,
-        };
-        use view_model_layer::types::missive::ops::ParsedRequest;
-        let (kind, payload) = match request {
-            ParsedRequest::Create(req) => (KIND_CREATE, Payload::new(req)),
-            ParsedRequest::Update(req) => (KIND_UPDATE, Payload::new(req)),
-            ParsedRequest::Claim(req) => (KIND_CLAIM, Payload::new(req)),
-            ParsedRequest::Complete(req) => (KIND_COMPLETE, Payload::new(req)),
-            ParsedRequest::Finalize(req) => (KIND_FINALIZE, Payload::new(req)),
-            ParsedRequest::Delete(req) => (KIND_DELETE, Payload::new(req)),
-        };
-        // 服务拒绝经回执通道回到视图（spec: visible error）；同步发送失败
-        // （服务未装载/离线）直接作为可见错误返回。
-        self.app
-            .update(cx, |app, cx| app.submit_missive_op(cx, kind, payload).map(|_| ()))
-            .map_err(|_| "app unavailable".to_string())?
-            .map_err(|e| e.to_string())
+        // 服务拒绝经嵌入式回执通道落 debug 结果（spec: visible error）；
+        // 同步投递失败（VM 信箱满/actor 已停）直接作为可见错误返回。
+        let ok = self
+            .app
+            .update(cx, |app, cx| app.submit_missive_op(cx, request))
+            .map_err(|_| "app unavailable".to_string())?;
+        if ok {
+            Ok(())
+        } else {
+            Err("missive command rejected (mailbox full/stopped)".to_string())
+        }
     }
 
     fn result(&self, cx: &App) -> Option<(u64, view_model_layer::types::missive::contract::OpResult)> {

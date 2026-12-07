@@ -1,36 +1,36 @@
-//! `lua-language-service` — Lua 索引域的总线服务 (change
-//! lua-language-service-bus; 形态对齐 agent/solution/asset)。
+//! `lua-language-service` — Lua 索引域（change lua-language-service-bus；
+//! change clean-batch-actor-migration 整对迁 kameo actor，**分块自投**定型）。
 //!
-//! - **总线形态**: [`contract`] (两 ask 两 tell + 快照 DTO) +
-//!   [`service::LuaIndexService`] (注册名 `"lua"`) — 注入/搜索只经
-//!   信封, 自由函数公开面已退役 (spec: reachable only through the bus;
-//!   no direct-call surface)。
-//! - **公开面只出本 crate 类型** (原 add-lua-language-service D3 不变):
-//!   `SymbolHit` / `LuaDiagnostic` / `IndexStatus`, 后端
-//!   (`emmylua_code_analysis`) 藏在 crate 私有 `Backend` trait 之后 —
-//!   换后端不动调用方 (spec: Public API exposes backend-neutral types)。
-//! - **状态随实例 + 后台单 worker 线程** (design D1/D5): 实例自持
-//!   `Arc<RwLock<ServiceState>>`, worker 惰性起、unload 即停; 读方拿
-//!   读锁 — UI 线程永不阻塞 (spec: Analysis runs off the UI thread)。
-//! - **debug 视图经窄缝 [`LuaHost`]**: view 住 crate, 宿主实现由
-//!   binary 提供 (形态对齐 `AssetHost` / `TerminalBus`)。
+//! - **actor 形态**: [`contract`]（typed 消息 + 快照 DTO + 推口）+
+//!   [`service::LuaIndexService`] actor（注册名 `"lua"`）— 注入/搜索只经
+//!   typed 消息，自由函数公开面已退役（spec: reachable only through the bus）。
+//! - **公开面只出本 crate 类型**: `SymbolHit` / `LuaDiagnostic` /
+//!   `IndexStatus`，后端（`emmylua_code_analysis`）藏在 service 块私有
+//!   `Backend` trait 之后 — 换后端不动调用方。
+//! - **分块自投（design D2）**: 信箱即 job 队列，长任务拆有界 handler
+//!   消息流，每段代际守卫；搜索 ask 块间插队 ⇒ 部分可见性粒度逐字保留。
+//! - **debug 视图经窄缝 [`LuaHost`]**: view 住 crate，宿主实现由 binary 提供。
+//!
+//! 模块划分（clean-batch 目录模板：**一个域 = 三块**）：
+//! - [`contract`] — 共享词汇；[`types`] — 后端中立公开类型
+//! - [`service`] — actor + 换后端缝 + 生命周期适配壳/工厂 + 测试组
+//! - [`vm`] — `LuaVM` 域 actor + `LuaDomain` handle（GUI 唯一入口）
+//! - [`view`] — debug section 视图（窄缝回访宿主）
+//!
+//! 依赖方向：`vm → service + contract`、`view → contract + types`、
+//! `service → contract + types`，service 不认识 vm。
 
-mod backend; // design D3: 私有换后端缝, 公开面不出后端类型
-/// 消息契约（change lua-language-service-bus design D3）：kind + DTO——
-/// 总线服务形态, GUI 经它收发（形态对齐 `asset_service::contract`）。
+/// 消息契约（typed 消息 + DTO + 推口）。
 pub mod contract;
 pub mod service;
 pub mod types;
-/// debug section 视图 — 随 debug_assertions 门控: release 构建的库不含
-/// 任何 debug section 代码 (spec: no debug section code retained);
-/// 主 crate 的 register_builtin 同门控, 两侧一致。
+pub mod vm;
+/// debug section 视图 — 随 debug_assertions 门控。
 #[cfg(debug_assertions)]
 pub mod view;
 
 pub use service::{LuaIndexService, lua_service_factory};
 pub use types::{DiagnosticSeverity, IndexPhase, IndexStatus, LuaDiagnostic, SymbolHit, SymbolKind};
-/// 实例态测试脚手架 (design D8: TestMessaging + ctx 助手)。
-#[cfg(test)]
-mod testkit;
+pub use vm::{LuaCounters, LuaDomain, LuaEffect, LuaVM, LuaVmSnapshot};
 #[cfg(debug_assertions)]
 pub use view::{LuaHost, LuaIndexView};

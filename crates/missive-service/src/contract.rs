@@ -1,11 +1,18 @@
-//! 消息契约（change add-missive-service design D2）：kind 常量、请求类型、
+//! 消息契约（change add-missive-service design D2；change
+//! clean-batch-actor-migration 改 actor 通路）：操作 id、请求类型、
 //! 状态机词汇与视图快照 —— GUI / debug 视图 / 未来 agent 工具与
-//! `MissiveService` 之间唯一的共享词汇。形态对齐 `asset_service::contract`。
+//! `MissiveService` actor 之间唯一的共享词汇。形态对齐 `asset_service::contract`。
 //!
 //! **id 一律不透明**：`from.id` / `to.id` 是不做解析的字符串（身份解析
 //! 属未来 AgentEntity）；`solution` / `project` 存既有节点 id 形式
 //! （`solution://<path>` / `project://<path>`，solution-service 约定），
 //! 记录但**不参与**视图过滤。
+//!
+//! actor 通路（clean-batch design D5）：操作 = `OpCall`（嵌入式回执通道，
+//! D3 同款 —— 存储 offload 不阻塞信箱，spec "Message handler never blocks
+//! on storage"）；读视图 = `GetState` ask；订阅 = `WatchReq` 携 `VmHandle`
+//! 推口；绑定 = `SetWorkspaceReq` tell。旧 Envelope kind 常量退役，仅留
+//! 六个**操作 id**（结构化调用面的下拉键，非总线 kind）。
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -18,36 +25,20 @@ use std::path::PathBuf;
 /// 宿主以 `ContractId::of::<MissiveContract>()` 铸造。
 pub struct MissiveContract;
 
-// ---------- kind 常量（`missive.*` 家族，对齐 `asset.*`） ----------
+// ---------- 操作 id（结构化调用面下拉键；原 `missive.*` kind 家族） ----------
 
-/// 创建书信（ask）—— `CreateReq`。
+/// 创建书信 —— `CreateReq`。
 pub const KIND_CREATE: &str = "missive.create";
-/// 修改书信内容字段（ask）—— `UpdateReq`。
+/// 修改书信内容字段 —— `UpdateReq`。
 pub const KIND_UPDATE: &str = "missive.update";
-/// 认领（new → processing，ask）—— `ClaimReq`。
+/// 认领（new → processing）—— `ClaimReq`。
 pub const KIND_CLAIM: &str = "missive.claim";
-/// 完成阶段（new|processing → PhaseDone，ask）—— `CompleteReq`。
+/// 完成阶段（new|processing → PhaseDone）—— `CompleteReq`。
 pub const KIND_COMPLETE: &str = "missive.complete";
-/// 收口链条（PhaseDone 尾 → Done，ask）—— `FinalizeReq`。
+/// 收口链条（PhaseDone 尾 → Done）—— `FinalizeReq`。
 pub const KIND_FINALIZE: &str = "missive.finalize";
-/// 删除整条已收口链条（Done 起点，ask）—— `DeleteReq`。
+/// 删除整条已收口链条（Done 起点）—— `DeleteReq`。
 pub const KIND_DELETE: &str = "missive.delete";
-/// 操作回执（reply）—— `OpResult`。
-pub const KIND_OP_REPLY: &str = "missive.op_reply";
-/// 视图变更订阅握手（tell）—— `WatchReq`。
-pub const KIND_WATCH: &str = "missive.watch";
-/// 视图变更事件（tell，载荷自带快照）—— `MissivesChanged`。
-pub const KIND_CHANGED: &str = "missive.changed";
-/// 读当前视图（ask，冷启动补读）—— `missive.get_state`。
-pub const KIND_GET_STATE: &str = "missive.get_state";
-/// 绑定工作区（tell）—— `SetWorkspaceReq`（存储按工作区切换）。
-pub const KIND_SET_WORKSPACE: &str = "missive.set_workspace";
-
-// 服务内部 kind（不跨 GUI 边界）：
-/// `spawn_blocking` 内完成一次存储操作后 tell 自己（`StoreDone`）。
-pub(crate) const KIND_STORE_DONE: &str = "missive.store_done";
-/// 工作区绑定在阻塞池内完成（`WorkspaceOpened`）。
-pub(crate) const KIND_WORKSPACE_OPENED: &str = "missive.workspace_opened";
 
 // ---------- 状态机 ----------
 
@@ -220,9 +211,26 @@ pub struct DeleteReq {
     pub id: i64,
 }
 
-/// 视图订阅握手（对齐 asset/solution 的单订阅者形态）。
+/// 视图订阅握手（tell；对齐 asset 的单订阅者推口形态）。
+#[derive(Clone)]
+pub struct WatchReq {
+    /// 订阅者推口（VM actor 句柄包装）。
+    pub vm: VmHandle,
+}
+
+/// 读当前视图（ask，冷启动补读；无载荷）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct WatchReq;
+pub struct GetState;
+
+/// 结构化操作调用（tell + **嵌入式回执通道**，clean-batch design D3/D5）：
+/// 存储 offload 期间信箱不阻塞（spec: Message handler never blocks on
+/// storage），结果经 `reply` oneshot 直答调用方（调用方自持截止时限）。
+pub struct OpCall {
+    /// 已校验的强类型操作（与 debug 视图分发同一词汇）。
+    pub op: crate::ops::ParsedRequest,
+    /// 回执通道（服务落地/拒绝后发送；接收端 drop = 调用方已走，静默弃）。
+    pub reply: tokio::sync::oneshot::Sender<OpResult>,
+}
 
 /// 绑定/切换工作区 —— 存储文件随工作区切换。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -328,3 +336,28 @@ impl fmt::Display for OpError {
 
 /// 写操作回执：成功时携带**操作后的发布快照**（订阅者与调用方同一份）。
 pub type OpResult = Result<MissiveSnapshot, OpError>;
+
+// ---------- VM 推口（依赖方向钉死：service 不认识 vm） ----------
+
+/// 视图推送口（asset `PushPort` 同款）：服务侧只依赖本 trait，
+/// 不认识 VM actor 类型。
+pub trait PushPort: Send + Sync + 'static {
+    /// 推一帧视图变更（tell 语义，无回执）。
+    fn push(&self, event: MissivesChanged);
+}
+
+/// 订阅者句柄（`WatchReq` 携带；不透明推口）。
+#[derive(Clone)]
+pub struct VmHandle(pub std::sync::Arc<dyn PushPort>);
+
+/// 通用实现：VM actor 侧直接以 `ActorRef<Vm>` 包进来（Vm 实现
+/// `Message<MissivesChanged, Reply = ()>`）。
+impl<Vm> PushPort for kameo::actor::ActorRef<Vm>
+where
+    Vm: kameo::Actor + kameo::message::Message<MissivesChanged, Reply = ()> + Send + Sync + 'static,
+{
+    fn push(&self, event: MissivesChanged) {
+        // fail-fast: try_send 满即弃（快照单调，下一条必达 ⇒ 无旧态残留）
+        let _ = self.tell(event).try_send();
+    }
+}

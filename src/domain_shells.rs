@@ -15,7 +15,7 @@
 #![allow(dead_code)]
 
 use view_model_layer::types::Envelope;
-use view_model_layer::{AssetVM, CppVM, LuaVM, MissiveVM, SessionsVM, SolutionVM};
+use view_model_layer::{SessionsVM, SolutionVM};
 
 /// `apply` 的返回位：状态是否翻转（design D4a —— 翻转才 `notify`）。
 ///
@@ -42,25 +42,14 @@ pub struct SolutionModel {
     pub vm: SolutionVM,
 }
 
-/// asset 域壳。
-pub struct AssetModel {
-    pub vm: AssetVM,
-}
+// change asset-kameo-actor-pilot: asset 域壳退役 —— 状态住 worker 线程的
+// VM actor（view-model-layer::AssetVM actor），GUI 侧入口 = AssetDomain handle。
 
-/// lua 域壳。
-pub struct LuaModel {
-    pub vm: LuaVM,
-}
+// change clean-batch-actor-migration: lua 域壳退役 —— 状态住 worker
+// 线程的 VM actor（lua-language-service::vm），GUI 侧入口 = LuaDomain handle。
 
-/// cpp 域壳。
-pub struct CppModel {
-    pub vm: CppVM,
-}
-
-/// missive 域壳。
-pub struct MissiveModel {
-    pub vm: MissiveVM,
-}
+// change clean-batch-actor-migration: cpp 域壳退役 —— 状态住 worker
+// 线程的 VM actor（cpp-language-service::vm），GUI 侧入口 = CppDomain handle。
 
 impl Default for SessionsModel {
     fn default() -> Self {
@@ -73,34 +62,6 @@ impl Default for SolutionModel {
     fn default() -> Self {
         Self {
             vm: SolutionVM::default(),
-        }
-    }
-}
-impl Default for AssetModel {
-    fn default() -> Self {
-        Self {
-            vm: AssetVM::default(),
-        }
-    }
-}
-impl Default for LuaModel {
-    fn default() -> Self {
-        Self {
-            vm: LuaVM::default(),
-        }
-    }
-}
-impl Default for CppModel {
-    fn default() -> Self {
-        Self {
-            vm: CppVM::default(),
-        }
-    }
-}
-impl Default for MissiveModel {
-    fn default() -> Self {
-        Self {
-            vm: MissiveVM::default(),
         }
     }
 }
@@ -134,57 +95,6 @@ impl SolutionModel {
     }
 }
 
-impl AssetModel {
-    pub fn apply(&mut self, items: &[Envelope]) -> Changed {
-        if items.is_empty() {
-            return Changed(false);
-        }
-        let mut notices = Vec::new();
-        for env in items {
-            self.vm.on_event(env, &mut notices);
-        }
-        Changed(true)
-    }
-}
-
-impl LuaModel {
-    pub fn apply(&mut self, items: &[Envelope]) -> Changed {
-        if items.is_empty() {
-            return Changed(false);
-        }
-        let mut notices = Vec::new();
-        for env in items {
-            self.vm.on_event(env, &mut notices);
-        }
-        Changed(true)
-    }
-}
-
-impl CppModel {
-    pub fn apply(&mut self, items: &[Envelope]) -> Changed {
-        if items.is_empty() {
-            return Changed(false);
-        }
-        let mut notices = Vec::new();
-        for env in items {
-            self.vm.on_event(env, &mut notices);
-        }
-        Changed(true)
-    }
-}
-
-impl MissiveModel {
-    pub fn apply(&mut self, items: &[Envelope]) -> Changed {
-        if items.is_empty() {
-            return Changed(false);
-        }
-        let mut notices = Vec::new();
-        for env in items {
-            self.vm.on_event(env, &mut notices);
-        }
-        Changed(true)
-    }
-}
 
 #[cfg(test)]
 mod tests {
@@ -192,31 +102,18 @@ mod tests {
     use std::cell::Cell;
     use std::rc::Rc;
 
-    use view_model_layer::types::cpp::contract::{IndexSnapshot, KIND_CPP_INDEX_CHANGED};
-    use view_model_layer::types::cpp::{ClangdSource, IndexPhase, IndexStatus};
+    use view_model_layer::types::solution::contract::{TreeSnapshot, KIND_TREE_CHANGED};
     use gpui_kit::{AppContext, TestAppContext};
     use view_model_layer::types::{Address, Envelope, InstanceId, Payload, Route};
 
-    /// 构造一个 cpp 索引快照入站件（route/address 仅占位 —— on_event 只读
-    /// kind / corr / payload）。
-    fn cpp_index_env() -> Envelope {
+    /// 构造一个 solution 树快照入站件（route/address 仅占位 —— on_event
+    /// 只读 kind / corr / payload）。
+    fn solution_tree_env() -> Envelope {
         Envelope::new(
             Route::Instance(InstanceId(1)),
             Address::instance(InstanceId(2)),
-            KIND_CPP_INDEX_CHANGED,
-            Payload::new(IndexSnapshot {
-                status: IndexStatus {
-                    roots: vec![],
-                    file_count: 0,
-                    elapsed_ms: None,
-                    phase: IndexPhase::Idle,
-                    error: None,
-                    clangd_source: ClangdSource::Path,
-                    resolution_hint: None,
-                    configured_dir: None,
-                },
-                diagnostics: Vec::new().into(),
-            }),
+            KIND_TREE_CHANGED,
+            Payload::new(TreeSnapshot::default()),
         )
     }
 
@@ -225,20 +122,20 @@ mod tests {
     /// 同时钉 D4a 的循环体形状：`apply` 返回 Changed 才 `notify`。
     #[gpui_kit::test]
     fn unrelated_domain_flip_does_not_wake_a_domain(cx: &mut TestAppContext) {
-        let cpp = cx.new(|_| CppModel::default());
+        let solution = cx.new(|_| SolutionModel::default());
         let sessions = cx.new(|_| SessionsModel::default());
-        let cpp_wakes = Rc::new(Cell::new(0u32));
+        let solution_wakes = Rc::new(Cell::new(0u32));
         let sessions_wakes = Rc::new(Cell::new(0u32));
-        let (a, b) = (cpp_wakes.clone(), sessions_wakes.clone());
+        let (a, b) = (solution_wakes.clone(), sessions_wakes.clone());
         // Subscription 必须被持有 — 丢弃即退订。
-        let _sub_cpp = cx.update(|cx| cx.observe(&cpp, move |_, _| a.set(a.get() + 1)));
+        let _sub_solution = cx.update(|cx| cx.observe(&solution, move |_, _| a.set(a.get() + 1)));
         let _sub_sessions = cx.update(|cx| cx.observe(&sessions, move |_, _| b.set(b.get() + 1)));
 
         // D4a 循环体（生产接线 4.x 落位，此处先行钉形状）：
         // 只更新有件的域，翻转才 notify。
-        let env = cpp_index_env();
+        let env = solution_tree_env();
         let changed = cx.update(|cx| {
-            cpp.update(cx, |m, cx| {
+            solution.update(cx, |m, cx| {
                 if m.apply(std::slice::from_ref(&env)).is_changed() {
                     cx.notify();
                 }
@@ -247,7 +144,7 @@ mod tests {
         let _ = changed;
         cx.run_until_parked();
 
-        assert_eq!(cpp_wakes.get(), 1, "cpp 壳应被本域翻转唤醒一次");
+        assert_eq!(solution_wakes.get(), 1, "solution 壳应被本域翻转唤醒一次");
         assert_eq!(
             sessions_wakes.get(),
             0,
@@ -256,13 +153,13 @@ mod tests {
 
         // 幂等侧：空批次不翻转、不产生第二次唤醒。
         cx.update(|cx| {
-            cpp.update(cx, |m, cx| {
+            solution.update(cx, |m, cx| {
                 if m.apply(&[]).is_changed() {
                     cx.notify();
                 }
             })
         });
         cx.run_until_parked();
-        assert_eq!(cpp_wakes.get(), 1, "空批次不 notify（差集为空即不动作）");
+        assert_eq!(solution_wakes.get(), 1, "空批次不 notify（差集为空即不动作）");
     }
 }

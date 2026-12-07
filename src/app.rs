@@ -33,7 +33,7 @@ use crate::solution_overview::{SolutionOverviewEvent, SolutionOverviewPanel};
 use crate::theme_preference::ThemePreference;
 use crate::workspace::Workspace;
 use crate::workspace::history::History;
-use view_model_layer::types::asset::panel::AssetOverview;
+use view_model_layer::types::asset::view::AssetOverview;
 use view_model_layer::types::missive::panel::MissivesPanel;
 use pi_shell_rs::gpui_agent::terminal::GPUIAgentTerminal;
 
@@ -103,6 +103,19 @@ pub struct TerminalApp {
     pub service_layer: crate::service_layer::ServiceLayer,
     /// 节流 drain 任务; drop 会取消循环 (design D3)
     _update_task: Option<Task<()>>,
+    /// change asset-kameo-actor-pilot (design D6): asset 域 wake 前台任务
+    /// (版本翻转才 notify 面板; drop 即停)。
+    _asset_wake: Task<()>,
+    /// change clean-batch-actor-migration: missive 域 wake 前台任务
+    /// (asset 同款协议; drop 即停)。
+    _missive_wake: Task<()>,
+    /// change clean-batch-actor-migration: lua 域效果取件前台任务
+    /// (注入失败红条; debug 视图重绘由其自身 1s tick 驱动; drop 即停)。
+    _lua_wake: Task<()>,
+    /// change clean-batch-actor-migration: cpp 域效果取件前台任务
+    /// (注入/配置失败红条; 视图重绘由其自身 1s tick 驱动; drop 即停)。
+    _cpp_wake: Task<()>,
+
     /// 输入触发的快速 drain burst (design D7): 8ms×4 拍取到帧即停,
     /// 新输入 drop 旧 task 重置; 消除 50ms 主循环的相位抖动卡顿
     _input_drain_task: Option<Task<()>>,
@@ -180,6 +193,18 @@ fn platform_binding(
     )
     .expect("键位串应含合法修饰键与主键")
 }
+
+/// asset 域 wake 查检间隔 (design D6 初值; 相位 ≤ 一个查检间隔, 验收后调参)。
+pub(crate) const ASSET_WAKE_INTERVAL_MS: u64 = 16;
+
+/// missive 域 wake 查检间隔 (clean-batch, asset 同款协议)。
+pub(crate) const MISSIVE_WAKE_INTERVAL_MS: u64 = 16;
+
+/// lua 域效果取件间隔 (clean-batch; 注入失败红条相位 ≤ 一个查检间隔)。
+pub(crate) const LUA_WAKE_INTERVAL_MS: u64 = 16;
+
+/// cpp 域效果取件间隔 (clean-batch; 注入/配置失败红条)。
+pub(crate) const CPP_WAKE_INTERVAL_MS: u64 = 16;
 
 impl TerminalApp {
     /// 启动入口: 默认读全局历史文件 (design D4)。
@@ -338,8 +363,131 @@ impl TerminalApp {
                 app.update(cx, |app, cx| app.on_system_appearance_changed(window, cx));
             }
         });
+        // ---- change asset-kameo-actor-pilot (task 4.1, design D6) ----
+        // wake+snapshot 协议落地: 前台任务定时查 VM actor 快照版本,
+        // 翻转才 notify 本域面板 —— 取代 `notify_panels` 的 asset 广播臂。
+        // 定时器走 gpui 前台执行器: 测试可用 `advance_clock` 确定性驱动
+        // (log_viewer `_poll` 同款模板)。**无回调跨线程**——服务/VM 侧
+        // 永不触碰面板实体, 唤醒只表达"有新版"。
+        let asset_wake = {
+            let asset = service_layer.asset.clone();
+            let panel = asset_overview.clone();
+            cx.spawn(async move |this, cx: &mut AsyncApp| {
+                // 已绘版本 (wake 第一道门; 面板内 generation 比对是第二道门)
+                let mut painted = 0u64;
+                loop {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(ASSET_WAKE_INTERVAL_MS))
+                        .await;
+                    // 效果消息: 失败点名回显落 bus_health 红条 (旧 notice 通道)
+                    for effect in asset.take_effects() {
+                        match effect {
+                            view_model_layer::VmEffect::Notice(text) => {
+                                // 红条落 bus_health 域 (两态: 生产实体 / 测试纯值
+                                // 同走 with_bus_health_mut) + 根重绘。
+                                let _ = this.update(cx, |app, cx| {
+                                    app.service_layer.with_bus_health_mut(Some(cx), |vm| {
+                                        vm.notice = Some(text);
+                                    });
+                                    cx.notify();
+                                });
+                            }
+                        }
+                    }
+                    let v = asset.version();
+                    if v > painted {
+                        // wake→paint 之间再落版不丢: 面板同步读的是**当下
+                        // 最新**快照, 之后取回实际版本记为已绘 (第二读)。
+                        panel.update(cx, |p, cx| p.on_data_changed(cx));
+                        painted = asset.version();
+                    }
+                }
+            })
+        };
+        // ---- change clean-batch-actor-migration (task 2.4, asset 同款) ----
+        // missive 域 wake+snapshot 协议: 前台任务定时查 VM actor 快照版本,
+        // 翻转才 notify 书信面板 —— 取代 `notify_panels` 的 missive 广播臂。
+        // 本域无效果消息队列 (失败落 debug 回执/计数, 旧域同形)。
+        let missive_wake = {
+            let missive = service_layer.missive.clone();
+            let panel = missives_panel.clone();
+            cx.spawn(async move |_this, cx: &mut AsyncApp| {
+                let mut painted = 0u64;
+                loop {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(MISSIVE_WAKE_INTERVAL_MS))
+                        .await;
+                    let v = missive.version();
+                    if v > painted {
+                        // wake→paint 之间再落版不丢: 面板同步读当下最新
+                        // 快照, 之后取回实际版本记为已绘 (第二读)。
+                        panel.update(cx, |p, cx| p.on_data_changed(cx));
+                        painted = missive.version();
+                    }
+                }
+            })
+        };
+        // ---- change clean-batch-actor-migration (task 3.4) ----
+        // lua 域效果取件: 注入失败点名落 bus_health 红条 (asset 同款)。
+        // debug 视图的重绘由其自身 1s tick + 输入 observe 驱动 (既有设计),
+        // 本任务只负责效果消息 —— 无回调跨线程。
+        let lua_wake = {
+            let lua = service_layer.lua.clone();
+            cx.spawn(async move |this, cx: &mut AsyncApp| {
+                loop {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(LUA_WAKE_INTERVAL_MS))
+                        .await;
+                    for effect in lua.take_effects() {
+                        match effect {
+                            view_model_layer::LuaEffect::Notice(text) => {
+                                let _ = this.update(cx, |app, cx| {
+                                    app.service_layer.with_bus_health_mut(Some(cx), |vm| {
+                                        vm.notice = Some(text);
+                                    });
+                                    cx.notify();
+                                });
+                            }
+                        }
+                    }
+                }
+            })
+        };
+        // ---- change clean-batch-actor-migration (task 4.4) ----
+        // cpp 域效果取件: 注入/配置失败点名落 bus_health 红条。视图
+        // 重绘由其自身 1s tick 驱动 (既有设计)。
+        let cpp_wake = {
+            let cpp = service_layer.cpp.clone();
+            cx.spawn(async move |this, cx: &mut AsyncApp| {
+                loop {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(CPP_WAKE_INTERVAL_MS))
+                        .await;
+                    for effect in cpp.take_effects() {
+                        match effect {
+                            view_model_layer::CppEffect::Notice(text) => {
+                                let _ = this.update(cx, |app, cx| {
+                                    app.service_layer.with_bus_health_mut(Some(cx), |vm| {
+                                        vm.notice = Some(text);
+                                    });
+                                    cx.notify();
+                                });
+                            }
+                        }
+                    }
+                }
+            })
+        };
         let mut app = Self {
             last_handoff: None,
+            // asset 域 wake 前台任务 (drop 即停; design D6)
+            _asset_wake: asset_wake,
+            // missive 域 wake 前台任务 (drop 即停; clean-batch)
+            _missive_wake: missive_wake,
+            // lua 域效果取件任务 (drop 即停; clean-batch)
+            _lua_wake: lua_wake,
+            // cpp 域效果取件任务 (drop 即停; clean-batch)
+            _cpp_wake: cpp_wake,
             history_path,
             domain_handles,
             theme_preference_path,
@@ -919,41 +1067,33 @@ impl TerminalApp {
     // 收到本层, shell 侧只出现 `app.submit_xxx(...)` —— `grep service_layer
     // src/shell` 因此归零, 宿主也仍只认 app 的公开方法 (窄缝原则不变)。
 
-    /// 书信操作 ask (debug section 分发口)。
+    /// 书信操作命令出口 (debug section 分发口；clean-batch 后走 VM actor
+    /// 命令信箱，回执经嵌入式通道落 debug_result)。
     /// 消费方 (`App*Host`) 是 debug-only section —— release 无调用点。
     #[cfg(debug_assertions)]
     pub fn submit_missive_op(
         &mut self,
         cx: &mut Context<Self>,
-        kind: &'static str,
-        payload: Payload,
-    ) -> Result<view_model_layer::types::Corr, view_model_layer::types::RouteError> {
-        self.service_layer.submit_missive_op(Some(cx), kind, payload)
+        op: view_model_layer::types::missive::ops::ParsedRequest,
+    ) -> bool {
+        self.service_layer.submit_missive_op(Some(cx), op)
     }
 
-    /// Lua root 注入 ask。
+    /// Lua root 注入命令出口（clean-batch：失败点名经 VM 效果消息）。
     /// 消费方 (`App*Host`) 是 debug-only section —— release 无调用点。
     #[cfg(debug_assertions)]
-    pub fn submit_lua_set_roots(
-        &mut self,
-        cx: &mut Context<Self>,
-        roots: Vec<PathBuf>,
-    ) -> Result<view_model_layer::types::Corr, view_model_layer::types::RouteError> {
+    pub fn submit_lua_set_roots(&mut self, cx: &mut Context<Self>, roots: Vec<PathBuf>) -> bool {
         self.service_layer.submit_lua_set_roots(Some(cx), roots)
     }
 
-    /// Lua 符号搜索 ask。
+    /// Lua 符号搜索命令出口（失败静默）。
     /// 消费方 (`App*Host`) 是 debug-only section —— release 无调用点。
     #[cfg(debug_assertions)]
-    pub fn submit_lua_search(
-        &mut self,
-        cx: &mut Context<Self>,
-        query: String,
-    ) -> Result<view_model_layer::types::Corr, view_model_layer::types::RouteError> {
+    pub fn submit_lua_search(&mut self, cx: &mut Context<Self>, query: String) -> bool {
         self.service_layer.submit_lua_search(Some(cx), query)
     }
 
-    /// C++ root 注入 ask (ws 随 ask 携带)。
+    /// C++ root 注入命令出口 (ws 随命令携带；失败点名经 VM 效果)。
     /// 消费方 (`App*Host`) 是 debug-only section —— release 无调用点。
     #[cfg(debug_assertions)]
     pub fn submit_cpp_set_roots(
@@ -961,37 +1101,30 @@ impl TerminalApp {
         cx: &mut Context<Self>,
         roots: Vec<PathBuf>,
         workspace_dir: Option<PathBuf>,
-    ) -> Result<view_model_layer::types::Corr, view_model_layer::types::RouteError> {
+    ) -> bool {
         self.service_layer
             .submit_cpp_set_roots(Some(cx), roots, workspace_dir)
     }
 
-    /// C++ 符号搜索 ask。
+    /// C++ 符号搜索命令出口（失败静默）。
     /// 消费方 (`App*Host`) 是 debug-only section —— release 无调用点。
     #[cfg(debug_assertions)]
-    pub fn submit_cpp_search(
-        &mut self,
-        cx: &mut Context<Self>,
-        query: String,
-    ) -> Result<view_model_layer::types::Corr, view_model_layer::types::RouteError> {
+    pub fn submit_cpp_search(&mut self, cx: &mut Context<Self>, query: String) -> bool {
         self.service_layer.submit_cpp_search(Some(cx), query)
     }
 
     /// clangd 面板开面板绑定 watch (ws=None = 不绑不推)。
-    pub fn submit_cpp_watch(
-        &mut self,
-        workspace_dir: Option<PathBuf>,
-    ) -> Result<(), view_model_layer::types::RouteError> {
+    pub fn submit_cpp_watch(&mut self, workspace_dir: Option<PathBuf>) -> bool {
         self.service_layer.submit_cpp_watch(workspace_dir)
     }
 
-    /// clangd 安装目录配置 ask。
+    /// clangd 安装目录配置命令出口（失败点名经 VM 效果）。
     pub fn submit_cpp_set_clangd_path(
         &mut self,
         cx: &mut Context<Self>,
         workspace_dir: PathBuf,
         clangd_dir: PathBuf,
-    ) -> Result<view_model_layer::types::Corr, view_model_layer::types::RouteError> {
+    ) -> bool {
         self.service_layer
             .submit_cpp_set_clangd_path(Some(cx), workspace_dir, clangd_dir)
     }
@@ -1297,8 +1430,11 @@ impl TerminalApp {
     pub(crate) fn notify_panels(&self, cx: &mut Context<Self>) {
         let panel = self.solution_overview.clone();
         let console = self.console_surface.clone();
-        let asset_overview = self.asset_overview.clone();
-        let missives_panel = self.missives_panel.clone();
+        // change asset-kameo-actor-pilot (task 4.3): asset 臂退役 ——
+        // 树面板的重绘由 wake 前台任务按快照版本驱动 (design D6),
+        // 不再随全局广播。
+        // change clean-batch-actor-migration (task 2.4): missive 臂退役 ——
+        // 书信面板的重绘由 wake 前台任务按快照版本驱动 (asset 同款)。
         // 表单签 (task 3.5): 句柄字段退役 —— site 在场才 notify, 经表面
         // notify_key 单点 (预检读树镜像/行内错误读面板 — 变更须随拍重绘)。
         let center = self.surface_center.clone();
@@ -1309,9 +1445,7 @@ impl TerminalApp {
         cx.defer(move |cx| {
             panel.update(cx, |_, cx| cx.notify());
             console.update(cx, |_, cx| cx.notify());
-            // 树面板不是裸 notify: 要走"根比对→按需重扫→同步 TreeState"
-            asset_overview.update(cx, |panel, cx| panel.on_data_changed(cx));
-            missives_panel.update(cx, |panel, cx| panel.on_data_changed(cx));
+
             center.update(cx, |s, cx| s.notify_key(&sol_key, cx));
         });
     }
@@ -1418,6 +1552,21 @@ impl TerminalApp {
         let states = self.service_layer.root.states.clone();
         self.service_layer
             .sample_bus(Some(&mut *cx), pending, backlog, &states);
+        // task 5.1 (clean-batch D8): actor 路计数同拍采样 —— 四域按域归因
+        // (投递失败/ask 超时 → debug 签总线健康面可见, 不留暗账; 同脏门)。
+        let ac = self.service_layer.asset.counters();
+        let lc = self.service_layer.lua.counters();
+        let cc = self.service_layer.cpp.counters();
+        let mc = self.service_layer.missive.counters();
+        for (domain, fails, timeouts) in [
+            ("asset", ac.failed_sends, ac.ask_timeouts),
+            ("lua", lc.failed_sends, lc.ask_timeouts),
+            ("cpp", cc.failed_sends, cc.ask_timeouts),
+            ("missive", mc.failed_sends, mc.ask_timeouts),
+        ] {
+            self.service_layer
+                .sample_actor(Some(&mut *cx), domain, fails, timeouts);
+        }
         // task 2.8 (D23): 打开编排顺泵走一格 (回执同拍可见; 提交重试
         // 与超时按墙钟判, 与拍频解耦)。
         self.advance_open(cx);
@@ -1897,10 +2046,10 @@ pub(crate) mod tests {
                     .unwrap_or(0)
             })
         };
-        // 「不得启动枚举」的直接观测：`asset.register` 发送次数（GUI 侧
+        // 「不得启动枚举」的直接观测：VM 命令口 register 受理次数（GUI 侧
         // O(1) 守卫 —— 交树投影未变 ⇒ 连消息都不发）。
         let starts = |cx: &mut TestAppContext| -> u64 {
-            cx.update(|cx| app_entity.read(cx).service_layer.asset_register_sends as u64)
+            cx.update(|cx| app_entity.read(cx).service_layer.asset_register_sends() as u64)
         };
         /// 改镜像里首个 solution 节点的某个字段后重跑装配单点。
         fn mutate_and_sync(

@@ -59,10 +59,7 @@ fn pump_once_resends_watches_after_available() {
     loop {
         root.drain();
         let done = root.watch.agent_watch_sent
-            && root.watch.solution_watch_sent
-            && root.watch.lua_watch_sent
-            && root.watch.cpp_watch_sent
-            && root.watch.missive_watch_sent;
+            && root.watch.solution_watch_sent;
         if done {
             break;
         }
@@ -73,45 +70,5 @@ fn pump_once_resends_watches_after_available() {
     for _ in 0..3 {
         root.drain();
     }
-    assert!(root.watch.agent_watch_sent && root.watch.lua_watch_sent);
-}
-
-/// task 4.2 断言下移: 配置 ask 的 route_error 配对 —— **design D29**:
-/// 根不再横扫五张台账, 改由各域 `note_route_error` 自查 (corr 全局唯一
-/// ⇒ 台账互不相交)。此处钉 config 分支: 点名 label、销账、无悬挂。
-#[test]
-fn route_error_pairs_config_ledger() {
-    let dir = temp_scan("cfgerr");
-    let mut root =
-        ViewModelRoot::bootstrap(&dir, agent_service::service::agent_service_factory)
-            .expect("bootstrap");
-    let corr = {
-        use service_manager::{Corr, Payload, Route};
-        // 直接入账模拟 submit 后态 (总线往返属主 crate 集成层)
-        let c = Corr(4242);
-        root.config.pending_config.insert(c, "主题设置");
-        let from = root.listener.address().clone();
-        let _env = Envelope::new(
-            Route::Service("config-fake".into()),
-            from,
-            service_manager::KIND_ROUTE_ERROR,
-            Payload::new(service_manager::RouteError::Timeout),
-        )
-        .with_corr(c);
-        let claim = root
-            .config
-            .note_route_error(Some(c), &service_manager::RouteError::Timeout.to_string());
-        assert!(!root.config.pending_config.contains_key(&c), "配对销账");
-        match claim {
-            crate::RouteErr::Claimed(Some((_, text))) => {
-                assert!(
-                    text.contains("主题设置") && text.contains("失败"),
-                    "按 label 点名: {text}"
-                );
-            }
-            other => panic!("config 应认领并点名, 得到 {other:?}"),
-        }
-        c
-    };
-    let _ = corr;
+    assert!(root.watch.agent_watch_sent && root.watch.solution_watch_sent);
 }

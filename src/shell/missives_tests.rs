@@ -105,8 +105,8 @@ fn right_dock_hosts_asset_and_missive_tabs_with_asset_active(cx: &mut TestAppCon
 /// 4.4: 真实服务写下书信 → 镜像更新 → 面板行在真实 app 里渲染。
 #[gpui_kit::test]
 fn missive_panel_renders_a_missive_from_the_service_mirror(cx: &mut TestAppContext) {
-    use view_model_layer::types::missive::contract::{Actor, ActorType, CreateReq, KIND_CREATE};
-    use view_model_layer::types::Payload;
+    use view_model_layer::types::missive::contract::{Actor, ActorType, CreateReq};
+    use view_model_layer::types::missive::ops::ParsedRequest;
 
     let (handle, app) = open_app(cx);
     let dir = temp_ws("mirror");
@@ -131,20 +131,29 @@ fn missive_panel_renders_a_missive_from_the_service_mirror(cx: &mut TestAppConte
             app.service_layer.workspace.workspace = Some(Workspace::new(dir.clone()));
         })
     });
-    let _ = wait_until(
+    // 等绑定落地帧（清场 gen+1、开库完成 gen+1）再发写 —— 避免
+    // NoWorkspace 竞态（clean-batch 后镜像读 VM 快照口, 零泵相位）。
+    let bound_landed = wait_until(
         || {
-            cx.update(|cx| app.update(cx, |app, cx| app.poll_sessions(cx)));
-            false
+            cx.update(|cx| {
+                app.update(cx, |app, cx| {
+                    app.poll_sessions(cx);
+                    app.service_layer
+                        .missive_view(None)
+                        .is_some_and(|v| v.generation >= 2)
+                })
+            })
         },
-        Duration::from_millis(300),
+        Duration::from_secs(5),
     );
+    assert!(bound_landed, "工作区绑定应落地");
 
     cx.update(|cx| {
         app.update(cx, |app, _| {
-            app.service_layer
-                .submit_missive_op(None,
-                    KIND_CREATE,
-                    Payload::new(CreateReq {
+            assert!(
+                app.service_layer.submit_missive_op(
+                    None,
+                    ParsedRequest::Create(CreateReq {
                         title: "mirror visible".into(),
                         content: "c".into(),
                         from: Actor {
@@ -159,8 +168,9 @@ fn missive_panel_renders_a_missive_from_the_service_mirror(cx: &mut TestAppConte
                         project: None,
                         prev: None,
                     }),
-                )
-                .expect("create submit")
+                ),
+                "create 命令受理"
+            )
         })
     });
 

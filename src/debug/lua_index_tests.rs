@@ -102,7 +102,7 @@ fn wait_lua_snapshot(
     loop {
         cx.run_until_parked();
         app.update(cx, |app, cx| app.poll_sessions(cx));
-        let snap = cx.update(|cx| app.read(cx).service_layer.lua_view(None, ).cloned());
+        let snap = cx.update(|cx| app.read(cx).service_layer.lua_view(None));
         if let Some(s) = snap {
             if pred(&s) {
                 return s;
@@ -153,9 +153,10 @@ fn lua_index_section_open_dedup_and_render(cx: &mut TestAppContext) {
     // ---- 注入 ask 经 service_layer (spec: submission replaces; 用户操作
     // 一律 ask) → 服务后台索引 → 推送落镜像 ----
     app.update(cx, |app, _| {
-        app.service_layer
-            .submit_lua_set_roots(None, vec![dir.clone()])
-            .expect("注入 ask 已受理 (lua Available)");
+        assert!(
+            app.service_layer.submit_lua_set_roots(None, vec![dir.clone()]),
+            "注入命令受理 (lua Available)"
+        );
     });
     let snap = wait_lua_snapshot(cx, &app, |s| s.status.phase == IndexPhase::Idle, "Idle");
     assert_eq!(snap.status.file_count, 2, "两文件计入: {snap:?}");

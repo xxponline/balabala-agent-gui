@@ -1,12 +1,8 @@
 //! crate 内单测替身（`solution-service::testkit` 同款形态）：出站信封全量
 //! 捕获，供回执 / 视图事件 / reject 断言使用。
 
-use service_core::{
-    Address, CallFuture, Envelope, InstanceId, Messaging, Payload, Route, RouteError, RuntimeToken,
-    ServiceCtx, TaskFuture,
-};
-use std::any::Any;
-use std::sync::{Arc, Mutex};
+use service_core::{Address, CallFuture, Envelope, InstanceId, Messaging, Payload, RouteError, TaskFuture};
+use std::sync::Mutex;
 
 /// 捕获型出站能力：`tell`/`call`/`reply`/`reject` 全部落 `sent`。
 pub(crate) struct TestMessaging {
@@ -16,7 +12,8 @@ pub(crate) struct TestMessaging {
     dropped_tasks: Mutex<usize>,
 }
 
-impl TestMessaging {
+#[allow(dead_code)]
+    impl TestMessaging {
     pub fn new(id: InstanceId) -> Self {
         Self {
             id,
@@ -91,45 +88,4 @@ impl Messaging for TestMessaging {
     }
 }
 
-/// 空 runtime 载体（状态机测试不 spawn，无需真实句柄）。
-struct NullRuntime;
 
-impl RuntimeToken for NullRuntime {
-    fn handle_ptr(&self) -> *const () {
-        std::ptr::null()
-    }
-}
-
-/// 测试用 `ServiceCtx` + 捕获能力。
-pub(crate) fn test_ctx(id: u64) -> (ServiceCtx, Arc<TestMessaging>) {
-    let msg = Arc::new(TestMessaging::new(InstanceId(id)));
-    let ctx = ServiceCtx {
-        instance: InstanceId(id),
-        service: "asset".to_string().into(),
-        messaging: msg.clone(),
-        runtime_token: Arc::new(NullRuntime),
-        log: Default::default(),
-    };
-    (ctx, msg)
-}
-
-/// 构造一条 ask 信封（带 corr；`from` = 远端实例）。
-pub(crate) fn ask_env<T: Any + Send + Sync>(kind: &'static str, value: T) -> Envelope {
-    Envelope::new(
-        Route::Instance(InstanceId(99)),
-        Address::instance(InstanceId(99)),
-        kind,
-        Payload::new(value),
-    )
-    .with_corr(service_core::Corr(1))
-}
-
-/// 构造一条 tell 信封（无 corr —— 事件/回投形态）。
-pub(crate) fn tell_env<T: Any + Send + Sync>(kind: &'static str, value: T) -> Envelope {
-    Envelope::new(
-        Route::Instance(InstanceId(99)),
-        Address::instance(InstanceId(99)),
-        kind,
-        Payload::new(value),
-    )
-}
