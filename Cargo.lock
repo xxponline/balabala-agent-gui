@@ -113,6 +113,7 @@ dependencies = [
 name = "agent-service"
 version = "0.1.0"
 dependencies = [
+ "contracts",
  "crossterm",
  "gpui-kit",
  "kameo",
@@ -10510,7 +10511,10 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 name = "workspace-service"
 version = "0.1.0"
 dependencies = [
+ "arc-swap",
  "contracts",
+ "kameo",
+ "log",
  "serde",
  "serde_json",
  "service-core",

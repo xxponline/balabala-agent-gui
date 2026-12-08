@@ -21,6 +21,15 @@ serde_json = "1.0"
 # service-plugin / example-plugin 完全一致**（同一编译单元；否则 TypeId
 # 分叉 —— 那几处 Cargo.toml 注释已反复强调）。
 tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"] }
+# change workspace-kameo-migration (design D1/D4): 服务本体 = kameo actor。
+# **features 与 asset-service / service-manager / service-plugin /
+# example-plugin 完全一致**（同一编译单元; 否则 TypeId 分叉 —— 那几处
+# Cargo.toml 已反复强调）。
+kameo = "0.22.2"
+# vm 块: 版本化快照的无锁读面 (design D5; 随 vm 自 vml 搬回本 crate)
+arc-swap = "1"
+# 满载重投/终失败留痕 (design D4/D10): 走 workspace 统一 log 漏斗
+log = "0.4"
 
 # add-core-logging 3.3: 采纳 workspace print 守门
 [lints]

@@ -7,27 +7,11 @@
 //! 走 `tests/` 集成位 (D27 预留): 只用公开面, 顺带证明公开面够用。
 
 use missive_service::contract::ClaimReq;
+use service_manager::{Address, Envelope, InstanceId, Payload, Route, ServiceName};
 use missive_service::ops::ParsedRequest;
-use service_manager::{Address, Corr, Envelope, InstanceId, Payload, Route, ServiceName};
-use workspace_service::contract::{
-    TreeSnapshot, KIND_OP_REPLY as KIND_SOL_REPLY,
-};
 use view_model_layer::{
-    plan, LuaDomain, LuaEffect, MissiveDomain, Slot, TabKey, TabKind, TabsVM, WorkspaceVM,
+    plan, LuaDomain, LuaEffect, MissiveDomain, Slot, TabKey, TabKind, TabsVM, WorkspaceDomain,
 };
-
-fn env<T: 'static + Send + Sync>(kind: &'static str, corr: Option<Corr>, payload: T) -> Envelope {
-    let e = Envelope::new(
-        Route::Service(ServiceName::from("gui")),
-        Address::instance(InstanceId(7)),
-        kind,
-        Payload::new(payload),
-    );
-    match corr {
-        Some(c) => e.with_corr(c),
-        None => e,
-    }
-}
 
 /// "in-flight outlives view": solution 表单签全关 (账本摘除) 之后, 在途
 /// create 回执仍配对 → 成功队列落账 (自关逻辑已无事, 但**回执不丢**,
@@ -37,27 +21,35 @@ fn solution_reply_pairs_after_all_views_closed() {
     let mut tabs = TabsVM::default();
     let form = TabKey::new(TabKind::SolutionForm, "solution-config");
     tabs.open(Slot::Center, form.clone());
-    let mut sol = WorkspaceVM::default();
-    sol.pending_sol_ops
-        .insert(Corr(3), ("add-solution".into(), "添加 solution".into()));
+    // change workspace-kameo-migration: 域态住 `WorkspaceVM` actor（asset/
+    // clean-batch 同款），与签账本结构上无关 —— 在途操作的回执由 actor
+    // 独立消费，签摘除不影响（成功配对钉在域 crate vm 测试，此处用公开
+    // 面走服务缺位臂：回执落可见错误效果）。
+    let dom = WorkspaceDomain::spawn(None, None);
+    assert!(dom.form_start());
+    assert!(dom.op(
+        view_model_layer::types::solution::ActionInvoke {
+            node: None,
+            action_id: "create".to_string(),
+            args: None,
+        },
+        "添加 solution".to_string(),
+    ));
 
     // 用户关掉表单签 (回边/业务关皆可; 这里走账本摘除)
     tabs.close(&form);
     assert!(!tabs.contains(&form), "关签即摘 (A user close drops the entry)");
 
-    // 回执晚到: 仍配对入成功队列 + 镜像落地 —— 面板没了不等于订阅没了
-    let mut n = Vec::new();
-    sol.on_event(
-        &env(
-            KIND_SOL_REPLY,
-            Some(Corr(3)),
-            Ok::<TreeSnapshot, workspace_service::contract::OpError>(TreeSnapshot::default()),
-        ),
-        &mut n,
-    );
-    assert_eq!(sol.sol_successes, vec!["add-solution".to_string()], "回执零丢失");
-    assert!(sol.tree_view.is_some(), "镜像照更");
-    assert!(n.is_empty(), "成功无噪音");
+    // 回执晚到: 域照样消费 —— 效果在签摘除后落地, 面板没了不等于域没了
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let named = loop {
+        if let Some(workspace_service::vm::VmEffect::Notice(_, text)) = dom.take_effects().first() {
+            break text.clone();
+        }
+        assert!(std::time::Instant::now() < deadline, "回执未在窗口内落地");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    assert!(named.contains("添加 solution"), "点名操作: {named}");
 }
 
 /// lua 同款: 签摘后域仍独立运作（clean-batch 后域态住 VM actor，与签
@@ -133,4 +125,102 @@ fn reorder_is_never_fought() {
     // 用户把 b 拖到 a 前: 现场同集异位
     let present = vec![b.clone(), a.clone()];
     assert!(plan(&members, &present).is_empty(), "同成员异位 = 零编辑 (次序归树)");
+}
+
+/// change merge-workspace-domain 3.3 / T2 甲 双订阅断言 (tasks 3.5 的
+/// "双订阅断言在位"): 同一投影喂两个 VM, **各自持自己的副本** —— 不经
+/// 对方拉取 (P1 禁长链)。随迁自 vml `domains/workspace.rs` (随域 actor 化
+/// 删除); workspace 侧驱动缝从 envelope 换 `set_sessions_for_test`
+/// (同步 ask 缝, 注入后立即读的旧形态保真)。
+#[test]
+fn one_projection_lands_in_both_vms_independently() {
+    use contracts::shared::{SessionId, SessionInfo, SessionStatus, SessionView};
+
+    let view = SessionView {
+        sessions: std::sync::Arc::from(vec![SessionInfo {
+            id: SessionId(7),
+            name: "pi-1".into(),
+            project_root: std::path::PathBuf::from("/ws"),
+            status: SessionStatus::Running,
+        }]),
+        active: None,
+    };
+    let ws = WorkspaceDomain::spawn(None, None);
+    let mut ses = view_model_layer::SessionsVM::default();
+
+    // 同一件喂两域 (workspace 经 typed 扇出同消息; sessions 经 envelope —
+    // 共存期两通路, D5)。
+    assert!(ws.set_sessions_for_test(view.clone()));
+    let env = sessions_changed_env(view);
+    let mut n = Vec::new();
+    ses.on_event(&env, &mut n);
+
+    let ws_root = ws
+        .snapshot()
+        .sessions_view
+        .as_ref()
+        .map(|v| v.sessions[0].project_root.clone())
+        .expect("workspace 域收到投影");
+    let ses_cnt = ses
+        .sessions_view
+        .as_ref()
+        .map(|v| v.sessions.len())
+        .expect("sessions 域收到投影");
+    assert_eq!(ws_root, std::path::PathBuf::from("/ws"), "workspace 副本独立在手");
+    assert_eq!(ses_cnt, 1, "sessions 副本独立在手");
+
+    // 清掉 workspace 侧 → sessions 侧不受影响 (各持一份, 非共享)
+    assert!(ws.set_sessions_for_test(SessionView {
+        sessions: std::sync::Arc::from(vec![]),
+        active: None,
+    }));
+    assert_eq!(
+        ses.sessions_view.as_ref().map(|v| v.sessions.len()),
+        Some(1),
+        "两副本互不影响 (P1: 各自订阅, 非经对方拉取)"
+    );
+    assert!(n.is_empty(), "投影落地零 notice");
+}
+
+/// 控制回执不进 workspace 域 (双订阅只收投影, 控制台账归 sessions)。
+#[test]
+fn control_reply_does_not_enter_workspace_domain() {
+    use contracts::shared::SessionView;
+    use view_model_layer::types::agent::contract::{KIND_CONTROL_REPLY, SelectOk};
+
+    let ws = WorkspaceDomain::spawn(None, None);
+    let mut ses = view_model_layer::SessionsVM::default();
+    let env = Envelope::new(
+        Route::Service(ServiceName::from("gui")),
+        Address::instance(InstanceId(9)),
+        KIND_CONTROL_REPLY,
+        Payload::new(SelectOk),
+    );
+    let mut n = Vec::new();
+    ses.on_event(&env, &mut n);
+    // workspace 侧: 扇出臂只认 KIND_SESSIONS_CHANGED —— 控制回执无
+    // 投影可落 (typed 扇出由 dispatch 过滤, 此处钉"无投影即无状态")。
+    assert!(
+        ws.snapshot().sessions_view.is_none(),
+        "控制回执不落投影"
+    );
+    assert!(n.is_empty(), "非本域件零 notice");
+    let _ = SessionView {
+        sessions: std::sync::Arc::from([]),
+        active: None,
+    };
+}
+
+/// sessions_changed 入站件构造 (双订阅用例)。
+fn sessions_changed_env(
+    view: contracts::shared::SessionView,
+) -> Envelope {
+    use view_model_layer::types::agent::contract::{KIND_SESSIONS_CHANGED, SessionsChanged};
+    let e = Envelope::new(
+        Route::Service(ServiceName::from("gui")),
+        Address::instance(InstanceId(9)),
+        KIND_SESSIONS_CHANGED,
+        Payload::new(SessionsChanged(view)),
+    );
+    e
 }

@@ -31,14 +31,9 @@ use view_model_layer::types::agent::contract::AgentContract;
 #[cfg(test)]
 use view_model_layer::types::ContractId;
 // change solution-service task 2.2: Solution/Project 域服务接入（design D1）。
-use view_model_layer::types::solution::contract::{
-    ActionInvoke, KIND_ACTION as KIND_SOL_ACTION, KIND_LOAD, OpResult as SolOpResult, TreeSnapshot,
-};
+use view_model_layer::types::solution::contract::TreeSnapshot;
 // test-only: repo_badge 门面已随 3.3 join 迁 VM 退役 (渲染断言走
 // `repo-badge-{key}-{state}` 锚点) —— `RepoState` 导入随之退役。
-// test-only: 回执错误配对断言 (git 完成用例在函数内自带 use)。
-#[cfg(test)]
-use view_model_layer::types::solution::contract::OpError as SolOpError;
 // change asset-kameo-actor-pilot (task 2.4): asset 域退出 envelope 通路 —
 // kind 常量与 ask 提交面随整对迁移退役; 面板镜像读 VM actor 快照口。
 use view_model_layer::types::asset::contract::AssetRegistration;
@@ -62,7 +57,7 @@ use view_model_layer::types::missive::contract::{MissiveSnapshot, OpResult as Mi
 use view_model_layer::{
     BusHealthVM, CorePing, CorePong, CppDomain, InboundBatch, LuaDomain, MissiveDomain, RouteErr,
     SessionsVM,
-    SinkRef, ThemePrefVM, ViewModelRoot, WorkspaceVM, push_notice,
+    SinkRef, ThemePrefVM, ViewModelRoot, WorkspaceDomain, WorkspaceSnapshot, push_notice,
 };
 use gpui_kit::App;
 #[cfg(not(test))]
@@ -70,6 +65,7 @@ use gpui_kit::{AppContext, Entity};
 // 旧 API 面保留: `crate::service_layer::CtrlOp` 路径不变 (app.rs 等现读点)。
 pub use view_model_layer::CtrlOp;
 use std::future::Future;
+use std::sync::Arc;
 use std::path::{Path, PathBuf};
 
 // task 1.2/1.3 已迁 `view_model_layer` 的项：`CtrlOp`（上方 pub use）、
@@ -126,12 +122,9 @@ pub struct ServiceLayer {
     /// (change asset-kameo-actor-pilot: asset 受理计数移
     /// `view_model_layer::AssetCounters` —— 见 `asset_register_sends()` 等
     /// 方法; 旧 cfg(test) 字段随实体壳退役。)
-    /// 测试观测面：`solution.action` 发送次数 —— task 5.1 会话前置门
-    /// （design D3 路线 A; agent-worktree-sessions D2 删前清场）的判据：
-    /// 有会话（任何状态, 含 Exited）拦下 ⇒ 本计数不增；无任何会话放行
-    /// ⇒ 增 1。[`Self::submit_action`] 是 solution 动作的唯一写入口。
-    #[cfg(test)]
-    pub(crate) sol_action_sends: usize,
+    // change workspace-kameo-migration: `sol_action_sends`（envelope 发送
+    // 计数）随 `submit_action` 退役 —— 门判据改读
+    // `workspace.counters().op_sends`（domain 命令口同步计数, asset 同款）。
     /// 测试注入覆盖已单源化搬入 `WorkspaceVM::tree_view_override`
     /// (change merge-workspace-domain 3.3: join 住 VM, 抗踩保护同处)。
     /// **六服务域值载体（仅测试构建）** —— design D29。
@@ -168,11 +161,10 @@ pub struct ServiceLayer {
     pub theme_pref: Entity<ThemePrefVM>,
     #[cfg(test)]
     pub theme_pref: ThemePrefVM,
-    /// 工作区域（task 2.6）：打开编排 `LoadState` + 折叠集 + 历史判决。
-    #[cfg(not(test))]
-    pub workspace: Entity<WorkspaceVM>,
-    #[cfg(test)]
-    pub workspace: WorkspaceVM,
+    /// workspace 域 handle（change workspace-kameo-migration D8, asset 同款）：
+    /// 状态住 `WorkspaceVM` actor；本字段是 GUI 侧唯一入口（快照读 / 命令
+    /// 出口 / 效果取件 / 观测计数）—— actor 句柄无 gpui，两态合一。
+    pub workspace: WorkspaceDomain,
     /// 总线健康域（task 5.5, design D14）：采样 + 脏门 + notice 两件套。
     #[cfg(not(test))]
     pub bus_health: Entity<BusHealthVM>,
@@ -210,7 +202,7 @@ impl ServiceLayer {
     // （`project-name-{root}`），改 canon 会让锚点失配、破断言零改写。
 
     /// 树快照 → 门比较键：`(project 名, [canon worktree 路径], canon root)`。
-    fn gate_projects_of(snap: &TreeSnapshot) -> Vec<(String, Vec<PathBuf>, PathBuf)> {
+    pub(crate) fn gate_projects_of(snap: &TreeSnapshot) -> Vec<(String, Vec<PathBuf>, PathBuf)> {
         let canon = crate::host::canonicalize_or_self;
         snap.hierarchy
             .iter()
@@ -226,7 +218,7 @@ impl ServiceLayer {
     }
 
     /// 会话投影 → 门比较键：`(会话名, canon project_root)`。
-    fn gate_sessions_of(view: &SessionView) -> Vec<(String, PathBuf)> {
+    pub(crate) fn gate_sessions_of(view: &SessionView) -> Vec<(String, PathBuf)> {
         let canon = crate::host::canonicalize_or_self;
         view.sessions
             .iter()
@@ -237,26 +229,10 @@ impl ServiceLayer {
     /// 从 VM 的 raw 快照重建门比较键并回写（canon 在此 = shell 侧 IO）。
     ///
     /// 树读 `override.or(tree_view)` —— 与 [`WorkspaceVM::ws_view`] 同源
-    /// （注入覆盖优先，不被服务首推空快照踩掉）。无树/无投影 → 键清空 →
-    /// 门放行，与旧 `tree_view()?` / `sessions_view()?` 的早退语义等价。
-    fn refresh_gate_keys(&mut self, cx: Option<&mut App>) {
-        let (snap, view) = {
-            let vm = self.workspace_of(cx.as_deref());
-            (
-                vm.tree_view_override
-                    .as_ref()
-                    .or(vm.tree_view.as_ref())
-                    .cloned(),
-                vm.sessions_view.clone(),
-            )
-        };
-        let projects = snap.as_ref().map(Self::gate_projects_of).unwrap_or_default();
-        let sessions = view.as_ref().map(Self::gate_sessions_of).unwrap_or_default();
-        self.with_workspace_mut(cx, |vm| {
-            vm.gate_projects = projects;
-            vm.gate_sessions = sessions;
-        });
-    }
+    // change workspace-kameo-migration (D5 细化): `refresh_gate_keys` 落
+    // 字段的事件边界刷新退役 —— 门的唯一消费点是 delete-worktree invoke,
+    // 比较键在 invoke 边界（shell, canon 是 IO）从快照现算作参数（D26:
+    // 事件边界先规范后入参,语义不变）。下方两个纯函数留作该边界的键源。
 
     //
     // 生产 = 实体壳（`Entity::read` / `Entity::update`，翻转才 `notify`
@@ -363,40 +339,10 @@ impl ServiceLayer {
         }
     }
 
-    /// `workspace` 域读口（共享借用）。
-    pub fn workspace_of<'a>(&'a self, cx: Option<&'a App>) -> &'a WorkspaceVM {
-        #[cfg(not(test))]
-        {
-            self.workspace.read(cx.expect("生产侧读 workspace 域必须带 cx"))
-        }
-        #[cfg(test)]
-        {
-            let _ = cx;
-            &self.workspace
-        }
-    }
-
-    /// `workspace` 域写口（独占借用）。
-    pub fn with_workspace_mut<R>(
-        &mut self,
-        cx: Option<&mut App>,
-        f: impl FnOnce(&mut WorkspaceVM) -> R,
-    ) -> R {
-        #[cfg(not(test))]
-        {
-            // R4: 翻转才 notify 本域订阅者。
-            self.workspace
-                .update(cx.expect("生产侧写 workspace 域必须带 cx"), |vm, cx| {
-                    let out = f(vm);
-                    cx.notify();
-                    out
-                })
-        }
-        #[cfg(test)]
-        {
-            let _ = cx;
-            f(&mut self.workspace)
-        }
+    /// `workspace` 域读口：版本化快照（无锁；spawn 即发布首版，恒有值）。
+    /// 读点机械换载体 —— 快照字段与旧 `WorkspaceVM` 逐字保形。
+    pub fn workspace_of(&self, _cx: Option<&App>) -> Arc<WorkspaceSnapshot> {
+        self.workspace.snapshot()
     }
 
     /// `bus_health` 域读口（共享借用）。
@@ -551,6 +497,8 @@ impl ServiceLayer {
         // task 1.2 薄壳装配: 状态已随五件套迁 ViewModelRoot, 本函数只剩
         // 工厂选择与壳装配 (root 内含 transport + 六域 + GUI 域初始值)。
         let root = ViewModelRoot::bootstrap(scan_dir, factory)?;
+        // workspace 域 handle 先取 (root 随后移入本结构)
+        let workspace = root.workspace.clone();
         // asset 域 handle 随根装配 (VM actor 已在 worker 线程起, design D5)
         let asset = root.asset.clone();
         // missive 域 handle 随根装配 (clean-batch, asset 同款)
@@ -562,8 +510,8 @@ impl ServiceLayer {
         // 3.4 (B2): 总线发送口注入 workspace 域 —— VM 作为节点自己发信
         // (route 解析到当前实例, 同旧 manager.tell)。回执地址取 GUI 参与者
         // (listener), 保证回执路径与旧实现一致。
-        let router = root.manager.router().clone();
-        let addr = root.listener.address().clone();
+        let _router = root.manager.router().clone();
+        let _addr = root.listener.address().clone();
         Ok(ServiceLayer {
             root,
             #[cfg(not(test))]
@@ -578,24 +526,11 @@ impl ServiceLayer {
             theme_pref: cx.new(|_| ThemePrefVM::default()),
             #[cfg(test)]
             theme_pref: ThemePrefVM::default(),
-            #[cfg(not(test))]
-            workspace: cx.new(|_| WorkspaceVM {
-                router: Some(router.clone()),
-                addr: Some(addr.clone()),
-                ..WorkspaceVM::default()
-            }),
-            #[cfg(test)]
-            workspace: WorkspaceVM {
-                router: Some(router),
-                addr: Some(addr),
-                ..WorkspaceVM::default()
-            },
+            workspace,
             #[cfg(not(test))]
             bus_health: cx.new(|_| BusHealthVM::default()),
             #[cfg(test)]
             bus_health: BusHealthVM::default(),
-            #[cfg(test)]
-            sol_action_sends: 0,
         })
     }
 
@@ -628,42 +563,30 @@ impl ServiceLayer {
     pub fn dispatch(&mut self, cx: Option<&mut App>, batch: &InboundBatch) -> Vec<(Option<String>, String)> {
         let mut cx = cx;
         // 3.2: 本拍树/会话投影是否落地 —— 落了才重建门比较键 (省掉无关拍的 canon)。
-        let mut gate_dirty = false;
         let mut notices: Vec<(Option<String>, String)> = batch.notices.clone();
         for env in &batch.sessions {
             self.with_sessions_mut(cx.as_deref_mut(), |vm| vm.on_event(env, &mut notices));
-            // 双订阅 (T2 甲): agent 投影同时喂 workspace 域 —— 两 VM 各自
-            // 收同一件, 不经对方拉取 (P1 禁长链)。控制回执只归 sessions。
+            // 双订阅 (T2 甲 / D5 扇出): agent 投影**同一归组点**另发 typed
+            // tell 直达 workspace actor —— 两 VM 各自从 transport 取数, 不经
+            // 对方拉取 (P1 禁长链; 控制回执只归 sessions, 不进本域)。
             if env.kind == view_model_layer::types::agent::contract::KIND_SESSIONS_CHANGED {
-                self.with_workspace_mut(cx.as_deref_mut(), |vm| vm.on_event(env, &mut notices));
-                gate_dirty = true; // 会话投影变了 → 门键同源重建
+                if let Ok(changed) = env.downcast::<view_model_layer::types::agent::contract::SessionsChanged>() {
+                    self.workspace.sessions(changed.0.clone());
+                }
             }
         }
-        for env in &batch.solution {
-            self.with_workspace_mut(cx.as_deref_mut(), |vm| vm.on_event(env, &mut notices));
-            // 3.2 方案 1: 树镜像可能变了 → 门比较键需在**事件边界**重建
-            // (canon 是 IO, 只能住 shell; 结果作参数回写 VM)。
-            gate_dirty = true;
-        }
-        // change asset-kameo-actor-pilot (task 2.4): asset 桶随整对迁移退役
-        // —— 服务推送经 typed tell 直达 VM actor, 不再过泵。
-        // change clean-batch-actor-migration: lua/cpp 桶随整对迁移退役 ——
-        // 服务推送经 typed tell 直达 VM actor, 不再过泵。
-        // change clean-batch-actor-migration: missive 桶随整对迁移退役 ——
-        // 服务推送经 typed tell 直达 VM actor, 不再过泵。
+        // change workspace-kameo-migration: solution 桶随整对迁移退役 ——
+        // 树变更/git 完成经 typed push 直达 VM actor, 不再经 Listener/泵。
+        // change asset/clean-batch: asset/lua/cpp/missive 桶同前退役。
         for env in batch.transport.iter().filter(|e| e.kind == KIND_ROUTE_ERROR) {
             let msg = env
                 .downcast::<view_model_layer::types::RouteError>()
                 .map(|e| e.to_string())
                 .unwrap_or_else(|_| "route error".to_string());
             let corr = env.corr;
-            let mut claim = RouteErr::Unclaimed;
-            if let RouteErr::Unclaimed = claim {
-                claim = self.with_sessions_mut(cx.as_deref_mut(), |vm| vm.note_route_error(corr, &msg));
-            }
-            if let RouteErr::Unclaimed = claim {
-                claim = self.with_workspace_mut(cx.as_deref_mut(), |vm| vm.note_route_error(corr, &msg));
-            }
+            // change workspace-kameo-migration: workspace 操作台账蒸发
+            // (OpCall 嵌入式回执, D3) —— route error 只剩 sessions 认领。
+            let claim = self.with_sessions_mut(cx.as_deref_mut(), |vm| vm.note_route_error(corr, &msg));
             match claim {
                 RouteErr::Claimed(Some(n)) => notices.push(n),
                 RouteErr::Claimed(None) => {}
@@ -675,11 +598,6 @@ impl ServiceLayer {
             self.with_bus_health_mut(cx.as_deref_mut(), |vm| {
                 push_notice(&mut vm.queue, action.as_deref(), text);
             });
-        }
-        // 3.2 方案 1: 事件边界重建门比较键 (canon = shell 侧 IO, 结果作
-        // 参数回写 VM —— spec: external facts enter as parameters)。
-        if gate_dirty {
-            self.refresh_gate_keys(cx);
         }
         Vec::new()
     }
@@ -759,44 +677,18 @@ impl ServiceLayer {
         self.with_sessions_mut(cx, |vm| vm.note_live(live));
     }
 
-    /// solution 动作 ask 通道（design D6 写入口单点 / D7 路由键）：
-    /// 统一发 `solution.action`，台账记 `(action_id, label)` — 回执配对后
-    /// **按 id 路由、label 只进显示文案**（改文案不得改行为）。
-    /// 回执/route_error 由 `pump` 配对，失败入 notice；成功回执自带树快照
-    /// 进镜像。
-    pub fn submit_action(
-        &mut self,
-        cx: Option<&mut App>,
-        action_id: &str,
-        node: Option<String>,
-        args: Option<Payload>,
-        label: &str,
-    ) -> Result<Corr, view_model_layer::types::RouteError> {
-        #[cfg(test)]
-        {
-            self.sol_action_sends += 1;
-        }
-        let corr = self.root.listener.submit(
-            Route::Service("solution".into()),
-            KIND_SOL_ACTION,
-            Payload::new(ActionInvoke {
-                node,
-                action_id: action_id.to_string(),
-                args,
-            }),
-        )?;
-        self.with_workspace_mut(cx, |vm| {
-            vm.pending_sol_ops
-                .insert(corr, (action_id.to_string(), label.to_string()));
-        });
-        Ok(corr)
-    }
+    // change workspace-kameo-migration (D3): `submit_action`（envelope ask +
+    // corr 台账）随操作台账蒸发 —— 用户动作经 `WorkspaceDomain::op` 命令
+    // 进 VM, VM 内 ask 服务（嵌入式回执）, 配对结构上成立。
 
-    /// 当前项目树镜像（视图/交树渲染源；`tree_changed` 快照 + 操作回执）。
-    #[allow(dead_code)] // 视图读取在 5.x 接线
-    pub fn tree_view<'a>(&'a self, cx: Option<&'a App>) -> Option<&'a TreeSnapshot> {
-        let vm = self.workspace_of(cx);
-        vm.tree_view_override.as_ref().or(vm.tree_view.as_ref())
+    /// 当前项目树镜像（视图/交树渲染源；快照克隆 —— actor 化后无驻留
+    /// 引用可借）。注入覆盖优先（抗踩语义与旧 `tree_view_override` 逐字）。
+    pub fn tree_view(&self, cx: Option<&App>) -> Option<TreeSnapshot> {
+        let snap = self.workspace_of(cx);
+        snap.tree_view_override
+            .as_ref()
+            .or(snap.tree_view.as_ref())
+            .cloned()
     }
 
     /// **资产视图镜像**（change asset-service task 4.2; actor 化后继任）。
@@ -982,10 +874,9 @@ impl ServiceLayer {
     /// 抗踩语义)。
     #[cfg(test)]
     pub(crate) fn set_tree_view_for_test(&mut self, snap: TreeSnapshot) {
-        self.workspace.tree_view_override = Some(snap.clone());
-        self.workspace.tree_view = Some(snap);
-        // 同源: 注入即重建门比较键 (不经 dispatch, 否则门看不见注入值)。
-        self.refresh_gate_keys(None);
+        // actor 化: 注入经命令 (VM 内双写 override+真镜像, 抗踩语义同旧;
+        // 门比较键改 invoke 边界现算 —— 不再需要注入即重建)。
+        self.workspace.set_tree_override_for_test(Some(snap));
     }
 
     /// 测试缝: 注入会话投影 (同 `set_tree_view_for_test` 的同源理由 —
@@ -997,45 +888,14 @@ impl ServiceLayer {
         view: view_model_layer::types::agent::contract::SessionView,
     ) {
         self.sessions.sessions_view = Some(view.clone());
-        self.workspace.sessions_view = Some(view);
-        // 同源: 注入即重建门比较键 (方案 1)。
-        self.refresh_gate_keys(None);
+        // 双订阅 (T2 甲): workspace 侧经 typed 扇出落同一份 raw 投影
+        // (D5: 与 dispatch 扇出同消息; 测试缝同步落态 —— 注入后立即读
+        // 的旧形态保真)。
+        self.workspace.set_sessions_for_test(view);
     }
 
     /// solution load ask（打开链路；**pull 模式纪律**——回执经泵落
     /// [`Self::take_load_result`] 由调用点轮询拉取，不经 oneshot await：
-    /// 确定性测试调度器禁止外线程唤醒，design D8）。
-    pub fn submit_solution_load(
-        &mut self,
-        cx: Option<&mut App>,
-        payload: Payload,
-    ) -> Result<Corr, view_model_layer::types::RouteError> {
-        let corr = self
-            .root.listener
-            .submit(Route::Service("solution".into()), KIND_LOAD, payload)?;
-        self.with_workspace_mut(cx, |vm| vm.pending_loads.insert(corr));
-        Ok(corr)
-    }
-
-    /// 按 corr 取走一条 load 回执（打开链路轮询）。
-    pub fn take_load_result(
-        &mut self,
-        cx: Option<&mut App>,
-        corr: Corr,
-    ) -> Option<SolOpResult> {
-        self.with_workspace_mut(cx, |vm| {
-            let ix = vm.load_results.iter().position(|(c, _)| *c == corr)?;
-            Some(vm.load_results.remove(ix).1)
-        })
-    }
-
-    /// 放弃一条 load（超时收尾：摘台账，迟到回执将被无主丢弃）。
-    pub fn abandon_load(&mut self, cx: Option<&mut App>, corr: Corr) {
-        self.with_workspace_mut(cx, |vm| {
-            vm.pending_loads.remove(&corr);
-        });
-    }
-
     /// 取走失败 notice `(action_id, 文案)`（app 消费 → `app.service_layer.bus_health.notice`;
     /// action_id 供表单签行内错误路由 — design D7）。
     #[allow(dead_code)] // task 3.2 app.service_layer.bus_health.notice 接线
@@ -1048,10 +908,15 @@ impl ServiceLayer {
         self.with_sessions_mut(cx, |vm| std::mem::take(&mut vm.successes))
     }
 
-    /// 取走 solution 操作成功回执的 **action_id**（表单签自关消费 —
-    /// design D7: 按 id 配对, 不按 label 文案）。
+    /// 读取 + 消费 solution 操作成功回执（表单签自关 —— design D7: 按 id
+    /// 配对, 不按 label 文案）。读走快照克隆, 再发消费命令只删读到的那批
+    /// (落账与消费之间新到的成功留给下一拍, 不丢)。
     pub fn take_sol_successes(&mut self, cx: Option<&mut App>) -> Vec<String> {
-        self.with_workspace_mut(cx, |vm| std::mem::take(&mut vm.sol_successes))
+        let ids = self.workspace_of(cx.as_deref()).sol_successes.clone();
+        if !ids.is_empty() {
+            self.workspace.consume_successes(&ids);
+        }
+        ids
     }
 
     /// 当前会话投影镜像（workspace-overview/active 渲染源）。
@@ -1136,11 +1001,13 @@ mod tests {
         dir
     }
 
-    /// change merge-workspace-domain 3.2 方案 1: 门比较键在**事件边界**
-    /// canonicalize —— raw 保持原样 (渲染/行 id 用), 键才是 canon 后的。
-    /// 没有这条钉, "canon 落地" 无从得知 (门测试用假路径, canon 恒为恒等)。
+    /// change merge-workspace-domain 3.2 方案 1 + workspace-kameo-migration
+    /// D5 细化: 门比较键在**调用边界** canonicalize —— raw 保持原样
+    /// (渲染/行 id 用), 键才是 canon 后的。落字段的事件边界刷新已退役,
+    /// 键源 = 本纯函数 (invoke 边界从快照现算)。没有这条钉, "canon 落地"
+    /// 无从得知 (门测试用假路径, canon 恒为恒等)。
     #[test]
-    fn refresh_gate_keys_canonicalizes_raw_paths() {
+    fn gate_projects_of_canonicalizes_raw_paths() {
         use view_model_layer::types::solution::{
             ProjectDesc, ProjectNode, SolutionItem, SolutionNode, TreeSnapshot,
         };
@@ -1151,8 +1018,7 @@ mod tests {
         // 同一目录的**非 canonical 拼写** (含 `.` 段) —— 字符串与真值不同。
         let raw_root = dir.join(".").join("proj");
 
-        let mut layer = ServiceLayer::bootstrap(&dir, None).expect("bootstrap");
-        layer.workspace.tree_view = Some(TreeSnapshot {
+        let snap = TreeSnapshot {
             solutions: std::sync::Arc::from(vec![]),
             hierarchy: std::sync::Arc::from(vec![SolutionNode {
                 item: SolutionItem::Simple {
@@ -1171,12 +1037,10 @@ mod tests {
                 }]),
                 actions: std::sync::Arc::from([]),
             }]),
-        });
+        };
 
-        layer.refresh_gate_keys(None);
-
-        let vm = layer.workspace_of(None);
-        let key_root = &vm.gate_projects[0].2;
+        let projects = ServiceLayer::gate_projects_of(&snap);
+        let key_root = &projects[0].2;
         assert_ne!(
             key_root, &raw_root,
             "比较键必须 canonicalize (raw 带 `.` 段, 与真值不同串)"
@@ -1186,12 +1050,12 @@ mod tests {
             &crate::host::canonicalize_or_self(&raw_root),
             "canon 语义与宿主能力一致"
         );
+        // raw 不被动 (行 id 锚点保全 —— 方案 1 的核心不变量)
         assert_eq!(
-            &vm.tree_view.as_ref().unwrap().hierarchy[0].projects[0].desc.root,
-            &raw_root,
-            "raw 字段不动 —— 行 id/渲染仍用原串 (断言零改写的前提)"
+            snap.hierarchy[0].projects[0].desc.root, raw_root,
+            "raw 字段原样 (渲染/行 id 用)"
         );
-        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
@@ -1607,15 +1471,19 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// change solution-service task 2.2 验证：create/configure 后树变更
-    /// 通知到达且镜像更新（含注册门控对 handoff 的收缩）。
+    /// change solution-service task 2.2 验证 → workspace-kameo-migration
+    /// (D2/D3): `open(path)` 单 ask 落镜像（watch 随首次 ask 自动握手）；
+    /// create/configure 经 VM 命令 → typed push 直达镜像（含注册门控对
+    /// handoff 的收缩）。断言体零改写, 驱动缝从 envelope ask 换命令。
     #[test]
     fn solution_tree_changed_reaches_mirror() {
         use view_model_layer::types::solution::contract::{
-            ACTION_CONFIGURE_REGISTER, ACTION_CREATE, ConfigureReq, CreateReq, LoadReq,
+            ACTION_CONFIGURE_REGISTER, ACTION_CREATE, ConfigureReq, CreateReq,
         };
 
         let dir = temp_scan("sol-mirror");
+        // open 含 probe (marker 校验, D2 合一) —— 测试根须是合法工作区。
+        crate::project_model::create_workspace_files(&dir).expect("写 marker");
         let mut layer = ServiceLayer::bootstrap(&dir, None).expect("bootstrap");
         assert!(
             layer.manager.has_service(&"solution".into()),
@@ -1627,89 +1495,78 @@ mod tests {
             "core.fake + agent + solution + asset + lua + cpp + missives"
         );
 
-        // solution Available + watch 握手 → 首推全量快照进镜像
+        // open 命令: probe+load 合一 → 快照落镜像 (design D2)
+        assert!(layer.workspace.open(dir.clone()), "open 命令受理");
         assert!(
             wait_until(
                 || {
                     layer.pump();
-                    layer.workspace.tree_view.is_some()
+                    layer.workspace_of(None).workspace.is_some()
+                        && layer.workspace_of(None).tree_view.is_some()
                 },
                 Duration::from_secs(3)
             ),
-            "watch 握手后首推快照进镜像: {:?}",
+            "open 落定 (绑定 + 镜像): {:?}",
             layer.states
-        );
-
-        // 绑定工作区 (design D5): create 的落盘目标来自 load 绑定,
-        // 不再随请求带 workspace_dir — 不先 load 就 create 会拿到
-        // "no workspace bound"。
-        let load_corr = layer
-            .submit_solution_load(None, Payload::new(LoadReq {
-                workspace_dir: dir.clone(),
-            }))
-            .expect("submit load");
-        assert!(
-            wait_until(
-                || {
-                    layer.pump();
-                    layer.take_load_result(None, load_corr).is_some()
-                },
-                Duration::from_secs(3)
-            ),
-            "load 落定 (绑定)"
         );
 
         // create: 真实项目目录（simple item 的 path 必须存在）
         let proj = dir.join("proj");
         std::fs::create_dir_all(&proj).unwrap();
-        layer
-            .submit_action(None,
-                ACTION_CREATE,
-                None,
-                Some(Payload::new(CreateReq {
-                    path: proj.clone(),
-                    register_to_asset_manager: None,
-                    git_enabled: None,
-                })),
-                "创建 solution",
-            )
-            .expect("submit create");
+        assert!(
+            layer.workspace.op(
+                view_model_layer::types::solution::ActionInvoke {
+                    node: None,
+                    action_id: ACTION_CREATE.to_string(),
+                    args: Some(Payload::new(CreateReq {
+                        path: proj.clone(),
+                        register_to_asset_manager: None,
+                        git_enabled: None,
+                    })),
+                },
+                "创建 solution".to_string(),
+            ),
+            "create 命令受理"
+        );
         assert!(
             wait_until(
                 || {
                     layer.pump();
-                    matches!(layer.workspace.tree_view, Some(ref t) if t.tree().projects.len() == 1)
+                    matches!(layer.workspace_of(None).tree_view, Some(ref t) if t.tree().projects.len() == 1)
                 },
                 Duration::from_secs(3)
             ),
             "create 后树变更通知到达且镜像更新"
         );
         assert_eq!(
-            layer.workspace.tree_view.as_ref().unwrap().handoff().projects.len(),
+            layer.workspace_of(None).tree_view.as_ref().unwrap().handoff().projects.len(),
             1,
             "默认双 true: 交树含新 project"
         );
 
         // configure: 关注册 → handoff 收缩, 全量集保留 (spec: Asset
         // registration flag gates project handoff)
-        layer
-            .submit_action(None,
-                ACTION_CONFIGURE_REGISTER,
-                // 目标单源 = node (design D4); 值在 args
-                Some(view_model_layer::types::solution::solution_node_id(&proj)),
-                Some(Payload::new(ConfigureReq {
-                    register_to_asset_manager: Some(false),
-                    git_enabled: None,
-                })),
-                "配置 solution",
-            )
-            .expect("submit configure");
+        assert!(
+            layer.workspace.op(
+                view_model_layer::types::solution::ActionInvoke {
+                    // 目标单源 = node (design D4); 值在 args
+                    node: Some(view_model_layer::types::solution::solution_node_id(&proj)),
+                    action_id: ACTION_CONFIGURE_REGISTER.to_string(),
+                    args: Some(Payload::new(ConfigureReq {
+                        register_to_asset_manager: Some(false),
+                        git_enabled: None,
+                    })),
+                },
+                "配置 solution".to_string(),
+            ),
+            "configure 命令受理"
+        );
         assert!(
             wait_until(
                 || {
                     layer.pump();
                     matches!(
-                        layer.workspace.tree_view,
+                        layer.workspace_of(None).tree_view,
                         Some(ref t) if t.handoff().projects.is_empty() && t.tree().projects.len() == 1
                     )
                 },
@@ -1836,12 +1693,15 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// change solution-git-worktree 5.2: `KIND_GIT_OP_FINISHED` 收包 →
-    /// 成功/失败两态各出一条以 action_id 命名的 notice；无 corr 事件
-    /// 不进销账表 → 迟到无死信噪音 (design D1)。
+    /// change solution-git-worktree 5.2 → workspace-kameo-migration D3/D4:
+    /// git 完成事件改 typed push 直达 VM —— 旧 envelope 注入属**退役面**
+    /// （归 transport 桶不接、不落死信、不出 notice）；action_id 点名与
+    /// 文案断言随实现迁 `workspace-service::vm` 测试（VM 是 notice 的
+    /// 新产地），此处钉 layer 级：新通路的失败 notice 经效果队列出、
+    /// 以 action_id 为路由键。
     #[test]
-    fn git_op_finished_produces_notice_without_dead_letter() {
-        use view_model_layer::types::solution::contract::{GitOpFinished, KIND_GIT_OP_FINISHED};
+    fn git_op_finished_envelope_is_retired_and_op_notices_name_action() {
+        use view_model_layer::types::solution::contract::{ACTION_PULL, GitOpFinished};
 
         let dir = temp_scan("git-finished");
         let mut layer = ServiceLayer::bootstrap(&dir, None).expect("bootstrap");
@@ -1856,153 +1716,68 @@ mod tests {
             "solution 服务应可用"
         );
 
-        let inject = |layer: &mut ServiceLayer, done: GitOpFinished| {
-            layer
-                .root.manager
-                .tell(Envelope::new(
-                    Route::Instance(layer.listener.id()),
-                    Address::instance(layer.solution_id),
-                    KIND_GIT_OP_FINISHED,
-                    Payload::new(done),
-                ))
-                .expect("inject git op finished");
+        // ① 旧 kind 注入: 退役面 → transport 桶静默消费, 零死信零 notice
+        let _ = layer.root.manager.tell(Envelope::new(
+            Route::Instance(layer.listener.id()),
+            Address::instance(layer.solution_id),
+            "solution.git_op_finished",
+            Payload::new(GitOpFinished {
+                action_id: ACTION_PULL.to_string(),
+                target: "/ws/proj".into(),
+                ok: true,
+                detail: String::new(),
+                statuses: Vec::new(),
+            }),
+        ));
+        for _ in 0..5 {
+            layer.pump();
+        }
+        assert!(
+            layer.take_notices(None).is_empty(),
+            "退役 kind 不出 notice (typed 直达取代)"
+        );
+        assert!(
+            !layer
+                .root
+                .manager
+                .dead_letters()
+                .iter()
+                .any(|d| d.kind == "solution.git_op_finished"),
+            "退役 kind 不落死信 (transport 静默消费)"
+        );
+
+        // ② 新通路: 操作失败 → VM 效果以 action_id 点名 (D7 路由按 id)
+        assert!(
+            layer.workspace.op(
+                view_model_layer::types::solution::ActionInvoke {
+                    node: Some(view_model_layer::types::solution::solution_node_id(
+                        std::path::Path::new("/gone/proj"),
+                    )),
+                    action_id: ACTION_PULL.to_string(),
+                    args: None,
+                },
+                "拉取".to_string(),
+            ),
+            "op 命令受理"
+        );
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        let notice = loop {
+            if let Some(view_model_layer::WsVmEffect::Notice(action, text)) =
+                layer.workspace.take_effects().into_iter().find(|e| {
+                    matches!(e, view_model_layer::WsVmEffect::Notice(_, _))
+                })
+            {
+                break (action, text);
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "操作失败效果未在窗口内落地"
+            );
+            layer.pump();
+            std::thread::sleep(std::time::Duration::from_millis(5));
         };
-
-        // 成功态 → notice 点名 action + 目标
-        inject(
-            &mut layer,
-            GitOpFinished {
-                action_id: "git.pull".into(),
-                target: "/ws/proj".into(),
-                ok: true,
-                detail: String::new(),
-                statuses: Vec::new(),
-            },
-        );
-        assert!(
-            wait_until(
-                || {
-                    layer.pump();
-                    !layer.bus_health.queue.is_empty()
-                },
-                Duration::from_secs(3)
-            ),
-            "成功事件应出 notice"
-        );
-        let (action, text) = layer.take_notices(None).pop().expect("notice 在场");
-        assert_eq!(action.as_deref(), Some("git.pull"), "路由键 = action_id");
-        assert!(
-            text.starts_with("拉取完成") && text.contains("/ws/proj"),
-            "文案用 label (D5): {text}"
-        );
-
-        // 成功带 detail（merge 摘要）→ 一并上屏 (spec: reports the result)
-        inject(
-            &mut layer,
-            GitOpFinished {
-                action_id: "git.pull".into(),
-                target: "/ws/proj".into(),
-                ok: true,
-                detail: "Fast-forward".into(),
-                statuses: Vec::new(),
-            },
-        );
-        assert!(
-            wait_until(
-                || {
-                    layer.pump();
-                    !layer.bus_health.queue.is_empty()
-                },
-                Duration::from_secs(3)
-            ),
-            "带 detail 的成功事件应出 notice"
-        );
-        let (_, text) = layer.take_notices(None).pop().expect("notice 在场");
-        assert!(text.contains("Fast-forward"), "成功 detail 上屏: {text}");
-
-        // 未知 id → 回退裸 id（未来新动作不崩文案）
-        inject(
-            &mut layer,
-            GitOpFinished {
-                action_id: "git.future_op".into(),
-                target: "/ws/proj".into(),
-                ok: false,
-                detail: "boom".into(),
-                statuses: Vec::new(),
-            },
-        );
-        assert!(
-            wait_until(
-                || {
-                    layer.pump();
-                    !layer.bus_health.queue.is_empty()
-                },
-                Duration::from_secs(3)
-            ),
-            "未知 id 事件应出 notice"
-        );
-        let (_, text) = layer.take_notices(None).pop().expect("notice 在场");
-        assert!(
-            text.starts_with("git.future_op失败"),
-            "未知 id 回退裸 id: {text}"
-        );
-
-        // 失败态 → notice 点名 action + stderr 摘要
-        inject(
-            &mut layer,
-            GitOpFinished {
-                action_id: "git.push".into(),
-                target: "/ws/proj".into(),
-                ok: false,
-                detail: "remote rejected: non-fast-forward".into(),
-                statuses: Vec::new(),
-            },
-        );
-        assert!(
-            wait_until(
-                || {
-                    layer.pump();
-                    !layer.bus_health.queue.is_empty()
-                },
-                Duration::from_secs(3)
-            ),
-            "失败事件应出 notice"
-        );
-        let (action, text) = layer.take_notices(None).pop().expect("notice 在场");
-        assert_eq!(action.as_deref(), Some("git.push"));
-        assert!(
-            text.starts_with("推送失败") && text.contains("non-fast-forward"),
-            "文案用 label (D5): {text}"
-        );
-
-        // 迟到/无 corr: 事件不进 pending 表 → 零死信 (design D1)
-        let dead_before = layer.manager.dead_letters().len();
-        inject(
-            &mut layer,
-            GitOpFinished {
-                action_id: "git.pull".into(),
-                target: "/ws/proj".into(),
-                ok: true,
-                detail: String::new(),
-                statuses: Vec::new(),
-            },
-        );
-        assert!(
-            wait_until(
-                || {
-                    layer.pump();
-                    !layer.bus_health.queue.is_empty()
-                },
-                Duration::from_secs(3)
-            ),
-            "重复事件照常出 notice"
-        );
-        layer.take_notices(None);
-        assert_eq!(
-            layer.manager.dead_letters().len(),
-            dead_before,
-            "无 corr 事件不得产生死信噪音"
-        );
+        assert_eq!(notice.0.as_deref(), Some(ACTION_PULL), "路由键 = action_id");
+        assert!(notice.1.contains("拉取失败"), "{}", notice.1);
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -2012,13 +1787,17 @@ mod tests {
     /// 同步销账（design D7: id 路由, label 只进文案）；load 台账与无 corr
     /// 两支不受影响。
     ///
-    /// 投递保真：带 corr 的 `tell` 走 router `complete()` 销账 → 按 pending
-    /// 表投进提交者邮箱 —— 与真实超时路径（5s 定时器 `tx.try_send`）同一条
-    /// 链。故先发**真 ask** 造出 pending（载荷类型对不上 → 服务第一支
-    /// `reject` 静默丢弃, 不抢先回执），再合成 route_error 完成它；不等 5s。
+    /// change solution-service → workspace-kameo-migration D3: 操作台账
+    /// （corr 配对）随 OpCall 嵌入式回执蒸发 —— route_error 只剩跨域
+    /// （sessions/兜底）臂。本测试改钉等价可观察行为:
+    /// ① 操作失败 → 效果以 action_id 点名（原支 1 的点名语义）;
+    /// ② 打开失败 → 落 `open_failure` 统一收口, **不出 notice**（原支 2
+    ///    "打开链路统一收口"语义）; ③ 无 corr route_error → 兜底文案不变。
     #[test]
-    fn route_error_pairs_solution_action_ledger() {
-        let dir = temp_scan("route-error-sol");
+    fn workspace_failures_name_actions_and_open_failure_stays_quiet() {
+        use view_model_layer::types::solution::contract::ACTION_PULL;
+
+        let dir = temp_scan("route-err");
         let mut layer = ServiceLayer::bootstrap(&dir, None).expect("bootstrap");
         assert!(
             wait_until(
@@ -2032,16 +1811,6 @@ mod tests {
         );
         layer.take_notices(None);
 
-        let ask = |layer: &mut ServiceLayer, kind: &'static str| -> Corr {
-            layer
-                .root.listener
-                .submit(
-                    Route::Service("solution".into()),
-                    kind,
-                    Payload::new(CorePing(1)), // 类型对不上 → 服务 reject, pending 留存
-                )
-                .expect("ask 应急切成功 (服务 Available)")
-        };
         let inject_error = |layer: &mut ServiceLayer, corr: Option<Corr>| {
             let env = Envelope::new(
                 Route::Instance(layer.listener.id()),
@@ -2056,61 +1825,67 @@ mod tests {
             layer.manager.tell(env).expect("route_error 投递");
         };
 
-        // 支 1: solution 动作台账 → 点名 notice + 台账销账
-        let corr = ask(&mut layer, KIND_SOL_ACTION);
-        layer
-            .workspace.pending_sol_ops
-            .insert(corr, ("git.pull".into(), "拉取".into()));
-        inject_error(&mut layer, Some(corr));
+        // 支 1: 操作失败 (目标不存在) → 效果点名 action_id + label (D7)
         assert!(
-            wait_until(
-                || {
-                    layer.pump();
-                    !layer.bus_health.queue.is_empty()
+            layer.workspace.op(
+                view_model_layer::types::solution::ActionInvoke {
+                    node: Some(view_model_layer::types::solution::solution_node_id(
+                        std::path::Path::new("/gone/proj"),
+                    )),
+                    action_id: ACTION_PULL.to_string(),
+                    args: None,
                 },
-                Duration::from_secs(3)
+                "拉取".to_string(),
             ),
-            "route_error 应出点名 notice"
+            "op 命令受理"
         );
-        let (action, text) = layer.take_notices(None).pop().expect("notice 在场");
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        let notice = loop {
+            let effects = layer.workspace.take_effects();
+            if let Some(view_model_layer::WsVmEffect::Notice(action, text)) =
+                effects.into_iter().find(|e| {
+                    matches!(e, view_model_layer::WsVmEffect::Notice(_, _))
+                })
+            {
+                break (action, text);
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "操作失败效果未在窗口内落地"
+            );
+            layer.pump();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
         assert_eq!(
-            action.as_deref(),
-            Some("git.pull"),
+            notice.0.as_deref(),
+            Some(ACTION_PULL),
             "路由键 = action_id (D7)"
         );
-        assert!(
-            text.contains("拉取失败") && text.contains("timed out"),
-            "{text}"
-        );
-        assert!(
-            layer.workspace.pending_sol_ops.is_empty(),
-            "route_error 配对后台账不悬挂 (防泄漏)"
-        );
+        assert!(notice.1.contains("拉取失败"), "{}", notice.1);
 
-        // 支 2: load 台账 → 回执队列收 Err, 不出 notice (打开链路统一收口)
-        let load_corr = layer
-            .submit_solution_load(None, Payload::new(CorePing(1)))
-            .expect("load ask 应急切成功");
-        inject_error(&mut layer, Some(load_corr));
-        assert!(
-            wait_until(
-                || {
-                    layer.pump();
-                    layer.workspace.load_results.iter().any(|(c, _)| *c == load_corr)
-                },
-                Duration::from_secs(3)
-            ),
-            "load 链路 route_error 应进回执队列"
-        );
-        assert!(layer.take_notices(None).is_empty(), "load 支不出 notice");
-        match layer.take_load_result(None, load_corr) {
-            Some(Err(SolOpError::Persist(t))) => {
-                assert!(t.contains("solution 服务请求失败"), "{t}")
+        // 支 2: 打开失败 (无 marker) → open_failure 统一收口, 不出 notice
+        let bare = temp_scan("route-err-bare"); // 无 marker
+        assert!(layer.workspace.open(bare.clone()), "open 命令受理");
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            layer.pump();
+            let snap = layer.workspace_of(None);
+            if snap.open_failure.is_some() {
+                break;
             }
-            other => panic!("load 回执应是 Persist 错, 实际: {:?}", other.map(|_| "ok")),
+            assert!(
+                std::time::Instant::now() < deadline,
+                "打开失败未在窗口内落 open_failure"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
         }
+        assert!(
+            layer.take_notices(None).is_empty(),
+            "打开链路失败收口在 open_failure, 不进 notice 队列"
+        );
+        let _ = layer.workspace.take_effects(); // Fatal 效果由 shell 消费, 此处清场
 
-        // 支 3: 无 corr → 兜底文案 (action = None), 不误配台账
+        // 支 3: 无 corr → 兜底文案 (action = None), 不误配 (dispatch 臂原样)
         inject_error(&mut layer, None);
         assert!(
             wait_until(

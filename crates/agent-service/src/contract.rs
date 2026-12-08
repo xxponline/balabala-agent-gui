@@ -1,13 +1,14 @@
 //! 消息契约（design D3）：kind 常量与载荷类型——GUI 与 `AgentService`
-//! 之间唯一的共享词汇。全部类型宿主同二进制（非 dylib 边界，不进
-//! `contracts`）；payload 经 `Payload::Typed(Arc<..>)` 零拷贝透传。
+//! 之间唯一的共享词汇。除跨域共享七件（会话投影/关闭动词，change
+//! workspace-kameo-migration D7 迁 `contracts::shared`，下方 re-export
+//! 保路径）外，全部类型宿主同二进制（非 dylib 边界，不进 `contracts`）；
+//! payload 经 `Payload::Typed(Arc<..>)` 零拷贝透传。
 
 use kameo::actor::ActorRef;
 use pi_shell_rs::gpui_agent::actor::RpcActor;
 use pi_shell_rs::rpc::client::CommandSender;
 use serde_json::Value;
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use crate::pairing::TerminalSink;
 
@@ -19,41 +20,13 @@ use crate::pairing::TerminalSink;
 pub struct AgentContract;
 
 // ---------- 身份与投影 ----------
-
-/// 会话稳定身份（服务分配；`gpui EntityId` 消亡后的替代，design D4）。
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
-pub struct SessionId(pub u64);
-
-impl std::fmt::Display for SessionId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.0)
-    }
-}
-
-/// 会话语义状态（与旧 GUI `SessionStatus` 同义，随 change 移入服务侧）：
-/// `Starting`（已创建无输出）→ `Running`（已有输出）→ `Exited`（io 终止）。
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum SessionStatus {
-    Starting,
-    Running,
-    Exited,
-}
-
-/// 单会话清单项（列表/徽章/状态栏渲染源）。
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SessionInfo {
-    pub id: SessionId,
-    pub name: String,
-    pub project_root: PathBuf,
-    pub status: SessionStatus,
-}
-
-/// 全量会话投影（`sessions_changed` 事件载荷 = 快照，零回程，D10）。
-#[derive(Clone, Debug)]
-pub struct SessionView {
-    pub sessions: Arc<[SessionInfo]>,
-    pub active: Option<SessionId>,
-}
+//
+// 七件跨域共享词汇迁 `contracts::shared`（change workspace-kameo-migration
+// D7，ActionDesc 先例）：workspace 域 VM 双订阅/清场消费它们，共享类型
+// 不住单一服务。原路径 re-export，全仓既有 use 零改写。
+pub use contracts::shared::{
+    CloseReq, KIND_CLOSE, SessionId, SessionInfo, SessionStatus, SessionView, SessionsChanged,
+};
 
 // ---------- 控制（GUI → 服务，一律 ask，D6） ----------
 
@@ -61,7 +34,6 @@ pub struct SelectReq(pub SessionId);
 pub struct CreateReq {
     pub root: PathBuf,
 }
-pub struct CloseReq(pub SessionId);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SelectOk;
@@ -81,10 +53,6 @@ pub type ControlResult<T> = Result<T, ControlErr>;
 
 /// watch 握手载荷（订阅身份取信封 `from`，不走载荷，D3）。
 pub struct WatchReq;
-
-/// 会话投影事件（事件自带快照）。
-#[derive(Clone, Debug)]
-pub struct SessionsChanged(pub SessionView);
 
 // ---------- attach 配对（embed-gpui-agent-terminal task 2.3, design D4） ----------
 
@@ -123,7 +91,6 @@ impl std::fmt::Debug for AttachOk {
 
 pub const KIND_SELECT: &str = "select";
 pub const KIND_CREATE: &str = "create";
-pub const KIND_CLOSE: &str = "close";
 pub const KIND_WATCH: &str = "watch";
 /// attach 配对登记（ask → `ControlResult<AttachOk>`，task 2.3 / design D4）。
 pub const KIND_ATTACH: &str = "attach";

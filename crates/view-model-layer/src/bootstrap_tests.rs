@@ -58,8 +58,9 @@ fn pump_once_resends_watches_after_available() {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
     loop {
         root.drain();
-        let done = root.watch.agent_watch_sent
-            && root.watch.solution_watch_sent;
+        // change workspace-kameo-migration: workspace watch 改 typed
+        // (VM ensure_service 自持) —— envelope 握手只剩 agent。
+        let done = root.watch.agent_watch_sent;
         if done {
             break;
         }
@@ -70,5 +71,5 @@ fn pump_once_resends_watches_after_available() {
     for _ in 0..3 {
         root.drain();
     }
-    assert!(root.watch.agent_watch_sent && root.watch.solution_watch_sent);
+    assert!(root.watch.agent_watch_sent);
 }

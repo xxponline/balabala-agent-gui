@@ -128,7 +128,7 @@ fn missive_panel_renders_a_missive_from_the_service_mirror(cx: &mut TestAppConte
     // 走 app 的工作区同步单点（poll_sessions → sync_missive_workspace）。
     cx.update(|cx| {
         app.update(cx, |app, _| {
-            app.service_layer.workspace.workspace = Some(Workspace::new(dir.clone()));
+            app.service_layer.workspace.set_workspace_for_test(Some(Workspace::new(dir.clone())));
         })
     });
     // 等绑定落地帧（清场 gen+1、开库完成 gen+1）再发写 —— 避免

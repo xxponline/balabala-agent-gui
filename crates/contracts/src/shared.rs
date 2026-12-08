@@ -79,3 +79,56 @@ pub struct ActionChild {
     /// 点击时作为 invoke 的 node 回传（如 worktree 裸路径）。
     pub node: String,
 }
+
+// ---------- 会话投影与关闭动词（change workspace-kameo-migration D7） ----------
+//
+// **为何在本 crate**：workspace 域 VM（双订阅 agent 投影、B2 清场直调）
+// 搬进 workspace-service crate 后需要这组词汇；共享类型不住单一服务
+// （ActionDesc 同款原则），否则 workspace-service 会对 agent-service 形成
+// 编译期依赖。agent-service `contract.rs` 原路径 re-export，既有 use
+// 路径零改写。全部 std-only 自包含，守本 crate 零依赖纪律。
+
+/// 会话稳定身份（服务分配；`gpui EntityId` 消亡后的替代，design D4）。
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
+pub struct SessionId(pub u64);
+
+impl std::fmt::Display for SessionId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+/// 会话语义状态（与旧 GUI `SessionStatus` 同义，随 change 移入服务侧）：
+/// `Starting`（已创建无输出）→ `Running`（已有输出）→ `Exited`（io 终止）。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SessionStatus {
+    Starting,
+    Running,
+    Exited,
+}
+
+/// 单会话清单项（列表/徽章/状态栏渲染源）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionInfo {
+    pub id: SessionId,
+    pub name: String,
+    pub project_root: std::path::PathBuf,
+    pub status: SessionStatus,
+}
+
+/// 全量会话投影（`sessions_changed` 事件载荷 = 快照，零回程，D10）。
+#[derive(Clone, Debug)]
+pub struct SessionView {
+    pub sessions: std::sync::Arc<[SessionInfo]>,
+    pub active: Option<SessionId>,
+}
+
+/// 关闭单会话（控制动词；workspace 域 B2 清场跨域消费）。
+pub struct CloseReq(pub SessionId);
+
+/// 会话投影事件（事件自带快照）。
+#[derive(Clone, Debug)]
+pub struct SessionsChanged(pub SessionView);
+
+/// 关闭动词的 Envelope kind（追踪/分发用，不依赖 TypeId，D5）。
+pub const KIND_CLOSE: &str = "close";

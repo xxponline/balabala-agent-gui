@@ -15,7 +15,7 @@
 #![allow(dead_code)]
 
 use view_model_layer::types::Envelope;
-use view_model_layer::{SessionsVM, WorkspaceVM};
+use view_model_layer::SessionsVM;
 
 /// `apply` 的返回位：状态是否翻转（design D4a —— 翻转才 `notify`）。
 ///
@@ -37,11 +37,9 @@ pub struct SessionsModel {
     pub vm: SessionsVM,
 }
 
-/// workspace 域壳（change merge-workspace-domain 3.1: 原 solution 域壳
-/// `SolutionModel` 随 SolutionVM 并入 WorkspaceVM 而改型改名）。
-pub struct WorkspaceModel {
-    pub vm: WorkspaceVM,
-}
+// change workspace-kameo-migration: `WorkspaceModel`（实体壳循环体的
+// workspace 半边）随域 actor 化退役 —— workspace 态住 `WorkspaceVM`
+// actor, 唤醒由版本号两道门兑现（asset wake 同款），不再有实体订阅链。
 
 // change asset-kameo-actor-pilot: asset 域壳退役 —— 状态住 worker 线程的
 // VM actor（view-model-layer::AssetVM actor），GUI 侧入口 = AssetDomain handle。
@@ -56,13 +54,6 @@ impl Default for SessionsModel {
     fn default() -> Self {
         Self {
             vm: SessionsVM::default(),
-        }
-    }
-}
-impl Default for WorkspaceModel {
-    fn default() -> Self {
-        Self {
-            vm: WorkspaceVM::default(),
         }
     }
 }
@@ -83,18 +74,6 @@ impl SessionsModel {
     }
 }
 
-impl WorkspaceModel {
-    pub fn apply(&mut self, items: &[Envelope]) -> Changed {
-        if items.is_empty() {
-            return Changed(false);
-        }
-        let mut notices = Vec::new();
-        for env in items {
-            self.vm.on_event(env, &mut notices);
-        }
-        Changed(true)
-    }
-}
 
 
 #[cfg(test)]
@@ -103,64 +82,88 @@ mod tests {
     use std::cell::Cell;
     use std::rc::Rc;
 
-    use view_model_layer::types::solution::contract::{TreeSnapshot, KIND_TREE_CHANGED};
     use gpui_kit::{AppContext, TestAppContext};
     use view_model_layer::types::{Address, Envelope, InstanceId, Payload, Route};
 
-    /// 构造一个 solution 树快照入站件（route/address 仅占位 —— on_event
-    /// 只读 kind / corr / payload）。
-    fn workspace_tree_env() -> Envelope {
-        Envelope::new(
-            Route::Instance(InstanceId(1)),
-            Address::instance(InstanceId(2)),
-            KIND_TREE_CHANGED,
-            Payload::new(TreeSnapshot::default()),
-        )
-    }
-
     /// spec 场景 "An unrelated domain flip does not wake a domain"：
-    /// 泵给一个域落索引快照 → 只有该域的壳被唤醒，另一域的订阅链不动。
-    /// 同时钉 D4a 的循环体形状：`apply` 返回 Changed 才 `notify`。
+    /// 一个域翻转 → 只有该域的订阅链被唤醒，另一域不动。
+    /// change workspace-kameo-migration 改代：workspace 态住 actor（实体壳
+    /// 退役），其"唤醒"= 版本号翻转（wake 第一道门），与 sessions 实体的
+    /// 订阅链结构上隔离 —— 两侧各自钉一遍。
     #[gpui_kit::test]
     fn unrelated_domain_flip_does_not_wake_a_domain(cx: &mut TestAppContext) {
-        let workspace = cx.new(|_| WorkspaceModel::default());
         let sessions = cx.new(|_| SessionsModel::default());
-        let workspace_wakes = Rc::new(Cell::new(0u32));
         let sessions_wakes = Rc::new(Cell::new(0u32));
-        let (a, b) = (workspace_wakes.clone(), sessions_wakes.clone());
+        let b = sessions_wakes.clone();
         // Subscription 必须被持有 — 丢弃即退订。
-        let _sub_workspace = cx.update(|cx| cx.observe(&workspace, move |_, _| a.set(a.get() + 1)));
         let _sub_sessions = cx.update(|cx| cx.observe(&sessions, move |_, _| b.set(b.get() + 1)));
 
-        // D4a 循环体（生产接线 4.x 落位，此处先行钉形状）：
-        // 只更新有件的域，翻转才 notify。
-        let env = workspace_tree_env();
-        let changed = cx.update(|cx| {
-            workspace.update(cx, |m, cx| {
+        // workspace 半边 = actor: 命令落态 → 版本翻转 (无实体订阅链可醒)
+        let ws = view_model_layer::WorkspaceDomain::spawn(None, None);
+        let v0 = ws.version();
+        assert!(ws.set_workspace_for_test(Some(
+            view_model_layer::Workspace::new(std::path::PathBuf::from("/ws"))
+        )));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while ws.version() == v0 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "workspace 版本未翻转"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(
+            sessions_wakes.get(),
+            0,
+            "workspace 域翻转不得唤醒 sessions 壳的订阅链"
+        );
+
+        // sessions 半边 = 实体: 落件翻转 → 唤醒一次, workspace 版本不再动
+        let v1 = ws.version();
+        let env = sessions_tree_env();
+        cx.update(|cx| {
+            sessions.update(cx, |m, cx| {
                 if m.apply(std::slice::from_ref(&env)).is_changed() {
                     cx.notify();
                 }
             })
         });
-        let _ = changed;
         cx.run_until_parked();
-
-        assert_eq!(workspace_wakes.get(), 1, "workspace 壳应被本域翻转唤醒一次");
-        assert_eq!(
-            sessions_wakes.get(),
-            0,
-            "异域翻转不得唤醒 sessions 壳的订阅链"
-        );
+        assert_eq!(sessions_wakes.get(), 1, "sessions 壳应被本域翻转唤醒一次");
+        assert_eq!(ws.version(), v1, "sessions 翻转不得动 workspace 版本");
 
         // 幂等侧：空批次不翻转、不产生第二次唤醒。
         cx.update(|cx| {
-            workspace.update(cx, |m, cx| {
+            sessions.update(cx, |m, cx| {
                 if m.apply(&[]).is_changed() {
                     cx.notify();
                 }
             })
         });
         cx.run_until_parked();
-        assert_eq!(workspace_wakes.get(), 1, "空批次不 notify（差集为空即不动作）");
+        assert_eq!(sessions_wakes.get(), 1, "空批次不 notify（差集为空即不动作）");
+    }
+
+    /// sessions 域入站件（sessions_changed 快照; route/address 占位 ——
+    /// on_event 只读 kind/payload）。
+    fn sessions_tree_env() -> Envelope {
+        use view_model_layer::types::agent::contract::{
+            KIND_SESSIONS_CHANGED, SessionId, SessionInfo, SessionStatus, SessionsChanged,
+            SessionView,
+        };
+        Envelope::new(
+            Route::Instance(InstanceId(1)),
+            Address::instance(InstanceId(2)),
+            KIND_SESSIONS_CHANGED,
+            Payload::new(SessionsChanged(SessionView {
+                sessions: std::sync::Arc::from(vec![SessionInfo {
+                    id: SessionId(1),
+                    name: "pi-1".into(),
+                    project_root: std::path::PathBuf::from("/ws"),
+                    status: SessionStatus::Running,
+                }]),
+                active: None,
+            })),
+        )
     }
 }

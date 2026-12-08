@@ -46,7 +46,7 @@ pub fn boot(cx: &mut TestAppContext, w: f32, h: f32) -> (AnyWindowHandle, Entity
 pub fn open_app(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<TerminalApp>) {
     let (handle, app) = boot(cx, 1000., 600.);
     app.update(cx, |app, _| {
-        app.service_layer.workspace.workspace = None;
+        app.service_layer.workspace.set_workspace_for_test(None);
     });
     (handle, app)
 }
@@ -95,6 +95,7 @@ pub fn open_app_sized(
 }
 
 /// 中心 tab 组 (panels 预序, active_ix) —— 签序断言的观测口。
+#[allow(dead_code)] // 消费方随 workspace-kameo-migration 测试换代
 pub fn center_tabs(
     cx: &mut TestAppContext,
     app: &Entity<TerminalApp>,
@@ -117,6 +118,7 @@ pub fn center_tabs(
 }
 
 /// console 面板 id (换底后 = 容器, task 2.4 口径随现场)。
+#[allow(dead_code)] // 消费方随 workspace-kameo-migration 测试换代
 pub fn console_id(cx: &mut TestAppContext, app: &Entity<TerminalApp>) -> PanelId {
     cx.update(|cx| PanelId::from(app.read(cx).console_surface.entity_id()))
 }

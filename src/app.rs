@@ -5,8 +5,7 @@
 //! `open_failure` 记录 + 正式构建对话框退出。
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
-use view_model_layer::LoadResolved;
+use std::time::Duration;
 
 use gpui_kit::base::dock::PanelId;
 use gpui_kit::component::dock::{DockArea, DockPlacement};
@@ -21,17 +20,15 @@ use view_model_layer::types::{Payload, Route};
 // solution-overview 2.5/3.x: create 经 `solution.action` 单点 (design D6),
 // 回执按 action_id 路由 (design D7)
 use view_model_layer::types::solution::contract::{
-    ACTION_CREATE as SOL_ACTION_CREATE, CreateReq as SolCreateReq, LoadReq, ProjectTree,
-    TreeSnapshot,
+    ACTION_CREATE as SOL_ACTION_CREATE, CreateReq as SolCreateReq, ProjectTree,
 };
 
-use crate::project_model::{self, MarkerStatus};
+use crate::project_model::{self};
 use crate::center::{OpenObject, active_center_panel_id};
 use crate::service_layer::CtrlOp;
 use crate::shell;
 use crate::workspace_overview::{WorkspaceOverviewEvent, WorkspaceOverviewPanel};
 use crate::theme_preference::ThemePreference;
-use crate::workspace::Workspace;
 use crate::launcher::history::{History, push_mru};
 use view_model_layer::types::asset::view::AssetOverview;
 use view_model_layer::types::missive::panel::MissivesPanel;
@@ -106,6 +103,9 @@ pub struct TerminalApp {
     /// change asset-kameo-actor-pilot (design D6): asset 域 wake 前台任务
     /// (版本翻转才 notify 面板; drop 即停)。
     _asset_wake: Task<()>,
+    /// change workspace-kameo-migration (design D8): workspace 域 wake
+    /// 前台任务 (版本号两道门驱动本域面板重绘)。
+    _workspace_wake: Task<()>,
     /// change clean-batch-actor-migration: missive 域 wake 前台任务
     /// (asset 同款协议; drop 即停)。
     _missive_wake: Task<()>,
@@ -121,9 +121,8 @@ pub struct TerminalApp {
     _input_drain_task: Option<Task<()>>,
     /// 进行中的异步文件夹/确认对话任务 (design D8; 换新对话框时旧任务被取消)
     _dialog_task: Option<Task<()>>,
-    /// 在途工作区打开任务 (begin_open 独立存根 — 不能与对话任务互顶,
-    /// 否则 picker 回调里触发的 begin_open 会取消自己)
-    _open_task: Option<Task<()>>,
+    // change workspace-kameo-migration: `_open_task`（后台 probe 存根）
+    // 随打开合一退役 —— 打开任务住 VM actor 的 spawn, 不占 app 存根。
     /// task 2.8 (D23): 打开失败的延后弹框位 —— `advance_open` 在 lease 内
     /// 只记不弹, 50ms 主循环 / 8ms burst 在 update 返回后取走执行
     /// `surface_fatal` (D8: 阻塞对话框不得位于 update 内)。测试构建
@@ -196,6 +195,10 @@ fn platform_binding(
 
 /// asset 域 wake 查检间隔 (design D6 初值; 相位 ≤ 一个查检间隔, 验收后调参)。
 pub(crate) const ASSET_WAKE_INTERVAL_MS: u64 = 16;
+
+/// change workspace-kameo-migration (design D8): workspace 域 wake 查检
+/// 间隔 (asset 同款协议; 版本号两道门, 相位 ≤ 一个查检间隔)。
+pub(crate) const WORKSPACE_WAKE_INTERVAL_MS: u64 = 16;
 
 /// missive 域 wake 查检间隔 (clean-batch, asset 同款协议)。
 pub(crate) const MISSIVE_WAKE_INTERVAL_MS: u64 = 16;
@@ -398,6 +401,35 @@ impl TerminalApp {
                 }
             })
         };
+        // ---- change workspace-kameo-migration (design D8) ----
+        // workspace 域 wake: 前台任务定时查 VM actor 快照版本, 翻转才
+        // 重绘本域面板 (旧 dispatch→notify_panels 广播臂的继任)。效果消息
+        // (notice/打开落地/弹框) 由泵拍 `on_workspace_effects` 取件 (节奏
+        // 与旧轮询等价, notice 时序不变)。定时器走 gpui 前台执行器:
+        // 测试 `advance_clock` 确定性驱动 (asset 同款)。
+        let workspace_wake = {
+            let ws = service_layer.workspace.clone();
+            cx.spawn(async move |this, cx: &mut AsyncApp| {
+                // 已绘版本 (wake 第一道门)
+                let mut painted = 0u64;
+                loop {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(
+                            WORKSPACE_WAKE_INTERVAL_MS,
+                        ))
+                        .await;
+                    let v = ws.version();
+                    if v > painted {
+                        // wake→paint 之间再落版不丢: 面板同步读当下最新
+                        // 快照, 之后取回实际版本记为已绘 (第二读)。
+                        let _ = this.update(cx, |app, cx| {
+                            app.notify_panels(cx);
+                        });
+                        painted = ws.version();
+                    }
+                }
+            })
+        };
         // ---- change clean-batch-actor-migration (task 2.4, asset 同款) ----
         // missive 域 wake+snapshot 协议: 前台任务定时查 VM actor 快照版本,
         // 翻转才 notify 书信面板 —— 取代 `notify_panels` 的 missive 广播臂。
@@ -476,6 +508,8 @@ impl TerminalApp {
             last_handoff: None,
             // asset 域 wake 前台任务 (drop 即停; design D6)
             _asset_wake: asset_wake,
+            // workspace 域 wake 前台任务 (drop 即停; D8)
+            _workspace_wake: workspace_wake,
             // missive 域 wake 前台任务 (drop 即停; clean-batch)
             _missive_wake: missive_wake,
             // lua 域效果取件任务 (drop 即停; clean-batch)
@@ -488,7 +522,6 @@ impl TerminalApp {
             _update_task: None,
             _input_drain_task: None,
             _dialog_task: None,
-            _open_task: None,
             // task 2.8 (D23): 打开失败延后弹框位 —— advance_open 记,
             // 循环体 update 返回后 lease 外 surface_fatal (D8)。
             open_fatal: None,
@@ -551,25 +584,36 @@ impl TerminalApp {
     /// 点 project 行: 只切该行折叠状态 (spec: Project row collapse
     /// toggle — 不切 active/tab, 不抢焦点; 载荷 = root PathBuf 稳定身份)。
     pub fn toggle_project_collapse(&mut self, root: &Path, cx: &mut Context<Self>) {
-        self.service_layer.with_workspace_mut(Some(&mut *cx), |vm| {
-            if let Some(ws) = vm.workspace.as_mut() {
-                if !ws.collapsed_projects.remove(root) {
-                    ws.collapsed_projects.insert(root.to_path_buf());
-                }
-            }
-        });
+        // 读快照算翻转目标 (actor 单写者: shell 不直改状态, 只发命令)
+        let Some(on) = self
+            .service_layer
+            .workspace_of(Some(cx))
+            .workspace
+            .as_ref()
+            .map(|ws| !ws.collapsed_projects.contains(root))
+        else {
+            return; // 未打开工作区 = 无行可折 (旧语义: workspace None no-op)
+        };
+        self.service_layer
+            .workspace
+            .collapse_project(root.to_path_buf(), on);
     }
 
     /// 用户点了 Solution 行: 只切该行折叠 (change solution-overview D2 —
     /// 分组头左键 = 纯折叠, 无打开语义; 易失不持久化)。
     pub fn toggle_solution_collapse(&mut self, solution_id: &str, cx: &mut Context<Self>) {
-        self.service_layer.with_workspace_mut(Some(&mut *cx), |vm| {
-            if let Some(ws) = vm.workspace.as_mut() {
-                if !ws.collapsed_solutions.remove(solution_id) {
-                    ws.collapsed_solutions.insert(solution_id.to_string());
-                }
-            }
-        });
+        let Some(on) = self
+            .service_layer
+            .workspace_of(Some(cx))
+            .workspace
+            .as_ref()
+            .map(|ws| !ws.collapsed_solutions.contains(solution_id))
+        else {
+            return;
+        };
+        self.service_layer
+            .workspace
+            .collapse_solution(solution_id.to_string(), on);
     }
 
     /// 用户点了某 Project 行下的 "[+ agent]": 经服务创建 (ask, D6 —
@@ -682,167 +726,77 @@ impl TerminalApp {
     /// 原 `request_workspace_open` (picker + 三支门控) 已随切换口删除,
     /// rfd 胶水归入 `crate::launcher` (launcher-startup 4.2)。
     pub fn begin_open(&mut self, path: PathBuf, cx: &mut Context<Self>) -> u64 {
-        // task 2.8 (D23): 编排归 WorkspaceVM.LoadState —— 本函数只剩
-        // "起 epoch + 起只跑 probe_open 的后台 task + 回灌"。原
-        // SUBMIT_TRIES×50ms / REPLY_TRIES×5ms 两个轮询循环删除,
-        // 提交重试/回执拉取/超时判据由 poll_sessions 每拍推一格。
+        // change workspace-kameo-migration (D2): probe+load 合一进服务
+        // `open(path)` 单 ask —— 本函数只剩命令出口（代际/死线/回执全在
+        // VM actor 内, `LoadState`/后台 probe task/`advance_open` 轮询退役）。
+        // 旧返回值 = epoch（调用方均不消费）; 保留签名, 恒 0。
         self.open_fatal = None; // 上一次的延后对话框作废
-        let (epoch, stale_corr) = self
-            .service_layer
-            .with_workspace_mut(Some(&mut *cx), |vm| vm.open_now(path.clone(), Instant::now()));
-        if let Some(c) = stale_corr {
-            self.service_layer.abandon_load(Some(cx), c); // 被覆盖 attempt 的在途台账, 换页即清
-        }
-        let task = cx.spawn(async move |this, cx: &mut AsyncApp| {
-            // fs 探测属宿主能力 (D25), 真实后台线程跑 —— 结果只回灌 VM,
-            // 不再由本 task 驱动泵 (run_until_parked 不等它, 观测面同今)。
-            let p = path.clone();
-            let probe = cx.background_executor().spawn(async move { probe_open(&p) }).await;
-            match probe {
-                OpenProbe::Valid => {
-                    // 死线自 probe 通过起算 —— 原实现 submit 轮询也在 probe
-                    // 后开跑, 5s 预算口径不变。
-                    this.update(cx, |app, cx| {
-                        app.service_layer
-                            .with_workspace_mut(Some(cx), |vm| vm.note_probe_ok(epoch, Instant::now()))
-                    })
-                    .ok();
-                }
-                OpenProbe::Failure(msg) => {
-                    // epoch 守卫 + open_failure 记录合一次 update;
-                    // 对话框在 lease 外 (D8)。
-                    let fresh = this
-                        .update(cx, |app, cx| {
-                            app.service_layer
-                                .with_workspace_mut(Some(cx), |vm| vm.note_probe_failed(epoch, &msg))
-                        })
-                        .unwrap_or(false);
-                    if fresh {
-                        surface_fatal(&msg); // 正式: 错误框 + 退出; 测试: no-op
-                    }
-                }
-            }
-        });
-        self._open_task = Some(task);
-        epoch
-    }
-
-    /// 打开编排每拍推一格 (task 2.8, D23): 超时臂 → submit 重试 →
-    /// 回执拉取, 一次至多一事 —— 取代 begin_open 的两个轮询循环,
-    /// 泵 (50ms 主循环 / 8ms×10 burst / 测试手驱) 是唯一驱动者。
-    /// 对话框延后: 只记 `open_fatal`, 循环体在 update lease **外**
-    /// `surface_fatal` (D8: 阻塞弹框不得位于 update 内)。
-    fn advance_open(&mut self, cx: &mut Context<Self>) {
-        let now = Instant::now();
-        // 1) 超时臂: 死线过线, 或 submit 重试烧穿且无 corr (点名口径同今天)
-        if let Some((abandon, msg, _epoch)) =
-            self.service_layer
-                .with_workspace_mut(Some(&mut *cx), |vm| vm.note_expired(now))
-        {
-            if let Some(c) = abandon {
-                self.service_layer.abandon_load(Some(cx), c);
-            }
-            self.open_fatal = Some(msg);
-            return;
-        }
-        // 2) submit 重试 (时间闸 50ms — 8ms burst 期不会提前烧完余次)
-        if let Some((epoch, path)) =
-            self.service_layer
-                .with_workspace_mut(Some(&mut *cx), |vm| vm.next_try(now))
-        {
-            match self
-                .service_layer
-                .submit_solution_load(Some(cx), Payload::new(LoadReq { workspace_dir: path }))
-            {
-                Ok(corr) => {
-                    self.service_layer
-                        .with_workspace_mut(Some(&mut *cx), |vm| vm.note_submitted(epoch, corr));
-                }
-                Err(e) => {
-                    self.service_layer.with_workspace_mut(Some(&mut *cx), |vm| {
-                        vm.note_submit_err(epoch, format!("solution 服务不可达: {e}"))
-                    });
-                }
-            }
-            return;
-        }
-        // 3) 回执拉取 (mailbox pull — 无跨线程唤醒; 无件 = 本拍无事)
-        if let Some((epoch, corr)) = self.service_layer.workspace_of(Some(cx)).poll_corr() {
-            let Some(res) = self.service_layer.take_load_result(Some(cx), corr) else {
-                return;
-            };
-            let mapped = res.map_err(|e| e.to_string());
-            let resolved = self.service_layer.with_workspace_mut(Some(&mut *cx), |vm| {
-                vm.note_reply(epoch, mapped)
+        if !self.service_layer.workspace.open(path.clone()) {
+            // 投递即败 (信箱满/actor 停): 点名落红条 (fail-fast 口)
+            let msg = format!("打开工作区失败: workspace vm 不可达");
+            log::info!("[notice] {msg}");
+            self.service_layer.with_bus_health_mut(Some(&mut *cx), |vm| {
+                vm.notice = Some(msg);
             });
-            if let Some(resolved) = resolved {
-                match resolved {
-                    LoadResolved::Ready { epoch, path, snapshot } => {
-                        // 快照一次过喂 commit, 不在 VM 驻留 (D23 偏差注记)
-                        self.commit_open(epoch, path, OpenOutcome::Ready(snapshot), cx);
-                    }
-                    LoadResolved::Failed { msg, .. } => {
-                        self.open_fatal = Some(msg);
-                    }
-                }
-            }
         }
+        let _ = cx;
+        0
     }
 
+    // change workspace-kameo-migration: `advance_open`（超时臂/submit
+    // 重试/回执拉取三段轮询）随 `LoadState` 退役 —— 打开结局经 VM 效果
+    // 队列（wake 取件）落地, 见 `on_workspace_effect`。
 
-    /// 提交一次打开结果。epoch 不匹配 → 丢弃并返回 false (spec/设计 D5:
-    /// 竞态下的旧 load 不得覆盖新状态)。
-    pub fn commit_open(
-        &mut self,
-        epoch: u64,
-        path: PathBuf,
-        outcome: OpenOutcome,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if epoch != self.service_layer.workspace_of(Some(cx)).load_epoch {
-            return false; // 过期结果 (4.2 竞态守卫)
+    /// 打开落地的 **shell 半边**（VM 效果 `OpenLanded` 驱动, D25: IO 在
+    /// 壳、事实作参数）：清场/落树已由 VM 在 actor 内完成（B2 判决+发信），
+    /// 这里只跑壳侧 IO 副作用 —— 历史置顶、注册/绑定同步、重绘。
+    /// 对话框延后: `Fatal` 效果只记 `open_fatal`, 消费点在 lease **外**
+    /// (D8: 阻塞弹框不得位于 update 内)。
+    fn on_open_landed(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.service_layer.with_bus_health_mut(Some(&mut *cx), |vm| {
+            vm.notice = None;
+        });
+        // 历史置顶 (便利数据: 失败仅日志, 不红条 — 非 workspace 配置)。
+        // merge-workspace-domain 2.2/2.3: **B 类数据不进 VM** —— 判决在
+        // 纯函数 `push_mru`, 读盘/写盘都是 shell 调用 (D25); `save_recent_at`
+        // 保留文件里的 version/legacy_seeded。
+        let mut entries = History::load_at(&self.history_path).recent;
+        push_mru(&mut entries, path.clone());
+        if let Err(e) = History::save_recent_at(&self.history_path, &entries) {
+            log::warn!("workspace history save failed: {e}");
         }
-        match outcome {
-            OpenOutcome::Ready(_snap) => {
-                // 清场: 旧会话全部关停 (切换语义: exited 屏幕随切走丢弃,
-                // spec: confirmation … discarded; 活动会话已被门控拦下)
-                if self
-                    .service_layer
-                    .with_workspace_mut(Some(&mut *cx), |vm| vm.workspace.take())
-                    .is_some()
-                {
-                    // 3.4 (B2): 判决 + 直调都在 VM —— 读它自持的投影算 id,
-                    // 经注入的 router 直发 agent-service (route 解析同旧
-                    // manager.tell)。**只读借用** (workspace_of, 非
-                    // with_*_mut): 不 update、不 notify —— 清场不是状态写入,
-                    // 投影由服务回推 sessions_changed 自然更新。
-                    // fire-and-forget (D6 静默), spec confirmation … discarded。
-                    self.service_layer.workspace_of(Some(cx)).clear_all_sessions();
-                }
-                self.service_layer.with_bus_health_mut(Some(&mut *cx), |vm| {
-                    vm.notice = None;
-                });
-                // 历史置顶 (便利数据: 失败仅日志, 不红条 — 非 workspace 配置)。
-                // merge-workspace-domain 2.2/2.3: **B 类数据不进 VM** —— 判决在
-                // 纯函数 `push_mru`, 读盘/写盘都是 shell 调用 (D25: shell 调 IO,
-                // 结果作参数); `save_recent_at` 保留文件里的 version/legacy_seeded。
-                let mut entries = History::load_at(&self.history_path).recent;
-                push_mru(&mut entries, path.clone());
-                if let Err(e) = History::save_recent_at(&self.history_path, &entries) {
-                    log::warn!("workspace history save failed: {e}");
-                }
-                // Solution/Project 域状态归服务镜像 (5.4: 视图读镜像,
-                // GUI 不持本地副本); 资产注册经装配单点 (handoff 交树)
-                self.service_layer.with_workspace_mut(Some(&mut *cx), |vm| {
-                    vm.workspace = Some(Workspace::new(path.clone()));
-                });
-                self.sync_asset_registration(cx);
-                self.sync_missive_workspace(cx);
-            }
-        }
+        // 资产注册经装配单点 (handoff 交树); 书信随工作区绑定。
+        self.sync_asset_registration(cx);
+        self.sync_missive_workspace(cx);
         cx.notify();
         self.notify_panels(cx);
-        true
+    }
+
+    /// workspace 域效果取件（wake 每拍调用; asset 效果同款通路）：
+    /// `Notice` → bus_health 红条; `OpenLanded` → shell 半边; `Fatal` →
+    /// 记 `open_fatal`（lease 外消费点弹框）; `FormSuccess` → 表单自关。
+    fn on_workspace_effects(&mut self, cx: &mut Context<Self>) {
+        for effect in self.service_layer.workspace.take_effects() {
+            match effect {
+                view_model_layer::WsVmEffect::Notice(action, text) => {
+                    // 回灌 bus_health 队列 —— display/表单行内错误仍由
+                    // `poll_sessions::take_notices` 统一消费 (旧 dispatch
+                    // notices 链路等价)。
+                    log::info!("[notice] {text}");
+                    self.service_layer.with_bus_health_mut(Some(&mut *cx), |vm| {
+                        view_model_layer::push_notice(&mut vm.queue, action.as_deref(), text);
+                    });
+                }
+                view_model_layer::WsVmEffect::OpenLanded(path) => {
+                    self.on_open_landed(path, cx);
+                }
+                view_model_layer::WsVmEffect::Fatal(msg) => {
+                    // 测试构建 surface_fatal = no-op, 观测面走 open_failure
+                    // (VM 快照) 与本延后位。
+                    self.open_fatal = Some(msg);
+                }
+            }
+        }
     }
 
     /// 右键菜单项 → solution 动作 ask (change solution-overview 4.3)。
@@ -865,16 +819,29 @@ impl TerminalApp {
         // 状态, 含 Exited）→ notice 拦下, 不发消息。
         // 服务端只跑 git 自己的干净门（D2）, 两门各司其职。
         //
-        // change merge-workspace-domain 3.2（方案 1）: **判决已迁
-        // `WorkspaceVM::worktree_delete_blocked`** —— 树镜像与会话投影
-        // 同手（3.3 双订阅后 VM 自持两份），shell 只转发命令。入参规范化
-        // 仍住这里（D26 事件边界先规范后入参: canon 读 symlink = IO,
-        // VM 禁 IO）。
+        // change workspace-kameo-migration (D5 细化): 比较键不再落字段 ——
+        // 门的唯一消费点就是本 invoke, 键在边界从快照现算 (canon 是 IO,
+        // 住 shell; D26 事件边界先规范后入参语义不变)。判决本体 =
+        // 纯函数 `worktree_gate` (零 IO, 三面覆盖测试随迁域 crate)。
         if action_id == view_model_layer::types::solution::ACTION_DELETE_WORKTREE {
             let wt_canon = crate::host::canonicalize_or_self(std::path::Path::new(node));
-            let reason = self
-                .service_layer
-                .with_workspace_mut(Some(&mut *cx), |vm| vm.worktree_delete_blocked(&wt_canon));
+            let reason = {
+                let snap = self.service_layer.workspace_of(Some(cx));
+                let tree = snap
+                    .tree_view_override
+                    .as_ref()
+                    .or(snap.tree_view.as_ref());
+                let projects = tree
+                    .map(crate::service_layer::ServiceLayer::gate_projects_of)
+                    .unwrap_or_default();
+                let sessions = snap
+                    .sessions_view
+                    .as_ref()
+                    .map(crate::service_layer::ServiceLayer::gate_sessions_of)
+                    .unwrap_or_default();
+                view_model_layer::worktree_gate(&wt_canon, &projects, &sessions)
+                    .map(|(owner, busy)| format!("{owner} 下有 agent 会话 ({busy})"))
+            };
             if let Some(reason) = reason {
                 self.service_layer.with_bus_health_mut(Some(&mut *cx), |vm| {
                     vm.notice = Some(format!("{label}失败: {reason}"));
@@ -887,17 +854,24 @@ impl TerminalApp {
         // typed args 分派留契约 (D6): create-worktree → 默认名 (OQ2 表单
         // 未就绪的过渡), configure → 开关反值, 其余动作无 args。
         let args = view_model_layer::types::solution::action_args(action_id, node, checked);
-        let result =
-            self.service_layer
-                .submit_action(Some(cx), action_id, Some(node.to_string()), args, label);
-        match result {
-            Ok(_) => self.kick_input_drain(cx), // 快泵: 回执尽快达
-            Err(e) => {
-                let msg = format!("{label}失败: {e}");
-                // 冒烟可复制: 失败文案同步落日志 (debug 控制台镜像 + 文件)
-                log::info!("[notice] {msg}");
-                self.service_layer.with_bus_health_mut(Some(&mut *cx), |vm| { vm.notice = Some(msg); })
-            }
+        // change workspace-kameo-migration (D3): 动作经 VM 命令 (VM 内 ask
+        // 服务, 嵌入式回执) —— envelope ask + corr 台账退役。
+        let ok = self.service_layer.workspace.op(
+            view_model_layer::types::solution::ActionInvoke {
+                node: Some(node.to_string()),
+                action_id: action_id.to_string(),
+                args,
+            },
+            label.to_string(),
+        );
+        if !ok {
+            // 投递即败 (信箱满/actor 停): 点名 (fail-fast 口)
+            let msg = format!("{label}失败: workspace vm 不可达");
+            // 冒烟可复制: 失败文案同步落日志 (debug 控制台镜像 + 文件)
+            log::info!("[notice] {msg}");
+            self.service_layer.with_bus_health_mut(Some(&mut *cx), |vm| {
+                vm.notice = Some(msg);
+            });
         }
         cx.notify();
         self.notify_panels(cx);
@@ -931,31 +905,27 @@ impl TerminalApp {
         }
         // 写入口单点 (design D6): create 也走 `solution.action`,
         // `node = None` (workspace 级动作, D4), 参数在 `args`。
-        let result = self.service_layer.submit_action(Some(cx), 
-            SOL_ACTION_CREATE,
-            None,
-            Some(Payload::new(SolCreateReq {
-                path,
-                register_to_asset_manager: Some(register_to_asset_manager),
-                git_enabled: Some(git_enabled),
-            })),
-            "添加 solution",
+        // 写入口单点 (design D6): create 也经 VM 命令 (D3 台账蒸发)。
+        let ok = self.service_layer.workspace.op(
+            view_model_layer::types::solution::ActionInvoke {
+                node: None,
+                action_id: SOL_ACTION_CREATE.to_string(),
+                args: Some(Payload::new(SolCreateReq {
+                    path,
+                    register_to_asset_manager: Some(register_to_asset_manager),
+                    git_enabled: Some(git_enabled),
+                })),
+            },
+            "添加 solution".to_string(),
         );
-        match result {
-            Ok(_) => {
-                self.service_layer.with_workspace_mut(Some(&mut *cx), |vm| {
-                    vm.sol_config_inflight = true;
-                    vm.sol_config_error = None;
-                });
-                self.kick_input_drain(cx); // 快泵: 回执尽快达
-            }
-            Err(e) => {
-                self.service_layer.with_workspace_mut(Some(&mut *cx), |vm| {
-                    vm.sol_config_inflight = false;
-                    vm.sol_config_error = Some(format!("添加 solution 失败: {e}"));
-                });
-                self.service_layer.with_bus_health_mut(Some(&mut *cx), |vm| { vm.notice = Some(format!("添加 solution 失败: {e}")); })
-            }
+        if ok {
+            self.service_layer.workspace.form_start();
+        } else {
+            let msg = "添加 solution 失败: workspace vm 不可达".to_string();
+            self.service_layer.workspace.form_fail(msg.clone());
+            self.service_layer.with_bus_health_mut(Some(&mut *cx), |vm| {
+                vm.notice = Some(msg);
+            });
         }
     }
 
@@ -1526,18 +1496,23 @@ impl TerminalApp {
         let lc = self.service_layer.lua.counters();
         let cc = self.service_layer.cpp.counters();
         let mc = self.service_layer.missive.counters();
+        // change workspace-kameo-migration (design D10): workspace 对按域
+        // 归因补入 (投递失败/ask 超时 → debug 签总线健康面可见, 不留暗账)。
+        let wc = self.service_layer.workspace.counters();
         for (domain, fails, timeouts) in [
             ("asset", ac.failed_sends, ac.ask_timeouts),
             ("lua", lc.failed_sends, lc.ask_timeouts),
             ("cpp", cc.failed_sends, cc.ask_timeouts),
             ("missive", mc.failed_sends, mc.ask_timeouts),
+            ("workspace", wc.failed_sends, wc.ask_timeouts),
         ] {
             self.service_layer
                 .sample_actor(Some(&mut *cx), domain, fails, timeouts);
         }
-        // task 2.8 (D23): 打开编排顺泵走一格 (回执同拍可见; 提交重试
-        // 与超时按墙钟判, 与拍频解耦)。
-        self.advance_open(cx);
+        // change workspace-kameo-migration: `advance_open` 三段轮询退役 ——
+        // 打开/操作结局经 VM 效果队列在此取件 (泵拍节奏与旧轮询等价,
+        // notice/弹框时序不变; 面板重绘由 wake 版本门另管)。
+        self.on_workspace_effects(cx);
         // 树镜像变更 → 资产注册同步 (5.2/5.4 装配单点: handoff 交树)
         self.sync_asset_registration(cx);
         // 书信存储随工作区绑定（服务未就绪时下次 pump 自愈重试）。
@@ -1651,8 +1626,7 @@ impl TerminalApp {
         let sol_oks = self.service_layer.take_sol_successes(Some(cx), );
         let form_inflight = self.service_layer.workspace_of(Some(cx)).sol_config_inflight;
         if form_inflight && sol_oks.iter().any(|id| id == SOL_ACTION_CREATE) {
-            self.service_layer
-                .with_workspace_mut(Some(&mut *cx), |vm| vm.sol_config_inflight = false);
+            self.service_layer.workspace.form_ok();
             self.close_solution_config_tab(cx);
             changed = true;
         }
@@ -1666,10 +1640,7 @@ impl TerminalApp {
             log::info!("[notice] {text}");
             let form_inflight = self.service_layer.workspace_of(Some(cx)).sol_config_inflight;
             if form_inflight && action.as_deref() == Some(SOL_ACTION_CREATE) {
-                self.service_layer.with_workspace_mut(Some(&mut *cx), |vm| {
-                    vm.sol_config_inflight = false;
-                    vm.sol_config_error = Some(text.clone());
-                });
+                self.service_layer.workspace.form_fail(text.clone());
             }
             self.service_layer.with_bus_health_mut(Some(&mut *cx), |vm| {
                 vm.notice = Some(text);
@@ -1816,41 +1787,9 @@ impl TerminalApp {
     }
 }
 
-/// 打开探测结果 (纯 fs, 跑在后台执行器 — 不占 app 借用, design D5)。
-/// (`PartialEq` 随 WorkspaceModel/Project 的 filter 字段改造一并摘除
-/// — 无比较使用点, change file-filter-prune D2)。
-#[derive(Debug, Clone)]
-pub(crate) enum OpenProbe {
-    /// 目录不存在 / marker 缺失 / marker 坏 → 错误框 + 退出 (design D3/D4:
-    /// Launcher 已做过建议性预检, 主窗再失效只可能是交棒后的竞态)。
-    Failure(String),
-    /// marker 合法 — solutions 加载归 solution 服务 (design D8)。
-    Valid,
-}
-
-/// 打开结果 (solution 服务 load 回执 → commit 载荷; spec: Solution load
-/// failures — 失败只有结构化 reason, 绝无部分树)。
-#[derive(Debug, Clone)]
-pub(crate) enum OpenOutcome {
-    // task 3.5: Failure 臂退役 —— 失败路径由 WorkspaceVM 记 open_failure,
-    // 对话框经 open_fatal 延后 (D23), 不再走 commit_open。
-    /// 加载成功 — 载荷 = 服务交出的项目树快照 (含注册门控后的 handoff)。
-    Ready(TreeSnapshot),
-}
-
-/// 后台探测: 目录 → marker (solutions 加载归 solution 服务, design D8)。
-pub(crate) fn probe_open(path: &Path) -> OpenProbe {
-    if !path.is_dir() {
-        return OpenProbe::Failure(format!("{} does not exist", path.display()));
-    }
-    match project_model::marker_status(path) {
-        MarkerStatus::Missing => {
-            OpenProbe::Failure(format!("{} has no workspace marker", path.display()))
-        }
-        MarkerStatus::Corrupt(msg) => OpenProbe::Failure(msg),
-        MarkerStatus::Valid(_) => OpenProbe::Valid,
-    }
-}
+// change workspace-kameo-migration (D2): `probe_open`/`OpenProbe`/
+// `OpenOutcome` 随 probe+load 合一迁服务侧 (`workspace_service::service::
+// open_core`) —— shell 不再探测。
 
 /// 致命打开失败: 错误框 + 退出 (spec: … error dialog … and exit)。
 /// **只能在无 update lease 时调用** (design D8: 阻塞对话框不得位于
@@ -1945,14 +1884,14 @@ pub(crate) mod tests {
     use view_model_layer::types::Payload;
     // (会话测试直构已随 task 3.2 迁服务工厂; 见 test_sessions)
     use crate::service_layer::test_sessions;
-    use crate::workspace::Workspace;
-    use gpui_kit::test::TestWindowExt;
+        use gpui_kit::test::TestWindowExt;
     use gpui_kit::{
         AppContext, Bounds, Point, TestAppContext, WindowBounds, WindowOptions, px, size,
     };
+    use crate::workspace::Workspace;
     use std::fs;
     use std::path::{Path, PathBuf};
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
     /// hermetic: 注入测试专用 workspace (仅内存, 不写盘) — 让测试不依赖
     /// 全局历史/仓库根遗留配置 (2026-11-09 冒烟清空该文件后 4 个
@@ -1988,7 +1927,9 @@ pub(crate) mod tests {
                 actions: std::sync::Arc::from([]),
             }]),
         });
-        app.service_layer.workspace.workspace = Some(Workspace::new(path));
+        app.service_layer
+            .workspace
+            .set_workspace_for_test(Some(Workspace::new(path)));
         full
     }
 
@@ -2275,7 +2216,8 @@ pub(crate) mod tests {
             .update(|cx| app_entity.update(cx, |app, _cx| inject_test_workspace(app, "row-click")));
         let (path, before) = cx.update(|cx| {
             let app = app_entity.read(cx);
-            let ws = app.service_layer.workspace.workspace.as_ref().expect("注入的测试 workspace");
+            let __snap = app.service_layer.workspace_of(None);
+            let ws = __snap.workspace.as_ref().expect("注入的测试 workspace");
             // project root == workspace path (inject 约定); 初始未折叠
             (
                 ws.path.to_string_lossy().into_owned(),
@@ -2301,7 +2243,8 @@ pub(crate) mod tests {
         cx.run_until_parked();
         let after = cx.update(|cx| {
             let app = app_entity.read(cx);
-            let ws = app.service_layer.workspace.workspace.as_ref().expect("测试 workspace");
+            let __snap = app.service_layer.workspace_of(None);
+            let ws = __snap.workspace.as_ref().expect("测试 workspace");
             ws.collapsed_projects.contains(&ws.path)
         });
         assert_ne!(
@@ -2324,7 +2267,8 @@ pub(crate) mod tests {
         cx.run_until_parked();
         let back = cx.update(|cx| {
             let app = app_entity.read(cx);
-            let ws = app.service_layer.workspace.workspace.as_ref().expect("测试 workspace");
+            let __snap = app.service_layer.workspace_of(None);
+            let ws = __snap.workspace.as_ref().expect("测试 workspace");
             ws.collapsed_projects.contains(&ws.path)
         });
         assert_eq!(before, back, "再次点击应恢复原状态");
@@ -2342,11 +2286,9 @@ pub(crate) mod tests {
     //  组 7: 全链路)。对话框 (rfd) 接线是正式构建胶水, 无头不触碰 —
     //  其决策点已拆成纯函数/同步方法被下面测试覆盖。
 
-    use super::OpenOutcome;
     use crate::project_model::{self};
     use crate::launcher::history::History;
     use view_model_layer::types::asset::contract::{AssetKind, AssetState, project_id};
-    use view_model_layer::types::solution::contract::TreeSnapshot;
 
     /// hermetic 临时目录 (进程 + 纳秒隔离)。
     /// 等资产镜像满足条件（总线异步落地 ⇒ 取代旧 `AssetManager` 的同步
@@ -2475,7 +2417,7 @@ pub(crate) mod tests {
     #[gpui_kit::test]
     fn embed_attach_mounts_component(cx: &mut TestAppContext) {
         use gpui_kit::base::dock::PanelId;
-        use std::time::{Duration, Instant};
+        use std::time::Duration;
 
         cx.update(gpui_kit::init);
         // 组件的归约泵是**后台线程 → tokio → gpui 前台任务**: 上游用
@@ -2492,7 +2434,7 @@ pub(crate) mod tests {
         app_entity.update(cx, |app, _cx| {
             inject_test_workspace(app, "embed-attach");
         });
-        let ws_path = cx.update(|cx| app_entity.read(cx).service_layer.workspace.workspace.as_ref().unwrap().path.clone());
+        let ws_path = cx.update(|cx| app_entity.read(cx).service_layer.workspace_of(None).workspace.as_ref().unwrap().path.clone());
         fs::create_dir_all(&ws_path).unwrap();
         let stub = write_rpc_stub(&ws_path);
         fs::write(Path::new(&ws_path).join(".rpc_bin"), stub.to_str().unwrap()).unwrap();
@@ -2552,7 +2494,7 @@ pub(crate) mod tests {
     /// （router trace 零 `input.*`，send_key kick 未触发）。
     #[gpui_kit::test]
     fn embed_data_plane_bypasses_envelope(cx: &mut TestAppContext) {
-        use std::time::{Duration, Instant};
+        use std::time::Duration;
 
         cx.update(gpui_kit::init);
         // gpui 测试调度器非确定性检测开关 (I/O 测试官方语义): 上游组件的
@@ -2567,7 +2509,7 @@ pub(crate) mod tests {
         app_entity.update(cx, |app, _cx| {
             inject_test_workspace(app, "embed-dp");
         });
-        let ws_path = cx.update(|cx| app_entity.read(cx).service_layer.workspace.workspace.as_ref().unwrap().path.clone());
+        let ws_path = cx.update(|cx| app_entity.read(cx).service_layer.workspace_of(None).workspace.as_ref().unwrap().path.clone());
         fs::create_dir_all(&ws_path).unwrap();
         let stub = write_rpc_stub(&ws_path);
         fs::write(Path::new(&ws_path).join(".rpc_bin"), stub.to_str().unwrap()).unwrap();
@@ -2653,7 +2595,7 @@ pub(crate) mod tests {
     fn embed_switch_keeps_resident_components(cx: &mut TestAppContext) {
         use view_model_layer::types::agent::contract::SessionId;
         use gpui_kit::base::dock::PanelId;
-        use std::time::{Duration, Instant};
+        use std::time::Duration;
 
         cx.update(gpui_kit::init);
         cx.executor().allow_parking();
@@ -2662,7 +2604,7 @@ pub(crate) mod tests {
         app_entity.update(cx, |app, _cx| {
             inject_test_workspace(app, "sw31");
         });
-        let ws_path = cx.update(|cx| app_entity.read(cx).service_layer.workspace.workspace.as_ref().unwrap().path.clone());
+        let ws_path = cx.update(|cx| app_entity.read(cx).service_layer.workspace_of(None).workspace.as_ref().unwrap().path.clone());
         fs::create_dir_all(&ws_path).unwrap();
 
         // 两个工作区（各自 stub —— 流标签区分会话内容）
@@ -2871,7 +2813,7 @@ pub(crate) mod tests {
     #[gpui_kit::test]
     fn embed_background_component_keeps_reducing(cx: &mut TestAppContext) {
         use view_model_layer::types::agent::contract::SessionId;
-        use std::time::{Duration, Instant};
+        use std::time::Duration;
 
         cx.update(gpui_kit::init);
         cx.executor().allow_parking();
@@ -2880,7 +2822,7 @@ pub(crate) mod tests {
         app_entity.update(cx, |app, _cx| {
             inject_test_workspace(app, "sw32");
         });
-        let ws_path = cx.update(|cx| app_entity.read(cx).service_layer.workspace.workspace.as_ref().unwrap().path.clone());
+        let ws_path = cx.update(|cx| app_entity.read(cx).service_layer.workspace_of(None).workspace.as_ref().unwrap().path.clone());
         fs::create_dir_all(&ws_path).unwrap();
 
         // 两工作区（慢尾 stub —— 尾段落在切后台之后）
@@ -3058,7 +3000,7 @@ pub(crate) mod tests {
     /// （挂载前取新探活）+ get_messages（订阅后整体重建，幂等）。
     #[gpui_kit::test]
     fn embed_restore_rebuilds_history_on_reattach(cx: &mut TestAppContext) {
-        use std::time::{Duration, Instant};
+        use std::time::Duration;
 
         cx.update(gpui_kit::init);
         cx.executor().allow_parking();
@@ -3066,7 +3008,7 @@ pub(crate) mod tests {
         app_entity.update(cx, |app, _cx| {
             inject_test_workspace(app, "sw33");
         });
-        let ws_path = cx.update(|cx| app_entity.read(cx).service_layer.workspace.workspace.as_ref().unwrap().path.clone());
+        let ws_path = cx.update(|cx| app_entity.read(cx).service_layer.workspace_of(None).workspace.as_ref().unwrap().path.clone());
         fs::create_dir_all(&ws_path).unwrap();
 
         let root = std::env::temp_dir().join(format!(
@@ -3175,7 +3117,7 @@ pub(crate) mod tests {
     /// `message_end` 全量内容收束后无重复/缺块（允许重建瞬间已知瞬态）。
     #[gpui_kit::test]
     fn embed_restore_midturn_self_heals(cx: &mut TestAppContext) {
-        use std::time::{Duration, Instant};
+        use std::time::Duration;
 
         cx.update(gpui_kit::init);
         cx.executor().allow_parking();
@@ -3183,7 +3125,7 @@ pub(crate) mod tests {
         app_entity.update(cx, |app, _cx| {
             inject_test_workspace(app, "sw34");
         });
-        let ws_path = cx.update(|cx| app_entity.read(cx).service_layer.workspace.workspace.as_ref().unwrap().path.clone());
+        let ws_path = cx.update(|cx| app_entity.read(cx).service_layer.workspace_of(None).workspace.as_ref().unwrap().path.clone());
         fs::create_dir_all(&ws_path).unwrap();
 
         let root = std::env::temp_dir().join(format!(
@@ -3301,7 +3243,7 @@ pub(crate) mod tests {
     #[gpui_kit::test]
     fn theme_switch_hot_redraws_console_without_restart(cx: &mut TestAppContext) {
         use gpui_kit::component::theme::{Theme, ThemeMode};
-        use std::time::{Duration, Instant};
+        use std::time::Duration;
 
         cx.update(gpui_kit::init);
         cx.executor().allow_parking();
@@ -3312,7 +3254,7 @@ pub(crate) mod tests {
         app_entity.update(cx, |app, _cx| {
             inject_test_workspace(app, "theme-hot");
         });
-        let ws_path = cx.update(|cx| app_entity.read(cx).service_layer.workspace.workspace.as_ref().unwrap().path.clone());
+        let ws_path = cx.update(|cx| app_entity.read(cx).service_layer.workspace_of(None).workspace.as_ref().unwrap().path.clone());
         fs::create_dir_all(&ws_path).unwrap();
         let root = std::env::temp_dir().join(format!(
             "theme-hot-{}-{}",
@@ -3450,7 +3392,7 @@ pub(crate) mod tests {
         use gpui_kit::{
             MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, point, px,
         };
-        use std::time::{Duration, Instant};
+        use std::time::Duration;
 
         cx.update(gpui_kit::init);
         cx.executor().allow_parking();
@@ -3458,7 +3400,7 @@ pub(crate) mod tests {
         app_entity.update(cx, |app, _cx| {
             inject_test_workspace(app, "copy-sel");
         });
-        let ws_path = cx.update(|cx| app_entity.read(cx).service_layer.workspace.workspace.as_ref().unwrap().path.clone());
+        let ws_path = cx.update(|cx| app_entity.read(cx).service_layer.workspace_of(None).workspace.as_ref().unwrap().path.clone());
         fs::create_dir_all(&ws_path).unwrap();
         let root = std::env::temp_dir().join(format!(
             "copy-sel-root-{}-{}",
@@ -3716,7 +3658,7 @@ pub(crate) mod tests {
     /// untouched）：无选区时平台主修饰词 C 不写剪贴板。
     #[gpui_kit::test]
     fn copy_without_selection_leaves_clipboard_untouched(cx: &mut TestAppContext) {
-        use std::time::{Duration, Instant};
+        use std::time::Duration;
 
         cx.update(gpui_kit::init);
         cx.executor().allow_parking();
@@ -3724,7 +3666,7 @@ pub(crate) mod tests {
         app_entity.update(cx, |app, _cx| {
             inject_test_workspace(app, "copy-none");
         });
-        let ws_path = cx.update(|cx| app_entity.read(cx).service_layer.workspace.workspace.as_ref().unwrap().path.clone());
+        let ws_path = cx.update(|cx| app_entity.read(cx).service_layer.workspace_of(None).workspace.as_ref().unwrap().path.clone());
         fs::create_dir_all(&ws_path).unwrap();
         let root = std::env::temp_dir().join(format!(
             "copy-none-root-{}-{}",
@@ -3779,14 +3721,14 @@ pub(crate) mod tests {
         gpui_kit::Entity<TerminalApp>,
         PathBuf,
     ) {
-        use std::time::{Duration, Instant};
+        use std::time::Duration;
         cx.update(gpui_kit::init);
         cx.executor().allow_parking();
         let (handle, app_entity) = open_app(cx, fresh_history_path(), None);
         app_entity.update(cx, |app, _cx| {
             inject_test_workspace(app, tag);
         });
-        let ws_path = cx.update(|cx| app_entity.read(cx).service_layer.workspace.workspace.as_ref().unwrap().path.clone());
+        let ws_path = cx.update(|cx| app_entity.read(cx).service_layer.workspace_of(None).workspace.as_ref().unwrap().path.clone());
         fs::create_dir_all(&ws_path).unwrap();
         let root = std::env::temp_dir().join(format!(
             "{tag}-root-{}-{}",
@@ -3891,7 +3833,7 @@ pub(crate) mod tests {
     fn unrelated_output_keeps_selection(cx: &mut TestAppContext) {
         use gpui_kit::base::TextSelection;
         use gpui_kit::{point, px};
-        use std::time::{Duration, Instant};
+        use std::time::Duration;
 
         let (handle, app_entity, root) = setup_selection_session(cx, "sel-keep");
         let _ = &app_entity;
@@ -4002,7 +3944,7 @@ pub(crate) mod tests {
     fn streaming_output_clears_displaced_selection(cx: &mut TestAppContext) {
         use gpui_kit::base::TextSelection;
         use gpui_kit::{point, px};
-        use std::time::{Duration, Instant};
+        use std::time::Duration;
 
         let (handle, app_entity, root) = setup_selection_session(cx, "sel-clear");
         let _ = &app_entity;
@@ -4151,6 +4093,11 @@ pub(crate) mod tests {
                 app.poll_sessions(cx);
             });
             if cx.update(|cx| pred(app.read(cx))) {
+                // 补一拍: 状态可见 ⇒ 效果必已入队 (效果先于 publish),
+                // 补拍排干后再返回 —— 壳半边 (历史/注册/弹框) 与断言同拍落定。
+                app.update(cx, |app, cx| {
+                    app.poll_sessions(cx);
+                });
                 return;
             }
             assert!(
@@ -4177,6 +4124,11 @@ pub(crate) mod tests {
                 app.poll_sessions(cx);
             });
             if cx.update(|cx| pred(app.read(cx))) {
+                // 补一拍 (同 wait_startup_settled): 效果先于 state ⇒ 补拍
+                // 排干壳半边, 断言与效果消费同拍。
+                app.update(cx, |app, cx| {
+                    app.poll_sessions(cx);
+                });
                 return;
             }
             assert!(
@@ -4206,7 +4158,7 @@ pub(crate) mod tests {
     /// to_gui_pump 的 wait_until 同款)。
     #[gpui_kit::test]
     fn service_state_flip_reaches_gui_via_update_loop(cx: &mut TestAppContext) {
-        use std::time::{Duration, Instant};
+        use std::time::Duration;
         let (handle, app_entity) = open_app(cx, fresh_history_path(), None);
         let core_id = cx.update(|cx| app_entity.read(cx).service_layer.core_id);
         assert!(
@@ -4292,31 +4244,10 @@ pub(crate) mod tests {
         .expect("update window")
     }
 
-    /// 4.2: 过期 epoch 的提交必须被丢弃 (design D5 竞态守卫)。
-    #[gpui_kit::test]
-    fn stale_epoch_commit_is_discarded(cx: &mut TestAppContext) {
-        let history = fresh_history_path();
-        let (_handle, app_entity) = open_app(cx, history, None);
-        app_entity.update(cx, |app, cx| {
-            app.service_layer.workspace.load_epoch = 7;
-            let discarded = app.commit_open(
-                6,
-                "/old".into(),
-                OpenOutcome::Ready(TreeSnapshot::default()),
-                cx,
-            );
-            assert!(!discarded, "过期 epoch 必须返回 false 且不落状态");
-            assert!(app.service_layer.workspace.workspace.is_none(), "过期结果不得覆盖");
-            let landed = app.commit_open(
-                7,
-                "/new".into(),
-                OpenOutcome::Ready(TreeSnapshot::default()),
-                cx,
-            );
-            assert!(landed, "当前 epoch 提交成功");
-            assert_eq!(app.service_layer.workspace.workspace.as_ref().unwrap().path, PathBuf::from("/new"));
-        });
-    }
+    // change workspace-kameo-migration (D2): `stale_epoch_commit_is_discarded`
+    // 随 `commit_open`/epoch 退役 —— 代际守卫迁 VM actor (`land_open`),
+    // latest-wins 由 `two_begin_opens_settle_on_latest_workspace` 与域 crate
+    // vm 测试 (陈旧结局不弹框不落树) 钉住。
 
     /// 4.2: 连续两次 begin_open → 最终状态 = 最后一次的目标 (旧 probe 被丢)。
     #[gpui_kit::test]
@@ -4336,20 +4267,20 @@ pub(crate) mod tests {
             cx,
             &app_entity,
             |app| {
-                app.service_layer.workspace.workspace.is_some()
-                    || app.service_layer.workspace.open_failure.is_some()
+                app.service_layer.workspace_of(None).workspace.is_some()
+                    || app.service_layer.workspace_of(None).open_failure.is_some()
             },
             "两次 begin_open 只允许最后一次落定",
         );
         cx.update(|cx| {
             let app = app_entity.read(cx);
             assert_eq!(
-                app.service_layer.workspace.workspace.as_ref().unwrap().path,
+                app.service_layer.workspace_of(None).workspace.as_ref().unwrap().path,
                 ws_new,
                 "只允许最后一次打开生效"
             );
-            assert_eq!(app.service_layer.workspace.load_epoch, 2);
-            assert!(app.service_layer.workspace.open_failure.is_none());
+            // load_epoch 断言随 epoch 退役 (D2: 代际守卫在 VM actor 内)
+            assert!(app.service_layer.workspace_of(None).open_failure.is_none());
         });
     }
 
@@ -4376,13 +4307,14 @@ pub(crate) mod tests {
         wait_startup_settled(
             cx,
             &app_entity,
-            |app| app.service_layer.workspace.workspace.is_some(),
+            |app| app.service_layer.workspace_of(None).workspace.is_some(),
             "打开交棒的 path",
         );
         cx.update(|cx| {
             let app = app_entity.read(cx);
-            assert!(app.service_layer.workspace.open_failure.is_none(), "合法工作区不报错");
-            let ws_view = app.service_layer.workspace.workspace.as_ref().expect("应打开交棒的 path");
+            assert!(app.service_layer.workspace_of(None).open_failure.is_none(), "合法工作区不报错");
+            let __snap = app.service_layer.workspace_of(None);
+            let ws_view = __snap.workspace.as_ref().expect("应打开交棒的 path");
             assert_eq!(ws_view.path, ws);
             let tree = app.service_layer.tree_view(None, ).expect("镜像在场");
             assert_eq!(tree.tree().projects.len(), 1);
@@ -4409,14 +4341,14 @@ pub(crate) mod tests {
         wait_startup_settled(
             cx,
             &app_entity,
-            |app| app.service_layer.workspace.open_failure.is_some(),
+            |app| app.service_layer.workspace_of(None).open_failure.is_some(),
             "坏 marker 记录失败",
         );
         cx.update(|cx| {
             let app = app_entity.read(cx);
-            let msg = app.service_layer.workspace.open_failure.clone().expect("坏 marker 必须记录失败");
+            let msg = app.service_layer.workspace_of(None).open_failure.clone().expect("坏 marker 必须记录失败");
             assert!(msg.contains("parse"), "错误点名解析失败: {msg}");
-            assert!(app.service_layer.workspace.workspace.is_none(), "失败不得打开工作区");
+            assert!(app.service_layer.workspace_of(None).workspace.is_none(), "失败不得打开工作区");
         });
     }
 
@@ -4436,18 +4368,18 @@ pub(crate) mod tests {
         wait_startup_settled(
             cx,
             &app_entity,
-            |app| app.service_layer.workspace.open_failure.is_some(),
+            |app| app.service_layer.workspace_of(None).open_failure.is_some(),
             "交棒后目录失效应记 open_failure (fatal), 而非静默回空态",
         );
         cx.update(|cx| {
             let app = app_entity.read(cx);
-            assert!(app.service_layer.workspace.workspace.is_none(), "失效路径不得打开工作区");
+            assert!(app.service_layer.workspace_of(None).workspace.is_none(), "失效路径不得打开工作区");
             assert!(
-                app.service_layer.workspace.open_failure
+                app.service_layer.workspace_of(None).open_failure
                     .as_ref()
                     .is_some_and(|m| m.contains("does not exist")),
                 "错误点名目录不存在: {:?}",
-                app.service_layer.workspace.open_failure
+                app.service_layer.workspace_of(None).open_failure
             );
         });
     }
@@ -4472,15 +4404,16 @@ pub(crate) mod tests {
             cx,
             &app_entity,
             |app| {
-                app.service_layer.workspace.workspace.is_some()
-                    || app.service_layer.workspace.open_failure.is_some()
+                app.service_layer.workspace_of(None).workspace.is_some()
+                    || app.service_layer.workspace_of(None).open_failure.is_some()
             },
             "begin_open 落定",
         );
         let back = cx.update(|cx| {
             let app = app_entity.read(cx);
-            assert!(app.service_layer.workspace.open_failure.is_none());
-            let ws_view = app.service_layer.workspace.workspace.as_ref().expect("创建后应打开");
+            assert!(app.service_layer.workspace_of(None).open_failure.is_none());
+            let __snap = app.service_layer.workspace_of(None);
+            let ws_view = __snap.workspace.as_ref().expect("创建后应打开");
             assert_eq!(ws_view.path, ws);
             assert!(
                 app.service_layer
@@ -4509,7 +4442,7 @@ pub(crate) mod tests {
         let p2 = ws.join("two");
         fs::create_dir_all(&p2).unwrap();
         app_entity.update(cx, |app, cx| app.begin_open(ws.clone(), cx));
-        wait_sol_settled(cx, &app_entity, |app| app.service_layer.workspace.workspace.is_some(), "打开落定");
+        wait_sol_settled(cx, &app_entity, |app| app.service_layer.workspace_of(None).workspace.is_some(), "打开落定");
 
         // 成功支: create p1 → 镜像 1 项, 无红条无 notice
         app_entity.update(cx, |app, cx| {
@@ -4529,7 +4462,7 @@ pub(crate) mod tests {
             let app = app_entity.read(cx);
             let t = app.service_layer.tree_view(None, ).unwrap();
             assert_eq!(t.tree().projects[0].root, p1);
-            assert!(app.service_layer.workspace.save_error.is_none(), "成功写入无红条");
+            assert!(app.service_layer.workspace_of(None).save_error.is_none(), "成功写入无红条");
             assert!(app.service_layer.bus_health.notice.is_none(), "成功无 notice");
         });
 
@@ -4547,7 +4480,7 @@ pub(crate) mod tests {
             assert!(!n.is_empty(), "失败产生 notice: {n}");
             // 路由按 action_id (design D7) — 落签即证明, 不再匹配文案
             assert!(
-                app.service_layer.workspace.sol_config_error.is_some(),
+                app.service_layer.workspace_of(None).sol_config_error.is_some(),
                 "失败按 action_id 路由到表单签"
             );
             // 内存变更保留 (spec): 镜像仍含 p2
@@ -4569,7 +4502,7 @@ pub(crate) mod tests {
         let p1 = ws.join("noreg");
         fs::create_dir_all(&p1).unwrap();
         app_entity.update(cx, |app, cx| app.begin_open(ws.clone(), cx));
-        wait_sol_settled(cx, &app_entity, |app| app.service_layer.workspace.workspace.is_some(), "打开落定");
+        wait_sol_settled(cx, &app_entity, |app| app.service_layer.workspace_of(None).workspace.is_some(), "打开落定");
 
         // 创建时指定 register=false, git 未动 (true)
         app_entity.update(cx, |app, cx| {
@@ -4621,29 +4554,32 @@ pub(crate) mod tests {
         // 服务回 "no workspace bound" 失败
         let path = std::env::temp_dir().join(format!("lbl-fail-{}", std::process::id()));
         app_entity.update(cx, |app, _cx| {
-            app.service_layer
-                .submit_action(None,
-                    SOL_ACTION_CREATE,
-                    None,
-                    Some(Payload::new(SolCreateReq {
+            // change workspace-kameo-migration (D3): envelope ask → VM 命令
+            // (VM 内 ask 服务, 嵌入式回执) —— label 只进文案的语义不变。
+            let ok = app.service_layer.workspace.op(
+                view_model_layer::types::solution::ActionInvoke {
+                    node: None,
+                    action_id: SOL_ACTION_CREATE.to_string(),
+                    args: Some(Payload::new(SolCreateReq {
                         path,
                         register_to_asset_manager: None,
                         git_enabled: None,
                     })),
-                    "ZZZ-unrelated-wording",
-                )
-                .expect("submit create");
-            app.service_layer.workspace.sol_config_inflight = true;
+                },
+                "ZZZ-unrelated-wording".to_string(),
+            );
+            assert!(ok, "op 命令受理");
+            app.service_layer.workspace.form_start();
         });
         wait_sol_settled(
             cx,
             &app_entity,
-            |a| a.service_layer.workspace.sol_config_error.is_some(),
+            |a| a.service_layer.workspace_of(None).sol_config_error.is_some(),
             "行内错误按 action_id 落签",
         );
         cx.update(|cx| {
             let app = app_entity.read(cx);
-            let err = app.service_layer.workspace.sol_config_error.clone().expect("行内错误应落签");
+            let err = app.service_layer.workspace_of(None).sol_config_error.clone().expect("行内错误应落签");
             assert!(
                 err.contains("ZZZ-unrelated-wording"),
                 "文案原样显示 (label 只管显示): {err}"
@@ -4652,7 +4588,7 @@ pub(crate) mod tests {
                 app.tab_open(view_model_layer::TabKind::SolutionForm, crate::solution_config::SOLUTION_CONFIG_TAB_KEY, cx),
                 "失败时签保留 (spec: the tab stays)"
             );
-            assert!(!app.service_layer.workspace.sol_config_inflight, "回执已消费");
+            assert!(!app.service_layer.workspace_of(None).sol_config_inflight, "回执已消费");
         });
     }
 
@@ -4665,7 +4601,7 @@ pub(crate) mod tests {
         fs::create_dir_all(&ws).unwrap();
         project_model::create_workspace_files(&ws).unwrap();
         app_entity.update(cx, |app, cx| app.begin_open(ws.clone(), cx));
-        wait_sol_settled(cx, &app_entity, |a| a.service_layer.workspace.workspace.is_some(), "工作区打开");
+        wait_sol_settled(cx, &app_entity, |a| a.service_layer.workspace_of(None).workspace.is_some(), "工作区打开");
 
         cx.update_window(handle, |_, window, cx| {
             app_entity.update(cx, |app, cx| app.open_solution_config_tab(window, cx));
@@ -4676,34 +4612,70 @@ pub(crate) mod tests {
         let target = ws.join("newproj");
         fs::create_dir_all(&target).unwrap();
         app_entity.update(cx, |app, _cx| {
-            app.service_layer
-                .submit_action(None,
-                    SOL_ACTION_CREATE,
-                    None,
-                    Some(Payload::new(SolCreateReq {
+            // change workspace-kameo-migration (D3): envelope ask → VM 命令
+            // (VM 内 ask 服务, 嵌入式回执) —— label 只进文案的语义不变。
+            let ok = app.service_layer.workspace.op(
+                view_model_layer::types::solution::ActionInvoke {
+                    node: None,
+                    action_id: SOL_ACTION_CREATE.to_string(),
+                    args: Some(Payload::new(SolCreateReq {
                         path: target,
                         register_to_asset_manager: None,
                         git_enabled: None,
                     })),
-                    "ZZZ-unrelated-wording",
-                )
-                .expect("submit create");
-            app.service_layer.workspace.sol_config_inflight = true;
+                },
+                "ZZZ-unrelated-wording".to_string(),
+            );
+            assert!(ok, "op 命令受理");
+            app.service_layer.workspace.form_start();
         });
-        wait_sol_settled(
-            cx,
-            &app_entity,
-            |a| !a.service_layer.workspace.sol_config_inflight,
-            "成功回执清 inflight",
-        );
-        cx.update(|cx| {
-            let app = app_entity.read(cx);
+        // 驱动缝适配 (D12): `inflight` 改异步命令后是**瞬态**（成功回执
+        // 可能在首查前就清位）—— 直接钉终态: 签自关 (poll 的
+        // inflight && success → form_ok + close 链路), 断言语义不变。
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            cx.run_until_parked();
+            app_entity.update(cx, |app, cx| {
+                app.poll_sessions(cx);
+            });
+            let closed = cx.update(|cx| {
+                let app = app_entity.read(cx);
+                !app.tab_open(view_model_layer::TabKind::SolutionForm, crate::solution_config::SOLUTION_CONFIG_TAB_KEY, cx)
+            });
+            if closed {
+                break;
+            }
             assert!(
-                !app.tab_open(view_model_layer::TabKind::SolutionForm, crate::solution_config::SOLUTION_CONFIG_TAB_KEY, cx),
+                std::time::Instant::now() < deadline,
                 "label 文案不同, 表单签仍自关 (路由按 action_id)"
             );
-        });
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         let _ = fs::remove_dir_all(&ws);
+    }
+
+    /// change workspace-kameo-migration (design D10): BusHealth 按域计数
+    /// 补 workspace 一对 —— 一拍泵后采样面含 `workspace` 键 (投递失败/
+    /// ask 超时归因到域, debug 第六行按域展开自动携带)。
+    #[gpui_kit::test]
+    fn bus_health_samples_workspace_actor_counts(cx: &mut TestAppContext) {
+        let (_handle, app_entity) = open_app(cx, fresh_history_path(), None);
+        app_entity.update(cx, |app, cx| {
+            app.poll_sessions(cx);
+        });
+        cx.run_until_parked();
+        app_entity.update(cx, |app, cx| {
+            app.poll_sessions(cx);
+        });
+        let vm = cx.update(|cx| {
+            let app = app_entity.read(cx);
+            app.service_layer.bus_health_of(None).actor_counts.clone()
+        });
+        assert!(
+            vm.contains_key("workspace"),
+            "workspace 对入按域采样: {:?}",
+            vm.keys().collect::<Vec<_>>()
+        );
     }
 
     /// 5.1+5.4: agent 按 project root 分组 (含工作区外项目) + 状态栏显示
@@ -4715,7 +4687,7 @@ pub(crate) mod tests {
         let external = temp_dir("external-project"); // 工作区外的 project
         let ws_path = app_entity.update(cx, |app, _cx| {
             inject_test_workspace(app, "grouping"); // project root1 = ws 目录
-            let ws_path = app.service_layer.workspace.workspace.as_ref().unwrap().path.clone();
+            let ws_path = app.service_layer.workspace_of(None).workspace.as_ref().unwrap().path.clone();
             // 工作区外 project 经镜像追加 (5.4: 视图读镜像)。
             // tree() 从 hierarchy 派生 → 追加即塞一个 solution 节点
             // (spec: Root outside the workspace is accepted — 外部目录本
@@ -4802,7 +4774,7 @@ pub(crate) mod tests {
         app_entity.update(cx, |app, _cx| {
             inject_test_workspace(app, "row-keep");
         });
-        let ws_path = cx.update(|cx| app_entity.read(cx).service_layer.workspace.workspace.as_ref().unwrap().path.clone());
+        let ws_path = cx.update(|cx| app_entity.read(cx).service_layer.workspace_of(None).workspace.as_ref().unwrap().path.clone());
         let ids = test_sessions::inject_view(
             cx,
             &app_entity,
@@ -4831,7 +4803,7 @@ pub(crate) mod tests {
             let app = app_entity.read(cx);
             format!(
                 "project-name-{}",
-                app.service_layer.workspace.workspace.as_ref().unwrap().path.display()
+                app.service_layer.workspace_of(None).workspace.as_ref().unwrap().path.display()
             )
         });
         cx.update_window(handle, |_, window, cx| window.click(row_id, cx))
@@ -4849,7 +4821,8 @@ pub(crate) mod tests {
         assert_eq!(active_after, active_before);
         assert_eq!(tab_after, tab_before, "active tab 不变");
         let collapsed = app_entity.update(cx, |app, _| {
-            let ws = app.service_layer.workspace.workspace.as_ref().unwrap();
+            let snap = app.service_layer.workspace_of(None);
+            let ws = snap.workspace.as_ref().unwrap();
             ws.collapsed_projects.contains(&ws.path)
         });
         assert!(collapsed, "折叠态应被切换");
@@ -4916,7 +4889,7 @@ pub(crate) mod tests {
         fs::create_dir_all(&target).unwrap();
 
         app_entity.update(cx, |app, cx| app.begin_open(ws.clone(), cx));
-        wait_sol_settled(cx, &app_entity, |a| a.service_layer.workspace.workspace.is_some(), "工作区打开");
+        wait_sol_settled(cx, &app_entity, |a| a.service_layer.workspace_of(None).workspace.is_some(), "工作区打开");
 
         // 提交 — 走 request_create_solution → `ActionInvoke` 单点 (design D6)
         app_entity.update(cx, |app, cx| {
@@ -4965,9 +4938,9 @@ pub(crate) mod tests {
 
         // workspace 已开但镜像里零 solution → 入口在场
         app_entity.update(cx, |app, _cx| {
-            app.service_layer.workspace.workspace = Some(Workspace::new(
+            app.service_layer.workspace.set_workspace_for_test(Some(Workspace::new(
                 std::env::temp_dir().join(format!("add-sol-empty-{}", std::process::id())),
-            ));
+            )));
         });
         cx.run_until_parked();
         let texts = render_texts(handle, cx);
@@ -5055,7 +5028,7 @@ pub(crate) mod tests {
         let items = serde_json::json!([{"type": "simple", "path": proj.display().to_string()}]);
         fs::write(project_model::files::solutions_path(&ws), items.to_string()).unwrap();
         app_entity.update(cx, |app, cx| app.begin_open(ws.clone(), cx));
-        wait_sol_settled(cx, &app_entity, |a| a.service_layer.workspace.workspace.is_some(), "工作区打开");
+        wait_sol_settled(cx, &app_entity, |a| a.service_layer.workspace_of(None).workspace.is_some(), "工作区打开");
         cx.run_until_parked();
 
         // 期望 label 从**镜像的服务声明**取 — 不是视图自己的文案表
@@ -5271,7 +5244,7 @@ pub(crate) mod tests {
         fs::write(project_model::files::solutions_path(&ws), items.to_string()).unwrap();
 
         app_entity.update(cx, |app, cx| app.begin_open(ws.clone(), cx));
-        wait_sol_settled(cx, &app_entity, |a| a.service_layer.workspace.workspace.is_some(), "工作区打开");
+        wait_sol_settled(cx, &app_entity, |a| a.service_layer.workspace_of(None).workspace.is_some(), "工作区打开");
         cx.run_until_parked();
 
         // 菜单项 label 从**镜像的服务声明**取 (label 归服务)
@@ -5401,7 +5374,7 @@ pub(crate) mod tests {
         fs::write(project_model::files::solutions_path(&ws), items.to_string()).unwrap();
 
         app_entity.update(cx, |app, cx| app.begin_open(ws.clone(), cx));
-        wait_sol_settled(cx, &app_entity, |a| a.service_layer.workspace.workspace.is_some(), "工作区打开");
+        wait_sol_settled(cx, &app_entity, |a| a.service_layer.workspace_of(None).workspace.is_some(), "工作区打开");
         cx.run_until_parked();
 
         // 服务声明到达视图: sync 父描述符带 1 个 child（label = 行显示名）
@@ -5531,7 +5504,7 @@ pub(crate) mod tests {
         fs::write(project_model::files::solutions_path(&ws), items.to_string()).unwrap();
 
         app_entity.update(cx, |app, cx| app.begin_open(ws.clone(), cx));
-        wait_sol_settled(cx, &app_entity, |a| a.service_layer.workspace.workspace.is_some(), "工作区打开");
+        wait_sol_settled(cx, &app_entity, |a| a.service_layer.workspace_of(None).workspace.is_some(), "工作区打开");
         cx.run_until_parked();
 
         let key =
@@ -5740,7 +5713,7 @@ pub(crate) mod tests {
             cx.update(|cx| {
                 app_entity
                     .read(cx)
-                    .service_layer.workspace.workspace
+                    .service_layer.workspace_of(None).workspace
                     .as_ref()
                     .unwrap()
                     .collapsed_solutions
@@ -5785,7 +5758,9 @@ pub(crate) mod tests {
                     .unwrap()
                     .as_nanos()
             ));
-            app.service_layer.workspace.workspace = Some(Workspace::new(path));
+            app.service_layer
+            .workspace
+            .set_workspace_for_test(Some(Workspace::new(path)));
         });
         let texts = render_texts(handle, cx);
         assert!(
@@ -5830,7 +5805,9 @@ pub(crate) mod tests {
         // 有 workspace: 切换入口原本恒在 (空态与已开态都是同一个控件)
         app_entity.update(cx, |app, _| {
             let path = std::env::temp_dir().join(format!("sw-noswitch-{}", std::process::id()));
-            app.service_layer.workspace.workspace = Some(Workspace::new(path));
+            app.service_layer
+            .workspace
+            .set_workspace_for_test(Some(Workspace::new(path)));
         });
         let ids = element_ids(cx, handle);
         assert!(
@@ -5866,12 +5843,12 @@ pub(crate) mod tests {
             cx,
             &app_entity,
             |app| {
-                app.service_layer.workspace.workspace.is_some()
-                    || app.service_layer.workspace.open_failure.is_some()
+                app.service_layer.workspace_of(None).workspace.is_some()
+                    || app.service_layer.workspace_of(None).open_failure.is_some()
             },
             "begin_open 落定",
         );
-        cx.update(|cx| assert!(app_entity.read(cx).service_layer.workspace.workspace.is_some(), "工作区已打开"));
+        cx.update(|cx| assert!(app_entity.read(cx).service_layer.workspace_of(None).workspace.is_some(), "工作区已打开"));
 
         // add-solution (5.2: create ask + 镜像/注册同步)
         let project_dir = ws.join("bar");
@@ -5943,14 +5920,14 @@ pub(crate) mod tests {
     fn control_failure_feedback_covers_delta_scenarios(cx: &mut TestAppContext) {
         use crate::workspace_overview::WorkspaceOverviewEvent;
         use view_model_layer::types::agent::contract::SessionId;
-        use std::time::{Duration, Instant};
+        use std::time::Duration;
 
         let history = fresh_history_path();
         let (handle, app_entity) = open_app(cx, history, None);
         app_entity.update(cx, |app, _cx| {
             inject_test_workspace(app, "delta-fail");
         });
-        let ws_path = cx.update(|cx| app_entity.read(cx).service_layer.workspace.workspace.as_ref().unwrap().path.clone());
+        let ws_path = cx.update(|cx| app_entity.read(cx).service_layer.workspace_of(None).workspace.as_ref().unwrap().path.clone());
         let (agent_id, _shared) = test_sessions::create_session(cx, &app_entity, &ws_path);
         render_texts(handle, cx);
 
@@ -6103,19 +6080,19 @@ pub(crate) mod tests {
         wait_startup_settled(
             cx,
             &app_entity,
-            |app| app.service_layer.workspace.open_failure.is_some(),
+            |app| app.service_layer.workspace_of(None).open_failure.is_some(),
             "启动 restore 的 load 失败应记录 open_failure",
         );
         cx.update(|cx| {
             let app = app_entity.read(cx);
             assert!(
-                app.service_layer.workspace.open_failure
+                app.service_layer.workspace_of(None).open_failure
                     .as_ref()
                     .is_some_and(|m| m.contains("solution configuration invalid")),
                 "失败文案点名解析失败: {:?}",
-                app.service_layer.workspace.open_failure
+                app.service_layer.workspace_of(None).open_failure
             );
-            assert!(app.service_layer.workspace.workspace.is_none(), "load 失败不得打开工作区");
+            assert!(app.service_layer.workspace_of(None).workspace.is_none(), "load 失败不得打开工作区");
         });
     }
 
@@ -6137,19 +6114,19 @@ pub(crate) mod tests {
         wait_startup_settled(
             cx,
             &app_entity,
-            |app| app.service_layer.workspace.open_failure.is_some(),
+            |app| app.service_layer.workspace_of(None).open_failure.is_some(),
             "切换 load 失败应记录 open_failure",
         );
         cx.update(|cx| {
             let app = app_entity.read(cx);
             assert!(
-                app.service_layer.workspace.open_failure
+                app.service_layer.workspace_of(None).open_failure
                     .as_ref()
                     .is_some_and(|m| m.contains("unknown solution type")),
                 "失败文案点名未知类型: {:?}",
-                app.service_layer.workspace.open_failure
+                app.service_layer.workspace_of(None).open_failure
             );
-            assert!(app.service_layer.workspace.workspace.is_none(), "失败不打开工作区");
+            assert!(app.service_layer.workspace_of(None).workspace.is_none(), "失败不打开工作区");
         });
     }
 
@@ -6172,7 +6149,7 @@ pub(crate) mod tests {
         wait_startup_settled(
             cx,
             &app_entity,
-            |app| app.service_layer.workspace.workspace.is_some(),
+            |app| app.service_layer.workspace_of(None).workspace.is_some(),
             "首次打开落定",
         );
         cx.update(|cx| {
@@ -6198,19 +6175,19 @@ pub(crate) mod tests {
         wait_startup_settled(
             cx,
             &app_entity,
-            |app| app.service_layer.workspace.open_failure.is_some(),
+            |app| app.service_layer.workspace_of(None).open_failure.is_some(),
             "reload 失败应记录 open_failure",
         );
         cx.update(|cx| {
             let app = app_entity.read(cx);
             assert!(
-                app.service_layer.workspace.open_failure
+                app.service_layer.workspace_of(None).open_failure
                     .as_ref()
                     .is_some_and(|m| m.contains("solution path does not exist")),
                 "失败文案点名死 path: {:?}",
-                app.service_layer.workspace.open_failure
+                app.service_layer.workspace_of(None).open_failure
             );
-            app.service_layer.workspace.workspace
+            app.service_layer.workspace_of(None).workspace
                 .as_ref()
                 .expect("旧工作区保留 (失败不缓存部分树)");
             let t = app.service_layer.tree_view(None, ).expect("旧镜像保留");
@@ -6236,8 +6213,8 @@ pub(crate) mod tests {
             cx,
             &app_entity,
             |app| {
-                app.service_layer.workspace.workspace.is_some()
-                    || app.service_layer.workspace.open_failure.is_some()
+                app.service_layer.workspace_of(None).workspace.is_some()
+                    || app.service_layer.workspace_of(None).open_failure.is_some()
             },
             "begin_open 落定",
         );
@@ -6335,7 +6312,7 @@ pub(crate) mod tests {
         );
         cx.update(|cx| {
             let app = app_entity.read(cx);
-            assert_eq!(app.service_layer.workspace.workspace.as_ref().unwrap().path, ws2);
+            assert_eq!(app.service_layer.workspace_of(None).workspace.as_ref().unwrap().path, ws2);
             let AssetState::Forest { nodes, .. } = asset_state(app) else {
                 panic!("ws2 应落树")
             };
@@ -6374,7 +6351,7 @@ pub(crate) mod tests {
         wait_startup_settled(
             cx,
             &app_entity,
-            |app| app.service_layer.workspace.workspace.is_some(),
+            |app| app.service_layer.workspace_of(None).workspace.is_some(),
             "ws1 打开",
         );
 
@@ -6407,7 +6384,7 @@ pub(crate) mod tests {
             &app_entity,
             |app| {
                 app.service_layer
-                    .workspace
+                    .workspace_of(None)
                     .workspace
                     .as_ref()
                     .is_some_and(|w| w.path == ws2)
@@ -6499,7 +6476,7 @@ pub(crate) mod tests {
                     actions: std::sync::Arc::from([]),
                 }]),
             });
-            app.service_layer.workspace.workspace = Some(Workspace::new(proj_root.clone()));
+            app.service_layer.workspace.set_workspace_for_test(Some(Workspace::new(proj_root.clone())));
         });
 
         // 态1: 属主 project 有 Running 会话 → 拦下 (原语义保持)
@@ -6523,7 +6500,7 @@ pub(crate) mod tests {
             );
             assert!(notice.contains("pi-1"), "notice 点名阻塞会话: {notice}");
             assert_eq!(
-                app.service_layer.sol_action_sends, 0,
+                app.service_layer.workspace.counters().op_sends, 0,
                 "拦下时必须零消息发出 (不碰服务)"
             );
         });
@@ -6548,7 +6525,7 @@ pub(crate) mod tests {
                 !notice.contains("运行中"),
                 "文案已中性化 (任何状态): {notice}"
             );
-            assert_eq!(app.service_layer.sol_action_sends, 0, "Exited 同样零消息");
+            assert_eq!(app.service_layer.workspace.counters().op_sends, 0, "Exited 同样零消息");
         });
 
         // 态3: wt 根会话 Exited → 也拦 (点名; spec: Exited in the worktree)
@@ -6567,7 +6544,7 @@ pub(crate) mod tests {
             let app = app_entity.read(cx);
             let notice = app.service_layer.bus_health.notice.clone().expect("wt 根 Exited 也拦");
             assert!(notice.contains("feat/pi-1"), "点名 wt 会话: {notice}");
-            assert_eq!(app.service_layer.sol_action_sends, 0, "wt 根同样零消息");
+            assert_eq!(app.service_layer.workspace.counters().op_sends, 0, "wt 根同样零消息");
         });
 
         // 态4: 无任何会话 → 放行 (消息真的发出; spec: Clean idle)
@@ -6588,7 +6565,7 @@ pub(crate) mod tests {
         cx.update(|cx| {
             let app = app_entity.read(cx);
             assert_eq!(
-                app.service_layer.sol_action_sends, 1,
+                app.service_layer.workspace.counters().op_sends, 1,
                 "无会话放行 → 消息发出"
             );
             assert!(app.service_layer.bus_health.notice.is_none(), "放行路径不在 view 层出 notice");
@@ -6652,7 +6629,7 @@ pub(crate) mod tests {
                     actions: std::sync::Arc::from([]),
                 }]),
             });
-            app.service_layer.workspace.workspace = Some(Workspace::new(ws_path.clone()));
+            app.service_layer.workspace.set_workspace_for_test(Some(Workspace::new(ws_path.clone())));
             app.workspace_overview.update(cx, |_, cx| cx.notify());
         });
         cx.run_until_parked();
@@ -6754,7 +6731,7 @@ pub(crate) mod tests {
                     actions: std::sync::Arc::from([]),
                 }]),
             });
-            app.service_layer.workspace.workspace = Some(Workspace::new(ws_path.clone()));
+            app.service_layer.workspace.set_workspace_for_test(Some(Workspace::new(ws_path.clone())));
             // 两层各一会话 (直设投影缝, 同 worktree_delete 门测试)
             use view_model_layer::types::agent::contract::{SessionId, SessionInfo, SessionStatus, SessionView};
             app.service_layer.set_sessions_view_for_test(SessionView {

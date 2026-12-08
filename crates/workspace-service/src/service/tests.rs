@@ -1,1014 +1,225 @@
-//! `SolutionService`：Solution/Project 域的进程内总线服务（design D1/D7/D8）。
-//!
-//! 状态单份归属服务端：`items` = 已加载的 solution 配置真值；项目树/交树
-//! 快照由 [`Self::snapshot`] 现算（is_git 解析 + 注册门控）。WorkTree 管理
-//! 后续挂接（本 change 只留口子，不建空壳）。
+    //! service actor 用例（change workspace-kameo-migration D12）：直驱 actor
+    //! 状态核 —— "喂消息、断状态" 形态。**驱动缝适配**：旧 envelope ask 由
+    //! [`drive`] 解释为 typed 调用（open/op/get_tree/watch），回执/树变更/
+    //! git 完成经共享观测面 [`MsgLog`] 记录成旧信封形状 —— 断言体零改写。
 
-use std::path::PathBuf;
-use std::sync::Arc;
+    use super::*;
+    use crate::contract::{
+        ACTION_CREATE_WORKTREE, ACTION_PULL, ACTION_PUSH, GetTreeReq, LoadError, LoadReq,
+        PushPort, solution_node_id,
+    };
+    use crate::testkit::block_on;
+    use service_core::Payload;
+    use std::any::Any;
+    use std::path::PathBuf;
+    use std::sync::{Arc, Mutex};
 
-use crate::contract::{
-    ACTION_CONFIGURE_GIT, ACTION_CONFIGURE_REGISTER, ACTION_CREATE, ACTION_CREATE_WORKTREE,
-    ACTION_DELETE_WORKTREE, ACTION_PULL, ACTION_PUSH, ACTION_SYNC_PROJECT_FROM_WORKTREE,
-    ACTION_SYNC_WORKTREE_FROM_PROJECT, ActionInvoke, ConfigureReq, CreateReq, CreateWorktreeReq,
-    GetTreeReq, GitOpFinished, KIND_ACTION, KIND_GET_TREE, KIND_GIT_OP_FINISHED, KIND_LOAD,
-    KIND_OP_REPLY, KIND_TREE_CHANGED, KIND_WATCH, LoadReq, OpError, OpResult, ProjectNode,
-    RepoState, RepoStatus, SolutionItem, SolutionNode, TreeChanged, TreeSnapshot, WORKTREES_DIR,
-    WatchReq, WorktreeNode, parse_project_node, parse_solution_node, project_actions,
-    solution_actions, worktree_actions,
-};
-use crate::loader;
-use crate::valid_checker;
-use service_core::{
-    Address, Envelope, Payload, Route, Service, ServiceCtx, ServiceFuture, TaskFuture,
-};
+    // ---- 旧 kind 常量（测试本地保留 —— 断言体零改写的驱动缝） ----
+    const KIND_LOAD: &str = "solution.load";
+    const KIND_GET_TREE: &str = "solution.get_tree";
+    const KIND_ACTION: &str = "solution.action";
+    const KIND_WATCH: &str = "solution.watch";
+    const KIND_OP_REPLY: &str = "solution.reply";
+    const KIND_TREE_CHANGED: &str = "solution.tree_changed";
+    const KIND_GIT_OP_FINISHED: &str = "solution.git_op_finished";
 
-/// 未绑定工作区就发 create/configure 的回执文案（design D5）。
-///
-/// 正常链路（Launcher → load → 用户操作）走不到; 真到了就是调用顺序 bug —
-/// 以红条暴露, 不 panic、不静默丢弃。
-const NO_BOUND_WORKSPACE: &str = "no workspace bound — load the workspace first";
-
-/// 属主查找（池内, change solution-git-sync D1/D2 与 delete 同款）：
-/// 遍历 git 项目的 worktree 层, canonicalize 匹配 → 属主 project root;
-/// 找不到 → `None`（无此 worktree, 或 solution 关了 git 管理）。
-async fn find_worktree_owner(items: &[SolutionItem], path: &std::path::Path) -> Option<PathBuf> {
-    for item in items {
-        let desc = loader::expand_item(item);
-        if !desc.is_git {
-            continue;
-        }
-        let Ok(entries) = crate::git::worktree::list_async(&desc.root).await else {
-            continue;
-        };
-        let canon =
-            |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-        if entries.iter().any(|e| canon(&e.path) == canon(path)) {
-            return Some(desc.root.clone());
-        }
+    /// ask 载荷（类型擦除 —— 旧 `ask_env(kind, value)` 签名保形）。
+    struct Ask {
+        kind: &'static str,
+        payload: Arc<dyn Any + Send + Sync>,
     }
-    None
-}
 
-/// merge 成功摘要（进 notice detail）: 取带语义的摘要行 ——
-/// `Fast-forward`（ff 时首行是 `Updating a..b`, 摘要在次行）/
-/// `Merge made by ...` / `Already up to date.`；无匹配退首个非空行。
-fn merge_summary(out: &crate::git::GitOutput) -> String {
-    let lines: Vec<&str> = out
-        .stdout
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .collect();
-    lines
-        .iter()
-        .find(|l| {
-            l.starts_with("Fast-forward")
-                || l.starts_with("Merge made")
-                || l.starts_with("Already up to date")
-        })
-        .or_else(|| lines.first())
-        .copied()
-        .unwrap_or("已合并")
-        .to_string()
-}
-
-/// 冲突详情（进 notice detail）: 提取 `Merge conflict in <file>` 文件
-/// 列表 + 未完成合并引导; 提取不到 → 退 git 原话尾部。
-fn conflict_detail(out: &crate::git::GitOutput) -> String {
-    let combined = format!("{}{}", out.stdout, out.stderr);
-    let files: Vec<&str> = combined
-        .lines()
-        .filter_map(|l| l.split("Merge conflict in ").nth(1))
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty())
-        .collect();
-    if files.is_empty() {
-        let tail = crate::git::GitError::Failed {
-            code: out.code,
-            stderr: out.stderr.clone(),
-        }
-        .to_string();
-        format!("合并冲突, 仓库处于未完成合并状态, 请解决后提交: {tail}")
-    } else {
-        format!(
-            "合并冲突 — {}, 仓库处于未完成合并状态, 请解决后提交",
-            files.join(", ")
-        )
-    }
-}
-
-/// Solution/Project 域服务（driver 单线程顺序 dispatch，同步处理 + 同步回执，
-/// 对齐 `AgentService` 形态）。
-pub struct SolutionService {
-    ctx: ServiceCtx,
-    /// 状态单份（design D7）：solution items 的真值（视图经快照镜像读取）。
-    items: Vec<SolutionItem>,
-    /// 已绑定工作区的目录 — create/configure 落盘目标（design D5）。
-    ///
-    /// 由 `on_load` **成功**时写入; load 失败不碰（spec: 失败不覆盖既有
-    /// 状态）。请求因此不再各自重申 `workspace_dir`。
-    workspace_dir: Option<PathBuf>,
-    /// 树变更订阅者（watch 握手记录；单订阅者，对齐 AgentService）。
-    watcher: Option<service_core::InstanceId>,
-}
-
-impl SolutionService {
-    pub fn new(ctx: ServiceCtx) -> Self {
-        Self {
-            ctx,
-            items: Vec::new(),
-            workspace_dir: None,
-            watcher: None,
+    fn ask_env<T: Any + Send + Sync>(kind: &'static str, value: T) -> Ask {
+        Ask {
+            kind,
+            payload: Arc::new(value),
         }
     }
 
-    /// 由当前状态现算快照（spec: Asset registration flag gates project
-    /// handoff —— `handoff` 只含注册开关开启的 solution 的 project;
-    /// `tree` 为全量集, 注册关闭的项目仍属于 solution 的 project 集）。
-    ///
-    /// **`hierarchy` 是唯一展开数据**（change solution-overview D1）: 这里
-    /// 只算嵌套结构, 平表与交树由 `TreeSnapshot::tree()` /
-    /// `handoff()` 派生 — 不再在构造点手工维护两份投影。
-    ///
-    /// 节点上的 `actions` 由服务按 item 当前配置现算（design D3）—
-    /// 描述符搭快照的车下传, 右键菜单因此零往返。
-    pub async fn snapshot(&self) -> TreeSnapshot {
-        let mut nodes = Vec::with_capacity(self.items.len());
-        for item in &self.items {
-            // v1 `simple`: 1 item → 1 project (spec: Solution type
-            // registry resolves items to projects)
-            // worktree 层 = git 元数据现算 (task 4.3 真源, design D4):
-            // `git worktree list --porcelain` 可见应用外注册的条目
-            // (异步出口 → 阻塞池, spec: Git work does not delay
-            // other services)
-            let worktrees = Self::worktree_layer(item).await;
-            // 描述符随层内容现算 (solution-git-sync D3: children 同源)
-            let actions = project_actions(&worktrees);
-            let projects = Arc::from(vec![ProjectNode {
-                desc: loader::expand_item(item),
-                worktrees,
-                actions,
-            }]);
-            nodes.push(SolutionNode {
-                item: item.clone(),
-                projects,
-                actions: solution_actions(item),
+    /// 出站事件（typed 通路可观测面镜像成旧信封形状 —— 断言体零改写）。
+    /// `corr` 恒 `None`：typed 消息无 corr 槽 —— 旧"完成事件无 corr"断言
+    /// 结构性为真（design D1 语义换载体）。
+    struct Ev {
+        kind: &'static str,
+        corr: Option<service_core::Corr>,
+        payload: Arc<dyn Any + Send + Sync>,
+    }
+
+    impl Ev {
+        fn downcast<T: Any + Send + Sync>(&self) -> Result<&T, ()> {
+            self.payload.downcast_ref::<T>().ok_or(())
+        }
+    }
+
+    impl Clone for Ev {
+        fn clone(&self) -> Self {
+            Self {
+                kind: self.kind,
+                corr: self.corr,
+                payload: self.payload.clone(),
+            }
+        }
+    }
+
+    /// 共享观测面：出站事件 + 捕获的后台任务 + 自投完成队列。
+    struct Shared {
+        events: Arc<Mutex<Vec<Ev>>>,
+        spawned: Arc<Mutex<Vec<TaskFuture>>>,
+        done: Arc<Mutex<Vec<GitOpFinished>>>,
+        unfed: Arc<Mutex<Vec<GitOpFinished>>>,
+    }
+
+    impl Default for Shared {
+        fn default() -> Self {
+            Self {
+                events: Arc::new(Mutex::new(Vec::new())),
+                spawned: Arc::new(Mutex::new(Vec::new())),
+                done: Arc::new(Mutex::new(Vec::new())),
+                unfed: Arc::new(Mutex::new(Vec::new())),
+            }
+        }
+    }
+
+    /// 消息日志（旧 `TestMessaging` 等价替身 —— `sent()`/`drive_spawned()`
+    /// 同形）。
+    #[derive(Clone)]
+    struct MsgLog(Arc<Shared>);
+
+    impl MsgLog {
+        fn sent(&self) -> Vec<Ev> {
+            self.0.events.lock().expect("events poisoned").clone()
+        }
+
+        /// 驱动捕获的后台任务至完成（旧 `msg.drive_spawned()` 同形）；
+        /// 自投完成（create/delete 回环）记为 to-self 完成事件并留给
+        /// `drive_bg` 喂回状态核。
+        fn drive_spawned(&self) {
+            let mut futs = std::mem::take(&mut *self.0.spawned.lock().expect("spawned poisoned"));
+            for fut in futs.drain(..) {
+                block_on(fut);
+            }
+            let done: Vec<GitOpFinished> =
+                std::mem::take(&mut *self.0.done.lock().expect("done poisoned"));
+            for d in done {
+                self.0.events.lock().expect("events poisoned").push(Ev {
+                    kind: KIND_GIT_OP_FINISHED,
+                    corr: None,
+                    payload: Arc::new(d.clone()),
+                });
+                self.0.unfed.lock().expect("unfed poisoned").push(d);
+            }
+        }
+    }
+
+    /// 订阅记录器（[`PushPort`] —— 测试侧 VM 替身）。
+    struct RecPush(Arc<Shared>);
+
+    impl PushPort for RecPush {
+        fn push_tree(&self, event: TreeChanged) {
+            self.0.events.lock().expect("events poisoned").push(Ev {
+                kind: KIND_TREE_CHANGED,
+                corr: None,
+                payload: Arc::new(event),
             });
         }
-        let hierarchy: Arc<[SolutionNode]> = nodes.into();
-        TreeSnapshot {
-            solutions: self.items.clone().into(),
-            hierarchy,
+        fn push_git(&self, event: GitOpFinished) {
+            self.0.events.lock().expect("events poisoned").push(Ev {
+                kind: KIND_GIT_OP_FINISHED,
+                corr: None,
+                payload: Arc::new(event),
+            });
         }
     }
 
-    /// 一个 project 的 worktree 层（hierarchy 第三层）：真源 = git
-    /// `worktree list --porcelain`（spec: Worktree list comes from git
-    /// metadata）。主仓自身条目（path == project root）滤掉；非 git
-    /// 项目或 git 调用失败 → 空层（不阻断快照）。子进程走异步出口
-    /// （阻塞池）—— 列表不占单 worker（change solution-git-offload D1）。
-    async fn worktree_layer(item: &SolutionItem) -> Arc<[WorktreeNode]> {
-        let desc = loader::expand_item(item);
-        if !desc.is_git {
-            return Arc::from([]);
-        }
-        let Ok(entries) = crate::git::worktree::list_async(&desc.root).await else {
-            return Arc::from([]);
-        };
-        let canon = |p: &std::path::Path| {
-            std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
-        };
-        let root = canon(&desc.root);
-        entries
-            .into_iter()
-            .filter(|e| canon(&e.path) != root) // 滤主仓自身
-            .map(|e| WorktreeNode {
-                path: e.path,
-                branch: e.branch,
-                actions: worktree_actions(),
-            })
-            .collect::<Vec<_>>()
-            .into()
+    /// 测试装置：纯核 service（无 actor 信箱）+ 捕获投放口 + 共享观测面。
+    struct Rig {
+        svc: WorkspaceService,
+        sh: Arc<Shared>,
     }
 
-    /// 信封分发（driver 顺序上下文；未知 kind 拒收落死信，对齐 AgentService）。
-    /// 异步 —— git 子进程离载后 handler 可 await（spec: Git work does
-    /// not delay other services）。
-    async fn dispatch(&mut self, env: Envelope) {
-        match env.kind {
-            KIND_LOAD => self.on_load(&env).await,
-            KIND_GET_TREE => self.on_get_tree(&env).await,
-            KIND_ACTION => self.on_action(&env).await,
-            KIND_WATCH => self.on_watch(&env).await,
-            // 后台 worktree 完成事件回投自己 (create/delete 落地)
-            KIND_GIT_OP_FINISHED => self.on_git_op_result(&env).await,
-            _ => {
-                let _ = self.ctx.messaging.reject(&env);
+    fn new_rig() -> (MsgLog, Rig) {
+        let sh = Arc::new(Shared::default());
+        let spawn_src = sh.clone();
+        let svc = WorkspaceService {
+            spawn: Arc::new(move |fut| {
+                spawn_src
+                    .spawned
+                    .lock()
+                    .expect("spawned poisoned")
+                    .push(fut);
+            }),
+            done_sink: Some(sh.done.clone()),
+            ..WorkspaceService::new()
+        };
+        (MsgLog(sh.clone()), Rig { svc, sh })
+    }
+
+    fn record_reply(sh: &Shared, res: OpResult) {
+        sh.events.lock().expect("events poisoned").push(Ev {
+            kind: KIND_OP_REPLY,
+            corr: None,
+            payload: Arc::new(res),
+        });
+    }
+
+    /// 驱动一条 ask 至完成（旧 envelope 驱动等价 —— 驱动缝适配，D12）。
+    /// 与旧 `TestMessaging` 同语义：只记**出站**（回执/推送/reject），
+    /// ask 本身仅在 reject 分支入队（旧 `reject()` 推原件同形）。
+    fn drive(rig: &mut Rig, ask: Ask) {
+        match ask.kind {
+            KIND_LOAD => {
+                let ws = ask
+                    .payload
+                    .downcast_ref::<LoadReq>()
+                    .expect("LoadReq 载荷")
+                    .workspace_dir
+                    .clone();
+                let (tx, rx) = oneshot::channel();
+                rig.svc.on_open(ws, tx);
+                let res = block_on(rx).expect("open 必有回执");
+                record_reply(&rig.sh, res);
             }
-        }
-    }
-
-    /// 控制回执（仅 ask：`corr` 存在才回，对齐 `AgentService::reply_to`）。
-    fn reply_to(&self, env: &Envelope, result: OpResult) {
-        if env.corr.is_some() {
-            let _ = self
-                .ctx
-                .messaging
-                .reply(env, KIND_OP_REPLY, Payload::new(result));
-        }
-    }
-
-    /// 树变更事件（推 watcher；事件自带快照）。
-    fn emit(&self, snap: TreeSnapshot) {
-        let Some(watcher) = self.watcher else {
-            return;
-        };
-        let _ = self.ctx.messaging.tell(Envelope::new(
-            Route::Instance(watcher),
-            Address::instance(self.ctx.instance),
-            KIND_TREE_CHANGED,
-            Payload::new(TreeChanged(snap)),
-        ));
-    }
-
-    /// `load`：加载边界统一入口（启动 restore / 手动切换 / 显式 reload）。
-    /// 失败只有结构化 reason，**不覆盖既有状态、不缓存部分树**（spec）。
-    async fn on_load(&mut self, env: &Envelope) {
-        let Ok(req) = env.downcast::<LoadReq>() else {
-            let _ = self.ctx.messaging.reject(env);
-            return;
-        };
-        match loader::load_items(&req.workspace_dir) {
-            Err(e) => self.reply_to(env, Err(OpError::Load(e))),
-            Ok(items) => {
-                // 绑定写入与状态更新同支 (design D5): 失败支不碰, 对齐
-                // spec "失败不覆盖既有状态"。
-                self.workspace_dir = Some(req.workspace_dir.clone());
-                let changed = items != self.items;
-                self.items = items;
-                let snap = self.snapshot().await;
-                self.reply_to(env, Ok(snap.clone()));
-                if changed {
-                    self.emit(snap);
-                }
+            KIND_GET_TREE => {
+                let snap = block_on(rig.svc.on_get_tree());
+                record_reply(&rig.sh, Ok(snap));
             }
-        }
-    }
-
-    /// `get_tree`：镜像补拉（无状态变更）。
-    async fn on_get_tree(&self, env: &Envelope) {
-        let Ok(_) = env.downcast::<GetTreeReq>() else {
-            let _ = self.ctx.messaging.reject(env);
-            return;
-        };
-        self.reply_to(env, Ok(self.snapshot().await));
-    }
-
-    /// `solution.action` — **写入口单点**（design D6）。
-    ///
-    /// 分三层, 错误归属各不相同：
-    /// 1. 载荷 downcast 失败 → `reject`（契约 bug, `TypeMismatch` 同类）
-    /// 2. `action_id` 服务未声明 → **立即回** `OpError::UnknownAction`
-    ///    （实施期定案 C — 不 reject, 见 design D6）
-    /// 3. `node` 格式坏 → `reject`；前缀对但无此 solution → `NoSuch`
-    ///    （那两条在 `on_create` / `on_configure` 内）
-    async fn on_action(&mut self, env: &Envelope) {
-        let Ok(req) = env.downcast::<ActionInvoke>() else {
-            let _ = self.ctx.messaging.reject(env);
-            return;
-        };
-        match req.action_id.as_str() {
-            ACTION_CREATE => self.on_create(env, &req).await,
-            ACTION_CONFIGURE_REGISTER | ACTION_CONFIGURE_GIT => self.on_configure(env, &req).await,
-            ACTION_PULL | ACTION_PUSH => self.on_git_pull_push(env, &req).await,
-            ACTION_CREATE_WORKTREE => self.on_create_worktree(env, &req).await,
-            ACTION_DELETE_WORKTREE => self.on_delete_worktree(env, &req).await,
-            ACTION_SYNC_WORKTREE_FROM_PROJECT => {
-                self.on_worktree_sync_from_project(env, &req).await
-            }
-            ACTION_SYNC_PROJECT_FROM_WORKTREE => {
-                self.on_project_sync_from_worktree(env, &req).await
-            }
-            other => {
-                self.reply_to(env, Err(OpError::UnknownAction(other.to_string())));
-            }
-        }
-    }
-
-    /// pull/push 门控（change solution-git-worktree 3.1, design D2）：
-    /// 双门 —— is_git（解析产出, 同 snapshot 口径）留 handle 秒判
-    /// （`.git` 探测 = fs metadata）；tracked-clean（大仓 `git status`
-    /// 可达秒级）与执行一起挪进后台阻塞池（change solution-git-offload
-    /// D2）：秒回 accepted（纯传输应答, 5s 内销账）, **拒绝与执行结果
-    /// 走完成事件 notice** —— 执行好后再反馈, 仓库始终零改动。
-    async fn on_git_pull_push(&mut self, env: &Envelope, invoke: &ActionInvoke) {
-        // 目标单源 = node (project://<root>); 格式坏 = 契约 bug → reject
-        let Some(root) = parse_project_node(invoke.node.as_deref()) else {
-            let _ = self.ctx.messaging.reject(env);
-            return;
-        };
-        // v1: 1 item → 1 project, project root == item path
-        let Some(item) = self.items.iter().find(|i| i.path() == root.as_path()) else {
-            self.reply_to(env, Err(OpError::NoSuch(root)));
-            return;
-        };
-        // 门1: is_git (非 git 项目 / solution 关了 git 管理 → 拒)
-        if !loader::expand_item(item).is_git {
-            self.reply_to(env, Err(OpError::Git(format!(
-                "{} 不是 git 管理的项目",
-                root.display()
-            ))));
-            return;
-        }
-        // 门2 + 执行全在后台 (design D4 门到执行背靠背); 回执在 spawn
-        // 之前同步发出, 顺序有保证 (design D1: 5s 内销账, 无死信)。
-        self.reply_to(env, Ok(self.snapshot().await));
-        self.spawn_git_op(&root, invoke.action_id.as_str());
-    }
-
-    /// 后台跑「tracked-clean 门控 + pull/push」，完成发**无 corr** 的
-    /// `KIND_GIT_OP_FINISHED`（design D1）：原 corr 已在 accepted 回执
-    /// 销账, 带 corr 迟到 = 死信；事件直发 watch 订阅者（GUI pump 按
-    /// action_id 出 notice）。
-    ///
-    /// **git 子进程全在阻塞池**（change solution-git-offload D1/D2）：
-    /// 大仓 status 门控与网络 pull/push 都不得占单 worker —— 门控拒绝
-    /// 与执行失败走同一条完成事件链路（spec: outcome SHALL surface as
-    /// a notice）。**操作总是执行** —— 无订阅者只是事件无人收, 不得
-    /// 反向阻断 git 本身。
-    fn spawn_git_op(&self, root: &std::path::Path, action_id: &str) {
-        let messaging = Arc::clone(&self.ctx.messaging);
-        let instance = self.ctx.instance;
-        let watcher = self.watcher;
-        let action_id = action_id.to_string();
-        let target = root.display().to_string();
-        let root = root.to_path_buf();
-        let fut: TaskFuture = Box::pin(async move {
-            // 门控 + 执行 = 同一后台任务背靠背 (design D4), 子进程各自
-            // 经异步出口落阻塞池 —— 大仓 status 与网络 pull/push 都不占
-            // 单 worker (D1/D2)
-            // 门2: tracked-clean (脏 → 拒, 仓库零改动); 状态随事件回传
-            // (solution-git-sync D4: 门判出/执行后的仓 → 行徽标)
-            let clean = || {
-                vec![RepoStatus {
-                    path: target.clone(),
-                    state: RepoState::Clean,
-                }]
-            };
-            let (ok, detail, statuses) = match crate::git::is_tracked_clean_async(&root).await {
-                Ok(false) => (
-                    false,
-                    format!("{target} 有未提交的 tracked 改动, 先提交再拉取/推送"),
-                    vec![RepoStatus {
-                        path: target.clone(),
-                        state: RepoState::Dirty,
-                    }],
-                ),
-                Err(e) => (false, e.to_string(), Vec::new()),
-                Ok(true) => {
-                    let args: &[&str] =
-                        if action_id == ACTION_PULL { &["pull"] } else { &["push"] };
-                    match crate::git::run_ok_async(args, &root).await {
-                        Ok(_) => (true, String::new(), clean()),
-                        Err(e) => {
-                            // pull 合并冲突 → Conflict（区别于门判的 Clean）
-                            let st = if e.to_string().contains("CONFLICT") {
-                                vec![RepoStatus {
-                                    path: target.clone(),
-                                    state: RepoState::Conflict,
-                                }]
-                            } else {
-                                clean()
-                            };
-                            (false, e.to_string(), st) // stderr 尾部摘要 (design D6)
-                        }
+            KIND_ACTION => {
+                let inv = ask
+                    .payload
+                    .downcast_ref::<ActionInvoke>()
+                    .expect("ActionInvoke 载荷")
+                    .clone();
+                let (tx, rx) = oneshot::channel();
+                block_on(rig.svc.on_op(inv, tx));
+                match block_on(rx) {
+                    Ok(res) => record_reply(&rig.sh, res),
+                    Err(_) => {
+                        // reply 丢弃 = reject 等价 → ask 原件入队（可观测，
+                        // 旧 reject() 推原件同形）
+                        rig.sh.events.lock().expect("events poisoned").push(Ev {
+                            kind: ask.kind,
+                            corr: None,
+                            payload: ask.payload,
+                        });
                     }
                 }
-            };
-            let Some(watcher) = watcher else {
-                return; // 无订阅者: 操作已完, 事件无人收
-            };
-            let _ = messaging.tell(Envelope::new(
-                Route::Instance(watcher),
-                Address::instance(instance),
-                KIND_GIT_OP_FINISHED,
-                Payload::new(GitOpFinished {
-                    action_id,
-                    target,
-                    ok,
-                    detail,
-                    statuses,
-                }),
-            ));
-        });
-        self.ctx.messaging.spawn_task(fut);
-    }
-
-    /// `worktree.create`（4.1）：目标 = `project://<root>`，参数 =
-    /// `CreateWorktreeReq{name}`；目录落**已绑定**工作区的
-    /// `.balabala.worktrees/`（design D5 绑定复用 + D4 点前缀）。
-    /// **真异步**（change solution-git-offload D3）：廉价校验（node/
-    /// is_git/args/名字消毒/建目录）留 handle 秒拒；秒回 accepted
-    /// （操作前快照），`worktree add` 在阻塞池跑，成功 → 完成事件回投
-    /// 自己 → `TreeChanged`；失败 → 完成事件 notice（同 pull/push 链路）。
-    async fn on_create_worktree(&mut self, env: &Envelope, invoke: &ActionInvoke) {
-        let Some(root) = parse_project_node(invoke.node.as_deref()) else {
-            let _ = self.ctx.messaging.reject(env);
-            return;
-        };
-        let Some(item) = self.items.iter().find(|i| i.path() == root.as_path()) else {
-            self.reply_to(env, Err(OpError::NoSuch(root)));
-            return;
-        };
-        if !loader::expand_item(item).is_git {
-            self.reply_to(env, Err(OpError::Git(format!(
-                "{} 不是 git 管理的项目",
-                root.display()
-            ))));
-            return;
-        }
-        // 参数: 缺失/类型不对 = 契约 bug → reject (同 on_create)
-        let Some(req) = invoke.args.as_ref().and_then(|a| a.downcast::<CreateWorktreeReq>())
-        else {
-            let _ = self.ctx.messaging.reject(env);
-            return;
-        };
-        // 名字消毒 = 纯 CPU → 留 handle 秒拒 (`..` 等非法名不等后台);
-        // bg 的 `add` 会再消毒一次 (幂等, 同一份实现)。
-        let sanitized = match crate::git::worktree::sanitize_name(&req.name) {
-            Ok(s) => s,
-            Err(e) => {
-                self.reply_to(env, Err(OpError::Git(e.to_string())));
-                return;
             }
-        };
-        // 目标目录单源 = 绑定工作区 (design D5, 同 create/configure)
-        let Some(ws_dir) = self.workspace_dir.clone() else {
-            self.reply_to(env, Err(OpError::Persist(NO_BOUND_WORKSPACE.into())));
-            return;
-        };
-        let parent = ws_dir.join(WORKTREES_DIR);
-        if let Err(e) = std::fs::create_dir_all(&parent) {
-            self.reply_to(env, Err(OpError::Git(format!(
-                "无法创建 {}: {e}",
-                parent.display()
-            ))));
-            return;
-        }
-        // 归一到与 git 枚举同口径 (design D1): 树里 worktree 行的路径来自
-        // git 自己的枚举 (realpath), 绑定 ws_dir 可能含 symlink — 不归一则
-        // 新行徽标键与行路径对不上, 绿标永远落不到行上; Windows 的
-        // canonicalize 带 `\\?\` 前缀, 过 strip_verbatim_prefix 与 on_create
-        // 同款。归一失败兜底原文 (不劣于现状)。
-        let parent = std::fs::canonicalize(&parent)
-            .map(|p| loader::strip_verbatim_prefix(&p))
-            .unwrap_or(parent);
-        // 秒回 accepted = 操作前快照 (层级真变由完成后的 TreeChanged 送达)
-        let snap = self.snapshot().await;
-        self.reply_to(env, Ok(snap));
-        let target = parent.join(&sanitized).display().to_string();
-        let name = req.name.clone();
-        let messaging = Arc::clone(&self.ctx.messaging);
-        let instance = self.ctx.instance;
-        let fut: TaskFuture = Box::pin(async move {
-            // `worktree add` 经异步出口落阻塞池 (D1), 完成回投自己
-            let outcome = crate::git::worktree::add_async(&root, &parent, &name).await;
-            // 成功 → 新 worktree 检出即净, 回传其状态（徽标新行）; 失败 → 未定
-            let (ok, detail, statuses) = match outcome {
-                Ok(_) => (
-                    true,
-                    String::new(),
-                    vec![RepoStatus {
-                        path: target.clone(),
-                        state: RepoState::Clean,
-                    }],
-                ),
-                Err(e) => (false, e.to_string(), Vec::new()),
-            };
-            let _ = messaging.tell(Envelope::new(
-                Route::Instance(instance),
-                Address::instance(instance),
-                KIND_GIT_OP_FINISHED,
-                Payload::new(GitOpFinished {
-                    action_id: ACTION_CREATE_WORKTREE.to_string(),
-                    target,
-                    ok,
-                    detail,
-                    statuses,
-                }),
-            ));
-        });
-        self.ctx.messaging.spawn_task(fut);
-    }
-
-    /// `worktree.delete`（4.2）：node = worktree 裸路径（workspace-overview
-    /// D2: worktree 行用裸路径）。**服务端只跑 git 自己的门** ——
-    /// `worktree remove` 无 `--force`，git 内置 `check_clean_worktree`
-    /// 当裁判（design D2：先查后删原子, 脏则零字节不动）。会话门在校验1
-    /// 归 view（design D3 路线 A）。**真异步**（change
-    /// solution-git-offload D3）：秒回 accepted（操作前快照），属主查找
-    /// 与 remove 都在阻塞池；成功 → `TreeChanged`，失败/无此 worktree →
-    /// 完成事件 notice。
-    async fn on_delete_worktree(&mut self, env: &Envelope, invoke: &ActionInvoke) {
-        // 裸路径节点 (无前缀): 缺失 = 契约 bug → reject
-        let Some(path) = invoke.node.as_deref().map(std::path::PathBuf::from) else {
-            let _ = self.ctx.messaging.reject(env);
-            return;
-        };
-        // 秒回 accepted = 操作前快照 (删除成功由 TreeChanged 送达)
-        let snap = self.snapshot().await;
-        self.reply_to(env, Ok(snap));
-        // 属主查找 = `git worktree list` 子进程 → 经异步出口落阻塞池
-        // (D1); items 克隆随任务走 (单线程状态纪律: 快照仍在 handle
-        // 重建)。
-        let items = self.items.clone();
-        let messaging = Arc::clone(&self.ctx.messaging);
-        let instance = self.ctx.instance;
-        let fut: TaskFuture = Box::pin(async move {
-            let mut owner: Option<std::path::PathBuf> = None;
-            for item in &items {
-                let desc = loader::expand_item(item);
-                if !desc.is_git {
-                    continue;
-                }
-                let Ok(entries) = crate::git::worktree::list_async(&desc.root).await else {
-                    continue;
-                };
-                let canon = |p: &std::path::Path| {
-                    std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
-                };
-                if entries.iter().any(|e| canon(&e.path) == canon(&path)) {
-                    owner = Some(desc.root.clone());
-                    break;
-                }
+            KIND_WATCH => {
+                let push = RecPush(rig.sh.clone());
+                block_on(rig.svc.on_watch(VmHandle(Arc::new(push))));
             }
-            let outcome = match owner {
-                Some(repo_root) => crate::git::worktree::remove_async(&repo_root, &path).await,
-                None => Err(crate::git::GitError::Failed {
-                    code: -1,
-                    stderr: format!("no such worktree: {}", path.display()),
-                }),
-            };
-            let (ok, detail, statuses) = match outcome {
-                // 仓已删 → 无处徽标; 拒 → **不回传状态** —— git 删除门
-                // 计 untracked, 与 tracked-clean 口径不一致, 重推导会错判
-                // （拒绝原话已直达 notice, 徽标非 spec 要求）
-                Ok(()) => (true, String::new(), Vec::new()),
-                Err(e) => (false, e.to_string(), Vec::new()),
-            };
-            let _ = messaging.tell(Envelope::new(
-                Route::Instance(instance),
-                Address::instance(instance),
-                KIND_GIT_OP_FINISHED,
-                Payload::new(GitOpFinished {
-                    action_id: ACTION_DELETE_WORKTREE.to_string(),
-                    target: path.display().to_string(),
-                    ok,
-                    detail,
-                    statuses,
-                }),
-            ));
-        });
-        self.ctx.messaging.spawn_task(fut);
-    }
-
-    /// `worktree.sync_from_project`（change solution-git-sync D1）：node =
-    /// worktree 裸路径。把 project 当前 HEAD 合入该 worktree —— **真合并**
-    /// （可冲突）。门只看 worktree 侧 tracked-clean（合并动的是 worktree
-    /// 的树, project 工作树不被改写 → 不门）。形态同 offload 后的 delete：
-    /// handle 仅节点格式检查 → 秒回 accepted → 池内属主查找/门/merge →
-    /// `KIND_GIT_OP_FINISHED` 直发订阅者（层级不变, 无 TreeChanged）。
-    async fn on_worktree_sync_from_project(&mut self, env: &Envelope, invoke: &ActionInvoke) {
-        let Some(path) = invoke.node.as_deref().map(PathBuf::from) else {
-            let _ = self.ctx.messaging.reject(env);
-            return;
-        };
-        let snap = self.snapshot().await;
-        self.reply_to(env, Ok(snap));
-        let items = self.items.clone();
-        let messaging = Arc::clone(&self.ctx.messaging);
-        let instance = self.ctx.instance;
-        let watcher = self.watcher;
-        let target = path.display().to_string();
-        let fut: TaskFuture = Box::pin(async move {
-            let (ok, detail, statuses): (bool, String, Vec<RepoStatus>) = async {
-                let Some(repo_root) = find_worktree_owner(&items, &path).await else {
-                    return (false, format!("no such worktree: {target}"), Vec::new());
-                };
-                // 门: worktree tracked-clean（拒绝 → 该行徽标 Dirty）
-                match crate::git::is_tracked_clean_async(&path).await {
-                    Ok(false) => {
-                        return (
-                            false,
-                            format!("{target} 有未提交的 tracked 改动, 先提交再同步"),
-                            vec![RepoStatus {
-                                path: target.clone(),
-                                state: RepoState::Dirty,
-                            }],
-                        );
-                    }
-                    Err(e) => return (false, e.to_string(), Vec::new()),
-                    Ok(true) => {}
-                }
-                // project HEAD → merge 入 worktree（真合并, 可冲突）
-                let sha = match crate::git::head_sha(&repo_root).await {
-                    Ok(sha) => sha,
-                    Err(e) => return (false, e.to_string(), Vec::new()),
-                };
-                let out = match crate::git::merge(&path, &sha, false).await {
-                    Ok(out) => out,
-                    Err(e) => return (false, e.to_string(), Vec::new()),
-                };
-                if out.code == 0 {
-                    (
-                        true,
-                        merge_summary(&out),
-                        vec![RepoStatus {
-                            path: target.clone(),
-                            state: RepoState::Clean,
-                        }],
-                    )
-                } else if format!("{}{}", out.stdout, out.stderr).contains("CONFLICT") {
-                    (
-                        false,
-                        conflict_detail(&out),
-                        vec![RepoStatus {
-                            path: target.clone(),
-                            state: RepoState::Conflict,
-                        }],
-                    )
-                } else {
-                    (
-                        false,
-                        crate::git::GitError::Failed {
-                            code: out.code,
-                            stderr: out.stderr,
-                        }
-                        .to_string(),
-                        Vec::new(),
-                    )
-                }
-            }
-            .await;
-            let Some(watcher) = watcher else {
-                return; // 无订阅者: 操作已完, 事件无人收
-            };
-            let _ = messaging.tell(Envelope::new(
-                Route::Instance(watcher),
-                Address::instance(instance),
-                KIND_GIT_OP_FINISHED,
-                Payload::new(GitOpFinished {
-                    action_id: ACTION_SYNC_WORKTREE_FROM_PROJECT.to_string(),
-                    target,
-                    ok,
-                    detail,
-                    statuses,
-                }),
-            ));
-        });
-        self.ctx.messaging.spawn_task(fut);
-    }
-
-    /// `project.sync_from_worktree`（change solution-git-sync D2）：node =
-    /// worktree 裸路径（子菜单 child 回传）。把 worktree HEAD **快进**回
-    /// project —— 四门定序（design D1）：project 脏 → wt 脏 → 不含 →
-    /// 领先=0，全过才 `merge --ff-only`（contains+ahead 已保证快进,
-    /// `--ff-only` 防 HEAD 竞动时静默造 merge commit）。两仓状态随完成
-    /// 事件回传（design D4）；层级不变 → 直发订阅者, 无 TreeChanged。
-    async fn on_project_sync_from_worktree(&mut self, env: &Envelope, invoke: &ActionInvoke) {
-        let Some(path) = invoke.node.as_deref().map(PathBuf::from) else {
-            let _ = self.ctx.messaging.reject(env);
-            return;
-        };
-        let snap = self.snapshot().await;
-        self.reply_to(env, Ok(snap));
-        let items = self.items.clone();
-        let messaging = Arc::clone(&self.ctx.messaging);
-        let instance = self.ctx.instance;
-        let watcher = self.watcher;
-        let action_id = ACTION_SYNC_PROJECT_FROM_WORKTREE.to_string();
-        let fut: TaskFuture = Box::pin(async move {
-            let owner = find_worktree_owner(&items, &path).await;
-            // notice 展示目标: 属主 project root; 无属主 → 退 worktree 路径
-            let target = owner
-                .as_ref()
-                .map(|r| r.display().to_string())
-                .unwrap_or_else(|| path.display().to_string());
-            let (ok, detail, statuses): (bool, String, Vec<RepoStatus>) = async {
-                let Some(repo_root) = owner else {
-                    return (
-                        false,
-                        format!("no such worktree: {}", path.display()),
-                        Vec::new(),
-                    );
-                };
-                // 门1: project tracked-clean（拒绝 → project 行徽标 Dirty）
-                match crate::git::is_tracked_clean_async(&repo_root).await {
-                    Ok(false) => {
-                        let msg = format!(
-                            "{} 有未提交的 tracked 改动, 先提交再同步",
-                            repo_root.display()
-                        );
-                        return (
-                            false,
-                            msg,
-                            vec![RepoStatus {
-                                path: repo_root.display().to_string(),
-                                state: RepoState::Dirty,
-                            }],
-                        );
-                    }
-                    Err(e) => return (false, e.to_string(), Vec::new()),
-                    Ok(true) => {}
-                }
-                // 门2: worktree tracked-clean（拒绝 → wt 行徽标 Dirty）
-                match crate::git::is_tracked_clean_async(&path).await {
-                    Ok(false) => {
-                        let msg =
-                            format!("{} 有未提交的 tracked 改动, 先提交再同步", path.display());
-                        return (
-                            false,
-                            msg,
-                            vec![
-                                RepoStatus {
-                                    path: repo_root.display().to_string(),
-                                    state: RepoState::Clean,
-                                },
-                                RepoStatus {
-                                    path: path.display().to_string(),
-                                    state: RepoState::Dirty,
-                                },
-                            ],
-                        );
-                    }
-                    Err(e) => return (false, e.to_string(), Vec::new()),
-                    Ok(true) => {}
-                }
-                // 双门已过: 后续逻辑类拒绝也回传这对 Clean 状态
-                let clean_both = vec![
-                    RepoStatus {
-                        path: repo_root.display().to_string(),
-                        state: RepoState::Clean,
-                    },
-                    RepoStatus {
-                        path: path.display().to_string(),
-                        state: RepoState::Clean,
-                    },
-                ];
-                // 两侧 HEAD
-                let p_head = match crate::git::head_sha(&repo_root).await {
-                    Ok(s) => s,
-                    Err(e) => return (false, e.to_string(), clean_both),
-                };
-                let w_head = match crate::git::head_sha(&path).await {
-                    Ok(s) => s,
-                    Err(e) => return (false, e.to_string(), clean_both),
-                };
-                // 门3: wt 包含 project HEAD（不分叉/未落后 → 指回 D1）
-                match crate::git::is_ancestor(&p_head, &w_head, &repo_root).await {
-                    Ok(false) => {
-                        return (
-                            false,
-                            "worktree 未包含 Project 最新提交, 先在 worktree 同步 Project 代码"
-                                .to_string(),
-                            clean_both,
-                        );
-                    }
-                    Err(e) => return (false, e.to_string(), clean_both),
-                    Ok(true) => {}
-                }
-                // 门4: 领先 >=1（相等 = 无操作）
-                match crate::git::ahead_count(&p_head, &w_head, &repo_root).await {
-                    Ok(0) => {
-                        return (
-                            false,
-                            "worktree 与 Project 同步点一致, 无可同步的新提交".to_string(),
-                            clean_both,
-                        );
-                    }
-                    Ok(_) => {}
-                    Err(e) => return (false, e.to_string(), clean_both),
-                }
-                // 执行: ff-only 快进
-                match crate::git::merge(&repo_root, &w_head, true).await {
-                    Err(e) => (false, e.to_string(), clean_both),
-                    Ok(out) if out.code == 0 => (true, merge_summary(&out), clean_both),
-                    Ok(out) => (
-                        false,
-                        crate::git::GitError::Failed {
-                            code: out.code,
-                            stderr: out.stderr,
-                        }
-                        .to_string(),
-                        clean_both,
-                    ),
-                }
-            }
-            .await;
-            let Some(watcher) = watcher else {
-                return; // 无订阅者: 操作已完, 事件无人收
-            };
-            let _ = messaging.tell(Envelope::new(
-                Route::Instance(watcher),
-                Address::instance(instance),
-                KIND_GIT_OP_FINISHED,
-                Payload::new(GitOpFinished {
-                    action_id,
-                    target,
-                    ok,
-                    detail,
-                    statuses,
-                }),
-            ));
-        });
-        self.ctx.messaging.spawn_task(fut);
-    }
-
-    /// 后台完成事件回投自己后的落地（create/delete 专用；pull/push 直发
-    /// 订阅者不经此路）：成功 → 重建快照发 `TreeChanged`（层级真变），
-    /// 然后把完成事件转发 watch 订阅者（notice 链路, 无 corr）。
-    async fn on_git_op_result(&mut self, env: &Envelope) {
-        let Ok(done) = env.downcast::<GitOpFinished>() else {
-            let _ = self.ctx.messaging.reject(env);
-            return;
-        };
-        let stateful = done.ok
-            && (done.action_id == ACTION_CREATE_WORKTREE
-                || done.action_id == ACTION_DELETE_WORKTREE);
-        if stateful && self.watcher.is_some() {
-            let snap = self.snapshot().await;
-            self.emit(snap); // 层级真变 → TreeChanged
-        }
-        if let Some(watcher) = self.watcher {
-            let _ = self.ctx.messaging.tell(Envelope::new(
-                Route::Instance(watcher),
-                Address::instance(self.ctx.instance),
-                KIND_GIT_OP_FINISHED,
-                Payload::new(done.clone()),
-            ));
+            other => panic!("未知 ask kind: {other}"),
         }
     }
-
-    /// `create`：append simple item + 落盘。幂等（spec: Create idempotent）：
-    /// 同 path 已存在 → 原样回执、不重复。写失败 → `Persist` 红条回执 +
-    /// **内存变更保留** + 树变更照发（workspace-management 契约）。
-    async fn on_create(&mut self, env: &Envelope, invoke: &ActionInvoke) {
-        // 参数在 `args` 里 — 视图构造 typed args (design D6, 与 2.5 同形);
-        // 缺失或类型不对 = 契约 bug → reject (`TypeMismatch` 同类)。
-        let Some(create_req) = invoke
-            .args
-            .as_ref()
-            .and_then(|a| a.downcast::<CreateReq>())
-        else {
-            let _ = self.ctx.messaging.reject(env);
-            return;
-        };
-        // 路径归一 (fix-windows-test-baseline C): canonicalize 的 `\\?\`
-        // 前缀不进 no-op 比对、不落盘 —— 与 load 侧同一 helper, 两侧同形
-        // （旧带前缀条目归一后与 plain 入参比对相等 → 不重复）
-        let path = loader::strip_verbatim_prefix(&create_req.path);
-        if valid_checker::create_is_noop(&self.items, &path) {
-            // 幂等 no-op (spec: Re-adding an existing solution changes
-            // nothing): 不写盘、不发树变更、原样回执
-            self.reply_to(env, Ok(self.snapshot().await));
-            return;
-        }
-        // 未绑定工作区 (load 从未成功) → 无处落盘; **先查再改内存**,
-        // 不留“内存已改但没落盘”的半吊子状态 (design D5)。
-        let Some(ws_dir) = self.workspace_dir.clone() else {
-            self.reply_to(env, Err(OpError::Persist(NO_BOUND_WORKSPACE.into())));
-            return;
-        };
-        self.items.push(SolutionItem::Simple {
-            path,
-            // 请求值原样落地, `None` = 未指定 → enabled (design D1, 与
-            // 文件缺省口径一致)
-            register_to_asset_manager: create_req.register_to_asset_manager.unwrap_or(true),
-            git_enabled: create_req.git_enabled.unwrap_or(true),
-        });
-        let snap = self.snapshot().await;
-        match loader::save_items(&ws_dir, &self.items) {
-            Ok(()) => {
-                self.reply_to(env, Ok(snap.clone()));
-                self.emit(snap);
-            }
-            Err(e) => {
-                self.reply_to(env, Err(OpError::Persist(e)));
-                self.emit(snap);
-            }
-        }
-    }
-
-    /// `configure`：改配置项（None = 不改）。同值重放 = no-op（spec:
-    /// Configure idempotent —— 无写盘、无树变更、不 re-trigger handoff）。
-    /// 写失败语义同 create（内存保留 + 红条）。
-    async fn on_configure(&mut self, env: &Envelope, invoke: &ActionInvoke) {
-        // 目标单源 = `node` (design D4): 格式坏 = 契约 bug → reject;
-        // 前缀对但无此 solution → 用户可见红条 `NoSuch`。
-        let Some(target) = parse_solution_node(invoke.node.as_deref()) else {
-            let _ = self.ctx.messaging.reject(env);
-            return;
-        };
-        if !self.items.iter().any(|i| i.path() == target.as_path()) {
-            self.reply_to(env, Err(OpError::NoSuch(target)));
-            return;
-        }
-        let Some(cfg) = invoke.args.as_ref().and_then(|a| a.downcast::<ConfigureReq>()) else {
-            let _ = self.ctx.messaging.reject(env);
-            return;
-        };
-        // `action_id` 选改哪个 flag, 值取自 `args` — 视图在点击时由
-        // 描述符的 `checked` 取反构造 (design D4 修订: 与 2.5 同形)。
-        let (register, git) = match invoke.action_id.as_str() {
-            ACTION_CONFIGURE_REGISTER => (cfg.register_to_asset_manager, None),
-            ACTION_CONFIGURE_GIT => (None, cfg.git_enabled),
-            other => {
-                self.reply_to(env, Err(OpError::UnknownAction(other.to_string())));
-                return;
-            }
-        };
-        if valid_checker::configure_is_noop(&self.items, &target, register, git) {
-            // 幂等 no-op: 状态/文件/交树均不变 (spec), 不发树变更
-            self.reply_to(env, Ok(self.snapshot().await));
-            return;
-        }
-        // 未绑定 → 无处落盘; **先查再改内存** (同 on_create)。
-        let Some(ws_dir) = self.workspace_dir.clone() else {
-            self.reply_to(env, Err(OpError::Persist(NO_BOUND_WORKSPACE.into())));
-            return;
-        };
-        for item in &mut self.items {
-            if item.path() != target.as_path() {
-                continue;
-            }
-            if let Some(v) = register {
-                item.set_register_to_asset_manager(v);
-            }
-            if let Some(v) = git {
-                item.set_git_enabled(v);
-            }
-        }
-        let snap = self.snapshot().await;
-        match loader::save_items(&ws_dir, &self.items) {
-            Ok(()) => {
-                self.reply_to(env, Ok(snap.clone()));
-                self.emit(snap);
-            }
-            Err(e) => {
-                self.reply_to(env, Err(OpError::Persist(e)));
-                self.emit(snap);
-            }
-        }
-    }
-
-    /// `watch`：树变更订阅握手（订阅身份取信封 `from`）；首次订阅即推
-    /// 全量快照（GUI 镜像冷启动零回程，对齐 `AgentService::on_watch`）。
-    async fn on_watch(&mut self, env: &Envelope) {
-        let Ok(_) = env.downcast::<WatchReq>() else {
-            let _ = self.ctx.messaging.reject(env);
-            return;
-        };
-        match *env.from.route() {
-            Route::Instance(id) => {
-                self.watcher = Some(id);
-                self.emit(self.snapshot().await);
-            }
-            _ => {
-                let _ = self.ctx.messaging.reject(env);
-            }
-        }
-    }
-}
-
-impl Service for SolutionService {
-    fn start(&mut self) -> Result<(), String> {
-        Ok(())
-    }
-
-    fn handle(&mut self, env: Envelope) -> ServiceFuture<'_> {
-        Box::pin(self.dispatch(env))
-    }
-}
-
-/// 工厂（对齐 `agent_service_factory`；`ServiceOrigin::Internal` 编译期函数指针）。
-pub fn workspace_service_factory(ctx: ServiceCtx) -> Box<dyn Service> {
-    Box::new(SolutionService::new(ctx))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::contract::{ACTION_CREATE_WORKTREE, ACTION_PULL, ACTION_PUSH, LoadError,
-        solution_node_id};
-    use crate::testkit::{ask_env, test_ctx, TestMessaging};
-    use std::path::PathBuf;
 
     /// 每测试独立 temp 根（进程 id + 名字，平行安全）。
     fn temp_ws(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("sol-svc-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
+        // 驱动缝适配（D12）：旧 `KIND_LOAD` 不含 probe（marker 校验在 shell）；
+        // 新 `Open` 合一（D2）先过 probe —— 测试根一律是合法工作区。
+        crate::lifecycle::create_workspace_files(&dir).expect("测试根写 marker");
         dir
     }
 
@@ -1019,15 +230,8 @@ mod tests {
         root
     }
 
-    /// 驱动一条信封至完成：`handle` 返回真实 future（snapshot 要 await
-    /// 阻塞池里的 worktree 列表），经 testkit 的 runtime 跑完（change
-    /// solution-git-offload D1）。
-    fn drive(svc: &mut SolutionService, env: service_core::Envelope) {
-        crate::testkit::block_on(svc.handle(env));
-    }
-
-    /// 取最后一条 KIND_OP_REPLY 回执（多轮 ask 后取最新轮）。
-    fn last_reply(msg: &TestMessaging) -> OpResult {
+    /// 取最后一条回执（多轮 ask 后取最新轮）。
+    fn last_reply(msg: &MsgLog) -> OpResult {
         msg.sent()
             .into_iter()
             .rfind(|e| e.kind == KIND_OP_REPLY)
@@ -1037,19 +241,19 @@ mod tests {
             .clone()
     }
 
-    /// 写入口单点后的 create 信封（design D6）：`KIND_ACTION` + `args`，
-    /// `node = None`（workspace 级动作, design D4）。
-    fn create_env(path: PathBuf) -> service_core::Envelope {
+    /// 写入口单点后的 create ask（design D6）：`node = None`
+    /// （workspace 级动作, design D4）。
+    fn create_env(path: PathBuf) -> Ask {
         create_env_with(path, None, None)
     }
 
-    /// 带 flag 的 create 信封（change solution-create-flags design D1：
+    /// 带 flag 的 create ask（change solution-create-flags design D1：
     /// `None` = 未指定 → enabled）。
     fn create_env_with(
         path: PathBuf,
         register_to_asset_manager: Option<bool>,
         git_enabled: Option<bool>,
-    ) -> service_core::Envelope {
+    ) -> Ask {
         ask_env(
             KIND_ACTION,
             ActionInvoke {
@@ -1078,8 +282,7 @@ mod tests {
             serde_json::json!([{"type": "simple", "path": prefixed}]).to_string(),
         )
         .unwrap();
-        let (ctx, msg) = test_ctx(9);
-        let mut svc = SolutionService::new(ctx);
+        let (msg, mut svc) = new_rig();
         drive(
             &mut svc,
             ask_env(
@@ -1113,7 +316,7 @@ mod tests {
         target: &std::path::Path,
         action_id: &str,
         cfg: ConfigureReq,
-    ) -> service_core::Envelope {
+    ) -> Ask {
         ask_env(
             KIND_ACTION,
             ActionInvoke {
@@ -1134,8 +337,7 @@ mod tests {
             serde_json::json!([{"type": "simple", "path": foo}]).to_string(),
         )
         .unwrap();
-        let (ctx, msg) = test_ctx(1);
-        let mut svc = SolutionService::new(ctx);
+        let (msg, mut svc) = new_rig();
 
         drive(&mut svc, ask_env(KIND_LOAD, LoadReq { workspace_dir: ws.clone() }));
         let Ok(snap) = last_reply(&msg) else {
@@ -1163,8 +365,7 @@ mod tests {
             serde_json::json!([{"type": "simple", "path": foo}]).to_string(),
         )
         .unwrap();
-        let (ctx, msg) = test_ctx(2);
-        let mut svc = SolutionService::new(ctx);
+        let (msg, mut svc) = new_rig();
 
         drive(&mut svc, ask_env(KIND_LOAD, LoadReq { workspace_dir: ws.clone() }));
         let Ok(snap) = last_reply(&msg) else {
@@ -1205,8 +406,7 @@ mod tests {
             r#"[{"type": "simple", "path": "/gone-never-existed"}]"#,
         )
         .unwrap();
-        let (ctx, msg) = test_ctx(2);
-        let mut svc = SolutionService::new(ctx);
+        let (msg, mut svc) = new_rig();
 
         drive(&mut svc, ask_env(KIND_LOAD, LoadReq { workspace_dir: ws.clone() }));
         assert!(
@@ -1229,8 +429,7 @@ mod tests {
     fn load_binds_workspace_dir_only_on_success() {
         let ws = temp_ws("bind");
         let foo = make_project(&ws, "foo");
-        let (ctx, msg) = test_ctx(7);
-        let mut svc = SolutionService::new(ctx);
+        let (msg, mut svc) = new_rig();
 
         // (a) load 失败 → 目录**未**记录
         std::fs::write(loader::solutions_path(&ws), "{oops").unwrap();
@@ -1273,8 +472,7 @@ mod tests {
         let ws = temp_ws("create-flags");
         let alpha = make_project(&ws, "alpha");
         let beta = make_project(&ws, "beta");
-        let (ctx, msg) = test_ctx(10);
-        let mut svc = SolutionService::new(ctx);
+        let (msg, mut svc) = new_rig();
         drive(
             &mut svc,
             ask_env(KIND_LOAD, LoadReq {
@@ -1315,8 +513,7 @@ mod tests {
         let ws = temp_ws("create-noreg");
         let alpha = make_project(&ws, "alpha");
         let beta = make_project(&ws, "beta");
-        let (ctx, msg) = test_ctx(10);
-        let mut svc = SolutionService::new(ctx);
+        let (msg, mut svc) = new_rig();
         drive(
             &mut svc,
             ask_env(KIND_LOAD, LoadReq {
@@ -1362,12 +559,11 @@ mod tests {
             serde_json::json!([{"type": "simple", "path": foo}]).to_string(),
         )
         .unwrap();
-        let (ctx, msg) = test_ctx(6);
-        let mut svc = SolutionService::new(ctx);
+        let (msg, mut svc) = new_rig();
         drive(&mut svc, ask_env(KIND_LOAD, LoadReq { workspace_dir: ws.clone() }));
         assert!(last_reply(&msg).is_ok(), "load 应成功");
 
-        let reply_count = |msg: &TestMessaging| {
+        let reply_count = |msg: &MsgLog| {
             msg.sent().iter().filter(|e| e.kind == KIND_OP_REPLY).count()
         };
 
@@ -1449,8 +645,7 @@ mod tests {
             serde_json::json!([{"type": "simple", "path": foo}]).to_string(),
         )
         .unwrap();
-        let (ctx, msg) = test_ctx(3);
-        let mut svc = SolutionService::new(ctx);
+        let (msg, mut svc) = new_rig();
 
         drive(&mut svc, ask_env(KIND_LOAD, LoadReq { workspace_dir: ws.clone() }));
         assert_eq!(last_reply(&msg).unwrap().tree().projects.len(), 1);
@@ -1477,15 +672,14 @@ mod tests {
     /// Re-adding an existing solution changes nothing——无重复交树）。
     #[test]
     fn duplicate_create_is_noop() {
-        use crate::contract::{WatchReq, KIND_TREE_CHANGED, KIND_WATCH};
+        
 
         let ws = temp_ws("dup-create");
         let foo = make_project(&ws, "foo");
-        let (ctx, msg) = test_ctx(4);
-        let mut svc = SolutionService::new(ctx);
+        let (msg, mut svc) = new_rig();
 
         // watch 握手 (订阅身份 = 99) — 让树变更事件可观测
-        drive(&mut svc, ask_env(KIND_WATCH, WatchReq));
+        drive(&mut svc, ask_env(KIND_WATCH, ()));
 
         // 绑定工作区 (design D5): create 的落盘目标来自绑定, 不再随请求带
         drive(&mut svc, ask_env(KIND_LOAD, LoadReq { workspace_dir: ws.clone() }));
@@ -1522,13 +716,12 @@ mod tests {
     /// (spec: Re-applying the same configuration is a no-op)。
     #[test]
     fn duplicate_configure_is_noop() {
-        use crate::contract::{ConfigureReq, WatchReq, KIND_TREE_CHANGED, KIND_WATCH};
+        use crate::contract::{ConfigureReq};
 
         let ws = temp_ws("dup-config");
         let foo = make_project(&ws, "foo");
-        let (ctx, msg) = test_ctx(5);
-        let mut svc = SolutionService::new(ctx);
-        drive(&mut svc, ask_env(KIND_WATCH, WatchReq));
+        let (msg, mut svc) = new_rig();
+        drive(&mut svc, ask_env(KIND_WATCH, ()));
         drive(&mut svc, ask_env(
             KIND_LOAD,
             LoadReq {
@@ -1599,8 +792,7 @@ mod tests {
             .to_string(),
         )
         .unwrap();
-        let (ctx, msg) = test_ctx(6);
-        let mut svc = SolutionService::new(ctx);
+        let (msg, mut svc) = new_rig();
 
         // scenario 1: Disabled solution stays out of the asset tree
         drive(&mut svc, ask_env(KIND_LOAD, LoadReq { workspace_dir: ws.clone() }));
@@ -1644,7 +836,7 @@ mod tests {
     }
 
     /// pull/push 动作信封：目标在 `node`（project://<root>, 目标单源）。
-    fn git_op_env(root: &std::path::Path, action_id: &str) -> service_core::Envelope {
+    fn git_op_env(root: &std::path::Path, action_id: &str) -> Ask {
         ask_env(
             KIND_ACTION,
             ActionInvoke {
@@ -1660,7 +852,7 @@ mod tests {
     /// 事件 notice, 仓库零改动）/ 非 git 项目拒（同步, 秒判）。
     #[test]
     fn pull_push_gate_three_states() {
-        use crate::contract::{KIND_GIT_OP_FINISHED, WatchReq, KIND_WATCH};
+        
 
         let ws = temp_ws("pull-gate"); // 不得与 registration_gate_scenarios 撞名 (同 pid 同目录, 并行互踩)
         let clean = make_git_project(&ws, "clean");
@@ -1676,10 +868,9 @@ mod tests {
             .to_string(),
         )
         .unwrap();
-        let (ctx, msg) = test_ctx(7);
-        let mut svc = SolutionService::new(ctx);
+        let (msg, mut svc) = new_rig();
         // 订阅完成事件 (门控拒绝 = notice, 只发订阅者)
-        drive(&mut svc, ask_env(KIND_WATCH, WatchReq));
+        drive(&mut svc, ask_env(KIND_WATCH, ()));
         drive(&mut svc, ask_env(KIND_LOAD, LoadReq { workspace_dir: ws.clone() }));
         assert!(last_reply(&msg).is_ok(), "load 应成功");
 
@@ -1757,7 +948,7 @@ mod tests {
     /// 完成事件无 corr（design D1）、失败事件携带 git stderr 摘要。
     #[test]
     fn git_op_replies_accepted_then_finishes_out_of_band() {
-        use crate::contract::{GitOpFinished, KIND_GIT_OP_FINISHED, WatchReq, KIND_WATCH};
+        use crate::contract::{GitOpFinished};
 
         let ws = temp_ws("async-op");
         let repo = make_git_project(&ws, "repo");
@@ -1766,11 +957,10 @@ mod tests {
             serde_json::json!([{"type": "simple", "path": repo}]).to_string(),
         )
         .unwrap();
-        let (ctx, msg) = test_ctx(8);
-        let mut svc = SolutionService::new(ctx);
+        let (msg, mut svc) = new_rig();
 
         // watch 握手 —— 完成事件只发订阅者 (同 emit 立场)
-        drive(&mut svc, ask_env(KIND_WATCH, WatchReq));
+        drive(&mut svc, ask_env(KIND_WATCH, ()));
         drive(&mut svc, ask_env(KIND_LOAD, LoadReq { workspace_dir: ws.clone() }));
         assert!(last_reply(&msg).is_ok());
         let replies_before = msg
@@ -1844,9 +1034,8 @@ mod tests {
             serde_json::json!([{"type": "simple", "path": src}]).to_string(),
         )
         .unwrap();
-        let (ctx2, msg2) = test_ctx(80);
-        let mut svc2 = SolutionService::new(ctx2);
-        drive(&mut svc2, ask_env(KIND_WATCH, WatchReq));
+        let (msg2, mut svc2) = new_rig();
+        drive(&mut svc2, ask_env(KIND_WATCH, ()));
         drive(&mut svc2, ask_env(KIND_LOAD, LoadReq { workspace_dir: ws2.clone() }));
         drive(&mut svc2, git_op_env(&src, ACTION_PULL));
         assert!(last_reply(&msg2).is_ok(), "干净已同步仓 pull 应接受");
@@ -1869,7 +1058,7 @@ mod tests {
     /// → 失败完成事件。
     #[test]
     fn file_remote_pull_push_round_trip() {
-        use crate::contract::{GitOpFinished, KIND_GIT_OP_FINISHED, WatchReq, KIND_WATCH};
+        use crate::contract::{GitOpFinished};
 
         let ws = temp_ws("file-remote");
         let remote = ws.join("remote.git");
@@ -1915,14 +1104,13 @@ mod tests {
             serde_json::json!([{"type": "simple", "path": repo}]).to_string(),
         )
         .unwrap();
-        let (ctx, msg) = test_ctx(9);
-        let mut svc = SolutionService::new(ctx);
-        drive(&mut svc, ask_env(KIND_WATCH, WatchReq));
+        let (msg, mut svc) = new_rig();
+        drive(&mut svc, ask_env(KIND_WATCH, ()));
         drive(&mut svc, ask_env(KIND_LOAD, LoadReq { workspace_dir: ws.clone() }));
         assert!(last_reply(&msg).is_ok());
 
         /// 取最新一条完成事件。
-        fn last_fin(msg: &TestMessaging) -> GitOpFinished {
+        fn last_fin(msg: &MsgLog) -> GitOpFinished {
             msg.sent()
                 .into_iter()
                 .rev()
@@ -1978,7 +1166,7 @@ mod tests {
 
     /// worktree 动作信封：create 目标 = `project://<root>` + typed args；
     /// delete 目标 = worktree 裸路径（solution-overview D2）。
-    fn create_wt_env(root: &std::path::Path, name: &str) -> service_core::Envelope {
+    fn create_wt_env(root: &std::path::Path, name: &str) -> Ask {
         ask_env(
             KIND_ACTION,
             ActionInvoke {
@@ -1991,7 +1179,7 @@ mod tests {
         )
     }
 
-    fn delete_wt_env(path: &std::path::Path) -> service_core::Envelope {
+    fn delete_wt_env(path: &std::path::Path) -> Ask {
         ask_env(
             KIND_ACTION,
             ActionInvoke {
@@ -2003,7 +1191,7 @@ mod tests {
     }
 
     /// 裸路径节点 + 任意动作 id（sync 双向共用）。
-    fn wt_node_env(path: &std::path::Path, action_id: &str) -> service_core::Envelope {
+    fn wt_node_env(path: &std::path::Path, action_id: &str) -> Ask {
         ask_env(
             KIND_ACTION,
             ActionInvoke {
@@ -2030,7 +1218,7 @@ mod tests {
     /// Conflict）/ 幽灵·非 git 路径拒绝（statuses 空）。
     #[test]
     fn worktree_sync_from_project_four_cases() {
-        use crate::contract::{KIND_WATCH, WatchReq};
+        
 
         let ws = temp_ws("wt-sync-from");
         let repo = make_git_project(&ws, "repo");
@@ -2039,9 +1227,8 @@ mod tests {
             serde_json::json!([{"type": "simple", "path": repo}]).to_string(),
         )
         .unwrap();
-        let (ctx, msg) = test_ctx(12);
-        let mut svc = SolutionService::new(ctx);
-        drive(&mut svc, ask_env(KIND_WATCH, WatchReq));
+        let (msg, mut svc) = new_rig();
+        drive(&mut svc, ask_env(KIND_WATCH, ()));
         drive(
             &mut svc,
             ask_env(
@@ -2169,7 +1356,7 @@ mod tests {
     /// （ff + 两仓 Clean + project HEAD 跟上 wt HEAD）。
     #[test]
     fn project_sync_from_worktree_five_cases() {
-        use crate::contract::{KIND_WATCH, WatchReq};
+        
 
         let ws = temp_ws("proj-sync-from");
         let repo = make_git_project(&ws, "repo");
@@ -2178,9 +1365,8 @@ mod tests {
             serde_json::json!([{"type": "simple", "path": repo}]).to_string(),
         )
         .unwrap();
-        let (ctx, msg) = test_ctx(13);
-        let mut svc = SolutionService::new(ctx);
-        drive(&mut svc, ask_env(KIND_WATCH, WatchReq));
+        let (msg, mut svc) = new_rig();
+        drive(&mut svc, ask_env(KIND_WATCH, ()));
         drive(
             &mut svc,
             ask_env(
@@ -2311,27 +1497,23 @@ mod tests {
     /// (create/delete 的落地在 handle: TreeChanged + 转发订阅者 ——
     /// 模拟 driver 收信)。只驱动本次新增的信封 (mark 起点), 避免重复
     /// 落地旧事件。
-    fn drive_bg(svc: &mut SolutionService, msg: &TestMessaging, self_id: u64) {
-        use crate::contract::KIND_GIT_OP_FINISHED;
-        let mark = msg.sent().len();
+    fn drive_bg(rig: &mut Rig, msg: &MsgLog, _self_id: u64) {
         msg.drive_spawned();
-        for env in msg.sent().into_iter().skip(mark) {
-            let to_self = matches!(
-                env.to,
-                service_core::Route::Instance(id) if id.0 == self_id
-            );
-            if env.kind == KIND_GIT_OP_FINISHED && to_self {
-                drive(svc, env);
-            }
+        let unfed: Vec<GitOpFinished> = {
+            let mut u = rig.sh.unfed.lock().expect("unfed poisoned");
+            u.drain(..).collect()
+        };
+        for d in unfed {
+            block_on(rig.svc.on_git_op_done(d));
         }
     }
 
     /// 最后一条 TreeChanged 的快照 (层级真变的落地载体)。
-    fn last_tree_changed(msg: &TestMessaging) -> TreeSnapshot {
+    fn last_tree_changed(msg: &MsgLog) -> TreeSnapshot {
         msg.sent()
             .into_iter()
             .rev()
-            .find(|e| e.kind == crate::contract::KIND_TREE_CHANGED)
+            .find(|e| e.kind == KIND_TREE_CHANGED)
             .expect("应有 TreeChanged")
             .downcast::<crate::contract::TreeChanged>()
             .expect("TreeChanged 载荷")
@@ -2341,11 +1523,11 @@ mod tests {
 
     /// 按 action_id + target 取完成事件 (载荷克隆; watcher 转发与回投
     /// 自己的原件同载荷, 任取其一)。
-    fn find_fin(msg: &TestMessaging, action_id: &str, target: &str) -> crate::contract::GitOpFinished {
+    fn find_fin(msg: &MsgLog, action_id: &str, target: &str) -> crate::contract::GitOpFinished {
         // 取**最后**一条匹配: 同 target 先拒后成时, 成功在后
         msg.sent()
             .into_iter()
-            .filter(|e| e.kind == crate::contract::KIND_GIT_OP_FINISHED)
+            .filter(|e| e.kind == KIND_GIT_OP_FINISHED)
             .filter_map(|e| e.downcast::<crate::contract::GitOpFinished>().ok().cloned())
             .collect::<Vec<_>>()
             .into_iter()
@@ -2358,7 +1540,7 @@ mod tests {
     /// 目录落在 `.balabala.worktrees` 下、非 git 项目拒。
     #[test]
     fn create_worktree_lands_in_workspace_and_snapshot() {
-        use crate::contract::{KIND_TREE_CHANGED, WatchReq, KIND_WATCH};
+        
 
         let ws = temp_ws("wt-create");
         let git_p = make_git_project(&ws, "gitproj");
@@ -2372,9 +1554,8 @@ mod tests {
             .to_string(),
         )
         .unwrap();
-        let (ctx, msg) = test_ctx(10);
-        let mut svc = SolutionService::new(ctx);
-        drive(&mut svc, ask_env(KIND_WATCH, WatchReq));
+        let (msg, mut svc) = new_rig();
+        drive(&mut svc, ask_env(KIND_WATCH, ()));
         drive(&mut svc, ask_env(KIND_LOAD, LoadReq { workspace_dir: ws.clone() }));
         let snap = last_reply(&msg).unwrap();
         assert!(wt_layer(&snap, &git_p).is_empty(), "初始无 worktree");
@@ -2444,7 +1625,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn create_worktree_badge_path_matches_git_enumeration_via_symlink() {
-        use crate::contract::{WatchReq, KIND_GIT_OP_FINISHED, KIND_WATCH};
+        
 
         let real = temp_ws("wt-sym");
         let git_p = make_git_project(&real, "gitproj");
@@ -2462,9 +1643,8 @@ mod tests {
         let _ = std::fs::remove_file(&link);
         std::os::unix::fs::symlink(&real, &link).unwrap();
 
-        let (ctx, msg) = test_ctx(10);
-        let mut svc = SolutionService::new(ctx);
-        drive(&mut svc, ask_env(KIND_WATCH, WatchReq));
+        let (msg, mut svc) = new_rig();
+        drive(&mut svc, ask_env(KIND_WATCH, ()));
         drive(
             &mut svc,
             ask_env(KIND_LOAD, LoadReq {
@@ -2502,7 +1682,7 @@ mod tests {
     /// 干净树删净、快照不再列出。
     #[test]
     fn delete_worktree_gated_by_git_then_removes() {
-        use crate::contract::{KIND_TREE_CHANGED, WatchReq, KIND_WATCH};
+        
 
         let ws = temp_ws("wt-delete");
         let repo = make_git_project(&ws, "repo");
@@ -2511,9 +1691,8 @@ mod tests {
             serde_json::json!([{"type": "simple", "path": repo}]).to_string(),
         )
         .unwrap();
-        let (ctx, msg) = test_ctx(11);
-        let mut svc = SolutionService::new(ctx);
-        drive(&mut svc, ask_env(KIND_WATCH, WatchReq));
+        let (msg, mut svc) = new_rig();
+        drive(&mut svc, ask_env(KIND_WATCH, ()));
         drive(&mut svc, ask_env(KIND_LOAD, LoadReq { workspace_dir: ws.clone() }));
         drive(&mut svc, create_wt_env(&repo, "doomed"));
         drive_bg(&mut svc, &msg, 11); // create 落地 → TreeChanged 带新层级
@@ -2526,7 +1705,7 @@ mod tests {
         let made = msg
             .sent()
             .into_iter()
-            .filter(|e| e.kind == crate::contract::KIND_GIT_OP_FINISHED)
+            .filter(|e| e.kind == KIND_GIT_OP_FINISHED)
             .filter_map(|e| e.downcast::<crate::contract::GitOpFinished>().ok().cloned())
             .find(|d| d.action_id == crate::contract::ACTION_CREATE_WORKTREE)
             .expect("应有 create 完成事件");
@@ -2626,8 +1805,7 @@ mod tests {
             serde_json::json!([{"type": "simple", "path": repo}]).to_string(),
         )
         .unwrap();
-        let (ctx, msg) = test_ctx(13);
-        let mut svc = SolutionService::new(ctx);
+        let (msg, mut svc) = new_rig();
         drive(&mut svc, ask_env(KIND_LOAD, LoadReq { workspace_dir: ws.clone() }));
         assert!(last_reply(&msg).is_ok(), "load 应成功");
         let replies_before = msg
@@ -2687,8 +1865,7 @@ mod tests {
         ))
         .expect("应用外注册应成功");
 
-        let (ctx, msg) = test_ctx(12);
-        let mut svc = SolutionService::new(ctx);
+        let (msg, mut svc) = new_rig();
         drive(&mut svc, ask_env(KIND_LOAD, LoadReq { workspace_dir: ws.clone() }));
         let snap = last_reply(&msg).expect("load 应成功");
         let layer = wt_layer(&snap, &repo);
@@ -2699,4 +1876,136 @@ mod tests {
         let snap2 = last_reply(&msg).unwrap();
         assert_eq!(wt_layer(&snap2, &repo), layer, "GetTree 与 Load 同源");
     }
-}
+
+    /// spec ADDED "Marker failure aborts the same operation" —— probe 臂
+    /// ①: marker 缺失。单 ask 内 probe 判死, 文案逐字 (旧 `probe_open`),
+    /// 不留部分树 (get_tree 照旧空)。
+    #[test]
+    fn open_marker_missing_fails_without_partial_tree() {
+        let dir = std::env::temp_dir().join(format!(
+            "sol-svc-no-marker-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (msg, mut rig) = new_rig();
+        drive(
+            &mut rig,
+            ask_env(
+                KIND_LOAD,
+                LoadReq {
+                    workspace_dir: dir.clone(),
+                },
+            ),
+        );
+        assert!(
+            matches!(
+                last_reply(&msg),
+                Err(OpError::Persist(m)) if m.contains("has no workspace marker")
+            ),
+            "marker 缺失 → probe 文案逐字, 实际: {:?}",
+            last_reply(&msg)
+        );
+        drive(&mut rig, ask_env(KIND_GET_TREE, GetTreeReq));
+        assert_eq!(
+            last_reply(&msg),
+            Ok(TreeSnapshot::default()),
+            "失败的 open 不留部分树"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// probe 臂 ②: marker 损坏 (坏 JSON) —— 同一 ask 内判死, 文案 =
+    /// `parse …` (lifecycle::marker_status 逐字), 不留部分树。
+    #[test]
+    fn open_marker_corrupt_fails_without_partial_tree() {
+        let ws = temp_ws("corrupt-marker");
+        std::fs::write(
+            crate::lifecycle::marker_path(&ws),
+            "{this is not json",
+        )
+        .unwrap();
+        let (msg, mut rig) = new_rig();
+        drive(
+            &mut rig,
+            ask_env(
+                KIND_LOAD,
+                LoadReq {
+                    workspace_dir: ws.clone(),
+                },
+            ),
+        );
+        assert!(
+            matches!(
+                last_reply(&msg),
+                Err(OpError::Persist(m)) if m.contains("parse")
+            ),
+            "坏 marker → parse 文案, 实际: {:?}",
+            last_reply(&msg)
+        );
+        drive(&mut rig, ask_env(KIND_GET_TREE, GetTreeReq));
+        assert_eq!(
+            last_reply(&msg),
+            Ok(TreeSnapshot::default()),
+            "失败的 open 不留部分树"
+        );
+    }
+
+    /// task 2.3: 自投满即**短延时重投** (asset 自投同款; git 完成是落地
+    /// 事实不可静默丢) —— 门闩 park 执行流 + bound=1 制造真实积压,
+    /// 放闸后重投落地、推口收到完成事件 (留痕 = warn 日志, 断言落点在
+    /// "最终送达" 与 "不丢")。
+    #[test]
+    fn self_delivery_retries_when_mailbox_full() {
+        crate::testkit::block_on(async {
+            let (me, release) = spawn_bridged_gated(1);
+            // 订阅 (推口 = 测试记录器)
+            let shared = std::sync::Arc::new(Shared::default());
+            let rec = RecPush(shared.clone());
+            me.tell(WatchReq {
+                vm: crate::contract::VmHandle(std::sync::Arc::new(rec)),
+            })
+            .send()
+            .await
+            .expect("watch 受理");
+            // 首条 Gate → handler park (执行流占住)
+            me.tell(Gate).send().await.expect("gate 受理");
+            // 占满信箱 (bound=1): 一条完成事件排队
+            let fill = GitOpFinished {
+                action_id: "git.pull".into(),
+                target: "/ws/a".into(),
+                ok: true,
+                detail: String::new(),
+                statuses: Vec::new(),
+            };
+            me.tell(GitOpDone(fill)).send().await.expect("占位受理");
+            // 自投第二条 → 信箱满 → try_send 败 → 5ms 重投排程
+            let done = GitOpFinished {
+                action_id: "git.push".into(),
+                target: "/ws/b".into(),
+                ok: false,
+                detail: "rejected".into(),
+                statuses: Vec::new(),
+            };
+            deliver_self(Some(me.clone()), None, done.clone());
+            // 放闸: 执行流恢复 → 消化占位 → 信箱腾空 → 重投送达
+            release.send(()).expect("放闸");
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            loop {
+                let evs = shared.events.lock().expect("events").clone();
+                if evs.iter().any(|e| {
+                    e.downcast::<GitOpFinished>()
+                        .map(|d| d.action_id == "git.push")
+                        .unwrap_or(false)
+                }) {
+                    break;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "重投未送达 (自投满即丢 = 违 D4 落地事实纪律)"
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            me.kill();
+        });
+    }

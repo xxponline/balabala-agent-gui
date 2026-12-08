@@ -11,10 +11,12 @@
 
 pub mod bus_health;
 pub mod sessions;
-pub mod solution;
 pub mod tabs;
 pub mod theme_pref;
-pub mod workspace;
+// change workspace-kameo-migration 3.1: `domains/workspace` 与
+// `domains/solution`（worktree_gate 残留）退役 —— workspace VM actor 搬回
+// 域 crate（asset 同款），本处单源再导出（读口路径 `view_model_layer::
+// WorkspaceVM` 等不变）。
 
 // change asset-kameo-actor-pilot (目录模板定案): asset 域 VM actor 随域 crate
 // 走 —— 三块结构 service/vm/view 同居 asset-service; 本 crate 仅再导出,
@@ -35,7 +37,6 @@ pub use sessions::SessionsVM;
 // 并入 workspace 域, 见 `workspace::WorkspaceVM`。
 pub use tabs::{plan, apply_to_site, Slot, SlotLedger, TabEdit, TabKey, TabKind, TabsVM};
 pub use theme_pref::{Appearance, ThemePreference, ThemePrefVM};
-pub use workspace::{
-    AgentRow, LoadResolved, LoadState, ProjectRow, SolutionRow, Workspace, WorkspaceVM, WsView,
-    WorktreeRow,
+pub use workspace_service::vm::{
+    AgentRow, ProjectRow, SolutionRow, Workspace, WorkspaceVM, WsView, WorktreeRow,
 };

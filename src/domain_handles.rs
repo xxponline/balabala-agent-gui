@@ -33,9 +33,10 @@ pub struct DomainHandles {
     pub lua: Option<view_model_layer::LuaDomain>,
     /// C++ 域 handle（change clean-batch-actor-migration，asset 同款模板）。
     pub cpp: Option<view_model_layer::CppDomain>,
-    /// 工作区（`WorkspaceVM`）—— change merge-workspace-domain 3.1 起
-    /// 同时承载树镜像 / 仓徽标 / 表单乐观态（原 SolutionVM 并入）。
-    pub workspace: Option<Entity<view_model_layer::WorkspaceVM>>,
+    /// 工作区（`WorkspaceDomain` handle —— change workspace-kameo-migration
+    /// D8: 状态住 actor, 读口 = 版本化快照；同时承载树镜像 / 仓徽标 /
+    /// 表单乐观态）。
+    pub workspace: Option<view_model_layer::WorkspaceDomain>,
     /// 主题偏好（`ThemePrefVM`）。
     pub theme_pref: Option<Entity<view_model_layer::ThemePrefVM>>,
     /// 总线健康采样（`BusHealthVM`）。
@@ -47,7 +48,7 @@ impl DomainHandles {
     pub fn tree_view(
         &self,
         app: &TerminalApp,
-        cx: &gpui_kit::App,
+        _cx: &gpui_kit::App,
     ) -> Option<view_model_layer::types::solution::TreeSnapshot> {
         #[cfg(not(test))]
         {
@@ -55,14 +56,14 @@ impl DomainHandles {
             self.workspace
                 .as_ref()
                 .expect("生产装配须注入 WorkspaceVM 句柄")
-                .read(cx)
+                .snapshot()
                 .tree_view
                 .clone()
         }
         #[cfg(test)]
         {
-            let _ = (self, cx);
-            app.service_layer.tree_view(None).cloned()
+            let _ = (self, _cx);
+            app.service_layer.tree_view(None)
         }
     }
 
@@ -72,11 +73,11 @@ impl DomainHandles {
     pub fn asset_view(
         &self,
         app: &TerminalApp,
-        cx: &gpui_kit::App,
+        _cx: &gpui_kit::App,
     ) -> Option<view_model_layer::types::asset::contract::TreeSnapshot> {
         #[cfg(not(test))]
         {
-            let _ = (app, cx);
+            let _ = (app, _cx);
             self.asset
                 .as_ref()
                 .expect("生产装配须注入 asset 域 handle")
@@ -84,7 +85,7 @@ impl DomainHandles {
         }
         #[cfg(test)]
         {
-            let _ = (self, cx);
+            let _ = (self, _cx);
             app.service_layer.asset_view(None)
         }
     }
@@ -93,11 +94,11 @@ impl DomainHandles {
     pub fn missive_view(
         &self,
         app: &TerminalApp,
-        cx: &gpui_kit::App,
+        _cx: &gpui_kit::App,
     ) -> Option<view_model_layer::types::missive::contract::MissiveSnapshot> {
         #[cfg(not(test))]
         {
-            let _ = (app, cx);
+            let _ = (app, _cx);
             self.missive
                 .as_ref()
                 .expect("生产装配须注入 missive 域 handle")
@@ -105,7 +106,7 @@ impl DomainHandles {
         }
         #[cfg(test)]
         {
-            let _ = (self, cx);
+            let _ = (self, _cx);
             app.service_layer.missive_view(None)
         }
     }
@@ -116,11 +117,11 @@ impl DomainHandles {
     pub fn missive_debug_result(
         &self,
         app: &TerminalApp,
-        cx: &gpui_kit::App,
+        _cx: &gpui_kit::App,
     ) -> Option<(u64, view_model_layer::types::missive::contract::OpResult)> {
         #[cfg(not(test))]
         {
-            let _ = (app, cx);
+            let _ = (app, _cx);
             self.missive
                 .as_ref()
                 .expect("生产装配须注入 missive 域 handle")
@@ -128,7 +129,7 @@ impl DomainHandles {
         }
         #[cfg(test)]
         {
-            let _ = (self, cx);
+            let _ = (self, _cx);
             app.service_layer.missive_debug_result(None)
         }
     }
@@ -139,11 +140,11 @@ impl DomainHandles {
     pub fn lua_view(
         &self,
         app: &TerminalApp,
-        cx: &gpui_kit::App,
+        _cx: &gpui_kit::App,
     ) -> Option<view_model_layer::types::lua::contract::IndexSnapshot> {
         #[cfg(not(test))]
         {
-            let _ = (app, cx);
+            let _ = (app, _cx);
             self.lua
                 .as_ref()
                 .expect("生产装配须注入 lua 域 handle")
@@ -151,7 +152,7 @@ impl DomainHandles {
         }
         #[cfg(test)]
         {
-            let _ = (self, cx);
+            let _ = (self, _cx);
             app.service_layer.lua_view(None)
         }
     }
@@ -162,11 +163,11 @@ impl DomainHandles {
     pub fn lua_hits(
         &self,
         app: &TerminalApp,
-        cx: &gpui_kit::App,
+        _cx: &gpui_kit::App,
     ) -> Option<(String, Vec<view_model_layer::types::lua::SymbolHit>)> {
         #[cfg(not(test))]
         {
-            let _ = (app, cx);
+            let _ = (app, _cx);
             self.lua
                 .as_ref()
                 .expect("生产装配须注入 lua 域 handle")
@@ -174,7 +175,7 @@ impl DomainHandles {
         }
         #[cfg(test)]
         {
-            let _ = (self, cx);
+            let _ = (self, _cx);
             app.service_layer.lua_hits(None)
         }
     }
@@ -183,11 +184,11 @@ impl DomainHandles {
     pub fn cpp_view(
         &self,
         app: &TerminalApp,
-        cx: &gpui_kit::App,
+        _cx: &gpui_kit::App,
     ) -> Option<view_model_layer::types::cpp::contract::IndexSnapshot> {
         #[cfg(not(test))]
         {
-            let _ = (app, cx);
+            let _ = (app, _cx);
             self.cpp
                 .as_ref()
                 .expect("生产装配须注入 cpp 域 handle")
@@ -195,7 +196,7 @@ impl DomainHandles {
         }
         #[cfg(test)]
         {
-            let _ = (self, cx);
+            let _ = (self, _cx);
             app.service_layer.cpp_view(None)
         }
     }
@@ -206,11 +207,11 @@ impl DomainHandles {
     pub fn cpp_hits(
         &self,
         app: &TerminalApp,
-        cx: &gpui_kit::App,
+        _cx: &gpui_kit::App,
     ) -> Option<(String, Vec<view_model_layer::types::cpp::SymbolHit>)> {
         #[cfg(not(test))]
         {
-            let _ = (app, cx);
+            let _ = (app, _cx);
             self.cpp
                 .as_ref()
                 .expect("生产装配须注入 cpp 域 handle")
@@ -218,7 +219,7 @@ impl DomainHandles {
         }
         #[cfg(test)]
         {
-            let _ = (self, cx);
+            let _ = (self, _cx);
             app.service_layer.cpp_hits(None)
         }
     }
@@ -227,7 +228,7 @@ impl DomainHandles {
     pub fn workspace_path(
         &self,
         app: &TerminalApp,
-        cx: &gpui_kit::App,
+        _cx: &gpui_kit::App,
     ) -> Option<std::path::PathBuf> {
         #[cfg(not(test))]
         {
@@ -235,14 +236,14 @@ impl DomainHandles {
             self.workspace
                 .as_ref()
                 .expect("生产装配须注入 WorkspaceVM 句柄")
-                .read(cx)
+                .snapshot()
                 .workspace
                 .as_ref()
                 .map(|w| w.path.clone())
         }
         #[cfg(test)]
         {
-            let _ = (self, cx);
+            let _ = (self, _cx);
             app.service_layer
                 .workspace_of(None)
                 .workspace
@@ -256,7 +257,7 @@ impl DomainHandles {
     pub fn workspace_ws_view(
         &self,
         app: &TerminalApp,
-        cx: &gpui_kit::App,
+        _cx: &gpui_kit::App,
     ) -> Option<view_model_layer::WsView> {
         #[cfg(not(test))]
         {
@@ -264,12 +265,12 @@ impl DomainHandles {
             self.workspace
                 .as_ref()
                 .expect("生产装配须注入 WorkspaceVM 句柄")
-                .read(cx)
+                .snapshot()
                 .ws_view()
         }
         #[cfg(test)]
         {
-            let _ = (self, cx);
+            let _ = (self, _cx);
             app.service_layer.workspace_of(None).ws_view()
         }
     }
@@ -278,7 +279,7 @@ impl DomainHandles {
     pub fn bus_health_notice(
         &self,
         app: &TerminalApp,
-        cx: &gpui_kit::App,
+        _cx: &gpui_kit::App,
     ) -> Option<String> {
         #[cfg(not(test))]
         {
@@ -286,13 +287,13 @@ impl DomainHandles {
             self.bus_health
                 .as_ref()
                 .expect("生产装配须注入 BusHealthVM 句柄")
-                .read(cx)
+                .read(_cx)
                 .notice
                 .clone()
         }
         #[cfg(test)]
         {
-            let _ = (self, cx);
+            let _ = (self, _cx);
             app.service_layer.bus_health_of(None).notice.clone()
         }
     }
@@ -301,7 +302,7 @@ impl DomainHandles {
     pub fn workspace_save_error(
         &self,
         app: &TerminalApp,
-        cx: &gpui_kit::App,
+        _cx: &gpui_kit::App,
     ) -> Option<String> {
         #[cfg(not(test))]
         {
@@ -309,13 +310,13 @@ impl DomainHandles {
             self.workspace
                 .as_ref()
                 .expect("生产装配须注入 WorkspaceVM 句柄")
-                .read(cx)
+                .snapshot()
                 .save_error
                 .clone()
         }
         #[cfg(test)]
         {
-            let _ = (self, cx);
+            let _ = (self, _cx);
             app.service_layer.workspace_of(None).save_error.clone()
         }
     }
@@ -324,7 +325,7 @@ impl DomainHandles {
     pub fn solution_form_error(
         &self,
         app: &TerminalApp,
-        cx: &gpui_kit::App,
+        _cx: &gpui_kit::App,
     ) -> Option<String> {
         #[cfg(not(test))]
         {
@@ -332,32 +333,30 @@ impl DomainHandles {
             self.workspace
                 .as_ref()
                 .expect("生产装配须注入 WorkspaceVM 句柄")
-                .read(cx)
+                .snapshot()
                 .sol_config_error
                 .clone()
         }
         #[cfg(test)]
         {
-            let _ = (self, cx);
+            let _ = (self, _cx);
             app.service_layer.workspace_of(None).sol_config_error.clone()
         }
     }
 
     /// 清行内错误 (打开新签即清 —— 陈错不跨签存续)。
-    pub fn clear_solution_form_error(&self, cx: &mut gpui_kit::App) {
+    pub fn clear_solution_form_error(&self, _cx: &mut gpui_kit::App) {
         #[cfg(not(test))]
         {
+            let _ = _cx;
             self.workspace
                 .as_ref()
                 .expect("生产装配须注入 WorkspaceVM 句柄")
-                .update(cx, |vm, cx| {
-                    vm.sol_config_error = None;
-                    cx.notify();
-                });
+                .form_clear_error();
         }
         #[cfg(test)]
         {
-            let _ = (self, cx);
+            let _ = (self, _cx);
         }
     }
 }

@@ -39,11 +39,8 @@ use service_manager::{
     ServiceCtx, ServiceFactory, ServiceFuture, ServiceManager, ServiceState, StateChange,
     KIND_STATE_CHANGE,
 };
-use workspace_service::contract::{
-    KIND_GIT_OP_FINISHED, KIND_OP_REPLY as KIND_SOLUTION_REPLY,
-    KIND_TREE_CHANGED as KIND_SOLUTION_CHANGED, KIND_WATCH as KIND_SOLUTION_WATCH,
-    SolutionContract, WatchReq as SolWatchReq,
-};
+use workspace_service::contract::{ClosePort, SolutionContract};
+use workspace_service::service::WorkspaceService;
 use workspace_service::service::workspace_service_factory;
 
 pub mod domains;
@@ -54,13 +51,17 @@ pub mod types;
 
 pub use domains::{
     AgentRow, plan, apply_to_site, ActorDomainCounts, AssetCounters, AssetDomain, AssetSnapshot, AssetVM, BusHealthVM,
-    CppCounters, CppDomain, CppEffect, CppVM, CppVmSnapshot, LoadResolved, LoadState, LuaCounters, LuaDomain, LuaEffect, LuaVM, LuaVmSnapshot,
+    CppCounters, CppDomain, CppEffect, CppVM, CppVmSnapshot, LuaCounters, LuaDomain, LuaEffect, LuaVM, LuaVmSnapshot,
     MissiveCounters, MissiveDomain, MissiveVM,
     MissiveVmSnapshot, ProjectRow, SessionsVM, Slot, SlotLedger,
     SolutionRow, TabEdit, TabKey, TabKind, TabsVM, VmEffect, Workspace, WorkspaceVM, WsView,
     WorktreeRow,
 };
-pub use domains::solution::worktree_gate;
+// change workspace-kameo-migration 3.1: workspace VM actor 随域 crate 走
+// (asset 同款); domains 单源再导出上方读口, 此处补域句柄/快照/计数/门。
+pub use workspace_service::vm::{
+    VmEffect as WsVmEffect, WorkspaceCounters, WorkspaceDomain, WorkspaceSnapshot, worktree_gate,
+};
 pub use domains::theme_pref::{Appearance, ThemePreference, ThemePrefVM};
 pub use sink::SinkRef;
 pub use project::{Module, Project};
@@ -89,9 +90,26 @@ pub type Notice = (Option<String>, String);
 #[derive(Default)]
 pub struct WatchLedger {
     pub agent_watch_sent: bool,
-    pub solution_watch_sent: bool,
     /// agent 就绪的一次性位（app 据它补推主题）。
     pub agent_ready: bool,
+}
+
+/// B2 清场端口的 shell 实现（Router + GUI 参与者地址 —— route 解析同旧
+/// `manager.tell`；阶段 3 agent 迁移改 typed 后随 `ClosePort` 一并退役）。
+struct RouterClosePort {
+    router: std::sync::Arc<service_manager::Router>,
+    addr: Address,
+}
+
+impl ClosePort for RouterClosePort {
+    fn close_session(&self, id: contracts::shared::SessionId) {
+        let _ = self.router.send(Envelope::new(
+            Route::Service("agent".into()),
+            self.addr.clone(),
+            contracts::shared::KIND_CLOSE,
+            Payload::new(contracts::shared::CloseReq(id)),
+        ));
+    }
 }
 
 /// `KIND_ROUTE_ERROR` 广播的认领结果（design D29）。
@@ -240,6 +258,10 @@ pub struct ViewModelRoot {
     /// **cpp 域 handle（change clean-batch-actor-migration，asset 同款
     /// 模板）**：域状态住 worker 线程上的 `CppVM` actor。
     pub cpp: CppDomain,
+    /// **workspace 域 handle（change workspace-kameo-migration D1，asset
+    /// 同款模板）**：域状态住 worker 线程上的 `WorkspaceVM` actor；本字段
+    /// 是 GUI 侧唯一入口（快照读 / 命令出口 / 效果取件 / 观测计数）。
+    pub workspace: WorkspaceDomain,
 }
 
 impl ViewModelRoot {
@@ -346,6 +368,20 @@ impl ViewModelRoot {
         // watch 握手不在这里发: 刚 load 的实例仍 loading, tell 会被 fail-fast
         // 拒 (target not available) — 由 pump 见 agent Available 事件时补发。
         let listener = manager.new_mailbox(64);
+        // change workspace-kameo-migration D1/D8: workspace VM actor 随装载
+        // 起（服务句柄直注 + B2 清场端口 —— Router/地址由 shell 实现，
+        // D6 依赖方向：service crate 不摸 transport）。
+        let ws_router = manager.router().clone();
+        let ws_addr = listener.address().clone();
+        let close_port: std::sync::Arc<dyn workspace_service::contract::ClosePort> =
+            std::sync::Arc::new(RouterClosePort {
+                router: ws_router,
+                addr: ws_addr,
+            });
+        let workspace_vm = WorkspaceDomain::spawn(
+            manager.actor_handle::<WorkspaceService>(solution_id),
+            Some(close_port),
+        );
         manager.subscribe_state(core_id, &listener);
         manager.subscribe_state(agent_id, &listener);
         manager.subscribe_state(solution_id, &listener);
@@ -400,6 +436,7 @@ impl ViewModelRoot {
             cpp: cpp_vm,
             missive_id,
             missive: missive_vm,
+            workspace: workspace_vm,
             events_seen: 0,
             states: HashMap::new(),
             watch: WatchLedger::default(),
@@ -417,9 +454,9 @@ impl ViewModelRoot {
 #[derive(Default)]
 pub struct InboundBatch {
     pub sessions: Vec<Envelope>,
-    pub solution: Vec<Envelope>,
-    /// change clean-batch-actor-migration: cpp 桶随整对迁移退役 ——
-    /// 服务推送经 typed tell 直达域 actor, 不再经 Listener/泵。
+    /// change workspace-kameo-migration: solution 桶随整对迁移退役 ——
+    /// 树变更/git 完成经 typed push 直达 VM actor, 不再经 Listener/泵。
+    /// change clean-batch-actor-migration: cpp 桶同前退役。
     pub transport: Vec<Envelope>,
     /// 本轮产生的失败提示（配置回执 + 各域 `on_event` + route error 认领）。
     /// drain 只生不落（`bus_health` 也是域），由 dispatch 收尾时统一回灌。
@@ -430,7 +467,6 @@ impl InboundBatch {
     /// 有件 = 本轮有消费（`ServiceLayer::pump` 的 bool 契约）。
     pub fn is_empty(&self) -> bool {
         self.sessions.is_empty()
-            && self.solution.is_empty()
             && self.transport.is_empty()
             && self.notices.is_empty()
     }
@@ -470,10 +506,8 @@ impl ViewModelRoot {
                 // ---- 控制台账族: 台账拥有者 (sessions) 配对 (选项 B) ----
                 KIND_SESSIONS_CHANGED
                 | KIND_CONTROL_REPLY => batch.sessions.push(env),
-                // ---- solution: 树镜像 + 操作回执 + git 完成 ----
-                KIND_SOLUTION_CHANGED | KIND_SOLUTION_REPLY | KIND_GIT_OP_FINISHED => {
-                    batch.solution.push(env)
-                }
+                // change workspace-kameo-migration: solution 桶退役 ——
+                // 树变更/git 完成 typed 直达 VM actor (整对迁移 D1)。
                 // ROUTE_ERROR 与未知 kind: 归 transport 桶 (前者待 dispatch
                 // 逐域试配, 后者原 catch-all 臂)
                 _ => batch.transport.push(env),
@@ -507,21 +541,8 @@ impl ViewModelRoot {
                 self.watch.agent_ready = true; // 一次性: app 补推主题
             }
         }
-        // change solution-service 2.2: solution watch 握手同款时序
-        if !self.watch.solution_watch_sent
-            && change.instance == self.solution_id
-            && change.to == ServiceState::Available
-        {
-            let watch = Envelope::new(
-                Route::Instance(self.solution_id),
-                watch_from.clone(),
-                KIND_SOLUTION_WATCH,
-                Payload::new(SolWatchReq),
-            );
-            if self.manager.tell(watch).is_ok() {
-                self.watch.solution_watch_sent = true;
-            }
-        }
+        // change workspace-kameo-migration: workspace watch 握手改 typed
+        // (VM `ensure_service` 自持, 服务重建自动重发) —— envelope 握手退役。
     }
 }
 

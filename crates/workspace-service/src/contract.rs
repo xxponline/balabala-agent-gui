@@ -612,32 +612,112 @@ impl std::error::Error for OpError {}
 /// 绝不返回部分树）。
 pub type OpResult = Result<TreeSnapshot, OpError>;
 
-// ---------- 观察（服务 → GUI，tell） ----------
+// ---------- 观察（服务 → VM，typed tell） ----------
 
-/// watch 握手载荷（订阅身份取信封 `from`，对齐 `agent_service::WatchReq`；
-/// 首次订阅即推全量快照）。
-pub struct WatchReq;
+/// watch 握手（actor 通路携带**推口**；原 envelope 版靠信封 `from` 身份）。
+/// 首次订阅即推全量快照（GUI 镜像冷启动零回程）。
+#[derive(Clone)]
+pub struct WatchReq {
+    pub vm: VmHandle,
+}
 
 /// 项目树变更事件（事件自带快照；载荷粒度 = 整树——Open Questions 留档）。
 #[derive(Debug, Clone)]
 pub struct TreeChanged(pub TreeSnapshot);
 
-// ---------- kind 常量（Envelope.kind） ----------
+// ---------- actor 通路 typed 消息（change workspace-kameo-migration D2/D3/D4） ----------
+//
+// kameo 0.22 的 `Message<M>` 由**接收方 actor** 实现（handler + Reply 同处
+// 定义）——实现落 [`crate::service`]；本模块只留载荷与推口。
 
-pub const KIND_LOAD: &str = "solution.load";
-pub const KIND_GET_TREE: &str = "solution.get_tree";
-/// **写入口单点**（change solution-overview design D6）：所有用户动作
-/// （create / configure…）都经此进服务, 服务按 `action_id` 内部分派。
-/// `solution.create` / `solution.configure` 两个 kind 已退场。
-pub const KIND_ACTION: &str = "solution.action";
-pub const KIND_WATCH: &str = "solution.watch";
-/// 控制 ask 的统一回执 kind（载荷 = `OpResult`；对齐 `KIND_CONTROL_REPLY`）。
-pub const KIND_OP_REPLY: &str = "solution.reply";
-pub const KIND_TREE_CHANGED: &str = "solution.tree_changed";
-/// git 操作完成事件（change solution-git-worktree, design D1）：**无 corr**
-/// 的 tell —— 原 corr 已在 accepted 回执时销账, 带 corr 迟到会进死信
-/// （"late or unknown reply"）。载荷 = 本结构。
-pub const KIND_GIT_OP_FINISHED: &str = "solution.git_op_finished";
+/// 打开工作区（probe + load 合一，design D2）：单 ask 携带目录走 marker
+/// 校验 + solutions 加载 → `OpResult` 经嵌入式 oneshot 直答。handler 不
+/// await 阻塞活：offload 完成后自投 [`OpenDone`] 回投落地再回信。
+pub struct Open {
+    pub path: std::path::PathBuf,
+    pub reply: tokio::sync::oneshot::Sender<OpResult>,
+}
+
+/// 打开 offload 完成回投（design D2）：代际令牌 `seq`（陈旧即弃，不覆盖
+/// 新状态，但仍回信）；`result` 成功支携带 (items, 快照)。
+pub struct OpenDone {
+    pub seq: u64,
+    pub path: std::path::PathBuf,
+    pub result: Result<(Vec<SolutionItem>, TreeSnapshot), OpError>,
+    pub reply: tokio::sync::oneshot::Sender<OpResult>,
+}
+
+/// 操作调用（design D3：OpCall 嵌入式回执，missive 同款）：accepted 即答
+/// （git 类秒回 accepted，完成另走 [`GitOpFinished`] 推口），调用方持截止。
+pub struct OpCall {
+    pub invoke: ActionInvoke,
+    pub reply: tokio::sync::oneshot::Sender<OpResult>,
+}
+
+/// 取当前项目树快照（镜像补拉；无状态变更）。ask future 直答。
+#[derive(Clone, Copy)]
+pub struct GetTree;
+
+/// git 操作完成回投自己（create/delete 落地专用；pull/push/sync 直发推口
+/// 不经此路）。handler 重建快照发 TreeChanged（层级真变）再转发推口。
+pub struct GitOpDone(pub GitOpFinished);
+
+// ---------- VM 推口（依赖方向钉死：service 不认识 vm） ----------
+
+/// 服务 → VM 的**推口抽象**：workspace-service 不知道 VM actor 类型，
+/// 握手时由 VM 自备实现（内部 = VM 自持 `ActorRef`，typed 直投）。
+/// fail-fast（design D4）：push 不得等待信箱空位，满载由 VM 侧留痕。
+pub trait PushPort: Send + Sync + 'static {
+    fn push_tree(&self, event: TreeChanged);
+    fn push_git(&self, event: GitOpFinished);
+}
+
+/// 握手携带的推口句柄（类型擦除的 VM actor 引用）。
+#[derive(Clone)]
+pub struct VmHandle(pub Arc<dyn PushPort>);
+
+/// 清场端口（B2：workspace VM 直调 agent-service 的类型擦除边 —— 依赖
+/// 方向钉死，service crate 不依赖 service-manager；shell 用 Router+地址
+/// 实现本 trait。阶段 3 agent 迁移改 typed 后退役）。
+pub trait ClosePort: Send + Sync + 'static {
+    fn close_session(&self, id: contracts::shared::SessionId);
+}
+
+impl VmHandle {
+    /// 推树变更（inherent 转发 —— 调用点无需把 trait 拉进作用域）。
+    pub fn push_tree(&self, event: TreeChanged) {
+        (self.0).push_tree(event);
+    }
+    /// 推 git 完成事件。
+    pub fn push_git(&self, event: GitOpFinished) {
+        (self.0).push_git(event);
+    }
+}
+
+/// 通用实现：VM actor 以 `ActorRef<Vm>` 包进来（Vm 实现
+/// `Message<TreeChanged>` + `Message<GitOpFinished>`，tell 语义无回执）。
+impl<Vm> PushPort for kameo::actor::ActorRef<Vm>
+where
+    Vm: kameo::Actor
+        + kameo::message::Message<TreeChanged, Reply = ()>
+        + kameo::message::Message<GitOpFinished, Reply = ()>
+        + Send
+        + Sync
+        + 'static,
+{
+    fn push_tree(&self, event: TreeChanged) {
+        let _ = self.tell(event).try_send();
+    }
+    fn push_git(&self, event: GitOpFinished) {
+        let _ = self.tell(event).try_send();
+    }
+}
+
+// ---------- kind 常量（Envelope.kind）—— 退役 ----------
+//
+// change workspace-kameo-migration: 旧 Envelope 入口随整对迁移退役，
+// kind 常量一并删除（task 4.2 收口：`rg KIND_LOAD` 零活残留）。
+// typed 消息见上方 Open/OpCall/GetTree/WatchReq。
 
 /// 仓库状态（change solution-git-sync design D4）——行内徽标语义。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1040,20 +1120,10 @@ mod tests {
         let payload = Payload::new(done.clone());
         let back: &GitOpFinished = payload.downcast().expect("类型对上应取回");
         assert_eq!(*back, done, "载荷往返逐字相等");
-
-        // 信封形态: Envelope::new 即 tell (corr = None), 不挂 with_corr
-        let env = service_core::Envelope::new(
-            service_core::Route::Instance(service_core::InstanceId(1)),
-            service_core::Address::instance(service_core::InstanceId(2)),
-            KIND_GIT_OP_FINISHED,
-            Payload::new(done.clone()),
-        );
-        assert_eq!(env.kind, KIND_GIT_OP_FINISHED);
-        assert_eq!(env.corr, None, "完成事件必须无 corr (design D1)");
-        let back = env.downcast::<GitOpFinished>().expect("downcast 应成功");
-        assert_eq!(back.action_id, ACTION_PUSH);
-        assert_eq!(back.ok, false);
-        assert!(back.detail.contains("non-fast-forward"), "失败原因随载荷");
+        // 信封形态随整对迁移退役 (change workspace-kameo-migration D4)：
+        // 完成事件改 typed 推口直发, 无 corr 槽 —— "无 corr" 结构性成立。
+        assert!(done.action_id == ACTION_PUSH && !done.ok);
+        assert!(done.detail.contains("non-fast-forward"), "失败原因随载荷");
     }
 
     /// 默认名（6.2 冒烟前置, OQ2 表单未就绪的过渡）：`<project>-<毫秒>`，
