@@ -27,6 +27,10 @@ pi-shell-rs = { git = "https://github.com/xxponline/pi-shell-rs.git", rev = "7dc
 serde_json = "1"
 # pairing::TerminalSink = kameo Actor (task 2.2; 与 workspace 同版本同 features)
 kameo = "0.22.2"
+# change agent-sessions-kameo-migration (D5): 投影推口 arc-swap 快照
+arc-swap = "1"
+# change agent-sessions-kameo-migration (D1/D3): VM 挂载集 IndexSet/IndexMap (vml 同款)
+indexmap = "2"
 # drain 循环的 timer (task 2.6, design D7 补充): 与 service-manager/
 # service-plugin/example-plugin **features 完全一致** (同一编译单元,
 # D12 已踩过的坑); agent-service 与宿主同二进制, 无 dylib 边界风险。

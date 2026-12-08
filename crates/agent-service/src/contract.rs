@@ -1,14 +1,17 @@
-//! 消息契约（design D3）：kind 常量与载荷类型——GUI 与 `AgentService`
-//! 之间唯一的共享词汇。除跨域共享七件（会话投影/关闭动词，change
-//! workspace-kameo-migration D7 迁 `contracts::shared`，下方 re-export
-//! 保路径）外，全部类型宿主同二进制（非 dylib 边界，不进 `contracts`）；
-//! payload 经 `Payload::Typed(Arc<..>)` 零拷贝透传。
+//! 消息契约（design D3）：typed 消息载荷——GUI 与 `AgentService` actor
+//! 之间唯一的共享词汇。change agent-sessions-kameo-migration：envelope
+//! kind 常量面（`KIND_*`）随旧 `Service` impl 退役 —— kameo
+//! `Message<M>` 由接收方 actor 实现（handler/Reply 同处 `service`）。
+//! 除跨域共享件（会话投影，change workspace-kameo-migration D7 迁
+//! `contracts::shared`，下方 re-export 保路径）外，全部类型宿主同二进制
+//! （非 dylib 边界，不进 `contracts`）。
 
 use kameo::actor::ActorRef;
 use pi_shell_rs::gpui_agent::actor::RpcActor;
 use pi_shell_rs::rpc::client::CommandSender;
 use serde_json::Value;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use crate::pairing::TerminalSink;
 
@@ -24,16 +27,13 @@ pub struct AgentContract;
 // 七件跨域共享词汇迁 `contracts::shared`（change workspace-kameo-migration
 // D7，ActionDesc 先例）：workspace 域 VM 双订阅/清场消费它们，共享类型
 // 不住单一服务。原路径 re-export，全仓既有 use 零改写。
-pub use contracts::shared::{
-    CloseReq, KIND_CLOSE, SessionId, SessionInfo, SessionStatus, SessionView, SessionsChanged,
-};
+pub use contracts::shared::{SessionId, SessionInfo, SessionStatus, SessionView};
 
-// ---------- 控制（GUI → 服务，一律 ask，D6） ----------
-
-pub struct SelectReq(pub SessionId);
-pub struct CreateReq {
-    pub root: PathBuf,
-}
+// ---------- 控制（GUI → 服务，typed ask，D3） ----------
+//
+// change agent-sessions-kameo-migration：`SelectReq`/`CreateReq` 载荷面
+// 随 envelope 通路退役 —— 控制消息 [`Select`]/[`Create`]/[`Close`]/
+// [`Attach`] 直载字段；回执 = handler 返回 `ControlResult<_>`。
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SelectOk;
@@ -46,13 +46,54 @@ pub struct CreateOk(pub SessionId);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ControlErr(pub String);
 
-/// 控制回执：`Result<Ok, ControlErr>`（回复 kind = `KIND_CONTROL_REPLY`）。
+/// 控制回执：`Result<Ok, ControlErr>`（typed ask 的 handler 返回面）。
 pub type ControlResult<T> = Result<T, ControlErr>;
+
+/// 控制操作类别（change agent-sessions-kameo-migration D3：自
+/// `view-model-layer::CtrlOp` 迁入 —— 控制面词汇归服务域；vml 原路径
+/// re-export 保既有 use 零改写）。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CtrlOp {
+    Select,
+    Create,
+    Close,
+    Attach,
+}
 
 // ---------- 观察/订阅（服务 → GUI） ----------
 
-/// watch 握手载荷（订阅身份取信封 `from`，不走载荷，D3）。
-pub struct WatchReq;
+/// 投影推口（change agent-sessions-kameo-migration D5）：closure 形态 ——
+/// shell 装配期注册，**中立不点名任何 VM 类型**（P1：各 VM 各自订源，
+/// 不经第三方 VM 转手；依赖方向由 closure 捕获点在壳层解决）。
+pub type SessionsPush = Arc<dyn Fn(SessionView) + Send + Sync>;
+
+// ---------- typed 通路（change agent-sessions-kameo-migration D3/D4/D5）----------
+//
+// kameo 0.22 的 `Message<M>` 由**接收方 actor** 实现（handler + Reply 同处
+// 定义）—— 实现落 [`crate::service`]；本模块只留载荷。控制面回执 =
+// handler 返回 `ControlResult<_>`（嵌入式回执，corr 台账蒸发）。
+
+/// 订阅投影（tell；注册即推当前快照 —— 冷启动零回程，替代旧 watch 信封）。
+pub struct Watch {
+    pub deliver: SessionsPush,
+}
+
+/// 状态轮询自投（25ms 节奏原样保留，D4：自寻址信封 → typed 自投）。
+pub struct StatusTick;
+
+/// 切换 active（ask → `ControlResult<SelectOk>`）。
+pub struct Select(pub SessionId);
+
+/// 创建会话（ask → `ControlResult<CreateOk>`；名额/命名在服务侧，D8）。
+pub struct Create {
+    pub root: PathBuf,
+}
+
+/// 关闭会话（ask → `ControlResult<CloseOk>`；清场 typed 化 D6 的载具）。
+pub struct Close(pub SessionId);
+
+/// attach 配对登记（ask → `ControlResult<AttachOk>`）。
+pub struct Attach(pub AttachReq);
 
 // ---------- attach 配对（embed-gpui-agent-terminal task 2.3, design D4） ----------
 
@@ -86,14 +127,3 @@ impl std::fmt::Debug for AttachOk {
             .finish()
     }
 }
-
-// ---------- kind 常量（Envelope.kind；追踪/分发用，不依赖 TypeId，D5） ----------
-
-pub const KIND_SELECT: &str = "select";
-pub const KIND_CREATE: &str = "create";
-pub const KIND_WATCH: &str = "watch";
-/// attach 配对登记（ask → `ControlResult<AttachOk>`，task 2.3 / design D4）。
-pub const KIND_ATTACH: &str = "attach";
-pub const KIND_SESSIONS_CHANGED: &str = "sessions_changed";
-/// 控制 ask 的回执 kind（载荷 = 各操作的 `ControlResult<_>`）。
-pub const KIND_CONTROL_REPLY: &str = "control.reply";

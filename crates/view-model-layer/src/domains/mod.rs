@@ -10,7 +10,6 @@
 //! `Entity<域>` 薄壳收敛为读方法 + 命令。
 
 pub mod bus_health;
-pub mod sessions;
 pub mod tabs;
 pub mod theme_pref;
 // change workspace-kameo-migration 3.1: `domains/workspace` 与
@@ -32,7 +31,12 @@ pub use lua_language_service::vm::{LuaCounters, LuaDomain, LuaEffect, LuaVM, Lua
 // change clean-batch-actor-migration: missive 域 VM actor 随域 crate 走
 // （asset 同款三块模板）; 本 crate 仅再导出, 读口路径不变。
 pub use missive_service::vm::{MissiveCounters, MissiveDomain, MissiveVM, MissiveVmSnapshot};
-pub use sessions::SessionsVM;
+// change agent-sessions-kameo-migration 3.1: sessions 域 VM actor 随域
+// crate 走（asset/workspace 同款三块模板）—— 本 crate 仅再导出, 读口路径
+// `view_model_layer::SessionsVM` 等不变。
+pub use agent_service::vm::{
+    SessionsCounters, SessionsDomain, SessionsSnapshot, SessionsVM, VmEffect as SessionsVmEffect,
+};
 // change merge-workspace-domain 3.1: `SolutionVM` 退役 —— solution 域
 // 并入 workspace 域, 见 `workspace::WorkspaceVM`。
 pub use tabs::{plan, apply_to_site, Slot, SlotLedger, TabEdit, TabKey, TabKind, TabsVM};

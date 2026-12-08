@@ -48,11 +48,11 @@ connection).
 
 The system SHALL provide a `[+ agent]` button at the bottom of each project
 row's agent list. Clicking it SHALL create a new agent session inside that
-project, assign a per-project auto-incrementing name `pi-N` (N starts at 1
-per project and is never reused within it), display it as `<project>/pi-N`,
-start an embedded session driving the `pi` agent process, and make it the
-active session in the main pane. If no project exists, no `[+ agent]` button
-SHALL render.
+project with the name assigned by the agent session service (naming
+semantics live in `agent-service`), display it as `<project>/pi-N`, start
+an embedded session driving the `pi` agent process, and make it the
+active session in the main pane. If no project exists, no `[+ agent]`
+button SHALL render.
 
 #### Scenario: First session
 
@@ -84,11 +84,11 @@ SHALL render.
 
 The system SHALL provide a `[+ agent]` button at the bottom of each
 worktree row's agent list. Clicking it SHALL create a new agent session
-rooted at that worktree's path, assign a per-worktree auto-incrementing
-name `pi-N` (independent of the owning project's counter), display it as
-`<worktree>/pi-N` indented under the worktree row, and make it the active
-session in the main pane. A project whose worktree layer is empty renders
-no such button.
+rooted at that worktree's path with the name assigned by the agent
+session service (naming semantics live in `agent-service`), display it
+as `<worktree>/pi-N` indented under the worktree row, and make it the
+active session in the main pane. A project whose worktree layer is empty
+renders no such button.
 
 #### Scenario: First session in a worktree
 

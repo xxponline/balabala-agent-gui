@@ -7,7 +7,6 @@
 //! 走 `tests/` 集成位 (D27 预留): 只用公开面, 顺带证明公开面够用。
 
 use missive_service::contract::ClaimReq;
-use service_manager::{Address, Envelope, InstanceId, Payload, Route, ServiceName};
 use missive_service::ops::ParsedRequest;
 use view_model_layer::{
     plan, LuaDomain, LuaEffect, MissiveDomain, Slot, TabKey, TabKind, TabsVM, WorkspaceDomain,
@@ -128,10 +127,10 @@ fn reorder_is_never_fought() {
 }
 
 /// change merge-workspace-domain 3.3 / T2 甲 双订阅断言 (tasks 3.5 的
-/// "双订阅断言在位"): 同一投影喂两个 VM, **各自持自己的副本** —— 不经
-/// 对方拉取 (P1 禁长链)。随迁自 vml `domains/workspace.rs` (随域 actor 化
-/// 删除); workspace 侧驱动缝从 envelope 换 `set_sessions_for_test`
-/// (同步 ask 缝, 注入后立即读的旧形态保真)。
+/// "双订阅断言在位") + change agent-sessions-kameo-migration D5 改代：
+/// 同一投影喂两个 VM, **各自持自己的副本** —— 不经对方拉取 (P1 禁长链)。
+/// 两域各自直订 agent PushPort (测试面 = 各自的注入命令, 同步 ask 缝,
+/// 注入后立即读的旧形态保真)。
 #[test]
 fn one_projection_lands_in_both_vms_independently() {
     use contracts::shared::{SessionId, SessionInfo, SessionStatus, SessionView};
@@ -146,14 +145,11 @@ fn one_projection_lands_in_both_vms_independently() {
         active: None,
     };
     let ws = WorkspaceDomain::spawn(None, None);
-    let mut ses = view_model_layer::SessionsVM::default();
+    let ses = view_model_layer::SessionsDomain::spawn(None);
 
-    // 同一件喂两域 (workspace 经 typed 扇出同消息; sessions 经 envelope —
-    // 共存期两通路, D5)。
+    // 同一件喂两域 (D5 双直订的测试面镜像)
     assert!(ws.set_sessions_for_test(view.clone()));
-    let env = sessions_changed_env(view);
-    let mut n = Vec::new();
-    ses.on_event(&env, &mut n);
+    assert!(ses.set_sessions_for_test(view.clone()));
 
     let ws_root = ws
         .snapshot()
@@ -162,6 +158,7 @@ fn one_projection_lands_in_both_vms_independently() {
         .map(|v| v.sessions[0].project_root.clone())
         .expect("workspace 域收到投影");
     let ses_cnt = ses
+        .snapshot()
         .sessions_view
         .as_ref()
         .map(|v| v.sessions.len())
@@ -175,52 +172,56 @@ fn one_projection_lands_in_both_vms_independently() {
         active: None,
     }));
     assert_eq!(
-        ses.sessions_view.as_ref().map(|v| v.sessions.len()),
+        ses.snapshot().sessions_view.as_ref().map(|v| v.sessions.len()),
         Some(1),
         "两副本互不影响 (P1: 各自订阅, 非经对方拉取)"
     );
-    assert!(n.is_empty(), "投影落地零 notice");
+    assert!(ses.take_effects().is_empty(), "投影落地零 notice");
 }
 
-/// 控制回执不进 workspace 域 (双订阅只收投影, 控制台账归 sessions)。
+/// 控制面不进 workspace 域 (双订阅只收投影, 控制台账归 sessions)。
+/// change agent-sessions-kameo-migration 3.3 改代钉: 控制面 typed 化后
+/// "控制回执" = sessions VM 的域效果 —— 只落 sessions 侧, workspace 侧
+/// 无投影可落、零效果 (断言期望值零改写, 驱动缝换代记 tasks 5.1)。
 #[test]
 fn control_reply_does_not_enter_workspace_domain() {
     use contracts::shared::SessionView;
-    use view_model_layer::types::agent::contract::{KIND_CONTROL_REPLY, SelectOk};
+    use view_model_layer::types::agent::contract::SessionId;
 
     let ws = WorkspaceDomain::spawn(None, None);
-    let mut ses = view_model_layer::SessionsVM::default();
-    let env = Envelope::new(
-        Route::Service(ServiceName::from("gui")),
-        Address::instance(InstanceId(9)),
-        KIND_CONTROL_REPLY,
-        Payload::new(SelectOk),
-    );
-    let mut n = Vec::new();
-    ses.on_event(&env, &mut n);
-    // workspace 侧: 扇出臂只认 KIND_SESSIONS_CHANGED —— 控制回执无
-    // 投影可落 (typed 扇出由 dispatch 过滤, 此处钉"无投影即无状态")。
+    let ses = view_model_layer::SessionsDomain::spawn(None);
+    // 控制命令 (无服务句柄 → 失败效果只在 sessions 域队列)
+    assert!(ses.select(SessionId(1)));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let effects = loop {
+        let e = ses.take_effects();
+        if !e.is_empty() {
+            break e;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "sessions 域控制效果未到"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    // workspace 侧: 控制面无投影可落、零效果
     assert!(
         ws.snapshot().sessions_view.is_none(),
-        "控制回执不落投影"
+        "控制面不落投影"
     );
-    assert!(n.is_empty(), "非本域件零 notice");
+    assert!(
+        ws.take_effects().is_empty(),
+        "控制面不进 workspace 效果队列"
+    );
+    // sessions 侧: 恰一条点名失败的 notice (旧 `"{label}失败: {err}"` 同字)
+    assert!(
+        effects.iter().any(|e| matches!(e,
+            view_model_layer::SessionsVmEffect::Notice(None, t)
+                if t.contains("切换会话失败"))),
+        "sessions 侧点名控制失败: {effects:?}"
+    );
     let _ = SessionView {
         sessions: std::sync::Arc::from([]),
         active: None,
     };
-}
-
-/// sessions_changed 入站件构造 (双订阅用例)。
-fn sessions_changed_env(
-    view: contracts::shared::SessionView,
-) -> Envelope {
-    use view_model_layer::types::agent::contract::{KIND_SESSIONS_CHANGED, SessionsChanged};
-    let e = Envelope::new(
-        Route::Service(ServiceName::from("gui")),
-        Address::instance(InstanceId(9)),
-        KIND_SESSIONS_CHANGED,
-        Payload::new(SessionsChanged(view)),
-    );
-    e
 }

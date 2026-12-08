@@ -16,13 +16,12 @@
 //! [`ViewModelRoot::bootstrap`]。域五件套随后迁 `domains/`（task 1.2），
 //! `pump` 分发随之迁入（task 1.3）。
 
-use std::any::Any;
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::Arc;
 
-use agent_service::contract::{
-    AgentContract, ControlResult, KIND_CONTROL_REPLY, KIND_SESSIONS_CHANGED, KIND_WATCH, WatchReq,
-};
+use agent_service::contract::{AgentContract, Watch};
+use agent_service::service::AgentService;
 use asset_service::contract::AssetContract;
 use asset_service::service::{asset_service_factory, AssetService};
 use cpp_language_service::contract::CppContract;
@@ -35,7 +34,7 @@ use missive_service::contract::MissiveContract;
 use missive_service::missive_service_factory;
 use missive_service::service::MissiveService;
 use service_manager::{
-    Address, ContractId, Envelope, InstanceId, Listener, Payload, Route, Service,
+    ContractId, Envelope, InstanceId, Listener, Payload, Route, Service,
     ServiceCtx, ServiceFactory, ServiceFuture, ServiceManager, ServiceState, StateChange,
     KIND_STATE_CHANGE,
 };
@@ -53,7 +52,8 @@ pub use domains::{
     AgentRow, plan, apply_to_site, ActorDomainCounts, AssetCounters, AssetDomain, AssetSnapshot, AssetVM, BusHealthVM,
     CppCounters, CppDomain, CppEffect, CppVM, CppVmSnapshot, LuaCounters, LuaDomain, LuaEffect, LuaVM, LuaVmSnapshot,
     MissiveCounters, MissiveDomain, MissiveVM,
-    MissiveVmSnapshot, ProjectRow, SessionsVM, Slot, SlotLedger,
+    MissiveVmSnapshot, ProjectRow, SessionsCounters, SessionsDomain, SessionsSnapshot,
+    SessionsVM, SessionsVmEffect, Slot, SlotLedger,
     SolutionRow, TabEdit, TabKey, TabKind, TabsVM, VmEffect, Workspace, WorkspaceVM, WsView,
     WorktreeRow,
 };
@@ -92,61 +92,30 @@ pub struct WatchLedger {
     pub agent_watch_sent: bool,
     /// agent 就绪的一次性位（app 据它补推主题）。
     pub agent_ready: bool,
+    /// agent 推口已注册的 actor 身份（实例重建换 actor 即重注册；
+    /// 同 id 幂等 —— 一次性守卫的 actor 级等价物）。
+    pub agent_actor: Option<kameo::actor::ActorId>,
 }
 
-/// B2 清场端口的 shell 实现（Router + GUI 参与者地址 —— route 解析同旧
-/// `manager.tell`；阶段 3 agent 迁移改 typed 后随 `ClosePort` 一并退役）。
-struct RouterClosePort {
-    router: std::sync::Arc<service_manager::Router>,
-    addr: Address,
+/// B2 清场端口的 **typed** 实现（change agent-sessions-kameo-migration
+/// D6）：旧 Router+地址+envelope 清场实现退役 —— 清场经
+/// `SessionsDomain::close_silent` 命令 → VM ask `AgentService`（句柄随
+/// 实例重建自愈；依赖方向不变：workspace crate 不摸 agent/transport）。
+struct SessionsClosePort {
+    sessions: SessionsDomain,
 }
 
-impl ClosePort for RouterClosePort {
+impl ClosePort for SessionsClosePort {
     fn close_session(&self, id: contracts::shared::SessionId) {
-        let _ = self.router.send(Envelope::new(
-            Route::Service("agent".into()),
-            self.addr.clone(),
-            contracts::shared::KIND_CLOSE,
-            Payload::new(contracts::shared::CloseReq(id)),
-        ));
+        // fire-and-forget 等价: silent = 失败只留痕 (旧直发无回执面)
+        let _ = self.sessions.close_silent(id);
     }
 }
 
-/// `KIND_ROUTE_ERROR` 广播的认领结果（design D29）。
-///
-/// route error 不再由根横扫五张台账 —— 各域自查自己的 corr（corr 全局
-/// 唯一 ⇒ 各域台账互不相交，**试配顺序不影响结果**），非本域 →
-/// `Unclaimed` 交下一域；`Claimed(None)` = 认领但按 spec 静默。
-#[derive(Debug)]
-pub enum RouteErr {
-    Unclaimed,
-    Claimed(Option<Notice>),
-}
-
-/// 回执 `ControlResult<T>` 拆错（Ok → None；Err/类型不匹配 → Some 文案）。
-/// task 1.3 随控制回执臂迁入 `domains::sessions`。
-pub(crate) fn failed_of<T: Any + Send + Sync>(env: &Envelope) -> Option<String> {
-    match env.downcast::<ControlResult<T>>() {
-        Ok(Ok(_)) => None,
-        Ok(Err(e)) => Some(e.0.clone()),
-        Err(_) => Some("回执类型不匹配".to_string()),
-    }
-}
-
-/// 控制操作类别（回执 downcast 分派；task 3.1）。
-///
-/// task 1.2 随控制台账迁入本 crate：`SessionsVM::pending_ops` 的值类型
-/// 必须与台账同区。主 crate 经 `service_layer::CtrlOp` re-export 继续可用。
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-#[allow(dead_code)] // Submit/Create/Close 由 task 3.2 app 控制链构造
-pub enum CtrlOp {
-    Select,
-    Create,
-    Close,
-    /// attach 配对登记（embed change task 2.4, design D4）——回执
-    /// `ControlResult<AttachOk>`，成功载荷进 attach_results 队列。
-    Attach,
-}
+/// 控制操作类别（change agent-sessions-kameo-migration D3：控制面词汇
+/// 随三本 corr 台账迁 `agent_service::contract` —— 原路径 re-export，
+/// 主 crate 经 `service_layer::CtrlOp` 继续可用，既有 use 零改写）。
+pub use agent_service::contract::CtrlOp;
 
 /// GUI → core.fake 的请求（**归调用方**，D2 归属规则演示）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -262,6 +231,10 @@ pub struct ViewModelRoot {
     /// 同款模板）**：域状态住 worker 线程上的 `WorkspaceVM` actor；本字段
     /// 是 GUI 侧唯一入口（快照读 / 命令出口 / 效果取件 / 观测计数）。
     pub workspace: WorkspaceDomain,
+    /// **sessions 域 handle（change agent-sessions-kameo-migration D1，
+    /// asset/workspace 同款模板）**：域状态住 `SessionsVM` actor；本字段
+    /// 是 GUI 侧唯一入口（快照读 / 命令出口 / 效果取件 / 观测计数）。
+    pub sessions: SessionsDomain,
 }
 
 impl ViewModelRoot {
@@ -368,20 +341,51 @@ impl ViewModelRoot {
         // watch 握手不在这里发: 刚 load 的实例仍 loading, tell 会被 fail-fast
         // 拒 (target not available) — 由 pump 见 agent Available 事件时补发。
         let listener = manager.new_mailbox(64);
-        // change workspace-kameo-migration D1/D8: workspace VM actor 随装载
-        // 起（服务句柄直注 + B2 清场端口 —— Router/地址由 shell 实现，
-        // D6 依赖方向：service crate 不摸 transport）。
-        let ws_router = manager.router().clone();
-        let ws_addr = listener.address().clone();
+        // change agent-sessions-kameo-migration D1/D5: sessions VM actor 随
+        // 装载起（服务句柄直注）；agent PushPort 双直订在下方注册 ——
+        // P1: 两 VM 各自订源, 不经对方转手。
+        let sessions_vm = SessionsDomain::spawn(manager.actor_handle::<AgentService>(agent_id));
+        // change workspace-kameo-migration D1/D8 + agent D6: workspace VM
+        // actor 随装载起；B2 清场端口改 **typed**（SessionsDomain 命令 →
+        // VM ask，句柄随重建自愈）—— 旧 Router+地址+envelope 清场实现退役。
         let close_port: std::sync::Arc<dyn workspace_service::contract::ClosePort> =
-            std::sync::Arc::new(RouterClosePort {
-                router: ws_router,
-                addr: ws_addr,
+            std::sync::Arc::new(SessionsClosePort {
+                sessions: sessions_vm.clone(),
             });
         let workspace_vm = WorkspaceDomain::spawn(
             manager.actor_handle::<WorkspaceService>(solution_id),
             Some(close_port),
         );
+        // change agent-sessions-kameo-migration D5: agent PushPort 双直订
+        // （typed Watch 注册即推冷启动; kameo actor 装载即收信, 不再等
+        // Available —— envelope watch 握手退役）。
+        let agent_actor = manager.actor_handle::<AgentService>(agent_id);
+        let mut agent_watch_sent = false;
+        let mut agent_watch_actor = None;
+        if let Some(agent) = agent_actor.as_ref() {
+            let s = sessions_vm.clone();
+            let w = workspace_vm.clone();
+            let ok_s = agent
+                .tell(Watch {
+                    deliver: Arc::new(move |v| {
+                        s.push_projection(v);
+                    }),
+                })
+                .try_send()
+                .is_ok();
+            let ok_w = agent
+                .tell(Watch {
+                    deliver: Arc::new(move |v| {
+                        w.sessions(v);
+                    }),
+                })
+                .try_send()
+                .is_ok();
+            agent_watch_sent = ok_s && ok_w;
+            if agent_watch_sent {
+                agent_watch_actor = Some(agent.id());
+            }
+        }
         manager.subscribe_state(core_id, &listener);
         manager.subscribe_state(agent_id, &listener);
         manager.subscribe_state(solution_id, &listener);
@@ -437,9 +441,14 @@ impl ViewModelRoot {
             missive_id,
             missive: missive_vm,
             workspace: workspace_vm,
+            sessions: sessions_vm,
             events_seen: 0,
             states: HashMap::new(),
-            watch: WatchLedger::default(),
+            watch: WatchLedger {
+                agent_watch_sent,
+                agent_ready: agent_watch_sent, // 注册即接上 (app 补推主题同位)
+                agent_actor: agent_watch_actor,
+            },
             tabs: TabsVM::default(),
         })
     }
@@ -453,10 +462,11 @@ impl ViewModelRoot {
 /// `transport` 桶。
 #[derive(Default)]
 pub struct InboundBatch {
-    pub sessions: Vec<Envelope>,
     /// change workspace-kameo-migration: solution 桶随整对迁移退役 ——
     /// 树变更/git 完成经 typed push 直达 VM actor, 不再经 Listener/泵。
     /// change clean-batch-actor-migration: cpp 桶同前退役。
+    /// change agent-sessions-kameo-migration: sessions 桶随整对迁移退役
+    /// —— 投影/控制回执经 PushPort/typed ask 直达 VM actor。
     pub transport: Vec<Envelope>,
     /// 本轮产生的失败提示（配置回执 + 各域 `on_event` + route error 认领）。
     /// drain 只生不落（`bus_health` 也是域），由 dispatch 收尾时统一回灌。
@@ -466,9 +476,7 @@ pub struct InboundBatch {
 impl InboundBatch {
     /// 有件 = 本轮有消费（`ServiceLayer::pump` 的 bool 契约）。
     pub fn is_empty(&self) -> bool {
-        self.sessions.is_empty()
-            && self.transport.is_empty()
-            && self.notices.is_empty()
+        self.transport.is_empty() && self.notices.is_empty()
     }
 }
 
@@ -491,8 +499,6 @@ impl ViewModelRoot {
         if !self.listener.poll() {
             return InboundBatch::default();
         }
-        // watch 地址先取: 后续随发随用 (STATE_CHANGE 臂)
-        let watch_from = self.listener.address().clone();
         let envs: Vec<Envelope> = self.listener.drain().collect();
         let mut batch = InboundBatch::default();
         for env in envs {
@@ -500,12 +506,9 @@ impl ViewModelRoot {
             match env.kind {
                 // ---- 跨域三臂之二: 留 transport 层 (选项 B) ----
                 KIND_STATE_CHANGE => {
-                    self.on_state_change(&env, &watch_from);
+                    self.on_state_change(&env);
                     batch.transport.push(env);
                 }
-                // ---- 控制台账族: 台账拥有者 (sessions) 配对 (选项 B) ----
-                KIND_SESSIONS_CHANGED
-                | KIND_CONTROL_REPLY => batch.sessions.push(env),
                 // change workspace-kameo-migration: solution 桶退役 ——
                 // 树变更/git 完成 typed 直达 VM actor (整对迁移 D1)。
                 // ROUTE_ERROR 与未知 kind: 归 transport 桶 (前者待 dispatch
@@ -518,27 +521,45 @@ impl ViewModelRoot {
 
 
     /// `KIND_STATE_CHANGE` 臂（跨域，选项 B 留 transport 层）：本地状态
-    /// 快照 + 六域 watch 握手（Available 后补发，一次性守卫）——握手要
-    /// `manager.tell`，域 VM 摸不到 transport，故整臂归根。
-    fn on_state_change(&mut self, env: &Envelope, watch_from: &Address) {
+    /// 快照 + agent 推口换绑（Available 后按 actor 身份幂等重注册 ——
+    /// typed Watch 已不经 transport，装配期注册在 bootstrap；换绑只服务
+    /// 实例重建。握手要 `manager`/域句柄，域 VM 摸不到，故整臂归根）。
+    fn on_state_change(&mut self, env: &Envelope) {
         let Ok(change) = env.downcast::<StateChange>() else {
             return;
         };
         self.states.insert(change.instance, change.to);
-        // agent 就绪 → 补发 watch 握手 (D3: from 即订阅身份)
-        if !self.watch.agent_watch_sent
-            && change.instance == self.agent_id
-            && change.to == ServiceState::Available
-        {
-            let watch = Envelope::new(
-                Route::Instance(self.agent_id),
-                watch_from.clone(),
-                KIND_WATCH,
-                Payload::new(WatchReq),
-            );
-            if self.manager.tell(watch).is_ok() {
-                self.watch.agent_watch_sent = true;
-                self.watch.agent_ready = true; // 一次性: app 补推主题
+        // agent 就绪 → 推口/句柄换绑 (change agent-sessions-kameo-migration
+        // D5: typed Watch 注册即推; 实例重建换 actor 即重注册 —— 同 id
+        // 幂等, 一次性守卫语义不变)。
+        if change.instance == self.agent_id && change.to == ServiceState::Available {
+            if let Some(agent) = self.manager.actor_handle::<AgentService>(self.agent_id)
+                && self.watch.agent_actor != Some(agent.id())
+            {
+                let s = self.sessions.clone();
+                let w = self.workspace.clone();
+                let ok_s = agent
+                    .tell(Watch {
+                        deliver: Arc::new(move |v| {
+                            s.push_projection(v);
+                        }),
+                    })
+                    .try_send()
+                    .is_ok();
+                let ok_w = agent
+                    .tell(Watch {
+                        deliver: Arc::new(move |v| {
+                            w.sessions(v);
+                        }),
+                    })
+                    .try_send()
+                    .is_ok();
+                if ok_s && ok_w {
+                    self.sessions.set_agent(Some(agent.clone()));
+                    self.watch.agent_watch_sent = true;
+                    self.watch.agent_ready = true; // 一次性: app 补推主题
+                    self.watch.agent_actor = Some(agent.id());
+                }
             }
         }
         // change workspace-kameo-migration: workspace watch 握手改 typed

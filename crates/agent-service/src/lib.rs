@@ -5,22 +5,24 @@
 //! 服务经 `service_core::Service` 契约出厂（`ServiceCtx` 自带出站
 //! [`service_core::Messaging`] 与 runtime token），GUI 才是 `Listener` 的持有者。
 //!
-//! # 消息契约表（design D3）
+//! # 消息契约表（change agent-sessions-kameo-migration D3/D4/D5）
 //!
-//! 载荷类型见 [`contract`]；kind 常量同模块。全部经 `Payload::Typed(Arc)`
-//! 零序列化透传（信封对 payload 不解释，D2）。
+//! 载荷类型见 [`contract`]。typed `Message<M>` 由接收方 actor 实现
+//! （handler/Reply 同处 [`service`]）；envelope kind 面随旧 `Service` impl
+//! 退役。
 //!
-//! | 方向 | kind | 载荷 | 形态 |
-//! |---|---|---|---|
-//! | GUI→服务 | `select` / `create` / `close` | `SelectReq` / `CreateReq` / `CloseReq` | **ask**（D6 用户操作一律 ask）；回执 kind `control.reply`，载荷 `ControlResult<_>` |
-//! | GUI→服务 | `watch` | `WatchReq` | tell（订阅身份取信封 `from`） |
-//! | 服务→GUI | `sessions_changed` | `SessionsChanged(SessionView)` | tell → watcher：事件自带快照（D10 零回程） |
-//! | 服务内部 | `status.tick` | —（service 私有） | 状态轮询自寻址（D5：tick 仍在 driver 顺序上下文；embed group4：ANSI 帧/输入/尺寸/配色族已随旧渲染层删除） |
-//! | 框架既有 | `state_change` / `route_error` | `StateChange` / `RouteError` | change service-management-framework 6.1 |
+//! | 方向 | 消息 | 形态 |
+//! |---|---|---|
+//! | GUI→服务 | [`Select`] / [`Create`] / [`Close`] / [`Attach`] | **ask**（回执 = handler 返回 `ControlResult<_>`，嵌入式配对，corr 台账蒸发） |
+//! | shell→服务 | [`Watch`] | tell（推口注册即推当前快照，冷启动零回程） |
+//! | 服务自投 | [`StatusTick`] | tell（25ms 状态轮询，D4 自寻址信封 → 自消息） |
+//! | 服务→GUI | [`PushCore`] 推口 | closure 逐口投递全量快照（D10 零回程） |
+//! | 框架既有 | `state_change` / `route_error` | change service-management-framework 6.1 |
 //!
-//! 两半结构（随任务推进落地）：
-//! - [`service`]：`AgentService` —— 会话注册表、控制/输入 handler、watch 握手、
-//!   帧全推与投影事件；
+//! 两半结构：
+//! - [`service`]：`AgentService` actor —— 会话注册表、控制 ask、状态轮询、
+//!   [`PushCore`] 投影出口 + 生命周期适配壳（D11 裸 spawn，只上报不拉起）；
+//! - [`vm`]：`SessionsVM` actor + `SessionsDomain` 句柄（自 vml 随迁，D1）；
 //! - [`contract`]：GUI ↔ 服务消息契约（design D3）；
 //! - [`session`]：`SessionIo` 会话句柄抽象；
 
@@ -32,6 +34,8 @@ pub mod pairing;
 pub mod rpc_io;
 pub mod service;
 pub mod session;
+// change agent-sessions-kameo-migration 3.1: sessions 域 VM actor (自 vml 随迁)
+pub mod vm;
 
 pub use service::{agent_service_factory, AgentService};
 

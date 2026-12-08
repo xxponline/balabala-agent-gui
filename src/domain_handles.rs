@@ -21,8 +21,9 @@ use crate::app::TerminalApp;
 // 测试构建走 shell 组合分支 (句柄只写不读); 部分字段待 5.3/5.4 的面板消费。
 #[allow(dead_code)]
 pub struct DomainHandles {
-    /// 会话投影（`SessionsVM::sessions_view`）。
-    pub sessions: Option<Entity<view_model_layer::SessionsVM>>,
+    /// sessions 域 handle（change agent-sessions-kameo-migration D1：
+    /// 状态住 `SessionsVM` actor，读口 = 版本化快照）。
+    pub sessions: Option<view_model_layer::SessionsDomain>,
     /// 资产域 handle（change asset-kameo-actor-pilot：视图态住 worker 上的
     /// VM actor，本字段是版本化快照的命令/读口）。
     pub asset: Option<view_model_layer::AssetDomain>,

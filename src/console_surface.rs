@@ -89,7 +89,7 @@ impl ConsoleSurface {
         let comp = self.components.get(&active).cloned();
         let info = app
             .service_layer
-            .sessions_view(Some(cx), )
+            .sessions_view()
             .and_then(|v| v.sessions.iter().find(|s| s.id == active).cloned());
         let starting = info
             .as_ref()

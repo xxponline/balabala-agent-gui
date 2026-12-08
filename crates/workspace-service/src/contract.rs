@@ -677,8 +677,12 @@ pub trait PushPort: Send + Sync + 'static {
 pub struct VmHandle(pub Arc<dyn PushPort>);
 
 /// 清场端口（B2：workspace VM 直调 agent-service 的类型擦除边 —— 依赖
-/// 方向钉死，service crate 不依赖 service-manager；shell 用 Router+地址
-/// 实现本 trait。阶段 3 agent 迁移改 typed 后退役）。
+/// 方向钉死，service crate 不依赖 service-manager 也不依赖 agent-service）。
+///
+/// change agent-sessions-kameo-migration D6：shell 实现已从
+/// 旧 Router+地址+envelope 实现改为 **typed 命令**
+/// （`SessionsDomain::close` → VM ask `AgentService`，句柄随实例重建
+/// 自愈）；trait 保留为依赖方向的类型擦除缝。
 pub trait ClosePort: Send + Sync + 'static {
     fn close_session(&self, id: contracts::shared::SessionId);
 }

@@ -117,7 +117,7 @@ pub fn create_session(
     // 基线: 同 root 已有会话 — 等"新增"而非"存在" (同 root 多次 create)
     let before: Vec<SessionId> = app.read_with(cx, |app, _| {
         app.service_layer
-            .sessions_view(None, )
+            .sessions_view()
             .map(|v| {
                 v.sessions
                     .iter()
@@ -141,7 +141,7 @@ pub fn create_session(
             app.poll_sessions(cx);
         });
         let found: Option<SessionId> = app.read_with(cx, |app, _| -> Option<SessionId> {
-            let view = app.service_layer.sessions_view(None, )?;
+            let view = app.service_layer.sessions_view()?;
             view.sessions
                 .iter()
                 .filter(|s| s.project_root == root && !before.contains(&s.id))
@@ -154,19 +154,15 @@ pub fn create_session(
         }
         if std::time::Instant::now() >= deadline {
             // 诊断: 超时时带上 ask 结果面 + 循环节奏 定位卡点
-            let (notice, dead, pending, create_trace, watch_sent, events_seen, state_sent) =
+            // change agent-sessions-kameo-migration: create 走 typed 命令,
+            // envelope trace/create_trace 诊断随通路退役 (5.1 例外)。
+            let (notice, dead, pending, watch_sent, events_seen, state_sent) =
                 app.read_with(cx, |app, _| {
                     let mgr = &app.service_layer.manager;
                     let dead: Vec<String> = mgr
                         .dead_letters()
                         .iter()
                         .map(|d| format!("{}:{:?}", d.kind, d.reason))
-                        .collect();
-                    let create_trace: Vec<String> = mgr
-                        .trace_entries()
-                        .iter()
-                        .filter(|t| t.kind == view_model_layer::types::agent::contract::KIND_CREATE)
-                        .map(|t| format!("{:?}:{}", t.direction, t.kind))
                         .collect();
                     let state_sent = mgr
                         .trace_entries()
@@ -177,15 +173,14 @@ pub fn create_session(
                         app.service_layer.bus_health.notice.clone(),
                         dead,
                         mgr.pending_count(),
-                        create_trace,
-                        app.service_layer.sessions.watch_sent,
+                        app.service_layer.root.watch.agent_watch_sent,
                         app.service_layer.events_seen,
                         state_sent,
                     )
                 });
             panic!(
                 "create 会话超时: {root:?} (notice={notice:?} dead={dead:?} pending={pending} \
-                 create_trace={create_trace:?} watch_sent={watch_sent} events_seen={events_seen} \
+                 watch_sent={watch_sent} events_seen={events_seen} \
                  state_sent={state_sent} iters={iters} max_iter_ms={max_iter_ms})"
             );
         }
@@ -210,15 +205,8 @@ pub fn inject_view(
     if let Some(ix) = active_ix {
         let target = ids[ix];
         app.update(cx, |app, _cx| {
-            use view_model_layer::types::agent::contract::{KIND_SELECT, SelectReq};
-            use view_model_layer::types::{Payload, Route};
-            let _ = app.service_layer.submit_control(None, 
-                Route::Service("agent".into()),
-                crate::service_layer::CtrlOp::Select,
-                KIND_SELECT,
-                Payload::new(SelectReq(target)),
-                "切换会话",
-            );
+            // change agent-sessions-kameo-migration D3: envelope ask → typed 命令
+            let _ = app.service_layer.sessions.select(target);
         });
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
         loop {

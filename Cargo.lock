@@ -113,9 +113,11 @@ dependencies = [
 name = "agent-service"
 version = "0.1.0"
 dependencies = [
+ "arc-swap",
  "contracts",
  "crossterm",
  "gpui-kit",
+ "indexmap 2.14.2",
  "kameo",
  "log",
  "pi-shell-rs",

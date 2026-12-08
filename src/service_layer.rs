@@ -14,9 +14,7 @@
 use view_model_layer::types::agent::contract::{
     AttachOk, SessionId, SessionView,
 };
-use view_model_layer::types::{
-    Corr, Payload, Route, Service, ServiceCtx,
-};
+use view_model_layer::types::{Payload, Route, Service, ServiceCtx};
 // test-only: 状态快照/路由错误断言。
 #[cfg(test)]
 use view_model_layer::types::KIND_STATE_CHANGE;
@@ -55,8 +53,8 @@ use view_model_layer::types::missive::contract::{MissiveSnapshot, OpResult as Mi
 // change introduce-view-model-layer task 1.1/1.2: transport 骨架、core.fake
 // 契约类型与 CtrlOp (控制台账值类型) 迁 view-model-layer (模型区, 零 gpui)。
 use view_model_layer::{
-    BusHealthVM, CorePing, CorePong, CppDomain, InboundBatch, LuaDomain, MissiveDomain, RouteErr,
-    SessionsVM,
+    BusHealthVM, CorePing, CorePong, CppDomain, InboundBatch, LuaDomain, MissiveDomain,
+    SessionsDomain,
     SinkRef, ThemePrefVM, ViewModelRoot, WorkspaceDomain, WorkspaceSnapshot, push_notice,
 };
 use gpui_kit::App;
@@ -84,13 +82,15 @@ fn spawn_pi_session(
     Ok(Box::new(view_model_layer::types::agent::rpc_io::RpcSessionIo::spawn(root)?))
 }
 
-/// 生产工厂: `AgentService` + 真实 spawn (task 3.2, design D2)。
+/// 生产工厂: `AgentService` actor + 真实 spawn (task 3.2, design D2；
+/// change agent-sessions-kameo-migration D1: 旧 `Service` impl 退役,
+/// 装载壳 = 生命周期适配 + 裸 spawn)。
 #[cfg(not(test))]
 fn gui_agent_factory(ctx: ServiceCtx) -> Box<dyn Service> {
-    Box::new(view_model_layer::types::agent::AgentService::with_factory(
+    view_model_layer::types::agent::service::agent_service_factory_with(
         ctx,
         std::sync::Arc::new(spawn_pi_session),
-    ))
+    )
 }
 
 #[cfg(test)]
@@ -99,10 +99,10 @@ pub(crate) mod test_sessions;
 /// 测试工厂: 可检视测试会话 (登记表按 root 隔离; task 3.2/3.3)。
 #[cfg(test)]
 fn gui_test_agent_factory(ctx: ServiceCtx) -> Box<dyn Service> {
-    Box::new(view_model_layer::types::agent::AgentService::with_factory(
+    view_model_layer::types::agent::service::agent_service_factory_with(
         ctx,
         test_sessions::factory(),
-    ))
+    )
 }
 
 /// GUI 参与者的服务层 —— **薄壳**（task 1.2, design D18/D21）。
@@ -139,10 +139,11 @@ pub struct ServiceLayer {
     /// `notify` 本域订阅者）；测试 = 同一套纯 VM 值（无窗口、无 `cx`）。
     /// 访问一律经 `*_of` / `with_*_mut` 助手 —— 签名两态相同，调用方写法
     /// 统一为 `foo(Some(cx))`（生产）/ `foo(None)`（测试）。
-    #[cfg(not(test))]
-    pub sessions: Entity<SessionsVM>,
-    #[cfg(test)]
-    pub sessions: SessionsVM,
+    /// sessions 域 handle（change agent-sessions-kameo-migration D1, asset/
+    /// workspace 同款）：状态住 `SessionsVM` actor；本字段是 GUI 侧唯一
+    /// 入口（快照读 / 命令出口 / 效果取件 / 观测计数）—— actor 句柄无
+    /// gpui，两态合一。
+    pub sessions: SessionsDomain,
     /// asset 域 handle（change asset-kameo-actor-pilot 试点）：状态住在
     /// worker 线程的 VM actor, 本字段是唯一出入口 —— 两态同型, 实体壳
     /// 对该域退役。
@@ -170,6 +171,10 @@ pub struct ServiceLayer {
     pub bus_health: Entity<BusHealthVM>,
     #[cfg(test)]
     pub bus_health: BusHealthVM,
+    /// sessions 域版本唤醒门（change agent-sessions-kameo-migration D1：
+    /// 投影/回执不再经泵入站 —— poll_sessions 比对本字段，翻转即旧
+    /// sessions 桶落地的 `changed` 等价物）。
+    pub last_sessions_version: u64,
 }
 
 // task 1.2 薄壳转发：字段直读经 Deref 落到 root（过渡期 API 面，4.5 随
@@ -239,44 +244,6 @@ impl ServiceLayer {
     // 本域订阅者）；测试 = 本结构上的同名纯值字段（无窗口、无 `cx`）。
     // 调用方一律 `foo(Some(cx))` / `foo(None)`，不必知道态别 —— 这是
     // "prod 代码在测试构建里也要能编译" 的唯一无 `cfg` 解。
-
-    /// `sessions` 域读口（共享借用）。
-    pub fn sessions_of<'a>(&'a self, cx: Option<&'a App>) -> &'a SessionsVM {
-        #[cfg(not(test))]
-        {
-            self.sessions.read(cx.expect("生产侧读 sessions 域必须带 cx"))
-        }
-        #[cfg(test)]
-        {
-            let _ = cx;
-            &self.sessions
-        }
-    }
-
-    /// `sessions` 域写口（独占借用；生产走 `Entity::update` = 落地 + 本域
-    /// notify，测试直接给 `&mut` 纯值）。
-    pub fn with_sessions_mut<R>(
-        &mut self,
-        cx: Option<&mut App>,
-        f: impl FnOnce(&mut SessionsVM) -> R,
-    ) -> R {
-        #[cfg(not(test))]
-        {
-            // R4「域状态翻转 SHALL 唤醒本域全部订阅者」—— 显式 notify
-            // (gpui 合并同实体同拍的重复 notify: 一拍一域只醒一次)。
-            self.sessions
-                .update(cx.expect("生产侧写 sessions 域必须带 cx"), |vm, cx| {
-                    let out = f(vm);
-                    cx.notify();
-                    out
-                })
-        }
-        #[cfg(test)]
-        {
-            let _ = cx;
-            f(&mut self.sessions)
-        }
-    }
 
     // change merge-workspace-domain 3.1: 原 `solution_of` / `with_solution_mut`
     // 退役 —— SolutionVM 并入 WorkspaceVM, 读写一律经 `workspace_of` /
@@ -499,6 +466,8 @@ impl ServiceLayer {
         let root = ViewModelRoot::bootstrap(scan_dir, factory)?;
         // workspace 域 handle 先取 (root 随后移入本结构)
         let workspace = root.workspace.clone();
+        // sessions 域 handle 随根装配 (agent-sessions-kameo-migration D1)
+        let sessions = root.sessions.clone();
         // asset 域 handle 随根装配 (VM actor 已在 worker 线程起, design D5)
         let asset = root.asset.clone();
         // missive 域 handle 随根装配 (clean-batch, asset 同款)
@@ -514,10 +483,7 @@ impl ServiceLayer {
         let _addr = root.listener.address().clone();
         Ok(ServiceLayer {
             root,
-            #[cfg(not(test))]
-            sessions: cx.new(|_| SessionsVM::default()),
-            #[cfg(test)]
-            sessions: SessionsVM::default(),
+            sessions,
             asset,
             lua,
             cpp,
@@ -531,6 +497,7 @@ impl ServiceLayer {
             bus_health: cx.new(|_| BusHealthVM::default()),
             #[cfg(test)]
             bus_health: BusHealthVM::default(),
+            last_sessions_version: 0,
         })
     }
 
@@ -544,11 +511,11 @@ impl ServiceLayer {
     #[cfg(test)]
     pub fn pump(&mut self) -> bool {
         let batch = self.root.drain();
-        if batch.is_empty() {
-            return false;
-        }
+        let had = !batch.is_empty();
+        // 空拍也 dispatch —— sessions 域效果 (typed 通路的回执/失败) 不经
+        // 入站件, 每拍必取 (change agent-sessions-kameo-migration D1)。
         self.dispatch(None, &batch);
-        true
+        had
     }
 
     /// **落地一拍入站件**（design D29：`drain` 只归组，落地在此）。
@@ -564,34 +531,26 @@ impl ServiceLayer {
         let mut cx = cx;
         // 3.2: 本拍树/会话投影是否落地 —— 落了才重建门比较键 (省掉无关拍的 canon)。
         let mut notices: Vec<(Option<String>, String)> = batch.notices.clone();
-        for env in &batch.sessions {
-            self.with_sessions_mut(cx.as_deref_mut(), |vm| vm.on_event(env, &mut notices));
-            // 双订阅 (T2 甲 / D5 扇出): agent 投影**同一归组点**另发 typed
-            // tell 直达 workspace actor —— 两 VM 各自从 transport 取数, 不经
-            // 对方拉取 (P1 禁长链; 控制回执只归 sessions, 不进本域)。
-            if env.kind == view_model_layer::types::agent::contract::KIND_SESSIONS_CHANGED {
-                if let Ok(changed) = env.downcast::<view_model_layer::types::agent::contract::SessionsChanged>() {
-                    self.workspace.sessions(changed.0.clone());
-                }
-            }
+        // sessions 域效果 → 本拍 notice (旧控制回执经 sessions 桶在 dispatch
+        // 顶部落位的同帧同位等价 —— pop 序: 先于 route_error/其它域效果)。
+        for eff in self.sessions.take_effects() {
+            let view_model_layer::SessionsVmEffect::Notice(action, text) = eff;
+            notices.push((action, text));
         }
         // change workspace-kameo-migration: solution 桶随整对迁移退役 ——
         // 树变更/git 完成经 typed push 直达 VM actor, 不再经 Listener/泵。
         // change asset/clean-batch: asset/lua/cpp/missive 桶同前退役。
+        // change agent-sessions-kameo-migration: sessions 桶 + D5 扇出臂
+        // 随整对退役 —— 投影经 agent PushPort 直订双投 (bootstrap 注册),
+        // 控制回执经 typed ask 嵌入式配对 (corr 台账蒸发, D3)。
         for env in batch.transport.iter().filter(|e| e.kind == KIND_ROUTE_ERROR) {
             let msg = env
                 .downcast::<view_model_layer::types::RouteError>()
                 .map(|e| e.to_string())
                 .unwrap_or_else(|_| "route error".to_string());
-            let corr = env.corr;
-            // change workspace-kameo-migration: workspace 操作台账蒸发
-            // (OpCall 嵌入式回执, D3) —— route error 只剩 sessions 认领。
-            let claim = self.with_sessions_mut(cx.as_deref_mut(), |vm| vm.note_route_error(corr, &msg));
-            match claim {
-                RouteErr::Claimed(Some(n)) => notices.push(n),
-                RouteErr::Claimed(None) => {}
-                RouteErr::Unclaimed => notices.push((None, format!("服务请求失败: {msg}"))),
-            }
+            // corr 台账全数蒸发 (workspace D3 + agent D3) —— route error
+            // 无主可认, 恒走 Unclaimed 文案 (原认领路径的退化等价)。
+            notices.push((None, format!("服务请求失败: {msg}")));
         }
         // notice 回灌总线健康域 (5.5 迁实体后改为该域的 update)。
         for (action, text) in notices.drain(..) {
@@ -602,80 +561,36 @@ impl ServiceLayer {
         Vec::new()
     }
 
-    /// 控制操作 ask 通道（task 3.1；D6 用户操作一律 ask）：发件并记台账，
-    /// 回执/route_error 由 `pump` 配对 → 失败入 notice（spec delta 点名操作）。
-    #[allow(dead_code)] // task 3.2 app 控制链接线
-    pub fn submit_control(
-        &mut self,
-        cx: Option<&mut App>,
-        route: Route,
-        op: CtrlOp,
-        kind: &'static str,
-        payload: Payload,
-        label: &'static str,
-    ) -> Result<Corr, view_model_layer::types::RouteError> {
-        // task 4.5 (D2): 本体下沉 `ViewModelRoot::submit_control`
-        // (attach 载荷需 SinkRef, 台账配对归 root), 此处留转发薄口。
-        // 台账在 sessions 域 ⇒ 经助手落位 (两态同签名)。
-        let ServiceLayer {
-            root, sessions, ..
-        } = self;
-        #[cfg(not(test))]
-        {
-            sessions.update(cx.expect("生产侧写 sessions 域必须带 cx"), |vm, _| {
-                root.submit_control(vm, route, op, kind, payload, label)
-            })
-        }
-        #[cfg(test)]
-        {
-            let _ = cx;
-            root.submit_control(sessions, route, op, kind, payload, label)
-        }
-    }
-
-    /// 起 sink + 提交 Attach ask（design D29: 台账在 sessions 域, 经
-    /// 本结构的实体/纯值两态落位；`ViewModelRoot::spawn_and_attach` 的
-    /// 域参数版由本方法代填）。
-    pub fn spawn_and_attach(
-        &mut self,
-        cx: Option<&mut App>,
-        id: SessionId,
-    ) -> Result<(SinkRef, Corr), view_model_layer::types::RouteError> {
-        let ServiceLayer {
-            root, sessions, ..
-        } = self;
-        #[cfg(not(test))]
-        {
-            sessions.update(cx.expect("生产侧写 sessions 域必须带 cx"), |vm, _| {
-                root.spawn_and_attach(vm, id)
-            })
-        }
-        #[cfg(test)]
-        {
-            let _ = cx;
-            root.spawn_and_attach(sessions, id)
+    /// 起 sink + 发 attach typed 命令（change agent-sessions-kameo-migration
+    /// D3：envelope ask + corr 台账退役 —— `SessionsDomain::attach` 命令 →
+    /// VM ask 服务，回执配对结构自带 id）。返回柄供壳入 `sinks` 表
+    /// （S2 RAII 强引用同旧）；`None` = 投递即败。
+    pub fn spawn_and_attach(&self, id: SessionId) -> Option<SinkRef> {
+        let sink = SinkRef::spawn(id);
+        if self.sessions.attach(id, sink.actor_ref()) {
+            Some(sink)
+        } else {
+            None
         }
     }
 
     /// 挂载对齐 API (task 3.6, design D7) —— attach 流程从"消费队列"升级为
     /// "读状态差集": VM 持 `attached: session -> AttachOk` 真值, 壳每拍据
     /// 现场 (components/mounting) 决定建/补。以下三法即 D7 的判决读口。
-    pub fn wants_submit(&mut self, cx: Option<&mut App>) -> Vec<SessionId> {
-        let mut cx = cx;
-        self.with_sessions_mut(cx.as_deref_mut(), |vm| vm.wants_submit())
+    pub fn wants_submit(&self) -> Vec<SessionId> {
+        self.sessions.wants_submit()
     }
     /// "该挂"集: 已收 AttachOk 的会话 (非破坏, 壳比对 components)。
-    pub fn wants_mount(&self, cx: Option<&App>) -> Vec<(SessionId, AttachOk)> {
-        self.sessions_of(cx).mount_wants()
+    pub fn wants_mount(&self) -> Vec<(SessionId, AttachOk)> {
+        self.sessions.mount_wants()
     }
     /// 组件建成销账 (壳在 from_parts 后调, spec: mounted 确认)。
-    pub fn finish_mount(&mut self, cx: Option<&mut App>, sid: SessionId) {
-        self.with_sessions_mut(cx, |vm| vm.finish_mount(sid));
+    pub fn finish_mount(&self, sid: SessionId) {
+        self.sessions.finish_mount(sid);
     }
-    /// 投影掉行 → 提交/待挂两集同步收缩 (D7 摘臂的 VM 半边)。
-    pub fn note_live(&mut self, cx: Option<&mut App>, live: &[SessionId]) {
-        self.with_sessions_mut(cx, |vm| vm.note_live(live));
-    }
+    // change agent-sessions-kameo-migration D3: `note_live` 退役 ——
+    // 提交/待挂两集的投影收缩折进 `VmProjection` 落地臂 (VM 单写者自持),
+    // 壳侧 components/sinks retain 仍读 `sessions_view` 现场。
 
     // change workspace-kameo-migration (D3): `submit_action`（envelope ask +
     // corr 台账）随操作台账蒸发 —— 用户动作经 `WorkspaceDomain::op` 命令
@@ -887,10 +802,9 @@ impl ServiceLayer {
         &mut self,
         view: view_model_layer::types::agent::contract::SessionView,
     ) {
-        self.sessions.sessions_view = Some(view.clone());
-        // 双订阅 (T2 甲): workspace 侧经 typed 扇出落同一份 raw 投影
-        // (D5: 与 dispatch 扇出同消息; 测试缝同步落态 —— 注入后立即读
-        // 的旧形态保真)。
+        // 双订阅 (T2 甲): 两域各自落同一份 raw 投影 —— D5 双直订的
+        // 测试面镜像 (同步 ask 缝, 注入后立即读的旧形态保真)。
+        self.sessions.set_sessions_for_test(view.clone());
         self.workspace.set_sessions_for_test(view);
     }
 
@@ -904,9 +818,15 @@ impl ServiceLayer {
     }
 
     /// 取走控制成功回执（app 据此切 console tab；失败已入 notice）。
-    pub fn take_successes(&mut self, cx: Option<&mut App>) -> Vec<CtrlOp> {
-        self.with_sessions_mut(cx, |vm| std::mem::take(&mut vm.successes))
+    pub fn take_successes(&self) -> Vec<CtrlOp> {
+        self.sessions.take_successes()
     }
+
+    /// 取走 Select 在途目标（成功回执后消费 —— D10 一步焦点载体）。
+    pub fn take_pending_select(&self) -> Option<SessionId> {
+        self.sessions.take_pending_select()
+    }
+
 
     /// 读取 + 消费 solution 操作成功回执（表单签自关 —— design D7: 按 id
     /// 配对, 不按 label 文案）。读走快照克隆, 再发消费命令只删读到的那批
@@ -919,10 +839,10 @@ impl ServiceLayer {
         ids
     }
 
-    /// 当前会话投影镜像（workspace-overview/active 渲染源）。
-    #[allow(dead_code)] // task 3.2 workspace-overview/active 接线
-    pub fn sessions_view<'a>(&'a self, cx: Option<&'a App>) -> Option<&'a SessionView> {
-        self.sessions_of(cx).sessions_view.as_ref()
+    /// 当前会话投影镜像（workspace-overview/active 渲染源；快照克隆 ——
+    /// actor 化后无驻留引用可借；`SessionView` 字段全 Arc, 克隆廉价）。
+    pub fn sessions_view(&self) -> Option<SessionView> {
+        self.sessions.snapshot().sessions_view.clone()
     }
 
     // 切换清场已迁 `WorkspaceVM::clear_all_sessions`（change
@@ -959,8 +879,8 @@ impl ServiceLayer {
 
 #[cfg(test)]
 mod tests {
+    use view_model_layer::types::Corr;
     use super::*;
-    use view_model_layer::types::agent::contract::SelectReq;
     use view_model_layer::types::lua::IndexPhase;
     use view_model_layer::types::Address;
     use std::time::{Duration, Instant};
@@ -1578,7 +1498,10 @@ mod tests {
     }
 
     /// change agent-service task 3.1 (spec delta 场景 1 的 reply 路径):
-    /// 控制回执 Err → notice 点名操作 + 台账清空无重复。
+    /// 控制回执 Err → notice 点名操作 + 无重复（change
+    /// agent-sessions-kameo-migration 3.3 改代钉）：typed 命令 → VM ask →
+    /// `HandlerError` → 域效果 → bus_health。断言期望值零改写；驱动缝从
+    /// envelope submit 换命令（例外记 tasks 5.1）。
     #[test]
     fn failed_control_reply_shows_notice() {
         use view_model_layer::types::agent::contract::SessionId;
@@ -1586,26 +1509,16 @@ mod tests {
         let dir = temp_scan("ctrl-notice");
         let mut layer = ServiceLayer::bootstrap(&dir, None).expect("bootstrap");
 
-        // select 未知 id: 服务 available 前 submit 会 fail-fast (重试到可投)
-        let mut submitted = false;
+        // select 未知 id: 命令受理 (agent 句柄在手) → ask 回执失败 → 效果
+        assert!(
+            layer.sessions.select(SessionId(999)),
+            "命令受理 (fail-fast 拒 = 另一文案面)"
+        );
         assert!(
             wait_until(
                 || {
-                    layer.pump();
-                    if !submitted {
-                        let r = layer.submit_control(None, 
-                            Route::Instance(layer.agent_id),
-                            CtrlOp::Select,
-                            view_model_layer::types::agent::contract::KIND_SELECT,
-                            Payload::new(SelectReq(SessionId(999))),
-                            "切换会话",
-                        );
-                        submitted = r.is_ok();
-                    }
-                    submitted && {
-                        layer.pump();
-                        !layer.bus_health.queue.is_empty()
-                    }
+                    layer.pump(); // dispatch: 效果落 bus_health 队列
+                    !layer.bus_health.queue.is_empty()
                 },
                 Duration::from_secs(3)
             ),
@@ -1622,9 +1535,35 @@ mod tests {
             "携带服务错误文案: {notices:?}"
         );
 
-        // 台账已清: 后续 pump 无重复 notice
+        // 效果已取空: 后续 pump 无重复 notice
         layer.pump();
         assert!(layer.take_notices(None).is_empty(), "无重复 notice");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// change agent-sessions-kameo-migration task 4.4: agent 域 actor 通路
+    /// 计数进 BusHealthVM —— debug 第六行按域稳定序（BTreeMap）展开时
+    /// agent 对在场（change 2 workspace 对同款）。
+    #[test]
+    fn bus_health_samples_agent_actor_counts() {
+        let dir = temp_scan("agent-counts");
+        let mut layer = ServiceLayer::bootstrap(&dir, None).expect("bootstrap");
+        let sc = layer.sessions.counters();
+        layer.sample_actor(None, "agent", sc.failed_sends, sc.ask_timeouts);
+        let entry = layer.bus_health.actor_counts.get("agent").copied();
+        assert_eq!(
+            entry,
+            Some(view_model_layer::ActorDomainCounts {
+                send_fails: sc.failed_sends,
+                ask_timeouts: sc.ask_timeouts,
+            }),
+            "agent 域计数在场 (第六行展开源)"
+        );
+        // 采样脏门: 同值再采不翻转
+        assert!(
+            !layer.sample_actor(None, "agent", sc.failed_sends, sc.ask_timeouts),
+            "同值不 notify"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 

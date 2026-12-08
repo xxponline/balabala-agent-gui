@@ -160,7 +160,7 @@ impl ThreadsPipelineSection {
         let sessions = app
             .read(cx)
             .service_layer
-            .sessions_view(Some(cx))
+            .sessions_view()
             .map_or(0, |v| v.sessions.len());
         app.update(cx, |app, cx| {
             app.service_layer.sample_env(Some(cx), threads, dropped, sessions);

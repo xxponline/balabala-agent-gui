@@ -12,10 +12,9 @@ use gpui_kit::component::dock::{DockArea, DockPlacement};
 use gpui_kit::*;
 
 use view_model_layer::types::agent::contract::{
-    CloseReq, CreateReq, KIND_CLOSE, KIND_CREATE, KIND_SELECT, SelectReq,
     SessionId,
 };
-use view_model_layer::types::{Payload, Route};
+use view_model_layer::types::Payload;
 // change solution-service 2.3/5.2: 打开链路 load + create 均走服务 ask (design D8)
 // solution-overview 2.5/3.x: create 经 `solution.action` 单点 (design D6),
 // 回执按 action_id 路由 (design D7)
@@ -623,34 +622,27 @@ impl TerminalApp {
         if self.service_layer.workspace_of(Some(cx)).workspace.is_none() {
             return; // 无工作区 (按钮本不该渲染)
         }
-        let result = self.service_layer.submit_control(Some(cx), 
-            Route::Service("agent".into()),
-            CtrlOp::Create,
-            KIND_CREATE,
-            Payload::new(CreateReq {
-                root: root.to_path_buf(),
-            }),
-            "创建会话",
-        );
-        match result {
-            Ok(_) => self.kick_input_drain(cx), // 快泵: 回执尽快达
-            Err(e) => self.service_layer.with_bus_health_mut(Some(&mut *cx), |vm| vm.notice = Some(format!("创建会话失败: {e}"))),
+        // change agent-sessions-kameo-migration D3: envelope ask + corr
+        // 台账退役 —— typed 命令直达 sessions VM (VM 内 ask 服务, 回执
+        // 配对结构自带); fail-fast 文案与旧 submit 同位同字。
+        if self.service_layer.sessions.create(root.to_path_buf()) {
+            self.kick_input_drain(cx); // 快泵: 回执尽快达
+        } else {
+            self.service_layer.with_bus_health_mut(Some(&mut *cx), |vm| {
+                vm.notice = Some("创建会话失败: route: target not available".to_string())
+            });
         }
     }
 
     /// 用户点了某个 agent 的 "×": 经服务关闭 (ask; 关 active 后退位归服务
     /// — spec: next remaining session; 失败 notice, spec delta 场景 1)。
     pub fn close_agent(&mut self, id: SessionId, cx: &mut Context<Self>) {
-        let result = self.service_layer.submit_control(Some(cx), 
-            Route::Service("agent".into()),
-            CtrlOp::Close,
-            KIND_CLOSE,
-            Payload::new(CloseReq(id)),
-            "关闭会话",
-        );
-        match result {
-            Ok(_) => self.kick_input_drain(cx),
-            Err(e) => self.service_layer.with_bus_health_mut(Some(&mut *cx), |vm| vm.notice = Some(format!("关闭会话失败: {e}"))),
+        if self.service_layer.sessions.close(id) {
+            self.kick_input_drain(cx);
+        } else {
+            self.service_layer.with_bus_health_mut(Some(&mut *cx), |vm| {
+                vm.notice = Some("关闭会话失败: route: target not available".to_string())
+            });
         }
     }
 
@@ -715,8 +707,8 @@ impl TerminalApp {
     /// 把一个键送给 active session (tell, D6 静默; 输入注入归服务)。
     /// active 会话身份 — 一律读 sessions 投影 (change solution-overview:
     /// 真值在服务, GUI 不再存本地字段; 服务未起 → None, 与旧字段初值同义)。
-    pub(crate) fn active_session(&self, cx: &gpui_kit::App) -> Option<SessionId> {
-        self.service_layer.sessions_view(Some(cx), ).and_then(|v| v.active)
+    pub(crate) fn active_session(&self, _cx: &gpui_kit::App) -> Option<SessionId> {
+        self.service_layer.sessions_view().and_then(|v| v.active)
     }
 
     /// 发起一次工作区打开 (Launcher 交棒 / picker 确认后): epoch++ 后台探测
@@ -1329,23 +1321,16 @@ impl TerminalApp {
             }
             WorkspaceOverviewEvent::NewAgent(root) => self.create_agent(&root, cx),
             WorkspaceOverviewEvent::SelectAgent(id) => {
-                // ask 经服务 (D6): 成功回执切 console + active 镜像由投影
-                // 驱动; 失败 notice 点名 (spec delta 场景 2)
-                let result = self.service_layer.submit_control(Some(cx), 
-                    Route::Service("agent".into()),
-                    CtrlOp::Select,
-                    KIND_SELECT,
-                    Payload::new(SelectReq(id)),
-                    "切换会话",
-                );
-                match result {
-                    Ok(_) => {
-                        // D10 一步焦点的目标钉在 dispatch 时点 (见 poll)
-                        self.service_layer
-                            .with_sessions_mut(Some(cx), |vm| vm.pending_select = Some(id));
-                        self.kick_input_drain(cx);
-                    }
-                    Err(e) => self.service_layer.with_bus_health_mut(Some(&mut *cx), |vm| vm.notice = Some(format!("切换会话失败: {e}"))),
+                // typed 命令 (D3): 成功回执切 console + active 镜像由投影
+                // 驱动; 失败 notice 点名 (spec delta 场景 2)。D10 一步
+                // 焦点的目标由 VM 在命令受理时点钉住 (pending_select)。
+                if self.service_layer.sessions.select(id) {
+                    self.kick_input_drain(cx);
+                } else {
+                    self.service_layer.with_bus_health_mut(Some(&mut *cx), |vm| {
+                        vm.notice =
+                            Some("切换会话失败: route: target not available".to_string())
+                    });
                 }
             }
             WorkspaceOverviewEvent::CloseAgent(id) => self.close_agent(id, cx),
@@ -1480,7 +1465,16 @@ impl TerminalApp {
         let mut changed = false;
         let batch = self.service_layer.root.drain();
         if !batch.is_empty() {
-            self.service_layer.dispatch(Some(&mut *cx), &batch);
+            changed = true;
+        }
+        // dispatch 每拍必跑 (sessions 域效果在此落 notice —— 空拍也取件)
+        self.service_layer.dispatch(Some(&mut *cx), &batch);
+        // change agent-sessions-kameo-migration D1: sessions 投影/回执不再
+        // 经泵入站 (PushPort 直订 VM) —— 版本翻转即本拍有数据变化, 沿用
+        // notify_panels 唤醒面 (旧 sessions 桶 → changed 的同位等价物)。
+        let sv = self.service_layer.sessions.version();
+        if sv != self.service_layer.last_sessions_version {
+            self.service_layer.last_sessions_version = sv;
             changed = true;
         }
         // task 5.5 (D14): 每拍采样总线三件 → BusHealthVM。脏门在 VM 内 ——
@@ -1499,12 +1493,16 @@ impl TerminalApp {
         // change workspace-kameo-migration (design D10): workspace 对按域
         // 归因补入 (投递失败/ask 超时 → debug 签总线健康面可见, 不留暗账)。
         let wc = self.service_layer.workspace.counters();
+        // change agent-sessions-kameo-migration (task 4.4): agent 对按域
+        // 归因补入 (sessions VM actor 通路计数 —— debug 第六行 agent 可见)。
+        let sc = self.service_layer.sessions.counters();
         for (domain, fails, timeouts) in [
             ("asset", ac.failed_sends, ac.ask_timeouts),
             ("lua", lc.failed_sends, lc.ask_timeouts),
             ("cpp", cc.failed_sends, cc.ask_timeouts),
             ("missive", mc.failed_sends, mc.ask_timeouts),
             ("workspace", wc.failed_sends, wc.ask_timeouts),
+            ("agent", sc.failed_sends, sc.ask_timeouts),
         ] {
             self.service_layer
                 .sample_actor(Some(&mut *cx), domain, fails, timeouts);
@@ -1518,14 +1516,13 @@ impl TerminalApp {
         // 书信存储随工作区绑定（服务未就绪时下次 pump 自愈重试）。
         self.sync_missive_workspace(cx);
         // 控制成功回执 → 中央切回 console (成功才切 — spec delta: 失败不切)
-        let successes = self.service_layer.take_successes(Some(cx), );
+        let successes = self.service_layer.take_successes();
         if !successes.is_empty() {
             // D10 一步焦点: Select 成功的目标用 dispatch 时已知的 id
             // (回执与投影两通道无序, 按镜像取目标会把焦点落给上一个
             // 会话 —— embed_switch/background 测试钉住的竞态)。
             let target = if successes.contains(&CtrlOp::Select) {
-                self.service_layer
-                    .with_sessions_mut(Some(&mut *cx), |vm| vm.pending_select.take())
+                self.service_layer.take_pending_select()
             } else {
                 None
             };
@@ -1536,11 +1533,11 @@ impl TerminalApp {
         // create 成功 → 起身份 actor (强引用入表, S2) → attach ask。
         // 老 ansi 后端会话 attach 必失败（无 rpc 三件）→ 服务侧静默 warn
         // （不发 notice —— 过渡期旧工厂测试零污染），且**不换底**。
-        let wants = self.service_layer.wants_submit(Some(&mut *cx));
+        let wants = self.service_layer.wants_submit();
         for id in wants {
-            // task 4.5 (D2): 起 sink + attach 走 root 转口, SinkRef 不透明柄
-            // —— kameo 类型不再进主 crate。
-            if let Ok((sink, _corr)) = self.service_layer.spawn_and_attach(Some(cx), id) {
+            // task 4.5 (D2): 起 sink + attach typed 命令, SinkRef 不透明柄
+            // —— kameo 类型仍不进主 crate (只经推断透传)。
+            if let Some(sink) = self.service_layer.spawn_and_attach(id) {
                 self.console_surface.update(cx, |cs, _| {
                     cs.sinks.insert(id, sink);
                 });
@@ -1554,7 +1551,7 @@ impl TerminalApp {
         // 窗口暂态 (双通道竞态, 不做屏障同步 —— 上游切换链同款窗口)。
         // task 3.6 (D7): 队列消费改状态差集 - attached 集非破坏读,
         // mounting 位防异步窗口重 kick; 组件落位后 finish_mount 销账。
-        let wants = self.service_layer.wants_mount(Some(cx), );
+        let wants = self.service_layer.wants_mount();
         let mut attaches: Vec<(view_model_layer::types::agent::contract::SessionId, _)> = Vec::new();
         self.console_surface.update(cx, |cs, _| {
             for (id, ok) in wants {
@@ -1606,12 +1603,12 @@ impl TerminalApp {
         // 投影掉行 → 摘组件与身份强引用 (S2: 强引用脱落 = sink actor 自停;
         // 服务侧配对表 upgrade→None = 陈旧, 下次 attach 替换)。
         // D7 摘臂: 投影在场才对差 (镜像未建 = 未知, 不动现场)。
-        let live_opt = self.service_layer.sessions_view(Some(cx), ).map(|v| {
+        let live_opt = self.service_layer.sessions_view().map(|v| {
             v.sessions.iter().map(|s| s.id).collect::<Vec<_>>()
         });
         if let Some(live_ids) = live_opt {
-            // VM 半边: 提交/待挂两集随投影收缩
-            self.service_layer.note_live(Some(cx), &live_ids);
+            // change agent-sessions-kameo-migration D3: VM 半边收缩已折进
+            // `VmProjection` 落地臂 —— 此处只剩壳侧 components/sinks retain。
             self.console_surface.update(cx, |cs, _| {
                 cs.components.retain(|id, _| live_ids.contains(id));
                 cs.sinks.retain(|id, _| live_ids.contains(id));
@@ -1714,7 +1711,7 @@ impl TerminalApp {
                     // D7: 组件落位 = 挂载确认 (attached 销账 + 在途位清空)
                     cs.mounting.remove(&id);
                 });
-                app.service_layer.finish_mount(Some(cx), id);
+                app.service_layer.finish_mount(id);
                 if !already_swapped {
                     app.console_panel = PanelId::from(container.entity_id());
                     // task 3.5 (D20): 换底即"同成员键换面板" —— site 双表
@@ -3070,7 +3067,7 @@ pub(crate) mod tests {
         );
         app_entity.update(cx, |app, cx| {
             // task 4.5 (D2): root 转口 (重发 attach 测试缝, SinkRef 柄)
-            let _ = app.service_layer.spawn_and_attach(None, id);
+            let _ = app.service_layer.spawn_and_attach(id);
             app.kick_input_drain(cx);
         });
         wait_entries(cx, 40);
@@ -3178,7 +3175,7 @@ pub(crate) mod tests {
         });
         app_entity.update(cx, |app, cx| {
             // task 4.5 (D2): root 转口 (重发 attach 测试缝, SinkRef 柄)
-            let _ = app.service_layer.spawn_and_attach(None, id);
+            let _ = app.service_layer.spawn_and_attach(id);
             app.kick_input_drain(cx);
         });
 
@@ -3288,8 +3285,8 @@ pub(crate) mod tests {
                 (
                     gpui_kit::base::dock::PanelId::from(comp.entity_id()),
                     app.service_layer
-                        .sessions_view(None, )
-                        .and_then(|v| v.sessions.iter().find(|s| s.id == id))
+                        .sessions_view()
+                        .and_then(|v| v.sessions.iter().find(|s| s.id == id).cloned())
                         .map(|s| s.status),
                     comp.read(cx).state().session().entries().len(),
                 )
@@ -5677,7 +5674,7 @@ pub(crate) mod tests {
             app_entity
                 .read(cx)
                 .service_layer
-                .sessions_view(None, )
+                .sessions_view()
                 .and_then(|v| v.active)
         });
         let tabs_before = center_tabs(cx, &app_entity);
@@ -5704,7 +5701,7 @@ pub(crate) mod tests {
             app_entity
                 .read(cx)
                 .service_layer
-                .sessions_view(None, )
+                .sessions_view()
                 .and_then(|v| v.active)
         });
         assert_eq!(active_after, active_before, "不切 active session");
@@ -5985,7 +5982,7 @@ pub(crate) mod tests {
             let app = app_entity.read(cx);
             let v = app
                 .service_layer
-                .sessions_view(None, )
+                .sessions_view()
                 .map(|v| (v.sessions.len(), v.active))
                 .expect("投影在场");
             (v.0, v.1)
@@ -6014,7 +6011,7 @@ pub(crate) mod tests {
             app_entity
                 .read(cx)
                 .service_layer
-                .sessions_view(None, )
+                .sessions_view()
                 .map(|v| v.sessions.len())
                 .expect("投影在场")
         });
@@ -6330,12 +6327,11 @@ pub(crate) mod tests {
     /// **端到端钉投递路径** —— 既有 `switching_workspace_replaces_registration`
     /// 虽走到清场分支, 但全程未建会话 (发 0 条), 清场行为无人钉。这里建两个
     /// 真实会话再切走, 断言 (a) 旧 id 从投影消失 (agent 真关了会话并回推
-    /// `sessions_changed`), (b) 每个 id 恰发一条 `KIND_CLOSE` → agent-service
-    /// (router 出站 trace 逐条数)。
+    /// 投影消失), (b) 每个 id 恰发一条 close 命令 → sessions 域 (typed
+    /// 命令口 op_sends 计数; envelope trace 随通路退役 —— 5.1 例外)。
     #[gpui_kit::test]
     fn switching_workspace_clears_old_sessions(cx: &mut TestAppContext) {
-        use view_model_layer::types::agent::contract::{KIND_CLOSE, SessionStatus};
-        use view_model_layer::types::Route;
+        use view_model_layer::types::agent::contract::SessionStatus;
 
         let history = fresh_history_path();
         let (_handle, app_entity) = open_app(cx, history, None);
@@ -6371,13 +6367,21 @@ pub(crate) mod tests {
             app_entity
                 .read(cx)
                 .service_layer
-                .sessions_view(None)
+                .sessions_view()
                 .map(|v| v.sessions.len())
                 .unwrap_or_default()
         });
         assert_eq!(seeded, 2, "两会话入投影");
 
         // 切到 ws2 → `commit_open` 检出 `vm.workspace == Some(ws1)` → 清场
+        // (b) 的投递计数基线: typed 通路 = sessions 域命令口 op_sends
+        let close_before = cx.update(|cx| {
+            app_entity.read(cx)
+                .service_layer
+                .sessions
+                .counters()
+                .close_sends
+        });
         app_entity.update(cx, |app, cx| app.begin_open(ws2.clone(), cx));
         wait_startup_settled(
             cx,
@@ -6397,23 +6401,28 @@ pub(crate) mod tests {
             cx,
             &app_entity,
             |app| {
-                app.service_layer.sessions_view(None).is_some_and(|v| {
+                app.service_layer.sessions_view().is_some_and(|v| {
                     v.sessions.iter().all(|s| !old_ids.contains(&s.id))
                 })
             },
             "清场后旧会话从投影消失",
         );
 
-        // (b) 每个 id 恰发一条 KIND_CLOSE → agent-service (router 出站 trace)
-        let trace = cx.update(|cx| app_entity.read(cx).service_layer.manager.trace_entries());
-        let closes: Vec<_> = trace
-            .iter()
-            .filter(|t| {
-                t.kind == KIND_CLOSE
-                    && matches!(&t.to, Route::Service(n) if n.as_str() == "agent")
-            })
-            .collect();
-        assert_eq!(closes.len(), 2, "每个旧会话恰发一条 KIND_CLOSE → agent");
+        // (b) 每个 id 恰发一条 close 命令 → sessions 域 (typed 通路的投递
+        // 计数; router 出站 trace 随 envelope 清场退役 —— 驱动缝换代记
+        // tasks 5.1, 断言期望值 2 零改写)。
+        let close_after = cx.update(|cx| {
+            app_entity.read(cx)
+                .service_layer
+                .sessions
+                .counters()
+                .close_sends
+        });
+        assert_eq!(
+            close_after - close_before,
+            2,
+            "每个旧会话恰发一条 close 命令 → agent"
+        );
     }
 
     /// change solution-git-worktree 5.1 + agent-worktree-sessions D2:
@@ -6882,7 +6891,7 @@ pub(crate) mod tests {
             cx.run_until_parked();
             app_entity.update(cx, |app, cx| app.poll_sessions(cx));
             let found = app_entity.read_with(cx, |app, _| {
-                app.service_layer.sessions_view(None, ).and_then(|v| {
+                app.service_layer.sessions_view().and_then(|v| {
                     v.sessions
                         .iter()
                         .find(|s| s.project_root == wt_dir)
@@ -6902,7 +6911,7 @@ pub(crate) mod tests {
 
         // project_root = wt 路径 + 新建即 active + 命名 = wt 目录末段/pi-1
         let (root_ok, active_ok, name) = app_entity.read_with(cx, |app, _| {
-            let v = app.service_layer.sessions_view(None, ).expect("投影应有");
+            let v = app.service_layer.sessions_view().expect("投影应有");
             let s = v
                 .sessions
                 .iter()
@@ -7003,7 +7012,7 @@ pub(crate) mod tests {
         cx.run_until_parked();
 
         let (name_proj, name_wt) = app_entity.read_with(cx, |app, _| {
-            let v = app.service_layer.sessions_view(None, ).expect("投影应有");
+            let v = app.service_layer.sessions_view().expect("投影应有");
             let get = |id| {
                 v.sessions
                     .iter()
