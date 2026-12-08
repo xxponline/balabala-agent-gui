@@ -1,11 +1,11 @@
-//! 共享 UI 小件 (design R1 收尾; tasks 5.4)。
+//! tooltip 里的纯文本 view（tooltip builder 需要返回 AnyView）。
 //!
-//! 无业务状态的跨模块复用件归位于此; `ui/mod.rs` 保留颜色映射 (theme)。
+//! change workspace-view-crate-move 2.1 随 workspace-overview 面板自
+//! `src/ui/widgets` 迁入 —— 全仓唯一用户即本面板（design D4）。
 
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::*;
 
-/// tooltip 里的纯文本 view (tooltip builder 需要返回 AnyView)。
 pub struct TextTooltip {
     pub text: String,
 }

@@ -10515,8 +10515,10 @@ version = "0.1.0"
 dependencies = [
  "arc-swap",
  "contracts",
+ "gpui-kit",
  "kameo",
  "log",
+ "rfd",
  "serde",
  "serde_json",
  "service-core",

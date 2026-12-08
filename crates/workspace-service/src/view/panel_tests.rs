@@ -1,0 +1,298 @@
+//! 两面板自足冒烟（change workspace-view-crate-move 5.1/5.2；cpp 先例
+//! "以面板为根开窗 — 无需 TerminalApp，视图自持窄缝"）。
+//!
+//! 证明缝面完整：面板离开 `TerminalApp`/`DomainHandles` 可开窗可渲染，
+//! 快照/事件/预检/提交全部经桩宿主进出。
+//!
+//! 显式导入, 不用 glob — 防 `gpui_kit::*` 把 `#[test]` 解析到
+//! `gpui_kit::test`（cpp/panel_tests 同款教训）。
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use gpui_kit::test::TestWindowExt;
+use gpui_kit::{
+    AnyWindowHandle, App, AppContext, Bounds, Entity, Point, TestAppContext, Window, WindowBounds,
+    WindowOptions, px, size,
+};
+
+use super::solution_config::{SolutionConfigHost, SolutionConfigPanel};
+use super::{
+    SidebarSnapshot, WorkspaceOverviewEvent, WorkspaceOverviewHost, WorkspaceOverviewPanel,
+};
+use crate::contract::{SolutionItem, TreeSnapshot};
+use crate::vm::WsView;
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+// ---------- 桩宿主: workspace-overview (5.1) ----------
+
+/// 测试用宿主：内存快照 + 记录 dispatch/invoke 转发。
+#[derive(Default)]
+struct StubOverviewHost {
+    /// 每帧前 set（`SidebarSnapshot` 无 Clone — 无帧消费后即空）。
+    snapshot: Mutex<Option<SidebarSnapshot>>,
+    dispatched: Mutex<Vec<String>>,
+    invoked: Mutex<Vec<(String, String, Option<bool>)>>,
+}
+
+impl StubOverviewHost {
+    fn set_snapshot(&self, snap: SidebarSnapshot) {
+        *lock(&self.snapshot) = Some(snap);
+    }
+}
+
+impl WorkspaceOverviewHost for StubOverviewHost {
+    fn sidebar_snapshot(&self, _cx: &App) -> Option<SidebarSnapshot> {
+        lock(&self.snapshot).take()
+    }
+
+    fn dispatch(&self, ev: WorkspaceOverviewEvent, _window: &mut Window, _cx: &mut App) {
+        lock(&self.dispatched).push(format!("{ev:?}"));
+    }
+
+    fn invoke_solution_action(
+        &self,
+        node: &str,
+        action_id: &str,
+        _label: &str,
+        checked: Option<bool>,
+        _cx: &mut App,
+    ) {
+        lock(&self.invoked)
+            .push((node.into(), action_id.into(), checked));
+    }
+}
+
+/// 空态快照（零 solution → add-solution 动作 + 空提示）。
+fn empty_ws_snap() -> SidebarSnapshot {
+    SidebarSnapshot {
+        save_error: None,
+        notice: None,
+        ws: Some(WsView {
+            solutions: Vec::new(),
+            show_add_solution: true,
+        }),
+    }
+}
+
+/// 以 overview 面板为根开窗（无需 TerminalApp — 视图自持窄缝）。
+fn open_overview(
+    cx: &mut TestAppContext,
+) -> (AnyWindowHandle, Entity<WorkspaceOverviewPanel>, Arc<StubOverviewHost>) {
+    cx.update(gpui_kit::init);
+    let host = Arc::new(StubOverviewHost::default());
+    let for_view: Arc<dyn WorkspaceOverviewHost> = host.clone();
+    let (handle, view) = cx.update(|cx| {
+        gpui_kit::open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds {
+                    origin: Point::default(),
+                    size: size(px(800.), px(400.)),
+                })),
+                ..Default::default()
+            },
+            cx,
+            |_window, cx| cx.new(|cx| WorkspaceOverviewPanel::new(Arc::clone(&for_view), cx)),
+        )
+        .expect("open overview window")
+    });
+    cx.run_until_parked();
+    (handle, view, host)
+}
+
+/// 渲染一帧并取全部文本。
+fn render_texts(handle: AnyWindowHandle, cx: &mut TestAppContext) -> Vec<String> {
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        gpui_kit::base::test_support::texts(window)
+            .iter()
+            .map(|t| t.text().to_string())
+            .collect()
+    })
+    .expect("update window")
+}
+
+/// 5.1：overview 面板离开 TerminalApp 可活 — 空帧语义、空态动作渲染、
+/// 右键动作经窄缝转发（面板零 TerminalApp 类型触碰）。
+#[gpui_kit::test]
+fn overview_panel_opens_without_terminal_app(cx: &mut TestAppContext) {
+    let (handle, view, host) = open_overview(cx);
+
+    // 快照 None（宿主死/未开区）→ 空帧：零 test_text 记录（与旧 upgrade
+    // 早退同义 — 头部/动作全不渲染）
+    let texts = render_texts(handle, cx);
+    assert!(texts.is_empty(), "空快照 → 空帧: {texts:?}");
+
+    // 空态快照 → add-solution 动作 + 空提示（均双挂 test_text —
+    // texts() 只收录 test_text；头部「workspace」未双挂，不在记录面）
+    host.set_snapshot(empty_ws_snap());
+    let texts = render_texts(handle, cx);
+    for expect in ["+ add solution", "no solutions yet — add a project directory"] {
+        assert!(
+            texts.iter().any(|t| t.contains(expect)),
+            "缺 {expect:?}: {texts:?}"
+        );
+    }
+
+    // 右键动作转发经窄缝（design D2：面板不触 TerminalApp 类型）
+    view.update(cx, |panel, cx| {
+        panel.invoke_action(
+            "solution://x".into(),
+            "delete".into(),
+            "Delete".into(),
+            Some(true),
+            cx,
+        )
+    });
+    assert_eq!(
+        lock(&host.invoked).as_slice(),
+        &[(
+            "solution://x".to_string(),
+            "delete".to_string(),
+            Some(true)
+        )],
+        "invoke_action → 窄缝原样转发"
+    );
+}
+
+// ---------- 桩宿主: solution-config (5.2) ----------
+
+/// 测试用宿主：树镜像/行内错误内存态 + 记录提交载荷。
+#[derive(Default)]
+struct StubSolutionHost {
+    tree: Mutex<Option<TreeSnapshot>>,
+    error: Mutex<Option<String>>,
+    submitted: Mutex<Vec<(PathBuf, bool, bool)>>,
+}
+
+impl StubSolutionHost {
+    fn set_tree(&self, tree: TreeSnapshot) {
+        *lock(&self.tree) = Some(tree);
+    }
+
+    fn clear_tree(&self) {
+        *lock(&self.tree) = None;
+    }
+
+    fn set_error(&self, err: String) {
+        *lock(&self.error) = Some(err);
+    }
+}
+
+impl SolutionConfigHost for StubSolutionHost {
+    fn tree_view(&self, _cx: &App) -> Option<TreeSnapshot> {
+        lock(&self.tree).clone()
+    }
+
+    fn form_error(&self, _cx: &App) -> Option<String> {
+        lock(&self.error).clone()
+    }
+
+    fn create_solution(&self, path: PathBuf, register: bool, git: bool, _cx: &mut App) {
+        lock(&self.submitted).push((path, register, git));
+    }
+}
+
+/// 以表单面板为根开窗（无需 TerminalApp — 视图自持窄缝）。
+fn open_solution(
+    cx: &mut TestAppContext,
+) -> (AnyWindowHandle, Entity<SolutionConfigPanel>, Arc<StubSolutionHost>) {
+    cx.update(gpui_kit::init);
+    let host = Arc::new(StubSolutionHost::default());
+    let for_view: Arc<dyn SolutionConfigHost> = host.clone();
+    let (handle, view) = cx.update(|cx| {
+        gpui_kit::open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds {
+                    origin: Point::default(),
+                    size: size(px(800.), px(500.)),
+                })),
+                ..Default::default()
+            },
+            cx,
+            |window, cx| cx.new(|cx| SolutionConfigPanel::new(Arc::clone(&for_view), window, cx)),
+        )
+        .expect("open solution-config window")
+    });
+    cx.run_until_parked();
+    (handle, view, host)
+}
+
+/// 灌 path（测试缝 set_path；需 window — update_window 内直调）。
+fn set_path(handle: AnyWindowHandle, view: &Entity<SolutionConfigPanel>, text: &str, cx: &mut TestAppContext) {
+    let text = text.to_string();
+    cx.update_window(handle, |_, window, cx| {
+        view.update(cx, |panel, cx| panel.set_path(&text, window, cx));
+    })
+    .expect("set path");
+    cx.run_until_parked();
+}
+
+/// 5.2：表单面板离开 TerminalApp 可活 — 控件/预检三行渲染、三预检经桩
+/// 树镜像驱动、门控零发出、过门提交经窄缝、行内错误经窄缝可见。
+#[gpui_kit::test]
+fn solution_config_panel_opens_without_terminal_app(cx: &mut TestAppContext) {
+    let (handle, view, host) = open_solution(cx);
+
+    // 首帧：空输入 → 三预检全 fail + 控件在场
+    let texts = render_texts(handle, cx);
+    for expect in [
+        "project path",
+        "browse…",
+        "add solution",
+        "path not empty: fail",
+        "unique solution: fail",
+        "existing directory: fail",
+    ] {
+        assert!(
+            texts.iter().any(|t| t.contains(expect)),
+            "缺 {expect:?}: {texts:?}"
+        );
+    }
+
+    // 合法临时目录 + 空树 → 三预检全过 → 门开
+    let dir = std::env::temp_dir().join(format!("sc-smoke-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("mk temp dir");
+    set_path(handle, &view, dir.to_str().expect("utf8 dir"), cx);
+    let open = cx.update(|cx| view.read(cx).can_submit(cx));
+    assert!(open, "合法目录 + 空树 → 三预检全过");
+
+    // 重名 → unique fail → 门关 → submit 零发出（spec: failing precheck blocks）
+    host.set_tree(TreeSnapshot {
+        solutions: Arc::from([SolutionItem::Simple {
+            path: dir.clone(),
+            register_to_asset_manager: true,
+            git_enabled: true,
+        }]),
+        ..Default::default()
+    });
+    let closed = cx.update(|cx| view.read(cx).can_submit(cx));
+    assert!(!closed, "重名 → 门关");
+    view.update(cx, |panel, cx| panel.submit(cx));
+    assert!(
+        lock(&host.submitted).is_empty(),
+        "预检失败 → submit 经窄缝零发出"
+    );
+
+    // 清树 → 过门 → submit → 窄缝收到 canonicalized 目录 + 两 flag 默认值
+    host.clear_tree();
+    view.update(cx, |panel, cx| panel.submit(cx));
+    let subs = lock(&host.submitted).clone();
+    assert_eq!(subs.len(), 1, "预检过 → submit 经窄缝恰一条");
+    assert!(subs[0].1, "register 默认勾选原样透传");
+    assert!(subs[0].2, "git 默认勾选原样透传");
+    assert!(subs[0].0.is_dir(), "canonicalize 后仍是目录: {:?}", subs[0].0);
+
+    // 行内错误经窄缝渲染（观测锚点: 按文案可见性断言）
+    host.set_error("boom-does-not-exist".into());
+    let texts = render_texts(handle, cx);
+    assert!(
+        texts.iter().any(|t| t.contains("boom-does-not-exist")),
+        "行内错误经窄缝可见: {texts:?}"
+    );
+
+    std::fs::remove_dir_all(&dir).ok();
+}

@@ -28,9 +28,17 @@ tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"
 kameo = "0.22.2"
 # vm 块: 版本化快照的无锁读面 (design D5; 随 vm 自 vml 搬回本 crate)
 arc-swap = "1"
+# change workspace-view-crate-move (design D3): 面板 view 块入 crate ——
+# gpui-kit 渲染面与 asset-service **逐字同款**（同一编译单元, feature 统一
+# 无 TypeId 分叉）; rfd = 表单 browse 对话框, 与根包同版。
+gpui-kit = { version = "0.9.0", features = ["syntect"] }
+rfd = "0.15.0"
 # 满载重投/终失败留痕 (design D4/D10): 走 workspace 统一 log 漏斗
 log = "0.4"
 
 # add-core-logging 3.3: 采纳 workspace print 守门
 [lints]
 workspace = true
+
+[dev-dependencies]
+gpui-kit = { version = "0.9.0", features = ["test-support"] }

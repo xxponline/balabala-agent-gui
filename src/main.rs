@@ -26,10 +26,8 @@ mod log_viewer;
 // console 容器面板 (embed-gpui-agent-terminal task 2.4, design D5)
 mod console_surface;
 mod shell;
-mod workspace_overview;
 mod theme_preference;
 mod test_kit; // 共享测试样板 (task 4.2, cfg(test))
-mod ui;
 mod workspace;
 // 启动关卡 (launcher-startup): 启动阶段唯一窗口, 先于主窗
 mod launcher;

@@ -26,7 +26,7 @@ use crate::project_model::{self};
 use crate::center::{OpenObject, active_center_panel_id};
 use crate::service_layer::CtrlOp;
 use crate::shell;
-use crate::workspace_overview::{WorkspaceOverviewEvent, WorkspaceOverviewPanel};
+use view_model_layer::types::solution::view::{WorkspaceOverviewEvent, WorkspaceOverviewPanel};
 use crate::theme_preference::ThemePreference;
 use crate::launcher::history::{History, push_mru};
 use view_model_layer::types::asset::view::AssetOverview;
@@ -5915,7 +5915,7 @@ pub(crate) mod tests {
     /// 指向坏二进制 (工厂 spawn 失败 — spec 场景原文 "pi cannot be started")。
     #[gpui_kit::test]
     fn control_failure_feedback_covers_delta_scenarios(cx: &mut TestAppContext) {
-        use crate::workspace_overview::WorkspaceOverviewEvent;
+        use view_model_layer::types::solution::view::WorkspaceOverviewEvent;
         use view_model_layer::types::agent::contract::SessionId;
         use std::time::Duration;
 

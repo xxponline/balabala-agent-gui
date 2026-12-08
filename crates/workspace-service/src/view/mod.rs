@@ -1,9 +1,14 @@
 //! workspace-overview 面板：单工作区的左槽 — Solution/Project/Agent 树。
 //!
-//! change: workspace-overview (design D2) 三段式骨架:
+//! **change workspace-view-crate-move 2.1 迁入本 crate**（design D2 窄缝
+//! 形态对齐 `asset_service::AssetHost`）：面板只表达语义，**不触
+//! `TerminalApp` 类型** —— 快照读取/事件漏斗/右键动作全部经
+//! `WorkspaceOverviewHost` 窄缝，宿主实现由 `src/shell` 提供（持宿主
+//! 弱引用 + `DomainHandles`）。
+//!
+//! 原 change workspace-overview (design D2) 三段式骨架不变:
 //! `[solution 行 (▾ + 右键配置)] → [project 行 (▾ + [+ agent])] →
-//! [零 solution 动作]`。
-//! 事件仍经 **WorkspaceOverviewEvent 漏斗**进
+//! [零 solution 动作]`。事件仍经 **WorkspaceOverviewEvent 漏斗**进
 //! `TerminalApp::on_workspace_overview_event` 单一入口 (design D3); 载荷只带
 //! 稳定身份 (solution = `solution://` 节点 id、project = root PathBuf、
 //! session = SessionId — 服务分配, change agent-service 3.2)。行数据每帧
@@ -12,6 +17,14 @@
 //!
 //! **改名自 `sidebar`** (change solution-overview 5.1): 模块/类型/锚点
 //! 全量跟进, spec 层同步 (design D8)。
+//!
+//! 词汇单源（design D3，禁 vml 路径 —— 依赖方向 workspace-service ←
+//! view-model-layer 不可反向）：行类型 = `crate::vm`，节点 id/徽标键/
+//! RepoState = `crate::contract`，会话身份 = `contracts::shared`。
+
+mod tooltip;
+
+pub mod solution_config;
 
 use gpui_kit::base::TestTextExt;
 use gpui_kit::component::ActiveTheme;
@@ -19,17 +32,49 @@ use gpui_kit::component::dock::{BasePanel, Panel, PanelEvent};
 use gpui_kit::component::menu::{ContextMenu, ContextMenuExt, PopupMenuItem};
 use gpui_kit::{InteractiveElement, *};
 use std::path::PathBuf;
+use std::sync::Arc;
 
-use crate::app::TerminalApp;
-use crate::ui::widgets::TextTooltip;
-use view_model_layer::types::agent::contract::{SessionId, SessionStatus};
-use view_model_layer::types::solution::{RepoState, project_node_id};
-// change merge-workspace-domain 3.3: 行类型与 join 已迁 `WorkspaceVM`
-// (view 只读快照) —— 此处只从 vml 取渲染数据形状。
-use view_model_layer::{AgentRow, ProjectRow, SolutionRow, WsView, WorktreeRow};
+use crate::contract::{RepoState, badge_key, project_node_id};
+use crate::vm::{AgentRow, ProjectRow, SolutionRow, WsView, WorktreeRow};
+use contracts::shared::{SessionId, SessionStatus};
+
+pub use solution_config::SolutionConfigHost;
+pub use tooltip::TextTooltip;
+
+#[cfg(test)]
+#[path = "panel_tests.rs"]
+mod tests;
 
 /// 点击回调的统一类型 (拥有; 可存进元素树)。
 type ClickListener = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+/// 面板 → GUI 宿主的**窄缝**（change workspace-view-crate-move design D2；
+/// 形态对齐 `asset_service::AssetHost`：*面板只表达语义，不触
+/// `TerminalApp` 类型*）。
+///
+/// 面板因此可以住在库 crate 里 —— 宿主实现由 `src/shell` 提供，持宿主
+/// 弱引用 + `DomainHandles`（与 `AppAssetHost` 同形）。
+pub trait WorkspaceOverviewHost: Send + Sync + 'static {
+    /// 每帧侧栏快照（save_error / notice / ws 三读合一，一帧一致取值）。
+    /// 宿主实体已死 → `None`：render 退回空帧，与旧 `upgrade()` 早退
+    /// 逐字同义。
+    fn sidebar_snapshot(&self, cx: &App) -> Option<SidebarSnapshot>;
+
+    /// 事件漏斗转发（6 变体 → `TerminalApp::on_workspace_overview_event`
+    /// 单一入口）。宿主实体已死 → no-op（与旧 `.update(..).ok()` 同义）。
+    fn dispatch(&self, ev: WorkspaceOverviewEvent, window: &mut Window, cx: &mut App);
+
+    /// 右键菜单动作转发（面板只转发 — 参数构造与 ask 都在 app 侧，
+    /// 面板不碰契约细节）。
+    fn invoke_solution_action(
+        &self,
+        node: &str,
+        action_id: &str,
+        label: &str,
+        checked: Option<bool>,
+        cx: &mut App,
+    );
+}
 
 /// workspace-overview → TerminalApp 事件漏斗（design D3）。
 /// 载荷只携带稳定身份：project = root PathBuf，session = SessionId。
@@ -54,28 +99,23 @@ pub enum WorkspaceOverviewEvent {
 
 /// 左 dock 面板。
 pub struct WorkspaceOverviewPanel {
-    app: WeakEntity<TerminalApp>,
-    /// 构造期注入的域句柄 (task 5.1)。
-    handles: crate::domain_handles::DomainHandles,
+    /// 宿主窄缝（design D2）：快照读取、事件漏斗、右键动作全部经它 ——
+    /// 面板不触 `TerminalApp` 类型。
+    host: Arc<dyn WorkspaceOverviewHost>,
     /// `Focusable` trait 要求；spec: solution-overview 不抢焦点，此 handle 不被
     /// track_focus 挂载，仅满足面板契约（一步切焦点目标是 terminal pane）。
     focus: FocusHandle,
 }
 
 impl WorkspaceOverviewPanel {
-    pub fn new(
-        app: WeakEntity<TerminalApp>,
-        handles: crate::domain_handles::DomainHandles,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(host: Arc<dyn WorkspaceOverviewHost>, cx: &mut Context<Self>) -> Self {
         Self {
-            app,
-            handles,
+            host,
             focus: cx.focus_handle(),
         }
     }
 
-    /// 右键菜单项点击 → 转发给 app (change solution-overview 4.3)。
+    /// 右键菜单项点击 → 经窄缝转发给 app (change solution-overview 4.3)。
     ///
     /// 面板只转发 — 参数构造 (甲: 点击时由 `checked` 取反) 与 ask 都在
     /// app 侧, 面板不碰契约细节。
@@ -87,12 +127,8 @@ impl WorkspaceOverviewPanel {
         checked: Option<bool>,
         cx: &mut Context<Self>,
     ) {
-        let Some(app) = self.app.upgrade() else {
-            return;
-        };
-        app.update(cx, |app, cx| {
-            app.invoke_solution_action(&node, &action_id, &label, checked, cx)
-        });
+        self.host
+            .invoke_solution_action(&node, &action_id, &label, checked, cx);
     }
 }
 
@@ -132,21 +168,6 @@ pub struct SidebarSnapshot {
     pub ws: Option<WsView>,
 }
 
-/// 从域 VM 快照取侧栏数据 (change merge-workspace-domain 3.3): **树 ×
-/// 会话 × 折叠态 × 徽标的 join 已迁 `WorkspaceVM::ws_view`** —— 本函数
-/// 只读三个 VM 快照拼外框, 不再自己拼行 (view 零 join 逻辑)。
-fn snapshot(
-    app: &TerminalApp,
-    cx: &App,
-    handles: &crate::domain_handles::DomainHandles,
-) -> SidebarSnapshot {
-    SidebarSnapshot {
-        save_error: handles.workspace_save_error(app, cx),
-        notice: handles.bus_health_notice(app, cx),
-        ws: handles.workspace_ws_view(app, cx),
-    }
-}
-
 /// 行内仓库状态徽标 (change solution-git-sync D4): 灰未知 / 绿干净 /
 /// 黄脏 / 红冲突。id 带状态 → 测试按 (仓, 状态) 精确断言; 键经
 /// `badge_key` 归一 (反斜杠/正斜杠同键)。
@@ -162,10 +183,7 @@ fn badge_dot(
         Some(RepoState::Conflict) => (cx.theme().danger, "conflict"),
     };
     div()
-        .id(format!(
-            "repo-badge-{}-{state}",
-            view_model_layer::types::solution::contract::badge_key(path)
-        ))
+        .id(format!("repo-badge-{}-{state}", badge_key(path)))
         .test_support()
         .size(px(7.))
         .rounded_full()
@@ -174,13 +192,9 @@ fn badge_dot(
 
 impl Render for WorkspaceOverviewPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(app) = self.app.upgrade() else {
+        // 快照先行 (拥有值, 宿主死 → None 空帧), 之后再建 listener (借用 cx)
+        let Some(snap) = self.host.sidebar_snapshot(cx) else {
             return div().into_any_element();
-        };
-        // 快照先行 (拥有值), 之后再建 listener (借用 cx)
-        let snap = {
-            let app_ref = app.read(cx);
-            snapshot(app_ref, cx, &self.handles)
         };
         // 语义 token 快照 (Hsla: Copy) — 闭包捕获值而非 &cx (design D3)
         let theme_danger = cx.theme().danger;
@@ -285,15 +299,12 @@ fn build_solution_row(
     let toggle_id = sol.id.clone();
     let on_toggle: ClickListener = Box::new(cx.listener(
         move |this, _event: &ClickEvent, _window, cx| {
-            let app = this.app.clone();
-            app.update(cx, |app, cx| {
-                app.on_workspace_overview_event(
-                    WorkspaceOverviewEvent::ToggleSolutionCollapse(toggle_id.clone()),
-                    _window,
-                    cx,
-                )
-            })
-            .ok();
+            let host = this.host.clone();
+            host.dispatch(
+                WorkspaceOverviewEvent::ToggleSolutionCollapse(toggle_id.clone()),
+                _window,
+                cx,
+            );
         },
     ));
     // 语义 token 快照 (Hsla: Copy) — 闭包捕获值 (design D3)
@@ -387,15 +398,12 @@ fn build_project_row(
     let toggle_root = root.clone();
     let on_toggle: ClickListener = Box::new(cx.listener(
         move |this, _event: &ClickEvent, _window, cx| {
-            let app = this.app.clone();
-            app.update(cx, |app, cx| {
-                app.on_workspace_overview_event(
-                    WorkspaceOverviewEvent::ToggleProjectCollapse(toggle_root.clone()),
-                    _window,
-                    cx,
-                )
-            })
-            .ok();
+            let host = this.host.clone();
+            host.dispatch(
+                WorkspaceOverviewEvent::ToggleProjectCollapse(toggle_root.clone()),
+                _window,
+                cx,
+            );
         },
     ));
     // 语义 token 快照 (Hsla: Copy) — 闭包捕获值 (design D3)
@@ -605,21 +613,15 @@ fn build_agent_row(agent: &AgentRow, cx: &mut Context<WorkspaceOverviewPanel>) -
 
     let on_select: ClickListener = Box::new(cx.listener(
         move |this, _event: &ClickEvent, window, cx| {
-            let app = this.app.clone();
+            let host = this.host.clone();
             // 一步切焦点在 SelectAgent handler 内 (3.2): active + 焦点一次完成
-            app.update(cx, |app, cx| {
-                app.on_workspace_overview_event(WorkspaceOverviewEvent::SelectAgent(id), window, cx)
-            })
-            .ok();
+            host.dispatch(WorkspaceOverviewEvent::SelectAgent(id), window, cx);
         },
     ));
     let on_close: ClickListener = Box::new(cx.listener(
         move |this, _event: &ClickEvent, window, cx| {
-            let app = this.app.clone();
-            app.update(cx, |app, cx| {
-                app.on_workspace_overview_event(WorkspaceOverviewEvent::CloseAgent(id), window, cx)
-            })
-            .ok();
+            let host = this.host.clone();
+            host.dispatch(WorkspaceOverviewEvent::CloseAgent(id), window, cx);
             cx.stop_propagation(); // 别连带触发选中
         },
     ));
@@ -687,18 +689,18 @@ fn build_agent_row(agent: &AgentRow, cx: &mut Context<WorkspaceOverviewPanel>) -
 
 /// 展开的 project 底部的 "[+ agent]" 按钮 (spec: at the bottom of each
 /// project row's agent list; 无 project 则整体不渲染该行)。
-fn build_new_agent_button(root: String, cx: &mut Context<WorkspaceOverviewPanel>) -> Stateful<Div> {
+fn build_new_agent_button(
+    root: String,
+    cx: &mut Context<WorkspaceOverviewPanel>,
+) -> Stateful<Div> {
     // 语义 token 快照 (Hsla: Copy) — 闭包捕获值 (design D3)
     let theme_hover = cx.theme().list_hover;
     let theme_muted = cx.theme().muted_foreground;
     let path = PathBuf::from(&root);
     let on_new: ClickListener = Box::new(cx.listener(
         move |this, _event: &ClickEvent, _window, cx| {
-            let app = this.app.clone();
-            app.update(cx, |app, cx| {
-                app.on_workspace_overview_event(WorkspaceOverviewEvent::NewAgent(path.clone()), _window, cx)
-            })
-            .ok();
+            let host = this.host.clone();
+            host.dispatch(WorkspaceOverviewEvent::NewAgent(path.clone()), _window, cx);
         },
     ));
 
@@ -730,11 +732,8 @@ fn build_add_solution_button(cx: &mut Context<WorkspaceOverviewPanel>) -> Statef
     let theme_muted = cx.theme().muted_foreground;
     let on_add: ClickListener = Box::new(cx.listener(
         move |this, _event: &ClickEvent, _window, cx| {
-            let app = this.app.clone();
-            app.update(cx, |app, cx| {
-                app.on_workspace_overview_event(WorkspaceOverviewEvent::AddSolution, _window, cx)
-            })
-            .ok();
+            let host = this.host.clone();
+            host.dispatch(WorkspaceOverviewEvent::AddSolution, _window, cx);
         },
     ));
 

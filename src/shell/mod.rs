@@ -21,7 +21,10 @@ use gpui_kit::*;
 
 use crate::app::TerminalApp;
 use crate::center::OpenObject;
-use crate::workspace_overview::WorkspaceOverviewPanel;
+use view_model_layer::types::solution::view::{
+    SidebarSnapshot, SolutionConfigHost, WorkspaceOverviewEvent, WorkspaceOverviewHost,
+    WorkspaceOverviewPanel,
+};
 use view_model_layer::types::asset::contract::{AssetKind, TreeSnapshot};
 use view_model_layer::types::asset::view::{AssetHost, AssetOverview};
 use view_model_layer::types::missive::contract::MissiveSnapshot;
@@ -120,6 +123,73 @@ impl MissiveHost for AppMissiveHost {
     fn close_right_dock(&self, window: &mut Window, cx: &mut App) {
         self.app
             .update(cx, |app, cx| app.close_right_dock(window, cx))
+            .ok();
+    }
+}
+
+/// `WorkspaceOverviewPanel` 出站窄缝的 GUI 实现（change
+/// workspace-view-crate-move 2.2；形态对齐上方 `AppAssetHost` —— 面板只
+/// 表达语义，不触 `TerminalApp` 类型）。
+pub struct AppWorkspaceHost {
+    app: WeakEntity<TerminalApp>,
+    /// 构造期注入的域句柄 (design D2: 快照三读经此)。
+    handles: crate::domain_handles::DomainHandles,
+}
+
+impl AppWorkspaceHost {
+    pub fn new(
+        app: WeakEntity<TerminalApp>,
+        handles: crate::domain_handles::DomainHandles,
+    ) -> Arc<Self> {
+        Arc::new(Self { app, handles })
+    }
+}
+
+impl WorkspaceOverviewHost for AppWorkspaceHost {
+    fn sidebar_snapshot(&self, cx: &App) -> Option<SidebarSnapshot> {
+        let app = self.app.upgrade()?;
+        let app_ref = app.read(cx);
+        Some(SidebarSnapshot {
+            save_error: self.handles.workspace_save_error(app_ref, cx),
+            notice: self.handles.bus_health_notice(app_ref, cx),
+            ws: self.handles.workspace_ws_view(app_ref, cx),
+        })
+    }
+
+    fn dispatch(&self, ev: WorkspaceOverviewEvent, window: &mut Window, cx: &mut App) {
+        self.app
+            .update(cx, |app, cx| app.on_workspace_overview_event(ev, window, cx))
+            .ok();
+    }
+
+    fn invoke_solution_action(
+        &self,
+        node: &str,
+        action_id: &str,
+        label: &str,
+        checked: Option<bool>,
+        cx: &mut App,
+    ) {
+        self.app
+            .update(cx, |app, cx| app.invoke_solution_action(node, action_id, label, checked, cx))
+            .ok();
+    }
+}
+
+impl SolutionConfigHost for AppWorkspaceHost {
+    fn tree_view(&self, cx: &App) -> Option<view_model_layer::types::solution::TreeSnapshot> {
+        let app = self.app.upgrade()?;
+        self.handles.tree_view(app.read(cx), cx)
+    }
+
+    fn form_error(&self, cx: &App) -> Option<String> {
+        let app = self.app.upgrade()?;
+        self.handles.solution_form_error(app.read(cx), cx)
+    }
+
+    fn create_solution(&self, path: PathBuf, register: bool, git: bool, cx: &mut App) {
+        self.app
+            .update(cx, |app, cx| app.request_create_solution(path, register, git, cx))
             .ok();
     }
 }
@@ -351,7 +421,7 @@ pub fn build(
     skin.set_close_button_visible(true, cx);
 
     let workspace_overview = cx.new(|cx| {
-        WorkspaceOverviewPanel::new(weak_app.clone(), handles.clone(), cx)
+        WorkspaceOverviewPanel::new(AppWorkspaceHost::new(weak_app.clone(), handles.clone()), cx)
     });
     let console_surface =
         cx.new(|cx| crate::console_surface::ConsoleSurface::new(weak_app.clone(), cx));

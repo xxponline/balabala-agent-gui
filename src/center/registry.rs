@@ -223,7 +223,13 @@ fn build_solution_form(
     let app = this.app.clone();
     let handles = this.handles.clone();
     let panel_entity = cx.new(|cx| {
-        crate::solution_config::SolutionConfigPanel::new(app, handles, window, cx)
+        // change workspace-view-crate-move 3.2: host 注入 (design D4 —
+        // AppWorkspaceHost 一载体两 trait, 落 src/shell)。
+        crate::solution_config::SolutionConfigPanel::new(
+            crate::shell::AppWorkspaceHost::new(app, handles),
+            window,
+            cx,
+        )
     });
     Some(built(panel_entity))
 }
