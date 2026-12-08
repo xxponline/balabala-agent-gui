@@ -18,8 +18,7 @@
 //! **改名自 `sidebar`** (change solution-overview 5.1): 模块/类型/锚点
 //! 全量跟进, spec 层同步 (design D8)。
 //!
-//! 词汇单源（design D3，禁 vml 路径 —— 依赖方向 workspace-service ←
-//! view-model-layer 不可反向）：行类型 = `crate::vm`，节点 id/徽标键/
+//! 词汇单源（design D3）：行类型 = `crate::vm`，节点 id/徽标键/
 //! RepoState = `crate::contract`，会话身份 = `contracts::shared`。
 
 mod tooltip;

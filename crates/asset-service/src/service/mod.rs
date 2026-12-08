@@ -1,5 +1,5 @@
 //! `AssetService`：右槽资产域的 **kameo actor**（change asset-kameo-actor-pilot,
-//! design D7；状态机自旧 Envelope 驱动版**原样搬壳**）。
+//! design D7）。
 //!
 //! 状态单份归属服务端：`registrations` = 已注册的项目 DTO（真值），
 //! `view` = 三态视图（每次落地原子替换）。GUI 侧只持**镜像**（经
@@ -59,8 +59,7 @@ const SELF_RETRY_DELAY: Duration = Duration::from_millis(5);
 /// actor 信箱容量（design D4：容量即失败边界 —— 满即 fail-fast, 不背压）。
 pub const SERVICE_MAILBOX_BOUND: usize = 64;
 
-/// 资产域服务 actor（信箱顺序执行流 = 唯一写者；同步簿记 + 同步回执，
-/// 状态机语义逐字对齐旧 envelope 版）。
+/// 资产域服务 actor（信箱顺序执行流 = 唯一写者；同步簿记 + 同步回执）。
 pub struct AssetService {
     /// 已绑定工作区 — `None` = 注册从未到达（`NoWorkspace` 归因依据）。
     ws_dir: Option<PathBuf>,
@@ -518,8 +517,8 @@ impl Message<Fill> for AssetService {
 }
 
 
-/// 测试缝（`vm-bridge` feature）：免 ServiceManager 把裸起的 service actor
-/// 绑到任意实例 id —— view-model-layer 侧 VM 集成用例专用, 生产边零表面。
+/// 测试缝（`vm-bridge` feature）：把裸起的 service actor
+/// 绑到任意实例 id —— VM 集成用例专用, 生产边零表面。
 #[cfg(test)]
 impl AssetService {
     /// 裸起一个已接线自身引用的服务 actor（有界信箱, 工厂同款）。
@@ -578,7 +577,7 @@ impl Message<CrashProbe> for AssetService {
 
 
 
-/// 直起（change `retire-router-vml` design D2）：装载流程退役后的唯一起动面。
+/// 直起（change `retire-router-vml` design D2）：唯一起动面。
 ///
 /// - 有界信箱 `PreparedActor` + 裸 `handle.spawn`（无 supervision 链 ⇒
 ///   自动 restart 结构上不存在 —— 与工厂同款纪律, D3）；

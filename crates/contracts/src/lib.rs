@@ -8,7 +8,7 @@
 //! 命名空间：`shared`（双向共享，中立）+ 按服务分目录（`agent`、`asset`
 //! …，服务落地时逐个加入，消息归调用方）。
 
-// 类型化载荷 (change retire-router-vml design D1): typed 通路的零拷贝
-// 载体, 自 service-core 迁入 (信封 Envelope 随总线退役)。
+// 类型化载荷 (change retire-router-vml design D1): typed 通路的
+// 零拷贝载体。
 pub mod payload;
 pub mod shared;

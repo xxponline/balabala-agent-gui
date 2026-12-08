@@ -1,6 +1,5 @@
 //! crate 内单测 executor（`block_on`）—— change `retire-router-vml` 5.1：
-//! 出站信封替身（`TestMessaging`/`test_ctx`/`ask_env`）随 service-core
-//! 与 `Service` 适配壳退役；本文件只留测试用 executor（git 出口驱动）。
+//! 本文件只留测试用 executor（git 出口驱动）。
 
 /// 测试用 executor：静态单 worker runtime（阻塞池独立），任何测试线程
 /// 可 `block_on` —— 异步 git 出口需要 runtime 上下文（`spawn_blocking`），

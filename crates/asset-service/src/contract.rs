@@ -114,8 +114,7 @@ pub struct RefreshReq;
 
 /// 视图变更订阅握手（单订阅者，对齐 solution/agent 的 watch 形态）。
 ///
-/// actor 通路携带**推口**（原 envelope 版靠信封 `from` 身份；typed 消息
-/// 直接带 VM 自持的 `ActorRef` 包装）。
+/// actor 通路携带**推口**（typed 消息直接带 VM 自持的 `ActorRef` 包装）。
 #[derive(Clone)]
 pub struct WatchReq {
     pub vm: VmHandle,
@@ -254,7 +253,7 @@ pub struct GetState;
 // ---------- VM 推口 (依赖方向钉死) ----------
 
 /// 服务 → VM 的**推口抽象**：asset-service 不知道 VM actor 类型
-/// (view-model-layer → asset-service 的依赖方向不可逆反)，握手时由 VM
+/// (服务不依赖 VM 层, 方向不可逆反)，握手时由 VM
 /// 自备实现 —— 内部就是 VM 自己持有的 `ActorRef`，typed 消息直投。
 ///
 /// fail-fast (design D4)：`push` **不得等待**信箱空位；满载由 VM 侧

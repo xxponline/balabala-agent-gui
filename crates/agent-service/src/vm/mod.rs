@@ -1,6 +1,5 @@
 //! sessions 域 view-model actor（change agent-sessions-kameo-migration
-//! D1/D3/D8；自 `view-model-layer::domains/sessions` 搬回域 crate，asset/
-//! workspace 模板同款）。
+//! D1/D3/D8；asset/workspace 模板同款）。
 //!
 //! ## 三态出口（asset D5 模板）
 //! - **快照**：版本化 `Arc<SessionsSnapshot>` + 单调版本号，arc-swap 原子
@@ -9,12 +8,10 @@
 //! - **效果**：`VmEffect` 队列（主线程 watcher 取件）——失败通知，actor
 //!   不持 gpui 句柄。
 //!
-//! ## 三本 corr 台账蒸发（D3）
-//! 旧 `pending_ops`/`pending_attach`（corr → 回执配对）与 envelope 控制
-//! 通路随 typed ask 退役：GUI 命令 → 本 VM → ask [`AgentService`] →
-//! `CtrlOutcome` 自投落态（嵌入式回执，配对结构上成立）；挂载状态
-//! （`pending_attach_submit`/`attached`）是**真值状态**，不再由信封边沿
-//! 驱动；投影掉行的收缩（旧 `note_live`）折进 [`VmProjection`] 落地臂。
+//! ## 命令与回执（D3）
+//! GUI 命令 → 本 VM → ask [`AgentService`] → `CtrlOutcome` 自投落态
+//! （嵌入式回执，配对结构上成立）；挂载状态（`pending_attach_submit`/
+//! `attached`）是**真值状态**；投影掉行由 [`VmProjection`] 落地臂承接。
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -721,8 +718,7 @@ impl SessionsDomain {
 #[cfg(test)]
 mod tests {
     //! VM actor 用例（change agent-sessions-kameo-migration task 3.3）：
-    //! 自 vml `domains/sessions.rs` 随迁的挂载状态机/回执配对断言 ——
-    //! 断言期望值零改写; 驱动缝从 envelope 换命令/自投（例外记 tasks 5.1）。
+    //! 挂载状态机/回执配对断言（断言期望值零改写）。
 
     use super::*;
     use crate::contract::SessionStatus;

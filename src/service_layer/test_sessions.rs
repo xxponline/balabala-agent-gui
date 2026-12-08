@@ -154,11 +154,9 @@ pub fn create_session(
         }
         if std::time::Instant::now() >= deadline {
             // 诊断: 超时时带上 ask 结果面 + 循环节奏 定位卡点
-            // change agent-sessions-kameo-migration: create 走 typed 命令,
-            // envelope trace/create_trace 诊断随通路退役 (5.1 例外)。
-            // change retire-router-vml 3.2: dead/pending/state_sent/
-            // events_seen 诊断随总线退役 —— 留 notice + watch 身份两项
-            // (驱动缝适配, 断言面不变)。
+            // create 走 typed 命令 (change agent-sessions-kameo-migration);
+            // 诊断留 notice + watch 身份两项 (change retire-router-vml 3.2,
+            // 断言面不变)。
             let (notice, watch_sent) = app.read_with(cx, |app, _| {
                 (
                     app.service_layer.bus_health.notice.clone(),
@@ -191,7 +189,7 @@ pub fn inject_view(
     if let Some(ix) = active_ix {
         let target = ids[ix];
         app.update(cx, |app, _cx| {
-            // change agent-sessions-kameo-migration D3: envelope ask → typed 命令
+            // change agent-sessions-kameo-migration D3: select 走 typed 命令
             let _ = app.service_layer.sessions.select(target);
         });
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);

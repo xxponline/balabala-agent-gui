@@ -1,7 +1,7 @@
     //! service actor 用例（change workspace-kameo-migration D12）：直驱 actor
-    //! 状态核 —— "喂消息、断状态" 形态。**驱动缝适配**：旧 envelope ask 由
-    //! [`drive`] 解释为 typed 调用（open/op/get_tree/watch），回执/树变更/
-    //! git 完成经共享观测面 [`MsgLog`] 记录成旧信封形状 —— 断言体零改写。
+    //! 状态核 —— "喂消息、断状态" 形态。驱动缝：[`drive`] 把 `Ask` 解释为
+    //! typed 调用（open/op/get_tree/watch），回执/树变更/git 完成经共享观测
+    //! 面 [`MsgLog`] 记录（信封形状的观测记录，断言体零改写）。
 
     use super::*;
     use crate::contract::{
@@ -162,9 +162,8 @@
         });
     }
 
-    /// 驱动一条 ask 至完成（旧 envelope 驱动等价 —— 驱动缝适配，D12）。
-    /// 与旧 `TestMessaging` 同语义：只记**出站**（回执/推送/reject），
-    /// ask 本身仅在 reject 分支入队（旧 `reject()` 推原件同形）。
+    /// 驱动一条 ask 至完成（D12 驱动缝）。
+    /// 只记**出站**（回执/推送/reject），ask 本身仅在 reject 分支入队。
     fn drive(rig: &mut Rig, ask: Ask) {
         match ask.kind {
             KIND_LOAD => {

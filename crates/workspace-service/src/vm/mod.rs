@@ -1,5 +1,5 @@
 //! workspace 域 view-model actor（change workspace-kameo-migration D1/D8；
-//! 自 `view-model-layer::domains::workspace` 搬回域 crate，asset 模板同款）。
+//! asset 模板同款）。
 //!
 //! ## 三态出口（asset D5 模板）
 //! - **快照**：版本化 `Arc<WorkspaceSnapshot>` + 单调版本号，arc-swap 原子
@@ -16,8 +16,7 @@
 //! ## 共存期桥接（D5/D6）
 //! sessions 投影经 transport 扇出 `VmSessions`（canon 键在 shell 算，本域
 //! 只存 raw —— 门判决在 invoke 边界调纯函数 `worktree_gate`）；清场
-//! `clear_all_sessions` 持 `Arc<Router>` 直发 agent-service（B2，阶段 3 改
-//! typed）。
+//! `clear_all_sessions` 经 `ClosePort` 直调 agent-service。
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -193,7 +192,7 @@ fn node_name(path: &Path) -> String {
         .unwrap_or_else(|| path.to_string_lossy().into_owned())
 }
 
-// ---- delete-worktree 会话前置门（判决本体，自 vml `domains::solution` 随迁）----
+// ---- delete-worktree 会话前置门（判决本体）----
 
 /// delete-worktree 会话前置门的**判决本体**（change agent-worktree-sessions
 /// D2 路线 A）：返回 `Some((属主名, 占住它的会话名))` = 应拦下；`None` =
@@ -455,8 +454,7 @@ pub struct WorkspaceVM {
     open_gen: u64,
     /// watch 握手已投递到的服务 actor（服务重建 ⇒ id 变化自动重发）。
     watched_for: Option<ActorId>,
-    /// **清场端口**（B2 直调 agent-service 的类型擦除边，D6：shell 用
-    /// Router+地址实现，阶段 3 agent 迁移后改 typed 并退役本口）。
+    /// **清场端口**（B2 直调 agent-service 的类型擦除边，D6）。
     close_port: Option<Arc<dyn crate::contract::ClosePort>>,
     /// 打开挂起位（服务句柄缺位时暂存, `VmRetry` 再 kick）。
     pending_open: Option<PendingOpen>,
@@ -512,9 +510,8 @@ impl WorkspaceVM {
     }
 
     /// 切换清场（B2 **直调 agent-service**）：只读 + 发信，零状态写入 ——
-    /// 判决读本域投影（双订阅自持的那份，不跨 VM 拉取），close 经 `router`
-    /// 直发（route 解析同旧 `manager.tell`）。fire-and-forget（D6 静默）；
-    /// router/addr 缺位 → no-op。
+    /// 判决读本域投影（双订阅自持的那份，不跨 VM 拉取），close 经 `ClosePort`
+    /// 直调。fire-and-forget（D6 静默）；端口缺位 → no-op。
     fn clear_all_sessions(&self) {
         let Some(port) = self.close_port.as_ref() else {
             return;
@@ -1062,8 +1059,8 @@ pub struct WorkspaceDomain {
 }
 
 impl WorkspaceDomain {
-    /// 起域 actor（有界信箱 fail-fast; bootstrap 装载后调用, 服务句柄从
-    /// manager 实例槽读回后直注；B2 的 router/addr 同批注入）。
+    /// 起域 actor（有界信箱 fail-fast; bootstrap 装配时调用, 服务句柄随
+    /// 调用直注）。
     pub fn spawn(
         service: Option<ActorRef<WorkspaceService>>,
         close_port: Option<Arc<dyn crate::contract::ClosePort>>,
@@ -1223,9 +1220,8 @@ impl WorkspaceDomain {
 #[cfg(test)]
 mod tests {
     //! VM actor 用例（change workspace-kameo-migration D12 / task 3.1）：
-    //! "喂消息、断快照" 形态 —— 自 vml `domains/workspace.rs` 随迁的
-    //! join / 双订阅 / 门判决 / 台账等价断言 + 新增代际/死线/信箱钉。
-    //! 断言期望值零改写; 驱动缝从 envelope 换命令（例外记 tasks 5.1）。
+    //! "喂消息、断快照" 形态 —— join / 双订阅 / 门判决 / 台账断言 +
+    //! 代际/死线/信箱钉（断言期望值零改写）。
 
     use super::*;
     use crate::contract::{ActionInvoke, GitOpFinished, ProjectDesc, RepoState, RepoStatus};
@@ -1402,8 +1398,7 @@ mod tests {
     }
 
     /// git 完成 tell: 徽标键经 badge_key 归一 (正反斜杠同键) + 文案走
-    /// action_label 同源表 (未知 id 回退裸 id) —— 断言零改写随迁
-    /// (驱动缝: envelope `tell(KIND_GIT_OP_FINISHED)` → typed 直投 actor)。
+    /// action_label 同源表 (未知 id 回退裸 id)，断言零改写。
     #[test]
     fn git_finished_badges_and_label() {
         let rt = vm_runtime();

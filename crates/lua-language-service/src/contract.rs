@@ -6,7 +6,7 @@
 //! actor 通路（clean-batch design D2）：注入 = `SetRootsReq` ask（受理即
 //! 回执，索引经分块自投后台跑）；搜索 = `SearchReq` ask（直读活后端，
 //! 块间插队 ⇒ 部分可见性）；订阅 = `WatchReq` 携 `VmHandle` 推口；状态
-//! 推送 = `IndexChanged` typed tell。旧 Envelope kind 常量退役。
+//! 推送 = `IndexChanged` typed tell。
 
 use std::path::PathBuf;
 use std::sync::Arc;

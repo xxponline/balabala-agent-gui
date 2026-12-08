@@ -1,8 +1,8 @@
 //! agent-service — 进程内会话薄服务 + AgentTerminal 渲染层（change: `agent-service`）。
 //!
 //! 设计与消息契约见 change design.md（D1 进程内服务 / D2 薄服务切分 /
-//! D3 消息契约 / D7 依赖边）。change `retire-router-vml` 5.1：总线与
-//! 中间层三件套退役 —— 服务经 [`service::spawn_service`] **直起**
+//! D3 消息契约 / D7 依赖边）。change `retire-router-vml` 5.1：服务经
+//! [`service::spawn_service`] **直起**
 //! （有界信箱 + 裸 spawn + crash 回调），view-model 角色直持 `ActorRef`
 //! 注入域 VM（spec `view-model`：service access is exclusive to the
 //! view-model role）。
@@ -10,8 +10,7 @@
 //! # 消息契约表（change agent-sessions-kameo-migration D3/D4/D5）
 //!
 //! 载荷类型见 [`contract`]。typed `Message<M>` 由接收方 actor 实现
-//! （handler/Reply 同处 [`service`]）；envelope kind 面随旧 `Service` impl
-//! 退役。
+//! （handler/Reply 同处 [`service`]）。
 //!
 //! | 方向 | 消息 | 形态 |
 //! |---|---|---|
@@ -24,7 +23,7 @@
 //! 两半结构：
 //! - [`service`]：`AgentService` actor —— 会话注册表、控制 ask、状态轮询、
 //!   [`PushCore`] 投影出口 + 生命周期适配壳（D11 裸 spawn，只上报不拉起）；
-//! - [`vm`]：`SessionsVM` actor + `SessionsDomain` 句柄（自 vml 随迁，D1）；
+//! - [`vm`]：`SessionsVM` actor + `SessionsDomain` 句柄（D1）；
 //! - [`contract`]：GUI ↔ 服务消息契约（design D3）；
 //! - [`session`]：`SessionIo` 会话句柄抽象；
 
@@ -36,7 +35,7 @@ pub mod pairing;
 pub mod rpc_io;
 pub mod service;
 pub mod session;
-// change agent-sessions-kameo-migration 3.1: sessions 域 VM actor (自 vml 随迁)
+// change agent-sessions-kameo-migration 3.1: sessions 域 VM actor
 pub mod vm;
 
 pub use service::AgentService;

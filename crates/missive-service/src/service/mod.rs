@@ -1,6 +1,5 @@
 //! `MissiveService` — 书信域的 **kameo actor**（change
-//! clean-batch-actor-migration design D5；状态机自旧 Envelope 驱动版
-//! **原样搬壳**，模板对齐 `asset-service::service`）。
+//! clean-batch-actor-migration design D5，模板对齐 `asset-service::service`）。
 //!
 //! 状态单份归属服务端：存储（[`MissiveStore`]）是持久真值，`snapshot` 是
 //! `new` / `processing` 的发布视图。GUI / debug 视图只持镜像（经
@@ -42,7 +41,7 @@
 //! 无 supervision 链 ⇒ kameo 自动 restart 结构上不存在）；handler panic
 //! 被 kameo 收敛为 `ActorStopReason::Panicked` → crash 监视 `log::error`
 //! 留痕 + `on_crash` 回调（登记件 `available → error`，**只上报不拉起**；
-//! change `retire-router-vml` D2/D4，原生命周期适配壳随 5.1 退役）。
+//! change `retire-router-vml` D2/D4）。
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -94,8 +93,7 @@ pub(crate) struct WorkspaceOpened {
     finished: Vec<MissiveInfo>,
 }
 
-/// 书信域服务 actor（信箱顺序执行流 = 唯一写者；同步簿记 + 异步回执，
-/// 状态机语义逐字对齐旧 envelope 版）。
+/// 书信域服务 actor（信箱顺序执行流 = 唯一写者；同步簿记 + 异步回执）。
 pub struct MissiveService {
     /// 当前绑定的工作区（None = 未绑定，写操作拒绝 `NoWorkspace`）。
     workspace: Option<PathBuf>,
@@ -691,7 +689,7 @@ impl MissiveService {
 
 
 
-/// 直起（change `retire-router-vml` design D2）：装载流程退役后的唯一起动面。
+/// 直起（change `retire-router-vml` design D2）：唯一起动面。
 ///
 /// - 有界信箱 `PreparedActor` + 裸 `handle.spawn`（无 supervision 链 ⇒
 ///   自动 restart 结构上不存在 —— 与工厂同款纪律, D3）；

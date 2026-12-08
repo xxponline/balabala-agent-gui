@@ -5,8 +5,8 @@
 //! - S2（D12）：**RAII 绑定**——配对表存 `WeakActorRef`、强引用住 GUI
 //!   映射表项（关签/表项移除 → 强引用脱落 → actor 自停、upgrade 归 None）；
 //! - 落点（task 2.2 结论）：本仓 agent-service——上游 `gpui_agent` 无此
-//!   概念（其 `TerminalSinks` 是 ratatui 旧层的无关物）；service-core 的
-//!   零依赖面容不下 kameo Actor；服务与 GUI 同二进制，GUI 侧经
+//!   概念（其 `TerminalSinks` 是 ratatui 旧层的无关物）；服务与 GUI
+//!   同二进制，GUI 侧经
 //!   `agent_service::pairing::TerminalSink` 命名（attach ask payload 类型）。
 
 use kameo::actor::{Actor, ActorRef};
@@ -133,7 +133,7 @@ impl PairingTable {
 /// 起身份 actor（GUI attach 流程, task 2.4）。
 ///
 /// 惰性 1-worker runtime 静态：kameo `spawn` 需 tokio 上下文，而服务侧
-/// runtime 不外借（D7 依赖边：agent-service 不含 service-manager）。
+/// runtime 不外借（D7 依赖边：agent-service 不含宿主运行时）。
 /// 判活面与驱动无关：配对表一律走 `upgrade()`（Arc 计数，S1/S2 结论）。
 pub fn spawn_sink(session_id: SessionId) -> ActorRef<TerminalSink> {
     static RT: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
@@ -203,9 +203,8 @@ mod pairing_tests {
     }
 }
 
-// ---- change `retire-router-vml` 3.4 (D5 归位): SinkRef 自
-// `view-model-layer::sink` 迁回本 crate (pairing 同居 —— 类型本就只指
-// TerminalSink)。原 sink.rs 文档随迁:
+// ---- change `retire-router-vml` 3.4 (D5 归位): SinkRef 归位本 crate
+// (pairing 同居 —— 类型本就只指 TerminalSink)。原 sink.rs 文档随迁:
 //
 // `SinkRef` 不透明柄 (task 4.5, design D2): `components`/`sinks` 两表在
 // shell 持有它、drop 它 —— sink actor 起停封在本 crate, 类型面与
@@ -247,8 +246,7 @@ mod sink_ref_tests {
     use super::*;
 
     /// change `retire-router-vml` 3.4 (sink 归位): GUI 侧 sink 句柄的跨线程
-    /// 约束 (原 `view-model-layer/tests/sink_send.rs` 探针随类型迁 pairing,
-    /// 断言零改写)。
+    /// 约束 (探针随类型迁 pairing, 断言零改写)。
     #[test]
     fn sink_handle_is_send_sync_static() {
         fn assert_send_sync_static<T: Send + Sync + 'static>() {}

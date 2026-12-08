@@ -13,8 +13,7 @@
 //! - `theme_preference::{load_at, save_at}` —— 偏好文件镜像 IO (D16 修正)
 //! - 本模块 —— 路径规范化的通用件
 //!
-//! 门:VM crate 零 IO(`grep "std::fs::" crates/view-model-layer/src` 排除
-//! `*_tests.rs` 零命中, D27);IO 的正经住处就是这里。
+//! 门:VM 侧零 IO (D27);IO 的正经住处就是这里。
 
 use std::path::{Path, PathBuf};
 

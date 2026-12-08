@@ -110,8 +110,8 @@ fn missive_panel_renders_a_missive_from_the_service_mirror(cx: &mut TestAppConte
     let (handle, app) = open_app(cx);
     let dir = temp_ws("mirror");
 
-    // change retire-router-vml 3.2: 原 "服务 Available" 状态门随直起退役
-    // (bootstrap 即 available, 同步) —— 绑定落地帧门 (下方 gen>=2) 不变。
+    // change retire-router-vml 3.2: bootstrap 即 available (同步) ——
+    // 绑定落地帧门 (下方 gen>=2) 不变。
     // 走 app 的工作区同步单点（poll_sessions → sync_missive_workspace）。
     cx.update(|cx| {
         app.update(cx, |app, _| {

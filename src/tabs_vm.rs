@@ -1,8 +1,7 @@
 //! TabsVM —— 签账本域 (task 3.2, design D8/D19/D20)。
 //!
-//! change `retire-router-vml` 3.4 (D5 归位): 自 `view-model-layer::
-//! domains::tabs` 迁回主 crate —— 消费方 `crate::tabs_vm::*`,
-//! 断言/行为零改写。
+//! change `retire-router-vml` 3.4 (D5 归位): 住主 crate —— 消费方
+//! `crate::tabs_vm::*`, 断言/行为零改写。
 //!
 //! 分工钉死 (D8/D20):
 //! - **VM 只答"该有哪些"**:per-slot `SlotLedger { members }`,不持次序、

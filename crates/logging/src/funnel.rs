@@ -24,9 +24,8 @@ pub const DEFAULT_MAX_SIZE: u64 = 10 * 1024 * 1024;
 pub const DEFAULT_KEEP: usize = 14;
 
 thread_local! {
-    /// 当前记录的来源标签 —— 插件面退役后恒为 `host`（change
-    /// `retire-router-vml` 5.1：原 `plugin:<id>` 作用域设置随宿主 sink
-    /// 一并退役，字段形状保留）。
+    /// 当前记录的来源标签 —— 恒为 `host`（change `retire-router-vml`
+    /// 5.1：`plugin:<id>` 作用域已随插件面退役，字段形状保留）。
     static SRC: RefCell<String> = RefCell::new(String::from("host"));
 }
 
@@ -130,8 +129,7 @@ fn build_writer(dir: &PathBuf, max_size: u64, keep: usize) -> Option<FileLogWrit
 /// 启动早期的自举警告：此时日志系统尚未接管，直写 stderr 是唯一通道。
 ///
 /// 出口在 [`crate::bootstrap_warn`]（全工作区唯一豁免点，change
-/// `restore-print-lint-gate` D1/D2；change `retire-router-vml` D1 随迁
-/// 本 crate）；本 crate 只补上 `logging` 标签，不另持
+/// `restore-print-lint-gate` D1/D2；change `retire-router-vml` D1）；本 crate 只补上 `logging` 标签，不另持
 /// `#[allow]`。
 pub(crate) fn bootstrap_warn(msg: &str) {
     crate::bootstrap_warn("logging", msg);

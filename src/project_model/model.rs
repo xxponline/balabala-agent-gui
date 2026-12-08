@@ -1,8 +1,7 @@
 //! Project / Module 结构 (spec: Project and module structure shape)。
 //!
-//! change `retire-router-vml` 3.4 (D5 归位): 自 `view-model-layer::
-//! project` 迁回 `src/project_model/` (消费方同居) —— task 2.10 (D26)
-//! 迁出的反向。本文件
+//! change `retire-router-vml` 3.4 (D5 归位): 迁回 `src/project_model/`
+//! (消费方同居) —— task 2.10 (D26) 迁出的反向。本文件
 //! 零 IO 零 gpui (枚举实现只认 DTO, 过滤集由服务现场供给); `files.rs`
 //! (工作区标识落盘) 留主 crate 作宿主能力。主 crate 经
 //! `crate::project_model::{Project, Module}` re-export 继续可用。

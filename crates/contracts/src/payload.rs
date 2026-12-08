@@ -1,12 +1,9 @@
-//! 类型化载荷（change `retire-router-vml` design D1：自 `service-core`
-//! 迁入 contracts —— typed 通路（VM 命令载荷，如 `ActionInvoke.args`）
-//! 的零拷贝载体）。
+//! 类型化载荷（change `retire-router-vml` design D1：typed 通路
+//! （VM 命令载荷，如 `ActionInvoke.args`）的零拷贝载体）。
 //!
 //! - 载荷 = `Typed(Arc<dyn Any + Send + Sync>)`：共享指针透传，零序列化。
 //! - 序列化封装（JSON/bincode）**不是** `Payload` 的分支——它本身就是一个
 //!   Message 类型（如 `Json(String)`），应用层自取所需。
-//! - 旧 envelope 信封随总线退役（change `retire-router-vml` 5.1）；本类型只服务
-//!   typed 通路。
 
 use std::any::Any;
 use std::fmt;

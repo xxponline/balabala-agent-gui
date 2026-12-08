@@ -9,8 +9,8 @@
 //! create_workspace_files, MarkerStatus}`）**零改动**，spec 层
 //! `project-model` 一字不动。
 //!
-//! 通道（change `retire-router-vml` 3.3）：六服务直连禁令随总线退役
-//! —— 主 crate 直接取服务 crate 公共项（直起装配面授权, proposal Why）。
+//! 通道（change `retire-router-vml` 3.3）：主 crate 直接取服务 crate
+//! 公共项（直起装配面授权, proposal Why）。
 //!
 //! 单测随实现迁至 `workspace-service::lifecycle`（断言零改写），
 //! 本缝不再自带测试 —— 重复实现的守门由 change tasks 1.3 的 grep 承担。

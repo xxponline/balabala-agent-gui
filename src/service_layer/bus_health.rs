@@ -1,12 +1,10 @@
-//! bus_health 域（change `retire-router-vml` design D6：自
-//! `view-model-layer::domains::bus_health` 归位主 crate —— 采样源换
-//! 登记件后类型（`RegistryState`）住本 crate，跨 crate 无路可走）。
+//! bus_health 域（change `retire-router-vml` design D6：采样源换登记件
+//! 后类型（`RegistryState`）住本 crate，跨 crate 无路可走）。
 //!
 //! 两类拍，同一个脏门：
 //! - **状态拍** `sample_states`：登记件快照（spec *Debug introspection
 //!   also goes through a view-model*：面板读 VM 快照，不持 transport
-//!   句柄）。原 `sample_bus` 的 `pending`/`listener_backlog` 随 Router/
-//!   Listener 退役（spec debug-console MODIFIED：退役行不渲染）；
+//!   句柄）。退役指标行不渲染（spec debug-console MODIFIED）；
 //! - **环境拍** `sample_env`：`threads` / `dropped_frames` / `sessions`，
 //!   由 threads-pipeline section **可见时**回灌（spec *sampled only while
 //!   the section is visible* —— OS 查询留在 section 的 1s 任务里，不进泵）。

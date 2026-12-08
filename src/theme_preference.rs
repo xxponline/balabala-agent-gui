@@ -19,9 +19,9 @@ use gpui_kit::component::theme::ThemeMode;
 /// 偏好文件格式版本 (对齐 `History::version` 的纪律: 不认识 → 默认值)。
 pub const PREFERENCE_VERSION: u32 = 1;
 
-// change retire-router-vml 3.4 (D5 归位): 三态枚举 + ThemePrefVM 自
-// `view-model-layer::domains::theme_pref` 迁回本文件 —— serde 形状
-// 逐字一致, 偏好文件镜像零迁移 (原 re-export 缝闭合)。
+// change retire-router-vml 3.4 (D5 归位): 三态枚举 + ThemePrefVM 住
+// 本文件 —— serde 形状逐字一致, 偏好文件镜像零迁移 (原 re-export 缝
+// 闭合)。
 
 use serde::{Deserialize, Serialize};
 

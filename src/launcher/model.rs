@@ -2,7 +2,7 @@
 //! merge-workspace-domain T5 起由 LauncherVM 消费）。
 //!
 //! **D17 曾裁定「Launcher 不建 VM」**，理由是：为它立 VM 须给
-//! `view-model-layer` 能力补一条「VM 不必挂总线」的例外，等于让原则为
+//! VM 角色能力补一条「VM 不必挂总线」的例外，等于让原则为
 //! 特例让路。**该否决已由本 change 的 T5 取代**——LauncherVM 成立，但
 //! **明文不挂总线**（服务未起、交棒即亡，本就无总线可挂）；例外从 D17
 //! 担心的「隐性破例」变成 delta 里的成文条款（「不挂总线、不享有任何
@@ -13,8 +13,8 @@
 //! 命令参数回灌 LauncherVM**；本模块仍是 IO 的正经住处。
 //!
 //! 分区归属：本模块属 **shell 区的宿主能力**（D25 第四区）—— 主 crate 内
-//! 的纯函数，无 gpui 句柄、无头可测；**不在** `view-model-layer` crate
-//! （那里零 IO 的门守的是 VM，宿主能力恰恰就是"IO 的正经住处"）。
+//! 的纯函数，无 gpui 句柄、无头可测；零 IO 的门守的是 VM，宿主能力
+//! 恰恰就是"IO 的正经住处"。
 //!
 //! **change merge-workspace-domain 1.2**：`precheck` / `create` 的数据语义
 //! （marker 校验、写两文件）与 `Choice` 判决已迁

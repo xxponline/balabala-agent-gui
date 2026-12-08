@@ -2,7 +2,7 @@
 //!
 //! **view-model 角色 = 六服务的唯一直起方与句柄持有方**（spec
 //! `view-model` ADDED *Service access is exclusive to the view-model
-//! role*；原 envelope 总线参与形态随 Router/vml 退役）：
+//! role*）：
 //! - 启动接线 [`ServiceLayer::bootstrap`]：`ActorRuntime` + 六服务
 //!   `spawn_service` 直起（登记 available / on_crash 落 error，只上报
 //!   不拉起）→ 域 VM 句柄直注 → agent PushPort 双直订；
@@ -19,8 +19,8 @@ use agent_service::contract::{
 use workspace_service::contract::TreeSnapshot;
 // test-only: repo_badge 门面已随 3.3 join 迁 VM 退役 (渲染断言走
 // `repo-badge-{key}-{state}` 锚点) —— `RepoState` 导入随之退役。
-// change asset-kameo-actor-pilot (task 2.4): asset 域退出 envelope 通路 —
-// kind 常量与 ask 提交面随整对迁移退役; 面板镜像读 VM actor 快照口。
+// change asset-kameo-actor-pilot (task 2.4): asset 面板镜像读 VM actor
+// 快照口。
 use asset_service::contract::AssetRegistration;
 #[cfg(test)]
 use asset_service::contract::TreeSnapshot as AstTreeSnapshot;
@@ -56,7 +56,7 @@ use gpui_kit::App;
 #[cfg(not(test))]
 use gpui_kit::{AppContext, Entity};
 // 旧 API 面保留: `crate::service_layer::CtrlOp` 路径不变 (app.rs 等现读点)
-// —— change retire-router-vml 3.2: re-export 改直取 (vml 门面退役)。
+// —— change retire-router-vml 3.2: re-export 改直取。
 pub use agent_service::contract::CtrlOp;
 
 /// 生产会话工厂: `RpcSession` 后端 (embed change task 2.4, design D2 ——
@@ -74,13 +74,12 @@ fn spawn_pi_session(
 use std::sync::Arc;
 use std::path::PathBuf;
 
-// bus_health 域 (change retire-router-vml D6): 自 vml 归位本 crate ——
-// 采样源换登记件后类型 (RegistryState) 住主 crate, 跨 crate 无路可走。
+// bus_health 域 (change retire-router-vml D6): 采样源 = 登记件快照,
+// 其类型 (RegistryState) 住主 crate, 跨 crate 无路可走 —— 故域住本 crate。
 pub mod bus_health;
 
 /// 生产会话工厂 (直起面): `RpcSession` 后端 —— cfg 选择留在调用方
-/// (retire-router-vml 3.2: `ServiceCtx` 工厂签名随直起退役, 换
-/// `SessionFactory` 直取)。
+/// (change retire-router-vml 3.2: `SessionFactory` 直取签名)。
 #[cfg(not(test))]
 fn agent_session_factory() -> agent_service::session::SessionFactory {
     std::sync::Arc::new(spawn_pi_session)
@@ -96,9 +95,8 @@ fn agent_session_factory() -> agent_service::session::SessionFactory {
 }
 
 /// GUI 参与者的服务层 —— **view-model 角色的装配与观测面**
-/// （change `retire-router-vml` 3.2：`ViewModelRoot` 传输层随总线退役，
-/// 本结构自持直起运行时/登记件/域句柄/watch 台账；状态读面 = 域快照
-/// 与 `registry` 快照，不再有 `root.*` 转发）。
+/// （change `retire-router-vml` 3.2：本结构自持直起运行时/登记件/域句柄/
+/// watch 台账；状态读面 = 域快照与 `registry` 快照）。
 pub struct ServiceLayer {
     /// 直起运行时 (change retire-router-vml D3): 六服务 actor 的宿主 ——
     /// 本结构持有即进程生命周期持有 (Drop → `shutdown_background` 关窗
@@ -110,7 +108,7 @@ pub struct ServiceLayer {
     /// debug 状态拍采样源 (D6)。
     pub registry: Arc<ServiceRegistry>,
     /// 六域 watch 握手一次性守卫 (D25 分区; change retire-router-vml
-    /// D5 自 ViewModelRoot 归位 —— 双直订在 bootstrap, 属装配事实)。
+    /// D5: 双直订在 bootstrap, 属装配事实)。
     /// 字段读点 = 测试面 (生产读点未接, 见 struct 注记)。
     #[allow(dead_code)] // 装配台账: 持有即语义 (retire-router-vml 3.2)
     pub watch: WatchLedger,
@@ -121,8 +119,7 @@ pub struct ServiceLayer {
     /// (change asset-kameo-actor-pilot: asset 受理计数移
     /// `asset_service::vm::AssetCounters` —— 见 `asset_register_sends()` 等
     /// 方法; 旧 cfg(test) 字段随实体壳退役。)
-    // change workspace-kameo-migration: `sol_action_sends`（envelope 发送
-    // 计数）随 `submit_action` 退役 —— 门判据改读
+    // change workspace-kameo-migration: 门判据改读
     // `workspace.counters().op_sends`（domain 命令口同步计数, asset 同款）。
     /// 测试注入覆盖已单源化搬入 `WorkspaceVM::tree_view_override`
     /// (change merge-workspace-domain 3.3: join 住 VM, 抗踩保护同处)。
@@ -176,11 +173,8 @@ pub struct ServiceLayer {
     pub last_sessions_version: u64,
 }
 
-// change retire-router-vml 3.2: Deref 转发面随 `ViewModelRoot` 退役 ——
-// `app.service_layer.states` 等旧读点改道（域快照 / registry 快照）。
-
 /// 六域 watch 握手的一次性守卫（design D25 分区；change `retire-router-vml`
-/// D5 自 `view-model-layer` 归位 —— 双直订在 bootstrap，属装配事实）。
+/// D5：双直订在 bootstrap，属装配事实）。
 #[derive(Default)]
 // 装配事实台账: 生产读点未接 (agent_ready 的"补推主题"消费方随面待接),
 // 测试面读取 —— 字段持有即语义, 死读告警豁免 (retire-router-vml 3.2)。
@@ -367,9 +361,8 @@ impl ServiceLayer {
         }
     }
 
-    /// 状态拍（原 `sample_bus` 换血，change `retire-router-vml` D6）：
-    /// **登记件快照** → BusHealthVM（`pending`/`listener_backlog` 随
-    /// Router/Listener 退役 —— 字段与 debug 行文同批删，spec 授权）。
+    /// 状态拍（change `retire-router-vml` D6）：**登记件快照** →
+    /// BusHealthVM。
     /// 脏门在 VM 内 —— 逐项同值返回 `false`，本方法据此**不 notify**
     /// （R4 "翻转才唤醒" 在采样路径上的落点）。
     pub fn sample_states(
@@ -572,17 +565,16 @@ impl ServiceLayer {
         })
     }
 
-    /// 一次消息循环迭代（测试驱动口）：效果直取 —— envelope 入站臂随
-    /// `drain` 退役（change retire-router-vml 3.2：无 listener / 无泵入站）。
+    /// 一次消息循环迭代（测试驱动口）：效果直取（change retire-router-vml
+    /// 3.2：无入站泵）。
     #[cfg(test)]
     pub fn pump(&mut self) -> bool {
         !self.dispatch(None).is_empty()
     }
 
-    /// **落地一拍效果**（原 `dispatch(cx, batch)` 收缩，change
-    /// `retire-router-vml` 3.2）：sessions 域效果 → notice → bus_health
-    /// 队列。envelope 入站 / ROUTE_ERROR 认领臂随总线退役 —— 失败 notice
-    /// 走 typed 调用点直写（`with_bus_health_mut` 路径）。
+    /// **落地一拍效果**（change `retire-router-vml` 3.2）：sessions 域
+    /// 效果 → notice → bus_health 队列；失败 notice 走 typed 调用点直写
+    /// （`with_bus_health_mut` 路径）。
     pub fn dispatch(&mut self, cx: Option<&mut App>) -> Vec<(Option<String>, String)> {
         let mut cx = cx;
         let mut notices: Vec<(Option<String>, String)> = Vec::new();
@@ -601,8 +593,8 @@ impl ServiceLayer {
     }
 
     /// 起 sink + 发 attach typed 命令（change agent-sessions-kameo-migration
-    /// D3：envelope ask + corr 台账退役 —— `SessionsDomain::attach` 命令 →
-    /// VM ask 服务，回执配对结构自带 id）。返回柄供壳入 `sinks` 表
+    /// D3：`SessionsDomain::attach` 命令 → VM ask 服务，回执配对结构自带
+    /// id）。返回柄供壳入 `sinks` 表
     /// （S2 RAII 强引用同旧）；`None` = 投递即败。
     pub fn spawn_and_attach(&self, id: SessionId) -> Option<SinkRef> {
         let sink = SinkRef::spawn(id);
@@ -631,9 +623,8 @@ impl ServiceLayer {
     // 提交/待挂两集的投影收缩折进 `VmProjection` 落地臂 (VM 单写者自持),
     // 壳侧 components/sinks retain 仍读 `sessions_view` 现场。
 
-    // change workspace-kameo-migration (D3): `submit_action`（envelope ask +
-    // corr 台账）随操作台账蒸发 —— 用户动作经 `WorkspaceDomain::op` 命令
-    // 进 VM, VM 内 ask 服务（嵌入式回执）, 配对结构上成立。
+    // change workspace-kameo-migration (D3): 用户动作经 `WorkspaceDomain::op`
+    // 命令进 VM, VM 内 ask 服务（嵌入式回执）。
 
     /// 当前项目树镜像（视图/交树渲染源；快照克隆 —— actor 化后无驻留
     /// 引用可借）。注入覆盖优先（抗踩语义与旧 `tree_view_override` 逐字）。
@@ -896,8 +887,8 @@ impl ServiceLayer {
 
     // 切换清场已迁 `WorkspaceVM::clear_all_sessions`（change
     // merge-workspace-domain 3.4, B2 直调）—— 判决与发信都在 VM：读它
-    // 自持的投影、经注入的 `router` 直发 agent-service。本结构不再持
-    // 逐 id `KIND_CLOSE` 循环。
+    // 自持的投影、经注入的 `ClosePort` 直调 agent-service。本结构不再持
+    // 逐 id 关闭循环。
 }
 
 #[cfg(test)]
@@ -988,9 +979,7 @@ mod tests {
 
     /// change retire-router-vml 3.2 (design D2/D4): **直起换代钉** ——
     /// 六服务 bootstrap 即 `available`（登记件, 同步非事件）、agent
-    /// PushPort 双直订在场、watch 身份登记就位。原
-    /// `bootstrap_loads_core_fake_and_subscribes`（Catalog/状态事件/
-    /// core ask 通道）随机制退役（5.1 例外清单）。
+    /// PushPort 双直订在场、watch 身份登记就位。
     #[test]
     fn bootstrap_direct_starts_all_services() {
         let layer = ServiceLayer::bootstrap(None).expect("bootstrap");
@@ -1068,8 +1057,8 @@ mod tests {
     }
 
     // ---------- change lua-language-service-bus 2.3/2.4（clean-batch 改 actor 链路） ----------
-    // watch 握手时序 / corr 陈旧丢弃 / route_error 静默的钉随整对迁移下移
-    // 域 crate（lua vm/service 测试）——旧 envelope 台账退役，此处留真链路。
+    // watch 握手时序 / corr 陈旧丢弃 / route_error 静默的钉在域 crate
+    // （lua vm/service 测试）——此处留真链路。
 
     /// 端到端: 真服务真注入 → 推送直达 VM 快照口 (InProgress → Idle +
     /// 诊断带内), 成功路径零噪音; 搜索命中落镜像且 query 回显（零泵相位）。
@@ -1205,7 +1194,7 @@ mod tests {
     /// change solution-service task 2.2 验证 → workspace-kameo-migration
     /// (D2/D3): `open(path)` 单 ask 落镜像（watch 随首次 ask 自动握手）；
     /// create/configure 经 VM 命令 → typed push 直达镜像（含注册门控对
-    /// handoff 的收缩）。断言体零改写, 驱动缝从 envelope ask 换命令。
+    /// handoff 的收缩）。断言体零改写。
     #[test]
     fn solution_tree_changed_reaches_mirror() {
         use workspace_service::contract::{
@@ -1302,8 +1291,7 @@ mod tests {
     /// change agent-service task 3.1 (spec delta 场景 1 的 reply 路径):
     /// 控制回执 Err → notice 点名操作 + 无重复（change
     /// agent-sessions-kameo-migration 3.3 改代钉）：typed 命令 → VM ask →
-    /// `HandlerError` → 域效果 → bus_health。断言期望值零改写；驱动缝从
-    /// envelope submit 换命令（例外记 tasks 5.1）。
+    /// `HandlerError` → 域效果 → bus_health。断言期望值零改写。
     #[test]
     fn failed_control_reply_shows_notice() {
         use agent_service::contract::SessionId;
@@ -1370,8 +1358,7 @@ mod tests {
     }
 
     /// change retire-router-vml 4.2 (design D6): 状态拍换血 —— 采样源 =
-    /// **登记件快照** (原 pending/backlog/transport 三件随总线死), 脏门
-    /// 同款; 登记翻转 (崩溃 → error) 再采即唤醒。
+    /// **登记件快照**, 脏门同款; 登记翻转 (崩溃 → error) 再采即唤醒。
     #[test]
     fn bus_health_states_sample_from_registry() {
         let mut layer = ServiceLayer::bootstrap(None).expect("bootstrap");
@@ -1391,22 +1378,16 @@ mod tests {
     }
 
     /// change solution-git-worktree 5.2 → workspace-kameo-migration D3/D4:
-    /// git 完成事件改 typed push 直达 VM —— 旧 envelope 注入属**退役面**
-    /// （归 transport 桶不接、不落死信、不出 notice）；action_id 点名与
-    /// 文案断言随实现迁 `workspace-service::vm` 测试（VM 是 notice 的
-    /// 新产地），此处钉 layer 级：新通路的失败 notice 经效果队列出、
-    /// 以 action_id 为路由键。
+    /// git 完成事件 typed push 直达 VM；action_id 点名与文案断言随实现迁
+    /// `workspace-service::vm` 测试，此处钉 layer 级：失败 notice 经效果
+    /// 队列出、以 action_id 为路由键。
     #[test]
-    fn git_op_finished_envelope_is_retired_and_op_notices_name_action() {
+    fn git_op_finished_pushes_op_notices_naming_action() {
         use workspace_service::contract::ACTION_PULL;
 
         let dir = temp_scan("git-finished");
         let mut layer = ServiceLayer::bootstrap(None).expect("bootstrap");
-        // change retire-router-vml 3.2: 原 ① "旧 kind 注入零死信零 notice"
-        // 断言随 transport 结构性退役 (无 Listener/无死信面可注入) ——
-        // "退役面不出 notice" 由本测试 ② 的 typed 通路等价钉住。
-
-        // ② 新通路: 操作失败 → VM 效果以 action_id 点名 (D7 路由按 id)
+        // 新通路: 操作失败 → VM 效果以 action_id 点名 (D7 路由按 id)
         assert!(
             layer.workspace.op(
                 workspace_service::ActionInvoke {
@@ -1441,13 +1422,10 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// change solution-service → workspace-kameo-migration D3: 操作台账
-    /// （corr 配对）随 OpCall 嵌入式回执蒸发。change `retire-router-vml`
-    /// 3.2: 原 ③ "无 corr route_error 兜底文案" 随 service-routing 退役
-    /// （spec REMOVED: Router/死信/超时面全灭, 无注入面）。现钉:
-    /// ① 操作失败 → 效果以 action_id 点名（原支 1 的点名语义）;
-    /// ② 打开失败 → 落 `open_failure` 统一收口, **不出 notice**（原支 2
-    ///    "打开链路统一收口"语义）。
+    /// change solution-service → workspace-kameo-migration D3 + change
+    /// `retire-router-vml` 3.2: 现钉 ——
+    /// ① 操作失败 → 效果以 action_id 点名;
+    /// ② 打开失败 → 落 `open_failure` 统一收口, **不出 notice**。
     #[test]
     fn workspace_failures_name_actions_and_open_failure_stays_quiet() {
         use workspace_service::contract::ACTION_PULL;

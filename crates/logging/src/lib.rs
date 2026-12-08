@@ -14,8 +14,8 @@ mod entry;
 mod funnel;
 mod ring;
 
-// 自举诊断出口 (change retire-router-vml design D1: 自 service-core 迁入,
-// 全工作区唯一 stderr 豁免点语义不变)。
+// 自举诊断出口 (change retire-router-vml design D1: 全工作区唯一
+// stderr 豁免点)。
 pub use bootstrap::bootstrap_warn;
 pub use entry::LogEntry;
 pub use funnel::{Funnel, FunnelOptions, DEFAULT_KEEP, DEFAULT_MAX_SIZE};

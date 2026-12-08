@@ -724,7 +724,7 @@ mod tests {
         );
     }
 
-    /// task 3.3 wake 竞态（vml 半边）: **两道门** —— watcher 比对版本决定
+    /// task 3.3 wake 竞态: **两道门** —— watcher 比对版本决定
     /// notify, render 记录所绘版本; "wake 与 paint 之间落地的版本不丢":
     /// 读到的快照版本 >= 决策时所见, 记为 painted 后无需二次唤醒。
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

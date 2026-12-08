@@ -1,6 +1,5 @@
 //! `WorkspaceService`：workspace/solution 域的 **kameo actor**（change
-//! workspace-kameo-migration D1/D2/D3/D4；状态机自旧 Envelope 驱动版
-//! **原样搬壳**，原 `SolutionService`）。
+//! workspace-kameo-migration D1/D2/D3/D4，原 `SolutionService`）。
 //!
 //! 状态单份归属服务端：`items` = 已加载的 solution 配置真值；项目树/交树
 //! 快照由 [`Self::snapshot`] 现算（is_git 解析 + 注册门控）。
@@ -195,13 +194,13 @@ fn deliver_self(
     }
 }
 
-/// 后台任务句柄（git offload 投放口；原总线词汇 `TaskFuture` ——
-/// change `retire-router-vml` 5.1 中间层退役，形状逐字保留）。
+/// 后台任务句柄（git offload 投放口；change `retire-router-vml` 5.1
+/// 形状逐字保留）。
 pub(crate) type TaskFuture =
     std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>>;
 
 /// workspace/solution 域服务 actor（信箱顺序执行流 = 唯一写者；同步簿记 +
-/// 嵌入式回执，状态机语义逐字对齐旧 envelope 版）。
+/// 嵌入式回执）。
 pub struct WorkspaceService {
     /// 状态单份（design D7）：solution items 的真值（视图经快照镜像读取）。
     items: Vec<SolutionItem>,
@@ -386,7 +385,7 @@ impl WorkspaceService {
 
     /// 操作 — **写入口单点**（design D6；OpCall 嵌入式回执 D3）。
     /// action_id 服务未声明 → 立即回 `UnknownAction`；node 格式坏 →
-    /// 契约 bug（typed 通路以 `NoSuch`/`Git` 点名，不再有 envelope reject）。
+    /// 契约 bug（typed 通路以 `NoSuch`/`Git` 点名）。
     async fn on_op(&mut self, invoke: ActionInvoke, reply: oneshot::Sender<OpResult>) {
         match invoke.action_id.as_str() {
             ACTION_CREATE => self.on_create(&invoke, reply).await,
@@ -1126,7 +1125,7 @@ impl Message<Gate> for WorkspaceService {
 }
 
 
-/// 直起（change `retire-router-vml` design D2）：装载流程退役后的唯一起动面。
+/// 直起（change `retire-router-vml` design D2）：唯一起动面。
 ///
 /// - 有界信箱 `PreparedActor` + 裸 `handle.spawn`（无 supervision 链 ⇒
 ///   自动 restart 结构上不存在 —— 与工厂同款纪律, D3）；

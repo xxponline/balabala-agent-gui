@@ -129,6 +129,3 @@ pub struct CloseReq(pub SessionId);
 /// 会话投影事件（事件自带快照）。
 #[derive(Clone, Debug)]
 pub struct SessionsChanged(pub SessionView);
-
-/// 关闭动词的 Envelope kind（追踪/分发用，不依赖 TypeId，D5）。
-pub const KIND_CLOSE: &str = "close";

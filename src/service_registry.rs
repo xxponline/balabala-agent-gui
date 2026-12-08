@@ -9,7 +9,6 @@
 //!   `available` 只经显式重起（`Supervisor-only recovery`：只上报不拉起）；
 //! - 无 gpui / 无 tokio 依赖，可无头测。
 
-// TODO(retire-router-vml 3.2): bootstrap 接线即用 —— 3.2 完成后移除本行。
 #![allow(dead_code)]
 
 use std::collections::BTreeMap;

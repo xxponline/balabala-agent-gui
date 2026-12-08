@@ -621,9 +621,9 @@ impl TerminalApp {
         if self.service_layer.workspace_of(Some(cx)).workspace.is_none() {
             return; // 无工作区 (按钮本不该渲染)
         }
-        // change agent-sessions-kameo-migration D3: envelope ask + corr
-        // 台账退役 —— typed 命令直达 sessions VM (VM 内 ask 服务, 回执
-        // 配对结构自带); fail-fast 文案与旧 submit 同位同字。
+        // change agent-sessions-kameo-migration D3: typed 命令直达 sessions
+        // VM (VM 内 ask 服务, 回执配对结构自带); fail-fast 文案与旧 submit
+        // 同位同字。
         if self.service_layer.sessions.create(root.to_path_buf()) {
             self.kick_input_drain(cx); // 快泵: 回执尽快达
         } else {
@@ -846,7 +846,7 @@ impl TerminalApp {
         // 未就绪的过渡), configure → 开关反值, 其余动作无 args。
         let args = workspace_service::action_args(action_id, node, checked);
         // change workspace-kameo-migration (D3): 动作经 VM 命令 (VM 内 ask
-        // 服务, 嵌入式回执) —— envelope ask + corr 台账退役。
+        // 服务, 嵌入式回执)。
         let ok = self.service_layer.workspace.op(
             workspace_service::ActionInvoke {
                 node: Some(node.to_string()),
@@ -1462,8 +1462,8 @@ impl TerminalApp {
     /// 都经本函数, 节奏与"取到帧即停"判据不变。
     pub(crate) fn poll_sessions(&mut self, cx: &mut Context<Self>) -> bool {
         let mut changed = false;
-        // 效果直取 (change retire-router-vml 3.2): envelope 入站臂随
-        // `drain` 退役 —— sessions 域效果每拍必取 (空拍也取件)。
+        // 效果直取 (change retire-router-vml 3.2): sessions 域效果每拍必取
+        // (空拍也取件)。
         self.service_layer.dispatch(Some(&mut *cx));
         // change agent-sessions-kameo-migration D1: sessions 投影/回执不再
         // 经泵入站 (PushPort 直订 VM) —— 版本翻转即本拍有数据变化, 沿用
@@ -1476,8 +1476,7 @@ impl TerminalApp {
         // change retire-router-vml 4.2 (design D6 + spec debug-console
         // MODIFIED): 状态拍与 actor 计数拍迁 threads section **可见时**
         // 路径 (与 sample_env 同门同脏门 —— "Values sampled only while
-        // visible") —— 原每拍泵采样退役; pending/backlog 字段随
-        // Router/Listener 死亡, 不再采样。
+        // visible")。
         // change workspace-kameo-migration: `advance_open` 三段轮询退役 ——
         // 打开/操作结局经 VM 效果队列在此取件 (泵拍节奏与旧轮询等价,
         // notice/弹框时序不变; 面板重绘由 wake 版本门另管)。
@@ -2457,10 +2456,9 @@ pub(crate) mod tests {
     }
 
     /// task 2.5 验证：数据面直连——键入本地成帧、Enter 提交 prompt 经
-    /// commander 往返、stub 流式回包渲染；全程**无 envelope 承载事件/按键**
-    /// （router trace 零 `input.*`，send_key kick 未触发）。
+    /// commander 往返、stub 流式回包渲染；事件与按键全走 commander 数据面。
     #[gpui_kit::test]
-    fn embed_data_plane_bypasses_envelope(cx: &mut TestAppContext) {
+    fn embed_data_plane_is_direct(cx: &mut TestAppContext) {
         use std::time::Duration;
 
         cx.update(gpui_kit::init);
@@ -2534,12 +2532,8 @@ pub(crate) mod tests {
         let wire = fs::read_to_string(ws_path.join("pi-cmds.log")).unwrap_or_default();
         assert!(
             wire.contains(r#""type":"prompt""#) && wire.contains("hi"),
-            "prompt 行携带键入字符 (commander 直达, 零 envelope 中转): {wire}"
+            "prompt 行携带键入字符 (commander 直达): {wire}"
         );
-
-        // change retire-router-vml 3.2: 原 3) "router trace 零 input.*"
-        // 断言随 Router/trace 结构性退役 (无 trace 面可查 —— 数据面不经
-        // envelope 由 envelope 本身消亡兑现, 5.1 例外清单)。
     }
 
     /// task 3.1 验证（spec: 组件-会话绑定与常驻切换 / Switching preserves
@@ -3315,9 +3309,6 @@ pub(crate) mod tests {
         assert_eq!(rendered(cx), appearance, "System 跟随外观热重绘");
         assert_eq!(snap(cx), base, "全程会话不重启");
 
-        // change retire-router-vml 3.2: 原 "trace 零 theme 消息" 断言随
-        // Router/trace 结构性退役 (无 trace 面可查; 无注入由 wire 连续
-        // 断言保真, 5.1 例外清单)。
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_file(&pref_path);
     }
@@ -4423,8 +4414,8 @@ pub(crate) mod tests {
         // 服务回 "no workspace bound" 失败
         let path = std::env::temp_dir().join(format!("lbl-fail-{}", std::process::id()));
         app_entity.update(cx, |app, _cx| {
-            // change workspace-kameo-migration (D3): envelope ask → VM 命令
-            // (VM 内 ask 服务, 嵌入式回执) —— label 只进文案的语义不变。
+            // change workspace-kameo-migration (D3): 动作经 VM 命令 (VM 内
+            // ask 服务, 嵌入式回执) —— label 只进文案的语义不变。
             let ok = app.service_layer.workspace.op(
                 workspace_service::ActionInvoke {
                     node: None,
@@ -4481,8 +4472,8 @@ pub(crate) mod tests {
         let target = ws.join("newproj");
         fs::create_dir_all(&target).unwrap();
         app_entity.update(cx, |app, _cx| {
-            // change workspace-kameo-migration (D3): envelope ask → VM 命令
-            // (VM 内 ask 服务, 嵌入式回执) —— label 只进文案的语义不变。
+            // change workspace-kameo-migration (D3): 动作经 VM 命令 (VM 内
+            // ask 服务, 嵌入式回执) —— label 只进文案的语义不变。
             let ok = app.service_layer.workspace.op(
                 workspace_service::ActionInvoke {
                     node: None,
@@ -6200,7 +6191,7 @@ pub(crate) mod tests {
     /// 虽走到清场分支, 但全程未建会话 (发 0 条), 清场行为无人钉。这里建两个
     /// 真实会话再切走, 断言 (a) 旧 id 从投影消失 (agent 真关了会话并回推
     /// 投影消失), (b) 每个 id 恰发一条 close 命令 → sessions 域 (typed
-    /// 命令口 op_sends 计数; envelope trace 随通路退役 —— 5.1 例外)。
+    /// 命令口 op_sends 计数)。
     #[gpui_kit::test]
     fn switching_workspace_clears_old_sessions(cx: &mut TestAppContext) {
         use agent_service::contract::SessionStatus;
@@ -6281,8 +6272,7 @@ pub(crate) mod tests {
         );
 
         // (b) 每个 id 恰发一条 close 命令 → sessions 域 (typed 通路的投递
-        // 计数; router 出站 trace 随 envelope 清场退役 —— 驱动缝换代记
-        // tasks 5.1, 断言期望值 2 零改写)。
+        // 计数, 断言期望值 2 零改写)。
         let close_after = cx.update(|cx| {
             app_entity.read(cx)
                 .service_layer

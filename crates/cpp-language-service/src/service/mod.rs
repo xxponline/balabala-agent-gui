@@ -589,7 +589,7 @@ impl CppIndexService {
 
 
 
-/// 直起（change `retire-router-vml` design D2）：装载流程退役后的唯一起动面。
+/// 直起（change `retire-router-vml` design D2）：唯一起动面。
 ///
 /// - 有界信箱 `PreparedActor` + 裸 `handle.spawn`（无 supervision 链 ⇒
 ///   自动 restart 结构上不存在 —— 与工厂同款纪律, D3）；

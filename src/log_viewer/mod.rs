@@ -49,9 +49,9 @@ const PANEL_TRIM_TO: usize = 5_000;
 pub struct OpenLogViewer;
 
 /// 严重度序（**显示**过滤用，数字越大越严重）：TRACE=1 .. ERROR=5。
-/// 与记录级别判别值同构（1=Error..5=Trace，数字越大越轻；原
-/// `LogRecordArgs::level` 随中间层退役, change retire-router-vml 5.1）
-/// 方向相反——两套编码各自文档化，勿混用。
+/// 入参为 `log` 级别名（`"TRACE"`..`"ERROR"`）；历史数值编码
+/// （`LogRecordArgs::level`）已退役, change retire-router-vml 5.1,
+/// 勿混用。
 pub fn severity_rank(level: &str) -> u8 {
     match level {
         "TRACE" => 1,

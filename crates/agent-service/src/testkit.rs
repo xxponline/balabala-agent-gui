@@ -1,7 +1,6 @@
 //! crate 内单测替身：会话桩 [`StubSession`] + [`stub_factory`]（各测试共用）。
 //!
-//! change agent-sessions-kameo-migration 2.3：`TestMessaging`/`test_ctx`
-//! （service-core 出站信封捕获）随旧 `Service` impl 退役 —— 断言面换
+//! change agent-sessions-kameo-migration 2.3：断言面用
 //! [`crate::service::PushCore`] 推口记录器。
 
 #![allow(dead_code)] // 见上: 测试消费的预置件按需取用

@@ -831,8 +831,7 @@
         );
 
         // 故障注入: kill asset 服务 actor (VM 持旧句柄 ⇒ ask 即时失败)
-        // —— change retire-router-vml: 原 `manager.unload(asset_id)` 的
-        // 直起等价缝 (5.1 例外清单)。
+        // —— change retire-router-vml: 直起等价的故障注入缝。
         app.update(cx, |app, _cx| {
             app.service_layer.kill_asset_for_test();
         });

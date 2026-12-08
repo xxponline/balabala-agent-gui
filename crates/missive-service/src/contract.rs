@@ -11,8 +11,8 @@
 //! actor 通路（clean-batch design D5）：操作 = `OpCall`（嵌入式回执通道，
 //! D3 同款 —— 存储 offload 不阻塞信箱，spec "Message handler never blocks
 //! on storage"）；读视图 = `GetState` ask；订阅 = `WatchReq` 携 `VmHandle`
-//! 推口；绑定 = `SetWorkspaceReq` tell。旧 Envelope kind 常量退役，仅留
-//! 六个**操作 id**（结构化调用面的下拉键，非总线 kind）。
+//! 推口；绑定 = `SetWorkspaceReq` tell。六个**操作 id** 是结构化调用面
+//! 的下拉键（非总线 kind）。
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};

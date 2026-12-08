@@ -1,6 +1,5 @@
-//! 失败 notice 小件 (change `retire-router-vml` D5 归位: 自
-//! `view-model-layer::push_notice` 沉淀 shell helper —— merge 终局注记
-//! "共享小件沉淀 shell, 不复活层")。
+//! 失败 notice 小件 (change `retire-router-vml` D5 归位: 沉淀 shell
+//! helper —— merge 终局注记 "共享小件沉淀 shell, 不复活层")。
 
 /// 一条失败提示：`(路由键, 文案)`。路由键可空（点名操作时非空）。
 pub type Notice = (Option<String>, String);

@@ -5,7 +5,7 @@
 //! actor 通路（clean-batch design D3/D4）：注入/配置 = ask（受理/拒绝
 //! 直答）；搜索 = **嵌入式回执通道**（`SearchCall` tell + oneshot，读线程
 //! 应答经 actor 配对直答，信箱不阻塞）；订阅 = `WatchReq` 携 `VmHandle`
-//! 推口；状态推送 = `IndexChanged` typed tell。旧 Envelope kind 常量退役。
+//! 推口；状态推送 = `IndexChanged` typed tell。
 
 use std::path::PathBuf;
 use std::sync::Arc;

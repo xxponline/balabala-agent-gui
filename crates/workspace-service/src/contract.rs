@@ -1,8 +1,8 @@
 //! 消息契约（design D1/D5）：kind 常量与载荷类型——GUI 与 `SolutionService`
 //! 之间唯一的共享词汇。形态对齐 `agent_service::contract`：全部类型宿主同
 //! 二进制（非 dylib 边界），载荷经 `Payload::Typed(Arc<..>)` 零拷贝透传
-//! （typed 通路；change `retire-router-vml` D1：`Payload` 自 service-core
-//! 迁 `contracts`）；
+//! （typed 通路；change `retire-router-vml` D1：`Payload` 承载于
+//! `contracts` crate）；
 //! 仅 **solutions 文件契约**（`balabala.solutions.json`）走 serde（design D8）。
 
 use std::path::{Path, PathBuf};
@@ -616,7 +616,7 @@ pub type OpResult = Result<TreeSnapshot, OpError>;
 
 // ---------- 观察（服务 → VM，typed tell） ----------
 
-/// watch 握手（actor 通路携带**推口**；原 envelope 版靠信封 `from` 身份）。
+/// watch 握手（actor 通路携带**推口**）。
 /// 首次订阅即推全量快照（GUI 镜像冷启动零回程）。
 #[derive(Clone)]
 pub struct WatchReq {
@@ -679,10 +679,9 @@ pub trait PushPort: Send + Sync + 'static {
 pub struct VmHandle(pub Arc<dyn PushPort>);
 
 /// 清场端口（B2：workspace VM 直调 agent-service 的类型擦除边 —— 依赖
-/// 方向钉死，service crate 不依赖 service-manager 也不依赖 agent-service）。
+/// 方向钉死，service crate 不依赖 agent-service）。
 ///
-/// change agent-sessions-kameo-migration D6：shell 实现已从
-/// 旧 Router+地址+envelope 实现改为 **typed 命令**
+/// change agent-sessions-kameo-migration D6：shell 侧经 **typed 命令**
 /// （`SessionsDomain::close` → VM ask `AgentService`，句柄随实例重建
 /// 自愈）；trait 保留为依赖方向的类型擦除缝。
 pub trait ClosePort: Send + Sync + 'static {
@@ -718,12 +717,6 @@ where
         let _ = self.tell(event).try_send();
     }
 }
-
-// ---------- kind 常量（Envelope.kind）—— 退役 ----------
-//
-// change workspace-kameo-migration: 旧 Envelope 入口随整对迁移退役，
-// kind 常量一并删除（task 4.2 收口：`rg KIND_LOAD` 零活残留）。
-// typed 消息见上方 Open/OpCall/GetTree/WatchReq。
 
 /// 仓库状态（change solution-git-sync design D4）——行内徽标语义。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1114,7 +1107,7 @@ mod tests {
     /// 形态为**无 corr 的 tell**（design D1: 原 corr 已销账, 带 corr
     /// 迟到 = 死信 "late or unknown reply"）。
     #[test]
-    fn git_op_finished_payload_round_trips_and_envelope_has_no_corr() {
+    fn git_op_finished_payload_round_trips() {
         let done = GitOpFinished {
             action_id: ACTION_PUSH.to_string(),
             target: "/a/foo".into(),

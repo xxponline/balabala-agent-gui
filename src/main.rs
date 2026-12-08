@@ -30,9 +30,9 @@ mod log_viewer;
 mod console_surface;
 mod shell;
 mod theme_preference;
-// 签账本域 (change retire-router-vml 3.4 归位, 原 vml domains/tabs.rs)
+// 签账本域 (change retire-router-vml 3.4 归位)
 mod tabs_vm;
-// VM 生命周期 spec 无头钉 (retire-router-vml 3.4 自 vml tests 迁入)
+// VM 生命周期 spec 无头钉 (retire-router-vml 3.4)
 #[cfg(test)]
 mod vm_lifecycle_tests;
 mod test_kit; // 共享测试样板 (task 4.2, cfg(test))

@@ -1,6 +1,6 @@
 //! `Workspace` 实体的再导出缝（change merge-workspace-domain 2.1）。
 //!
-//! `Workspace` 类型本体在 `view-model-layer`（模型区, 零 gpui, 它是
+//! `Workspace` 类型本体在 `workspace-service::vm`（模型区, 零 gpui,
 //! `WorkspaceVM` 的字段类型）；此处只留路径兼容 —— 主 crate 使用点
 //! （`crate::workspace::Workspace`）零改动。
 //!

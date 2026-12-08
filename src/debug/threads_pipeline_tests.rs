@@ -1,5 +1,5 @@
-//! threads/pipeline section 无头契约 (task 7.2; retire-router-vml 换血:
-//! pending/积压行随总线退役 → 四项): 已知四项 → 断言渲染;
+//! threads/pipeline section 无头契约 (task 7.2; retire-router-vml 换血
+//! 至四项): 已知四项 → 断言渲染;
 //! `threads: None` → unavailable; **不可见即不采样** (OS 查询
 //! 调用计数探针: 可见时涨 / 切走冻结 / 关闭冻结)。
 //!
@@ -188,14 +188,14 @@ fn renders_metrics_unavailable_and_invisible_stops_sampling(cx: &mut TestAppCont
             "字段行须渲染: {row}\n实际 texts={texts:?}"
         );
     }
-    // spec delta 场景 "Retired bus metrics are gone": 退役行不渲染。
+    // spec 场景 "Retired bus metrics are gone": 退役行不渲染。
     assert!(
         !texts.iter().any(|t| t.contains("pending=")),
-        "pending 行已随 Router 退役, 不得渲染: {texts:?}"
+        "pending 行不得渲染: {texts:?}"
     );
     assert!(
         !texts.iter().any(|t| t.contains("listener积压=")),
-        "listener 积压行已随 Listener 退役, 不得渲染: {texts:?}"
+        "listener 积压行不得渲染: {texts:?}"
     );
     let joined = texts.join("\n");
     let values = [

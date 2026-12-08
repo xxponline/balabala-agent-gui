@@ -195,8 +195,8 @@ mod tests {
     /// D15 修正 2 验收: 置顶/去重/封顶判决在纯函数内完成, 磁盘零参与
     /// (返回整表是给壳落盘的"回灌回程")。
     ///
-    /// change merge-workspace-domain 2.2 自 vml `domains/workspace.rs`
-    /// 迁入 —— B 类数据出列 VM, 判决归 `push_mru`。前两断言逐字平移;
+    /// change merge-workspace-domain 2.2：B 类数据出列 VM, 判决归
+    /// `push_mru`。前两断言逐字平移;
     /// 后两断言仅 subject 绑定随 API 适配 (期望值逐字, 见 tasks 验收总纲
     /// 例外口径)。
     #[test]

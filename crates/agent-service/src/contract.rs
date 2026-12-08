@@ -1,6 +1,5 @@
 //! 消息契约（design D3）：typed 消息载荷——GUI 与 `AgentService` actor
-//! 之间唯一的共享词汇。change agent-sessions-kameo-migration：envelope
-//! kind 常量面（`KIND_*`）随旧 `Service` impl 退役 —— kameo
+//! 之间唯一的共享词汇。change agent-sessions-kameo-migration：kameo
 //! `Message<M>` 由接收方 actor 实现（handler/Reply 同处 `service`）。
 //! 除跨域共享件（会话投影，change workspace-kameo-migration D7 迁
 //! `contracts::shared`，下方 re-export 保路径）外，全部类型宿主同二进制
@@ -31,9 +30,8 @@ pub use contracts::shared::{SessionId, SessionInfo, SessionStatus, SessionView};
 
 // ---------- 控制（GUI → 服务，typed ask，D3） ----------
 //
-// change agent-sessions-kameo-migration：`SelectReq`/`CreateReq` 载荷面
-// 随 envelope 通路退役 —— 控制消息 [`Select`]/[`Create`]/[`Close`]/
-// [`Attach`] 直载字段；回执 = handler 返回 `ControlResult<_>`。
+// change agent-sessions-kameo-migration：控制消息 [`Select`]/[`Create`]/
+// [`Close`]/[`Attach`] 直载字段；回执 = handler 返回 `ControlResult<_>`。
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SelectOk;
@@ -49,9 +47,8 @@ pub struct ControlErr(pub String);
 /// 控制回执：`Result<Ok, ControlErr>`（typed ask 的 handler 返回面）。
 pub type ControlResult<T> = Result<T, ControlErr>;
 
-/// 控制操作类别（change agent-sessions-kameo-migration D3：自
-/// `view-model-layer::CtrlOp` 迁入 —— 控制面词汇归服务域；vml 原路径
-/// re-export 保既有 use 零改写）。
+/// 控制操作类别（change agent-sessions-kameo-migration D3：控制面词汇
+/// 归服务域）。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum CtrlOp {
     Select,
@@ -97,7 +94,7 @@ pub struct Attach(pub AttachReq);
 
 // ---------- attach 配对（embed-gpui-agent-terminal task 2.3, design D4） ----------
 
-/// attach 请求：GUI 登记组件侧身份（控制面，envelope ask）。
+/// attach 请求：GUI 登记组件侧身份（控制面，typed ask）。
 #[derive(Clone)]
 pub struct AttachReq {
     /// 目标会话。

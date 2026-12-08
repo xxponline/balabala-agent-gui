@@ -8,8 +8,7 @@
 //! 3. **`sessions_view` 会话数**;
 //! 4. **actor 通路计数** (按域归因; clean-batch task 5.1)。
 //!
-//! change `retire-router-vml` (spec debug-console MODIFIED): 原
-//! `pending=` / `listener积压=` 两行随 Router/Listener 退役 —— **退役行
+//! change `retire-router-vml` (spec debug-console MODIFIED): **退役行
 //! 不渲染**; 登记件状态 (`sample_states`) 采样入 VM 但不占行文 (debug
 //! 面板只读 VM 快照, 不持 transport 句柄 —— spec *Debug introspection
 //! also goes through a view-model*)。
@@ -70,8 +69,7 @@ fn from_vm(vm: &crate::service_layer::bus_health::BusHealthVM) -> Snapshot {
 
 /// 四行文 — 渲染与测试断言同源 (值内嵌行文; 测试另按注入值独立再断)。
 /// 末行 = actor 路计数按域展开 (change clean-batch task 5.1: 四域
-/// 失败可见, 语义等价旧总线死信读数、来源换位)。`pending=`/
-/// `listener积压=` 行随总线退役删除 (retire-router-vml, spec 授权)。
+/// 失败可见, 语义等价旧总线死信读数、来源换位)。
 fn rows(s: &Snapshot) -> [String; 4] {
     let actor_line = if s.actor_counts.is_empty() {
         "actor通路: (未采样)".to_string()
@@ -163,8 +161,8 @@ impl ThreadsPipelineSection {
             app.service_layer.sample_env(Some(cx), threads, dropped, sessions);
             // change retire-router-vml 4.2 (design D6): 状态拍 + actor
             // 计数拍同门回灌 (spec debug-console: "Values SHALL be sampled
-            // only while the section is visible") —— 原每拍泵采样退役;
-            // 脏门在 VM 内, 与环境拍同款。
+            // only while the section is visible") —— 脏门在 VM 内,
+            // 与环境拍同款。
             let states = app.service_layer.registry.snapshot();
             app.service_layer.sample_states(Some(cx), &states);
             let ac = app.service_layer.asset.counters();

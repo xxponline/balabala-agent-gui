@@ -1,12 +1,11 @@
 //! task 4.4 (D21): VM 生命周期 spec 场景的无头钉 —— spec 措辞逐条对号:
-//! - view-model-layer spec "An in-flight operation outlives its originating
+//! - view-model spec "An in-flight operation outlives its originating
 //!   view": 面板全关, 在途回执照样配对落镜像, 零丢失;
 //! - center-tabs "A user close drops the ledger entry" / "A close reported
 //!   twice is harmless" / "A drag reorders without being fought"。
 //!
-//! change `retire-router-vml` 3.4: 自 `view-model-layer/tests/
-//! lifecycle.rs` 迁主 crate (vml 门面退役) —— 断言逐字零改写, 仅 import
-//! 改道 (原 `tests/` 集成位随门面消亡)。
+//! change `retire-router-vml` 3.4: 迁主 crate —— 断言逐字零改写,
+//! 仅 import 改道。
 
 use missive_service::contract::ClaimReq;
 use missive_service::ops::ParsedRequest;

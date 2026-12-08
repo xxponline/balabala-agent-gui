@@ -1,6 +1,5 @@
 //! `AgentService`：进程内会话服务的 **kameo actor**（change
-//! agent-sessions-kameo-migration D1/D3/D4/D5；状态机自旧 Envelope 驱动版
-//! **原样搬壳**，注册表/名额/三态/配对逻辑零改）。
+//! agent-sessions-kameo-migration D1/D3/D4/D5）。
 //!
 //! ## actor 通路形态（workspace/asset 模板）
 //! - 写只在自身信箱顺序执行流（单写者，无锁）；
@@ -127,8 +126,7 @@ pub struct AgentService {
 }
 
 impl AgentService {
-    /// 以给定会话工厂构造（actor `on_start` 与测试直构共用；不带 ctx ——
-    /// 旧 `ServiceCtx` 出站面随 Envelope 通路退役）。
+    /// 以给定会话工厂构造（actor `on_start` 与测试直构共用；不带 ctx）。
     pub fn with_session_factory(factory: SessionFactory) -> Self {
         Self {
             factory,
@@ -753,8 +751,7 @@ mod tests {
 
     /// task 2.6b 验证: 状态轮询随 actor 起（25ms typed 自投）—— 不手动
     /// 投 `StatusTick`，注入输出后徽章自行翻 `Running`（轮询在跑的
-    /// 行为钉；原"宿主 runtime 130ms 收 tick 信封"机制钉随 Envelope 通路
-    /// 退役，驱动缝换代记 tasks 5.1）。
+    /// 行为钉）。
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn status_loop_emits_ticks_on_host_runtime() {
         let script = Arc::new(Mutex::new(StubScript::default()));

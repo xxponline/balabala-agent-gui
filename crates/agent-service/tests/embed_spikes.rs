@@ -136,7 +136,7 @@ fn s3_blocking_tell_from_plain_thread() {
 /// S4 结论：回执三件（`ActorRef<RpcActor>` / `CommandSender` /
 /// `serde_json::Value`）满足 `Payload::Typed` 的 `Any + Send + Sync` 约束
 /// ——编译探针即断言。`std::sync::mpsc::Receiver<ClientEvent>` **非 Sync**
-/// 过不了 Payload → 事件接收端不走 envelope（design D4 分域：组件经
+/// 过不了 Payload → 事件接收端不经 `Payload` 通路（design D4 分域：组件经
 /// `actor.tell(Subscribe)` 自订阅取得），与上游 `from_parts` 形态一致。
 #[test]
 fn s4_receipt_types_fit_payload() {
