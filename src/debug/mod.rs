@@ -100,7 +100,7 @@ pub fn register_builtin() {
         title: "lua-index",
         factory: |_, cx, app, handles| {
             cx.new(|cx| {
-                view_model_layer::types::lua::LuaIndexView::new(cx, crate::shell::AppLuaHost::new(app, handles.clone()))
+                lua_language_service::LuaIndexView::new(cx, crate::shell::AppLuaHost::new(app, handles.clone()))
             })
             .into()
         },
@@ -112,7 +112,7 @@ pub fn register_builtin() {
         title: "cpp-index",
         factory: |_, cx, app, handles| {
             cx.new(|cx| {
-                view_model_layer::types::cpp::CppIndexView::new(cx, crate::shell::AppCppHost::new(app, handles.clone()))
+                cpp_language_service::CppIndexView::new(cx, crate::shell::AppCppHost::new(app, handles.clone()))
             })
             .into()
         },
@@ -125,7 +125,7 @@ pub fn register_builtin() {
         title: "missives",
         factory: |_, cx, app, handles| {
             cx.new(|cx| {
-                view_model_layer::types::missive::MissivesDebugView::new(
+                missive_service::MissivesDebugView::new(
                     cx,
                     crate::shell::AppMissivesDebugHost::new(app, handles.clone()),
                 )
@@ -163,7 +163,7 @@ impl TerminalApp {
         // task 3.5 (D8): dedup 表与 hand-add 链路退役 —— 开签唯一实现 =
         // 账本记一笔; 未登记 id 由建面器落 None 兜住 (同今 no-op 语义)。
         self.open_tab(
-            view_model_layer::TabKind::DebugSection,
+            crate::tabs_vm::TabKind::DebugSection,
             id.to_string(),
             window,
             cx,
@@ -178,7 +178,7 @@ impl TerminalApp {
     /// 任务里拿不到 `&mut Context<TerminalApp>`)。
     pub fn is_section_visible(&self, cx: &App, id: &str) -> bool {
         // task 3.5: dedup 读表 → 账本成员 + site 句柄 (判据逐字不变)
-        let Some(panel) = self.tab_panel_id(view_model_layer::TabKind::DebugSection, id, cx) else {
+        let Some(panel) = self.tab_panel_id(crate::tabs_vm::TabKind::DebugSection, id, cx) else {
             return false; // 未开/已关 — 账本无成员即不可见
         };
         let area = self.dock_area.read(cx);

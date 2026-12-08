@@ -36,7 +36,14 @@ fn rust_log_env_overrides_default_spec() {
         assert_eq!(resolved, expect, "RUST_LOG 覆盖 / cfg 默认回落");
         return;
     }
-    let default_expect: &str = if cfg!(debug_assertions) { "debug" } else { "info" };
+    // change retire-router-vml: 默认档含 kameo 细化 (actor 的 INFO 级
+    // span chatter — lifecycle/handle_message — 滤至 warn+, debug/release
+    // 两侧同语义)。
+    let default_expect: &str = if cfg!(debug_assertions) {
+        "debug,kameo=warn"
+    } else {
+        "info,kameo=warn"
+    };
 
     // 无 RUST_LOG → cfg 默认（debug=Debug / release=Info）
     let out = run_child(

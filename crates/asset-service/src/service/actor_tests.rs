@@ -12,11 +12,10 @@ use crate::contract::{
     AssetRegistration, AssetState, GetState, ModuleRegistration, CrashProbe, ProjectRegistration,
     PushPort, TreeChanged, VmHandle, WatchReq,
 };
-use crate::service::{asset_actor_for, asset_service_factory, AssetService, Fill, Gate};
+use crate::service::{spawn_service, AssetService, Fill, Gate};
 use kameo::actor::{ActorRef, PreparedActor};
 use kameo::error::ActorStopReason;
 use kameo::mailbox;
-use service_core::{Address, Envelope, Payload, RuntimeToken, ServiceCtx};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -156,118 +155,6 @@ async fn actor_panic_is_terminal_not_restarted() {
     );
 }
 
-/// 适配壳把 actor 死讯**重放**为 driver 任务 panic —— 即既有
-/// **上报接缝**（task 1.2 的 asset 侧半边）：工厂把 actor 生命周期交
-/// `Messaging::spawn_task` —— 该 future 在 actor panic 时**自身 panic**
-/// （= 真实 `ServiceHandle::spawn_task` 里 `watch_for_crash` 观察的
-/// JoinErr 入口；supervisor 落 `error` 的端到端半边由 service-manager
-/// flow_tests 的 `task_1_2_*` 用真实 manager 钉死）。
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn factory_report_task_panics_on_actor_death() {
-    let cap = Arc::new(Capture::default());
-    let id = service_core::InstanceId(555);
-    let ctx = ServiceCtx {
-        instance: id,
-        service: "asset".to_string().into(),
-        messaging: cap.clone(),
-        runtime_token: Arc::new(RtToken(tokio::runtime::Handle::current())),
-        log: Default::default(),
-    };
-    let mut adapter = asset_service_factory(ctx);
-    adapter.start().expect("start 即 ok (无外部依赖)");
-    let actor = asset_actor_for(id).expect("工厂登记句柄");
-    let report = cap.take_task().expect("工厂必须经 spawn_task 交 actor 生命周期");
-    let join = tokio::spawn(report);
-
-    // 崩溃注入 (typed tell, 零信封)
-    actor.tell(CrashProbe).try_send().unwrap();
-
-    let join_err = tokio::time::timeout(Duration::from_secs(5), join)
-        .await
-        .expect("上报臂应随 actor 死讯收敛")
-        .expect_err("上报 future 必须 panic (→ watch_for_crash 的 JoinErr)");
-    assert!(join_err.is_panic(), "须是 panic, 实为 {join_err:?}");
-    assert!(!actor.is_alive(), "只上报, 不自动拉起 (D3/D7)");
-}
-
-/// 捕获 `spawn_task` 投递的 actor 生命周期 future（真实 ServiceHandle 的
-/// spawn_task 会把它交给层 runtime + `watch_for_crash` 监视）。
-#[derive(Default)]
-struct Capture {
-    tasks: Mutex<Vec<service_core::TaskFuture>>,
-}
-
-impl Capture {
-    fn take_task(&self) -> Option<service_core::TaskFuture> {
-        self.tasks.lock().expect("capture poisoned").pop()
-    }
-}
-
-impl service_core::Messaging for Capture {
-    fn instance_id(&self) -> service_core::InstanceId {
-        service_core::InstanceId(0)
-    }
-    fn self_address(&self) -> Address {
-        Address::instance(service_core::InstanceId(0))
-    }
-    fn tell(&self, _env: Envelope) -> Result<(), service_core::RouteError> {
-        Ok(())
-    }
-    fn call(&self, _env: Envelope) -> service_core::CallFuture {
-        Box::pin(std::future::ready(Err(service_core::RouteError::NoSuchRoute)))
-    }
-    fn reply(
-        &self,
-        _req: &Envelope,
-        _kind: &'static str,
-        _payload: Payload,
-    ) -> Result<(), service_core::RouteError> {
-        Ok(())
-    }
-    fn reject(&self, _env: &Envelope) -> Result<(), service_core::RouteError> {
-        Ok(())
-    }
-    fn spawn_task(&self, fut: service_core::TaskFuture) {
-        self.tasks.lock().expect("capture poisoned").push(fut);
-    }
-}
-
-/// runtime_token 载体的真实句柄在位时工厂可用（旧
-/// `factory_instance_starts_on_a_real_runtime` 的继任）。
-#[tokio::test]
-async fn factory_requires_and_uses_host_runtime() {
-    let id = service_core::InstanceId(556);
-    let cap = Arc::new(Capture::default());
-    let ctx = ServiceCtx {
-        instance: id,
-        service: "asset".to_string().into(),
-        messaging: cap.clone(),
-        runtime_token: Arc::new(RtToken(tokio::runtime::Handle::current())),
-        log: Default::default(),
-    };
-    let mut adapter = asset_service_factory(ctx);
-    assert!(adapter.start().is_ok());
-    // 真实 ServiceHandle 的 spawn_task 即"交层 runtime 驱动"; 这里手动代跑
-    let _drive = tokio::spawn(cap.take_task().expect("actor 生命周期已交 spawn_task"));
-    let actor = asset_actor_for(id).expect("装载期登记");
-    let snap = actor.ask(GetState).await.unwrap();
-    assert_eq!(snap.state, AssetState::Empty);
-    // 适配壳 drop = 实例离场: 句柄摘除 + actor 停 (unload 语义, D8)
-    drop(adapter);
-    tokio::time::sleep(Duration::from_millis(30)).await;
-    assert!(asset_actor_for(id).is_none(), "drop 即摘句柄");
-    assert!(!actor.is_alive(), "适配壳离场不得留活 actor");
-}
-
-/// `ServiceCtx::runtime_token` 的 asset-service 侧载体（与
-/// service-manager::HostHandle 同布局; core 不依赖 tokio 故走裸指针）。
-struct RtToken(tokio::runtime::Handle);
-
-impl RuntimeToken for RtToken {
-    fn handle_ptr(&self) -> *const () {
-        &self.0 as *const tokio::runtime::Handle as *const ()
-    }
-}
 
 // ---------------- task 2.1/2.3: typed 链路端到端 ----------------
 
@@ -358,4 +245,47 @@ async fn typed_watch_register_chain_end_to_end() {
     assert_eq!(p.count(), before, "输入未变不得发布");
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---------------- change retire-router-vml 2.1: 直起面 ----------------
+
+/// 直起成功 → 句柄可用（typed ask 往返）；未崩溃 → `on_crash` 不触发
+/// （正常停 / kill 同样零动作）。
+#[tokio::test]
+async fn spawn_service_yields_usable_handle() {
+    let handle = tokio::runtime::Handle::current();
+    let (tx, mut rx) = tokio::sync::oneshot::channel::<()>();
+    let me = spawn_service(&handle, move || {
+        let _ = tx.send(());
+    })
+    .expect("直起成功");
+    me.ask(GetState).await.expect("句柄可用: typed ask 往返");
+    assert!(rx.try_recv().is_err(), "正常运行不得触发 on_crash");
+
+    me.kill(); // 正常停 (kill) —— 同样零动作
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(rx.try_recv().is_err(), "正常停止不得触发 on_crash");
+}
+
+/// 崩溃注入 → `on_crash` 回调必达 + 终态不复活
+/// （`Supervisor-only recovery`: 只上报不拉起, D4）。
+#[tokio::test]
+async fn spawn_service_reports_crash_via_callback() {
+    let handle = tokio::runtime::Handle::current();
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    let me = spawn_service(&handle, move || {
+        let _ = tx.send(());
+    })
+    .expect("直起成功");
+    me.ask(GetState).await.expect("句柄可用");
+    me.tell(CrashProbe).try_send().expect("崩溃注入受理");
+
+    tokio::time::timeout(Duration::from_secs(2), rx)
+        .await
+        .expect("崩溃 → on_crash 必达")
+        .expect("回调已发");
+    assert!(
+        !me.is_alive(),
+        "崩溃即终态, 无自动复活 (Supervisor-only recovery)"
+    );
 }

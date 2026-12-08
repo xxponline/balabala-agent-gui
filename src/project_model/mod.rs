@@ -11,8 +11,8 @@
 //! 行为契约: openspec/specs/project-model/spec.md。
 
 // task 2.10 (D26) 一刀两断:
-// - `Project`/`Module` 数据模型 → 模型区 (`view_model_layer::project`),
-//   此处只留 re-export 缝 (迁移期主 crate 使用点零改路径)。
+// - `Project`/`Module` 数据模型 → `model.rs` (change retire-router-vml
+//   3.4 归位, 原模型区迁出的反向) —— 此处 re-export 缝保持使用点零改。
 // - `files` = **re-export 缝** (change merge-workspace-domain 1.2, 方案 C):
 //   workspace 文件契约 (marker/solutions 两文件、marker 校验、创建落盘)
 //   的**实现**已随数据边界 P2 迁 `workspace-service::lifecycle` ——
@@ -20,9 +20,11 @@
 //   主 crate。此处只留路径收口 (D2: 经 view-model-layer 门面取),
 //   调用点与 spec `project-model` 一字不动; 单测随实现迁 lifecycle。
 pub mod files;
+// Project/Module 数据模型 (retire-router-vml 3.4 归位, 原 vml project.rs)
+mod model;
 
 // `create_workspace_files` 的调用点全在 `#[cfg(test)]` (app/launcher/asset
 // 测试夹具) —— 非测试构建下 "未使用" 属预期, 不是死码, 故放行。
 #[allow(unused_imports)]
 pub use files::{MarkerStatus, create_workspace_files, marker_status};
-pub use view_model_layer::Project;
+pub use model::Project;

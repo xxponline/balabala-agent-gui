@@ -7,7 +7,7 @@
 
 #![allow(dead_code)] // 各测试按需取用; 整体为测试地基
 
-use view_model_layer::types::agent::session::{Liveness, SessionFactory, SessionIo};
+use agent_service::session::{Liveness, SessionFactory, SessionIo};
 use std::any::Any;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -89,7 +89,7 @@ pub fn factory() -> SessionFactory {
         if marker_rpc.exists() {
             let bin = std::fs::read_to_string(&marker_rpc)
                 .map_err(|e| format!(".rpc_bin 读取失败: {e}"))?;
-            let io = view_model_layer::types::agent::rpc_io::RpcSessionIo::spawn_with_bin(
+            let io = agent_service::rpc_io::RpcSessionIo::spawn_with_bin(
                 bin.trim(),
                 &root,
             )?;
@@ -112,8 +112,8 @@ pub fn create_session(
     cx: &mut gpui_kit::TestAppContext,
     app: &gpui_kit::Entity<crate::app::TerminalApp>,
     root: &std::path::Path,
-) -> (view_model_layer::types::agent::contract::SessionId, Option<SharedSession>) {
-    use view_model_layer::types::agent::contract::SessionId;
+) -> (agent_service::contract::SessionId, Option<SharedSession>) {
+    use agent_service::contract::SessionId;
     // 基线: 同 root 已有会话 — 等"新增"而非"存在" (同 root 多次 create)
     let before: Vec<SessionId> = app.read_with(cx, |app, _| {
         app.service_layer
@@ -156,32 +156,18 @@ pub fn create_session(
             // 诊断: 超时时带上 ask 结果面 + 循环节奏 定位卡点
             // change agent-sessions-kameo-migration: create 走 typed 命令,
             // envelope trace/create_trace 诊断随通路退役 (5.1 例外)。
-            let (notice, dead, pending, watch_sent, events_seen, state_sent) =
-                app.read_with(cx, |app, _| {
-                    let mgr = &app.service_layer.manager;
-                    let dead: Vec<String> = mgr
-                        .dead_letters()
-                        .iter()
-                        .map(|d| format!("{}:{:?}", d.kind, d.reason))
-                        .collect();
-                    let state_sent = mgr
-                        .trace_entries()
-                        .iter()
-                        .filter(|t| t.kind == view_model_layer::types::KIND_STATE_CHANGE)
-                        .count();
-                    (
-                        app.service_layer.bus_health.notice.clone(),
-                        dead,
-                        mgr.pending_count(),
-                        app.service_layer.root.watch.agent_watch_sent,
-                        app.service_layer.events_seen,
-                        state_sent,
-                    )
-                });
+            // change retire-router-vml 3.2: dead/pending/state_sent/
+            // events_seen 诊断随总线退役 —— 留 notice + watch 身份两项
+            // (驱动缝适配, 断言面不变)。
+            let (notice, watch_sent) = app.read_with(cx, |app, _| {
+                (
+                    app.service_layer.bus_health.notice.clone(),
+                    app.service_layer.watch.agent_watch_sent,
+                )
+            });
             panic!(
-                "create 会话超时: {root:?} (notice={notice:?} dead={dead:?} pending={pending} \
-                 watch_sent={watch_sent} events_seen={events_seen} \
-                 state_sent={state_sent} iters={iters} max_iter_ms={max_iter_ms})"
+                "create 会话超时: {root:?} (notice={notice:?} watch_sent={watch_sent} \
+                 iters={iters} max_iter_ms={max_iter_ms})"
             );
         }
         max_iter_ms = max_iter_ms.max(t0.elapsed().as_millis());
@@ -192,9 +178,9 @@ pub fn create_session(
 pub fn inject_view(
     cx: &mut gpui_kit::TestAppContext,
     app: &gpui_kit::Entity<crate::app::TerminalApp>,
-    entries: Vec<(PathBuf, String, view_model_layer::types::agent::contract::SessionStatus)>,
+    entries: Vec<(PathBuf, String, agent_service::contract::SessionStatus)>,
     active_ix: Option<usize>,
-) -> Vec<view_model_layer::types::agent::contract::SessionId> {
+) -> Vec<agent_service::contract::SessionId> {
     let mut ids = Vec::new();
     for (root, _name, _status) in entries {
         // 经服务创建 (TestSession 工厂): 服务投影是 sessions_view 的唯一

@@ -29,14 +29,13 @@ than abort.
 - **WHEN** the log directory cannot be created or written
 - **THEN** the application starts and runs normally without file logging
 
-### Requirement: Every record is a structured JSON object
+### Requirement: Records are structured JSON objects
 
 Each log record written to disk SHALL be exactly one line containing a JSON
 object with at least: `ts` (timestamp), `level`, `tag` (emitting crate),
-`target` (full module path), `src` (origin: `host` or `plugin:<id>`), and
-`msg`. `file` and `line` SHALL be present when the record carries them.
-Records produced by host code and records forwarded from plugins SHALL have
-identical shape.
+`target` (full module path), `src` (origin marker; with the plugin face
+retired it is always `host`), and `msg`. `file` and `line` SHALL be
+present when the record carries them.
 
 #### Scenario: Record on disk carries the required fields
 
@@ -44,40 +43,30 @@ identical shape.
 - **THEN** the line parses as one JSON object containing ts, level, tag,
   target, src, and msg
 
-#### Scenario: Plugin record has the same shape
+#### Scenario: src carries the host origin
 
-- **WHEN** a plugin emits a record that reaches the log file
-- **THEN** its fields are those of a host record, with src set to
-  `plugin:<id>`
-
-### Requirement: DisplayTag identifies the emitting crate
+- **WHEN** any record is read from the log file
+- **THEN** its `src` field is `host` (the `plugin:<id>` origin retired
+  with the plugin face, change `retire-router-vml`)
+### Requirement: Tag identifies the emitting crate
 
 Each record's `tag` SHALL identify the crate that emitted it, derived from
 the record's module path at a single point so the mapping can be refined
-without touching call sites. Records emitted from a shared dependency inside
-a plugin SHALL remain distinguishable from the same dependency's records
-inside the host through the `src` field.
+without touching call sites.
 
 #### Scenario: Tag names the emitting crate
 
 - **WHEN** the agent-service crate emits a record
 - **THEN** the record's tag is `agent-service` while its target remains the
   full module path
-
-#### Scenario: Shared dependency disambiguated by source
-
-- **WHEN** kameo emits records both in the host and inside a plugin
-- **THEN** their tags are both `kameo`, but src differs (`host` versus
-  `plugin:<id>`)
-
-### Requirement: Level filtering has defined defaults and a single authority
+### Requirement: Level filtering defaults and authority
 
 The default filter SHALL be debug-level records and above in debug builds
 and info-level and above in release builds, overridable per run by the
 `RUST_LOG` environment variable. Filtering SHALL be decided at one
-authoritative point in the host: plugin images pass records through
-unfiltered, and a runtime filter change SHALL apply to subsequent host and
-plugin records alike. Release builds SHALL NOT emit records below info.
+authoritative point in the host. The authority's default spec MAY carry
+per-target refinements of the default level. Release builds SHALL NOT
+emit records below info.
 
 #### Scenario: Debug build emits debug records by default
 
@@ -95,12 +84,14 @@ plugin records alike. Release builds SHALL NOT emit records below info.
 - **WHEN** the application runs with `RUST_LOG=debug` in a release build
 - **THEN** debug-level records appear in the log output
 
-#### Scenario: Runtime filter change affects plugin records
+#### Scenario: kameo actor chatter is filtered by default
 
-- **WHEN** the filter is lowered at runtime and a plugin then emits a
-  debug-level record
-- **THEN** the plugin record appears in the log output
-
+- **WHEN** the actor runtime emits a debug- or info-level record while
+  spawning an actor or handling a message — the `actor.lifecycle` and
+  per-message `actor.handle_message` spans (the shipped default narrows
+  `kameo` to warn+), with no environment override set
+- **THEN** it does not appear in the log output, while a `kameo` warn-level
+  record still does
 ### Requirement: Records land in rotated JSON files
 
 Log files SHALL be JSONL files in the application's per-user data directory.
@@ -126,31 +117,14 @@ crash are present on disk.
 - **WHEN** a record is emitted and the file is read immediately afterward
 - **THEN** the record is present in the file
 
-### Requirement: Plugin logs reach the host pipeline
-
-After a plugin service starts, log records emitted by the plugin image —
-both its own calls and events from its dependencies routed through the log
-facade — SHALL be delivered to the host's logging pipeline and appear in the
-log output with `src` set to `plugin:<id>`. Plugin-side logging SHALL NOT
-silently discard records.
-
-#### Scenario: Plugin's own record appears in the shared log
-
-- **WHEN** a running plugin emits an info-level record
-- **THEN** it appears in the same log file as host records, tagged with the
-  plugin's source
-
-#### Scenario: Dependency events inside a plugin are captured
-
-- **WHEN** a tracing-based dependency inside the plugin emits an event
-  within the level filter
-- **THEN** it appears in the log output rather than being discarded
-
 ### Requirement: Dependency logs from the host image are collected
 
 Log records emitted by host-side dependencies — including tracing-based
 libraries such as the UI framework and the actor runtime — SHALL be routed
-into the same pipeline, records, and filter as first-party records.
+into the same pipeline, records, and the single filtering authority as
+first-party records. The authority's default spec MAY refine a
+dependency's default level (the shipped default narrows `kameo` to warn+);
+records at or above that target's active filter SHALL still appear.
 
 #### Scenario: Framework tracing event becomes a record
 
@@ -158,13 +132,12 @@ into the same pipeline, records, and filter as first-party records.
   level filter
 - **THEN** a record for it appears in the log output with the framework's
   crate as its tag
-
-### Requirement: Log viewer shows current-session records live
+### Requirement: Log viewer shows session records live
 
 The log viewer SHALL display the current session's retained records as they
 arrive, without reopening the tab, and SHALL offer filtering by level, by
-tag, by source, and a text search over messages. The viewer SHALL be backed
-by a bounded in-memory retention of recent records; the full session history
+tag, and a text search over messages. The viewer SHALL be backed by a
+bounded in-memory retention of recent records; the full session history
 remains available in the log files on disk. The viewer SHALL exist in
 release builds.
 
@@ -179,16 +152,10 @@ release builds.
 - **THEN** only warn and error records remain listed, and lower-level
   records stop appearing
 
-#### Scenario: Source filter isolates plugin records
-
-- **WHEN** the user filters by a plugin's source
-- **THEN** only records with that `src` value are listed
-
 #### Scenario: Viewer exists in release builds
 
 - **WHEN** the user opens the log viewer in a release build
 - **THEN** the viewer opens and shows records emitted since startup
-
 ### Requirement: Production runtime output goes through the logging system
 
 Production runtime diagnostics SHALL be emitted as leveled log records;
@@ -228,13 +195,13 @@ still fails the gate. A lint gate SHALL prevent reintroduction.
 - **THEN** the lint gate flags it, since the exemption follows the
   compilation unit and not the file name or the printed text
 
-### Requirement: Logger bootstrap failures report through stderr
+### Requirement: Logger bootstrap failures use the shared stderr outlet
 
 When the logging pipeline cannot be installed, or cannot take over the log
-slot, the diagnostic SHALL be written to stderr through one shared bootstrap
-outlet reachable from both the host image and plugin images. No other
-production path MAY write raw stdout or stderr, and the outlet SHALL NOT
-route its message back into the log pipeline.
+slot, the diagnostic SHALL be written to stderr through one shared
+bootstrap outlet in the host image. No other production path MAY write raw
+stdout or stderr, and the outlet SHALL NOT route its message back into the
+log pipeline.
 
 #### Scenario: Log file is unavailable
 
@@ -243,19 +210,11 @@ route its message back into the log pipeline.
 - **THEN** a single stderr line names the degraded state and the application
   keeps running
 
-#### Scenario: Plugin image already owns the log slot
-
-- **WHEN** a plugin image's attempt to install its forwarding logger fails
-  because that image already has a logger
-- **THEN** a single stderr line states that the forwarder did not take over,
-  and the plugin's records continue to go to its own logger
-
 #### Scenario: The exception is granted once
 
 - **WHEN** a call site outside the shared outlet needs a startup diagnostic
 - **THEN** it uses the leveled logging API, and only the shared outlet
   carries the raw-stderr exemption
-
 ### Requirement: The print gate runs as an automated check
 
 The repository SHALL run the print lint gate across every workspace member

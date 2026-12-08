@@ -122,7 +122,6 @@ dependencies = [
  "log",
  "pi-shell-rs",
  "serde_json",
- "service-core",
  "tokio",
  "vt100",
 ]
@@ -357,7 +356,6 @@ dependencies = [
  "gpui-kit",
  "kameo",
  "log",
- "service-core",
  "tokio",
 ]
 
@@ -631,14 +629,21 @@ dependencies = [
 name = "balabala-agent-gui"
 version = "0.1.0"
 dependencies = [
+ "agent-service",
+ "asset-service",
  "contracts",
+ "cpp-language-service",
  "crossterm",
  "directories",
  "futures",
  "gpui-kit",
+ "indexmap 2.14.2",
+ "kameo",
  "libc",
  "log",
  "logging",
+ "lua-language-service",
+ "missive-service",
  "pi-shell-rs",
  "rfd",
  "serde",
@@ -647,9 +652,9 @@ dependencies = [
  "tokio",
  "tracing",
  "two-face",
- "view-model-layer",
  "vt100",
  "windows-sys 0.61.2",
+ "workspace-service",
 ]
 
 [[package]]
@@ -1423,7 +1428,6 @@ dependencies = [
  "serde",
  "serde_json",
  "service-config",
- "service-core",
  "tokio",
 ]
 
@@ -2090,19 +2094,6 @@ checksum = "8be9f3dfaaffdae2972880079a491a1a8bb7cbed0b8dd7a347f668b4150a3b93"
 dependencies = [
  "event-listener",
  "pin-project-lite",
-]
-
-[[package]]
-name = "example-plugin"
-version = "0.1.0"
-dependencies = [
- "contracts",
- "kameo",
- "log",
- "service-core",
- "service-plugin",
- "tokio",
- "tracing",
 ]
 
 [[package]]
@@ -4792,7 +4783,6 @@ dependencies = [
  "log",
  "serde",
  "serde_json",
- "service-core",
 ]
 
 [[package]]
@@ -4845,7 +4835,6 @@ dependencies = [
  "kameo",
  "log",
  "rfd",
- "service-core",
  "tokio",
  "tokio-util",
 ]
@@ -5126,7 +5115,6 @@ dependencies = [
  "schemars 1.2.3",
  "serde",
  "serde_json",
- "service-core",
  "tokio",
 ]
 
@@ -7890,38 +7878,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "service-core"
-version = "0.1.0"
-dependencies = [
- "futures",
-]
-
-[[package]]
-name = "service-manager"
-version = "0.1.0"
-dependencies = [
- "asset-service",
- "contracts",
- "futures",
- "kameo",
- "libloading",
- "logging",
- "service-core",
- "tokio",
-]
-
-[[package]]
-name = "service-plugin"
-version = "0.1.0"
-dependencies = [
- "kameo",
- "log",
- "service-core",
- "tokio",
- "tracing",
-]
-
-[[package]]
 name = "sha1_smol"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9228,25 +9184,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
-name = "view-model-layer"
-version = "0.1.0"
-dependencies = [
- "agent-service",
- "asset-service",
- "contracts",
- "cpp-language-service",
- "indexmap 2.14.2",
- "kameo",
- "log",
- "lua-language-service",
- "missive-service",
- "serde",
- "serde_json",
- "service-manager",
- "workspace-service",
-]
-
-[[package]]
 name = "vswhom"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10521,7 +10458,6 @@ dependencies = [
  "rfd",
  "serde",
  "serde_json",
- "service-core",
  "tokio",
 ]
 

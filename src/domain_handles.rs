@@ -23,25 +23,25 @@ use crate::app::TerminalApp;
 pub struct DomainHandles {
     /// sessions 域 handle（change agent-sessions-kameo-migration D1：
     /// 状态住 `SessionsVM` actor，读口 = 版本化快照）。
-    pub sessions: Option<view_model_layer::SessionsDomain>,
+    pub sessions: Option<agent_service::vm::SessionsDomain>,
     /// 资产域 handle（change asset-kameo-actor-pilot：视图态住 worker 上的
     /// VM actor，本字段是版本化快照的命令/读口）。
-    pub asset: Option<view_model_layer::AssetDomain>,
+    pub asset: Option<asset_service::vm::AssetDomain>,
     /// 书信域 handle（change clean-batch-actor-migration：视图态住 worker
     /// 上的 VM actor，asset 同款模板）。
-    pub missive: Option<view_model_layer::MissiveDomain>,
+    pub missive: Option<missive_service::vm::MissiveDomain>,
     /// Lua 域 handle（change clean-batch-actor-migration，asset 同款模板）。
-    pub lua: Option<view_model_layer::LuaDomain>,
+    pub lua: Option<lua_language_service::vm::LuaDomain>,
     /// C++ 域 handle（change clean-batch-actor-migration，asset 同款模板）。
-    pub cpp: Option<view_model_layer::CppDomain>,
+    pub cpp: Option<cpp_language_service::vm::CppDomain>,
     /// 工作区（`WorkspaceDomain` handle —— change workspace-kameo-migration
     /// D8: 状态住 actor, 读口 = 版本化快照；同时承载树镜像 / 仓徽标 /
     /// 表单乐观态）。
-    pub workspace: Option<view_model_layer::WorkspaceDomain>,
+    pub workspace: Option<workspace_service::vm::WorkspaceDomain>,
     /// 主题偏好（`ThemePrefVM`）。
-    pub theme_pref: Option<Entity<view_model_layer::ThemePrefVM>>,
+    pub theme_pref: Option<Entity<crate::theme_preference::ThemePrefVM>>,
     /// 总线健康采样（`BusHealthVM`）。
-    pub bus_health: Option<Entity<view_model_layer::BusHealthVM>>,
+    pub bus_health: Option<Entity<crate::service_layer::bus_health::BusHealthVM>>,
 }
 
 impl DomainHandles {
@@ -50,7 +50,7 @@ impl DomainHandles {
         &self,
         app: &TerminalApp,
         _cx: &gpui_kit::App,
-    ) -> Option<view_model_layer::types::solution::TreeSnapshot> {
+    ) -> Option<workspace_service::TreeSnapshot> {
         #[cfg(not(test))]
         {
             let _ = app;
@@ -75,7 +75,7 @@ impl DomainHandles {
         &self,
         app: &TerminalApp,
         _cx: &gpui_kit::App,
-    ) -> Option<view_model_layer::types::asset::contract::TreeSnapshot> {
+    ) -> Option<asset_service::contract::TreeSnapshot> {
         #[cfg(not(test))]
         {
             let _ = (app, _cx);
@@ -96,7 +96,7 @@ impl DomainHandles {
         &self,
         app: &TerminalApp,
         _cx: &gpui_kit::App,
-    ) -> Option<view_model_layer::types::missive::contract::MissiveSnapshot> {
+    ) -> Option<missive_service::contract::MissiveSnapshot> {
         #[cfg(not(test))]
         {
             let _ = (app, _cx);
@@ -119,7 +119,7 @@ impl DomainHandles {
         &self,
         app: &TerminalApp,
         _cx: &gpui_kit::App,
-    ) -> Option<(u64, view_model_layer::types::missive::contract::OpResult)> {
+    ) -> Option<(u64, missive_service::contract::OpResult)> {
         #[cfg(not(test))]
         {
             let _ = (app, _cx);
@@ -142,7 +142,7 @@ impl DomainHandles {
         &self,
         app: &TerminalApp,
         _cx: &gpui_kit::App,
-    ) -> Option<view_model_layer::types::lua::contract::IndexSnapshot> {
+    ) -> Option<lua_language_service::contract::IndexSnapshot> {
         #[cfg(not(test))]
         {
             let _ = (app, _cx);
@@ -165,7 +165,7 @@ impl DomainHandles {
         &self,
         app: &TerminalApp,
         _cx: &gpui_kit::App,
-    ) -> Option<(String, Vec<view_model_layer::types::lua::SymbolHit>)> {
+    ) -> Option<(String, Vec<lua_language_service::SymbolHit>)> {
         #[cfg(not(test))]
         {
             let _ = (app, _cx);
@@ -186,7 +186,7 @@ impl DomainHandles {
         &self,
         app: &TerminalApp,
         _cx: &gpui_kit::App,
-    ) -> Option<view_model_layer::types::cpp::contract::IndexSnapshot> {
+    ) -> Option<cpp_language_service::contract::IndexSnapshot> {
         #[cfg(not(test))]
         {
             let _ = (app, _cx);
@@ -209,7 +209,7 @@ impl DomainHandles {
         &self,
         app: &TerminalApp,
         _cx: &gpui_kit::App,
-    ) -> Option<(String, Vec<view_model_layer::types::cpp::SymbolHit>)> {
+    ) -> Option<(String, Vec<cpp_language_service::SymbolHit>)> {
         #[cfg(not(test))]
         {
             let _ = (app, _cx);
@@ -259,7 +259,7 @@ impl DomainHandles {
         &self,
         app: &TerminalApp,
         _cx: &gpui_kit::App,
-    ) -> Option<view_model_layer::WsView> {
+    ) -> Option<workspace_service::vm::WsView> {
         #[cfg(not(test))]
         {
             let _ = app;

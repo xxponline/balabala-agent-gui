@@ -5,7 +5,7 @@
     //! 解析到 `gpui_kit::test` → 递归爆 (app.rs 同款教训)。
 
     use crate::app::TerminalApp;
-    use view_model_layer::types::asset::contract::AssetState;
+    use asset_service::contract::AssetState;
     use crate::project_model::Project;
     use gpui_kit::test::{TestQueryExt, TestWindowExt};
     use gpui_kit::{
@@ -73,7 +73,7 @@
 
     /// 树内是否含某 label（递归）。
     fn tree_has_label(state: &AssetState, label: &str) -> bool {
-        fn walk(n: &view_model_layer::types::asset::contract::AssetNode, label: &str, hit: &mut bool) {
+        fn walk(n: &asset_service::contract::AssetNode, label: &str, hit: &mut bool) {
             if n.label == label {
                 *hit = true;
             }
@@ -182,7 +182,7 @@
     /// 解析标志, 不再运行时探测)。
     fn register_ws(app: &gpui_kit::Entity<TerminalApp>, ws: &Path, cx: &mut TestAppContext) {
         let project = Project::from_root_with_git(ws.to_path_buf(), ws.join(".git").exists());
-        let reg = view_model_layer::types::asset::contract::AssetRegistration {
+        let reg = asset_service::contract::AssetRegistration {
             workspace_dir: ws.to_path_buf(),
             projects: vec![project.to_registration()],
         };
@@ -210,7 +210,7 @@
             let landed = cx.update(|cx| {
                 matches!(
                     app.read(cx).service_layer.asset_view(None).map(|s| s.state.clone()),
-                    Some(view_model_layer::types::asset::contract::AssetState::Forest { .. })
+                    Some(asset_service::contract::AssetState::Forest { .. })
                 )
             });
             if landed { break; }
@@ -393,7 +393,7 @@
         .expect("update window");
         let dir_opened = cx.update(|cx| {
             let app = app.read(cx);
-            app.tab_open(view_model_layer::TabKind::File, &ws.join("stub-dir").to_string_lossy().to_string(), cx)
+            app.tab_open(crate::tabs_vm::TabKind::File, &ws.join("stub-dir").to_string_lossy().to_string(), cx)
         });
         assert!(!dir_opened, "目录行不产生打开意图 (kind 门禁)");
 
@@ -403,8 +403,8 @@
         click_id(handle, &format!("cell-{}", ws.join("stub-top.rs").display()), cx);
         let opened = cx.update(|cx| {
             let app = app.read(cx);
-            app.tab_open(view_model_layer::TabKind::File, &ws.join("stub-top.rs").to_string_lossy().to_string(), cx)
-                && app.tabs.read(cx).members(view_model_layer::Slot::Center).len() == 2
+            app.tab_open(crate::tabs_vm::TabKind::File, &ws.join("stub-top.rs").to_string_lossy().to_string(), cx)
+                && app.tabs.read(cx).members(crate::tabs_vm::Slot::Center).len() == 2
         });
         assert!(
             opened,
@@ -468,7 +468,7 @@
             let app = app.read(cx);
             let panel_id = app
                 .tab_panel_id(
-                    view_model_layer::TabKind::File,
+                    crate::tabs_vm::TabKind::File,
                     &ws.join("stub-top.rs").to_string_lossy().to_string(),
                     cx,
                 )
@@ -608,7 +608,7 @@
         render(handle, cx);
 
         // Project 行 id = `project://<绝对路径>`
-        let pid = view_model_layer::types::asset::contract::project_id(&ws);
+        let pid = asset_service::contract::project_id(&ws);
         cx.update_window(handle, |_, window, cx| {
             window.right_click(format!("cell-{pid}"), cx);
         })
@@ -765,13 +765,13 @@
         let ws = temp_ws("ff-e2e");
         std::fs::write(ws.join("a.txt"), "x").unwrap();
         let reg = || {
-            view_model_layer::types::asset::contract::AssetRegistration {
+            asset_service::contract::AssetRegistration {
                 workspace_dir: ws.clone(),
-                projects: vec![view_model_layer::types::asset::contract::ProjectRegistration {
+                projects: vec![asset_service::contract::ProjectRegistration {
                     name: "p".into(),
                     root: ws.clone(),
                     is_git: false,
-                    modules: vec![view_model_layer::types::asset::contract::ModuleRegistration {
+                    modules: vec![asset_service::contract::ModuleRegistration {
                         name: "p".into(),
                         root: ws.clone(),
                         children: Vec::new(),
@@ -830,10 +830,11 @@
             "首注册落地",
         );
 
-        // 故障注入: 摘掉 asset 实例 (VM 持旧句柄 ⇒ ask 即时失败)
-        let asset_id = cx.update(|cx| app.read(cx).service_layer.asset_id);
+        // 故障注入: kill asset 服务 actor (VM 持旧句柄 ⇒ ask 即时失败)
+        // —— change retire-router-vml: 原 `manager.unload(asset_id)` 的
+        // 直起等价缝 (5.1 例外清单)。
         app.update(cx, |app, _cx| {
-            app.service_layer.manager.unload(asset_id).expect("unload ok");
+            app.service_layer.kill_asset_for_test();
         });
 
         // ⟳ → VM ask 失败 → 效果消息
@@ -865,8 +866,12 @@
         // 观测口: ask 失败计数进 BusHealthVM 采样 (泵拍)
         let fails0 = cx.update(|cx| app.read(cx).service_layer.asset.counters().failed_sends);
         assert!(fails0 >= 1, "投递/ask 失败计入薄观测口");
+        // change retire-router-vml 4.2: actor 计数采样迁 threads section
+        // 可见时路径 —— 本钉直喂采样口 (驱动缝适配, 断言值零改写)。
         app.update(cx, |app, cx| {
-            app.poll_sessions(cx);
+            let c = app.service_layer.asset.counters();
+            app.service_layer
+                .sample_actor(Some(cx), "asset", c.failed_sends, c.ask_timeouts);
         });
         cx.update(|cx| {
             let vm = app.read(cx).service_layer.bus_health_of(None);
@@ -1372,7 +1377,7 @@
             );
             assert!(
                 window
-                    .try_find(format!("cell-{}", view_model_layer::types::asset::contract::project_id(&ws1)))
+                    .try_find(format!("cell-{}", asset_service::contract::project_id(&ws1)))
                     .is_some(),
                 "Project 行在场"
             );
@@ -1436,7 +1441,7 @@
         cx.update_window(handle, |_, window, _cx| {
             assert!(
                 window
-                    .try_find(format!("cell-{}", view_model_layer::types::asset::contract::project_id(&p2)))
+                    .try_find(format!("cell-{}", asset_service::contract::project_id(&p2)))
                     .is_some(),
                 "新注册项目行出现 (增量)"
             );
@@ -1472,19 +1477,19 @@
             );
             assert!(
                 window
-                    .try_find(format!("cell-{}", view_model_layer::types::asset::contract::project_id(&ws2)))
+                    .try_find(format!("cell-{}", asset_service::contract::project_id(&ws2)))
                     .is_some(),
                 "ws2 项目行在场"
             );
             assert!(
                 window
-                    .try_find(format!("cell-{}", view_model_layer::types::asset::contract::project_id(&ws1)))
+                    .try_find(format!("cell-{}", asset_service::contract::project_id(&ws1)))
                     .is_none(),
                 "ws1 项目行无残留"
             );
             assert!(
                 window
-                    .try_find(format!("cell-{}", view_model_layer::types::asset::contract::project_id(&p2)))
+                    .try_find(format!("cell-{}", asset_service::contract::project_id(&p2)))
                     .is_none(),
                 "ws1 注册的外部项目行也无残留"
             );
@@ -1499,7 +1504,7 @@
                 panic!("切换后应为 Forest, got {view:?}")
             };
             assert_eq!(nodes.len(), 1);
-            assert_eq!(nodes[0].id, view_model_layer::types::asset::contract::project_id(&ws2));
+            assert_eq!(nodes[0].id, asset_service::contract::project_id(&ws2));
         });
     }
 

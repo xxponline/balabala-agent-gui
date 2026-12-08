@@ -70,7 +70,7 @@ fn viewer_entity(
     cx.update(|cx| {
         let app = app.read(cx);
         let panel_id = app
-            .tab_panel_id(view_model_layer::TabKind::File, key, cx)
+            .tab_panel_id(crate::tabs_vm::TabKind::File, key, cx)
             .expect("账本登记 viewer");
         let area = app.dock_area.read(cx);
         let handle = area.panel(panel_id).expect("viewer 在 dock 中");
@@ -240,7 +240,7 @@ fn closed_tab_can_be_reopened(cx: &mut TestAppContext) {
             let app = app.read(cx);
             app.tabs
                 .read(cx)
-                .members(view_model_layer::Slot::Center)
+                .members(crate::tabs_vm::Slot::Center)
                 .len()
                 == 1 // 只剩 console (pinned)
         }),
@@ -536,7 +536,7 @@ fn md_panel_entity(
     cx.update(|cx| {
         let app = app.read(cx);
         let panel_id = app
-            .tab_panel_id(view_model_layer::TabKind::File, key, cx)
+            .tab_panel_id(crate::tabs_vm::TabKind::File, key, cx)
             .expect("账本登记 md viewer");
         let area = app.dock_area.read(cx);
         let handle = area.panel(panel_id).expect("md viewer 在 dock 中");
@@ -636,7 +636,7 @@ fn md_dedup_close_reopen_resets_to_rendered(cx: &mut TestAppContext) {
     close_md(cx, handle, &app, panel);
     assert!(
         cx.update(|cx| {
-            !app.read(cx).tab_open(view_model_layer::TabKind::File, &md, cx)
+            !app.read(cx).tab_open(crate::tabs_vm::TabKind::File, &md, cx)
         }),
         "关签即账本摘除 (2.2)"
     );

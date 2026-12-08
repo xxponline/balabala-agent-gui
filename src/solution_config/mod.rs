@@ -24,7 +24,7 @@ use gpui_kit::{Context, Window};
 
 use crate::app::TerminalApp;
 
-pub use view_model_layer::types::solution::view::solution_config::{
+pub use workspace_service::view::solution_config::{
     SOLUTION_CONFIG_TAB_KEY, SolutionConfigPanel,
 };
 
@@ -36,12 +36,12 @@ impl TerminalApp {
         // task 3.5 (D8): 账本单入口; "打开即清陈错" 保留在**新开**臂
         // (同今 create-only 语义: 已开再点 = select, 不清错)。
         let fresh = !self.tab_open(
-            view_model_layer::TabKind::SolutionForm,
+            crate::tabs_vm::TabKind::SolutionForm,
             SOLUTION_CONFIG_TAB_KEY,
             cx,
         );
         self.open_tab(
-            view_model_layer::TabKind::SolutionForm,
+            crate::tabs_vm::TabKind::SolutionForm,
             SOLUTION_CONFIG_TAB_KEY.to_string(),
             window,
             cx,
@@ -62,7 +62,7 @@ impl TerminalApp {
         // task 3.5: 自关 = 账本摘成员, 面板拆除是 align 的推论;
         // double-lease 纪律由 close_tab 的 defer 承接 (同今)。
         self.close_tab(
-            view_model_layer::TabKind::SolutionForm,
+            crate::tabs_vm::TabKind::SolutionForm,
             SOLUTION_CONFIG_TAB_KEY,
             cx,
         );

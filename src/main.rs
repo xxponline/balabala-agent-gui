@@ -14,6 +14,9 @@ mod menu;
 mod center; // 签族注册表 + 中槽面板 (D11/D8, task 3.1 起)
 mod host; // 宿主能力区 (D25 第四区, task 2.10 成形)
 mod project_model;
+// 直起运行时 + 服务登记件 (change retire-router-vml 3.1, design D3/D4)
+mod actor_runtime;
+mod service_registry;
 mod service_layer;
 // 每域 Entity 薄壳 (introduce-view-model-layer task 1.5, design D4a):
 // 机制与隔离通知测试就位; 状态迁壳随 4.x (见模块文档, 裁示 B)
@@ -27,6 +30,11 @@ mod log_viewer;
 mod console_surface;
 mod shell;
 mod theme_preference;
+// 签账本域 (change retire-router-vml 3.4 归位, 原 vml domains/tabs.rs)
+mod tabs_vm;
+// VM 生命周期 spec 无头钉 (retire-router-vml 3.4 自 vml tests 迁入)
+#[cfg(test)]
+mod vm_lifecycle_tests;
 mod test_kit; // 共享测试样板 (task 4.2, cfg(test))
 mod workspace;
 // 启动关卡 (launcher-startup): 启动阶段唯一窗口, 先于主窗

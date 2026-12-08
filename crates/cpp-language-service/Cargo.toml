@@ -5,9 +5,6 @@ edition.workspace = true
 description = "C++ 索引薄壳 (change cpp-language-service): 外部 clangd 进程经 LSP 驱动, 公开面只出本 crate 类型 (design D3)"
 
 [dependencies]
-# 总线服务形态 (design D1/D7): 服务 crate 只依赖 service-core 词汇,
-# 不含 service-manager — 骨架侧职责不进服务 crate。
-service-core = { path = "../service-core" }
 # change clean-batch-actor-migration: 服务/VM 本体 = kameo actor。
 # **features 与 asset-service / service-manager 完全一致**（同一编译单元）。
 kameo = "0.22.2"

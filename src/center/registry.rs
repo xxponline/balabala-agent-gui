@@ -19,11 +19,11 @@ use std::path::PathBuf;
 
 use gpui_kit::{AppContext, Window};
 
-use view_model_layer::{Slot, TabKey, TabKind};
+use crate::tabs_vm::{Slot, TabKey, TabKind};
 
 use crate::center::surface::{BuiltPanel, TabSurface};
 use crate::center::OpenObject;
-use view_model_layer::types::asset::contract::AssetKind;
+use asset_service::contract::AssetKind;
 
 /// 建面器: 由账本成员键还原面板 (task 3.4 定型: 在 surface 的上下文里
 /// 跑 —— 实体创建走 surface 的 `Context`, 启动期常驻实体从 `TabSurface::boot`

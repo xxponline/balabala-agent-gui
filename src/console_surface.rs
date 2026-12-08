@@ -21,8 +21,8 @@ use gpui_kit::{
     div,
 };
 
-use view_model_layer::types::agent::contract::SessionId;
-use view_model_layer::SinkRef;
+use agent_service::contract::SessionId;
+use agent_service::pairing::SinkRef;
 use pi_shell_rs::gpui_agent::terminal::GPUIAgentTerminal;
 use std::collections::{HashMap, HashSet};
 
@@ -94,7 +94,7 @@ impl ConsoleSurface {
         let starting = info
             .as_ref()
             .is_some_and(|s| {
-                matches!(s.status, view_model_layer::types::agent::contract::SessionStatus::Starting)
+                matches!(s.status, agent_service::contract::SessionStatus::Starting)
             });
         // 占位条件（spec）：组件未挂载（attach 在途）**或**会话仍 starting
         let show_placeholder = comp.is_none() || starting;

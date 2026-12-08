@@ -87,7 +87,7 @@ fn close_viewer_user_style(
             (
                 a.dock_area.clone(),
                 a.tab_entity::<crate::log_viewer::LogViewerPanel>(
-                    view_model_layer::TabKind::LogViewer,
+                    crate::tabs_vm::TabKind::LogViewer,
                     LOG_VIEWER_TAB_KEY,
                     cx,
                 )
@@ -130,7 +130,7 @@ fn entry_opens_after_console_and_dedups(cx: &mut TestAppContext) {
     assert!(
         cx.update(|cx| {
             app.read(cx)
-                .tab_open(view_model_layer::TabKind::LogViewer, LOG_VIEWER_TAB_KEY, cx)
+                .tab_open(crate::tabs_vm::TabKind::LogViewer, LOG_VIEWER_TAB_KEY, cx)
         }),
         "dedup key 已登记"
     );
@@ -163,7 +163,7 @@ fn close_reopens_fresh(cx: &mut TestAppContext) {
     assert!(
         cx.update(|cx| {
             !app.read(cx)
-                .tab_open(view_model_layer::TabKind::LogViewer, LOG_VIEWER_TAB_KEY, cx)
+                .tab_open(crate::tabs_vm::TabKind::LogViewer, LOG_VIEWER_TAB_KEY, cx)
         }),
         "dedup 已摘 (spec: Closing a tab removes its entry)"
     );
@@ -242,7 +242,7 @@ fn record_level_control_updates_authoritative_filter(cx: &mut TestAppContext) {
     let panel = cx
         .update(|cx| {
             app.read(cx).tab_entity::<crate::log_viewer::LogViewerPanel>(
-                view_model_layer::TabKind::LogViewer,
+                crate::tabs_vm::TabKind::LogViewer,
                 LOG_VIEWER_TAB_KEY,
                 cx,
             )
@@ -308,7 +308,7 @@ fn live_tail_appends_new_records(cx: &mut TestAppContext) {
     let panel = cx
         .update(|cx| {
             app.read(cx).tab_entity::<crate::log_viewer::LogViewerPanel>(
-                view_model_layer::TabKind::LogViewer,
+                crate::tabs_vm::TabKind::LogViewer,
                 LOG_VIEWER_TAB_KEY,
                 cx,
             )

@@ -1,19 +1,22 @@
 //! debug-console change task 7.2: threads/pipeline section
 //! (design D2/D9/D10, specs/debug-console *Threads and pipeline section*)。
 //!
-//! Entity 按秒采样并渲染五项 (GUI 手里直读, D8 注记零通路=直接读):
+//! Entity 按秒采样并渲染四项 (GUI 手里直读, D8 注记零通路=直接读):
 //! 1. **OS 线程数** — [`process_thread_count`] OS 真值 (design D9),
 //!    `None` → 行文 `unavailable` (spec: 不给编造数字);
 //! 2. **`dropped_frames`** — agent-service 进程级丢帧累计 (task 3.1);
-//! 3. **router 在途请求数** — VM 快照 `pending` (每拍泵采样, 脏门);
-//! 4. **GUI listener 积压** — VM 快照 `listener_backlog` (同上);
-//! 5. **`sessions_view` 会话数**。
+//! 3. **`sessions_view` 会话数**;
+//! 4. **actor 通路计数** (按域归因; clean-batch task 5.1)。
 //!
-//! **五项的真源是 `BusHealthVM`**（task 5.5, design D14）:
-//! - 3/4 由**每拍泵**采样 (`sample_bus`: pending / listener 积压 / 各实例
-//!   状态) —— 面板读 VM 快照, **不持 transport / listener 句柄**
-//!   (spec *Debug introspection also goes through a view-model*);
-//! - 1/2/5 由本 section **可见时**回灌 (`sample_env`: OS 真值作参数传入,
+//! change `retire-router-vml` (spec debug-console MODIFIED): 原
+//! `pending=` / `listener积压=` 两行随 Router/Listener 退役 —— **退役行
+//! 不渲染**; 登记件状态 (`sample_states`) 采样入 VM 但不占行文 (debug
+//! 面板只读 VM 快照, 不持 transport 句柄 —— spec *Debug introspection
+//! also goes through a view-model*)。
+//!
+//! **四项的真源是 `BusHealthVM`**（task 5.5, design D14）:
+//! - actor 计数由**每拍泵**采样 (`sample_actor`, 脏门);
+//! - 1/2/3 由本 section **可见时**回灌 (`sample_env`: OS 真值作参数传入,
 //!   D27 VM 零 IO) —— OS 查询仍受可见性门控 (spec *sampled only while
 //!   the section is visible*)。
 //! 两拍各带**脏门**: 逐项同值不 notify (D14 —— 同拍重复由 gpui 合并,
@@ -30,7 +33,7 @@
 
 use std::time::Duration;
 
-use view_model_layer::types::agent::service::dropped_frames;
+use agent_service::service::dropped_frames;
 use gpui_kit::base::TestTextExt;
 use gpui_kit::{
     AnyView, App, AppContext, AsyncApp, Context, IntoElement, ParentElement, Render, Styled, Task,
@@ -40,7 +43,8 @@ use gpui_kit::{
 use crate::app::TerminalApp;
 use crate::debug::thread_count::process_thread_count;
 
-/// 一拍采样 (五项 — specs/debug-console 数据口径)。值一律从
+/// 一拍采样 (四项 — specs/debug-console 数据口径, retire-router-vml
+/// 换血)。值一律从
 /// `BusHealthVM` 快照折算, 本结构不再自持状态。
 #[derive(Clone, Debug)]
 struct Snapshot {
@@ -48,32 +52,27 @@ struct Snapshot {
     threads: Option<u32>,
     /// 进程级丢帧累计 (agent-service 只读暴露)。
     dropped_frames: u64,
-    /// router 在途请求数。
-    pending: usize,
-    /// GUI mailbox 积压 (未 poll + 已 poll 未 drain)。
-    listener_backlog: usize,
     /// 当前会话数 (sessions_view 镜像; 无快照 = 0)。
     sessions: usize,
     /// actor 路计数（按域归因；change clean-batch task 5.1）。
-    actor_counts: std::collections::BTreeMap<&'static str, view_model_layer::ActorDomainCounts>,
+    actor_counts: std::collections::BTreeMap<&'static str, crate::service_layer::bus_health::ActorDomainCounts>,
 }
 
-/// 从 VM 快照折算五项 (渲染与采样同源)。
-fn from_vm(vm: &view_model_layer::BusHealthVM) -> Snapshot {
+/// 从 VM 快照折算四项 (渲染与采样同源)。
+fn from_vm(vm: &crate::service_layer::bus_health::BusHealthVM) -> Snapshot {
     Snapshot {
         threads: vm.threads,
         dropped_frames: vm.dropped_frames,
-        pending: vm.pending,
-        listener_backlog: vm.listener_backlog,
         sessions: vm.sessions,
         actor_counts: vm.actor_counts.clone(),
     }
 }
 
-/// 六行文 — 渲染与测试断言同源 (值内嵌行文; 测试另按注入值独立再断)。
-/// 第六行 = actor 路计数按域展开 (change clean-batch task 5.1: 四域
-/// 失败可见, 语义等价旧总线死信读数、来源换位)。
-fn rows(s: &Snapshot) -> [String; 6] {
+/// 四行文 — 渲染与测试断言同源 (值内嵌行文; 测试另按注入值独立再断)。
+/// 末行 = actor 路计数按域展开 (change clean-batch task 5.1: 四域
+/// 失败可见, 语义等价旧总线死信读数、来源换位)。`pending=`/
+/// `listener积压=` 行随总线退役删除 (retire-router-vml, spec 授权)。
+fn rows(s: &Snapshot) -> [String; 4] {
     let actor_line = if s.actor_counts.is_empty() {
         "actor通路: (未采样)".to_string()
     } else {
@@ -92,8 +91,6 @@ fn rows(s: &Snapshot) -> [String; 6] {
             None => "OS线程数=unavailable".to_string(),
         },
         format!("dropped_frames={}", s.dropped_frames),
-        format!("pending={}", s.pending),
-        format!("listener积压={}", s.listener_backlog),
         format!("sessions={}", s.sessions),
         actor_line,
     ]
@@ -164,6 +161,28 @@ impl ThreadsPipelineSection {
             .map_or(0, |v| v.sessions.len());
         app.update(cx, |app, cx| {
             app.service_layer.sample_env(Some(cx), threads, dropped, sessions);
+            // change retire-router-vml 4.2 (design D6): 状态拍 + actor
+            // 计数拍同门回灌 (spec debug-console: "Values SHALL be sampled
+            // only while the section is visible") —— 原每拍泵采样退役;
+            // 脏门在 VM 内, 与环境拍同款。
+            let states = app.service_layer.registry.snapshot();
+            app.service_layer.sample_states(Some(cx), &states);
+            let ac = app.service_layer.asset.counters();
+            let lc = app.service_layer.lua.counters();
+            let cc = app.service_layer.cpp.counters();
+            let mc = app.service_layer.missive.counters();
+            let wc = app.service_layer.workspace.counters();
+            let sc = app.service_layer.sessions.counters();
+            for (domain, fails, timeouts) in [
+                ("asset", ac.failed_sends, ac.ask_timeouts),
+                ("lua", lc.failed_sends, lc.ask_timeouts),
+                ("cpp", cc.failed_sends, cc.ask_timeouts),
+                ("missive", mc.failed_sends, mc.ask_timeouts),
+                ("workspace", wc.failed_sends, wc.ask_timeouts),
+                ("agent", sc.failed_sends, sc.ask_timeouts),
+            ] {
+                app.service_layer.sample_actor(Some(cx), domain, fails, timeouts);
+            }
         });
         cx.notify(); // 本 section 重画 (值从 VM 快照读)
     }

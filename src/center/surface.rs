@@ -30,7 +30,7 @@ use gpui_kit::base::dock::{DockArea, DockEvent, PanelId, PanelView};
 use gpui_kit::component::dock::DockPlacement;
 use gpui_kit::{App, Context, Entity, Subscription, WeakEntity, Window};
 
-use view_model_layer::{plan, Slot, TabEdit, TabKey, TabsVM};
+use crate::tabs_vm::{plan, Slot, TabEdit, TabKey, TabsVM};
 
 use crate::app::TerminalApp;
 use crate::center::registry::TabRegistry;
@@ -51,8 +51,8 @@ pub fn placement_of(slot: Slot) -> DockPlacement {
 #[derive(Clone)]
 pub struct BootViews {
     pub console: Entity<crate::console_surface::ConsoleSurface>,
-    pub asset: Entity<view_model_layer::types::asset::view::AssetOverview>,
-    pub missives: Entity<view_model_layer::types::missive::panel::MissivesPanel>,
+    pub asset: Entity<asset_service::view::AssetOverview>,
+    pub missives: Entity<missive_service::panel::MissivesPanel>,
 }
 
 /// 建面器产物: 视图 + typed 摘除闭包 + 交焦闭包。

@@ -43,5 +43,5 @@ pub use view::{MissiveHost, MissivesPanel};
 #[cfg(debug_assertions)]
 pub use view::{MissivesDebugHost, MissivesDebugView};
 
-pub use service::{MissiveService, missive_service_factory};
+pub use service::MissiveService;
 pub use vm::{MissiveCounters, MissiveDomain, MissiveVM, MissiveVmSnapshot};

@@ -6,199 +6,45 @@
 
 ## Requirements
 
-### Requirement: Catalog construction and unified registration
+### Requirement: Runtime service registry
 
-At startup the service layer SHALL scan the service directory once and build a
-Catalog of service descriptors. Internal services SHALL register explicitly
-into the same Catalog as DLL discoveries; the two are distinguished only by
-the origin of their symbols (`Internal(fn)` vs `Dll(path)`) and SHALL be
-loadable through one and the same load flow. The Catalog SHALL NOT watch the
-file system: artifacts produced after startup SHALL NOT become visible until
-an explicit reload.
+服务的运行时登记由**启动登记件**承载：每个已直起的服务实例 SHALL 恰持
+`available`（已起且在跑）或 `error`（起动失败或崩溃）之一。转移：直起
+成功 → `available`；直起失败 → `error`；崩溃 → `error`；登记条目删除
+SHALL 仅从 `error` 接受。未直起的服务 SHALL NOT 存在于登记表；登记件
+SHALL NOT 隐式拉起服务 —— 起动只经显式直起调用（bootstrap）。
 
-#### Scenario: Startup scan lists DLL services
+#### Scenario: Successful start registers available
 
-- **WHEN** the application starts and the service directory contains plugin
-  cdylib artifacts
-- **THEN** each discovered artifact appears as a Catalog entry with `Dll`
-  origin
+- **WHEN** a service is direct-started and its actor task is running
+- **THEN** its registry entry is `available`
 
-#### Scenario: Internal services share the catalog
+#### Scenario: Start failure lands in error
 
-- **WHEN** an internal service registers at startup
-- **THEN** its descriptor sits in the same Catalog as scanned DLL entries
-  with `Internal` origin and is loadable through the same load flow
-
-#### Scenario: New artifacts need an explicit reload
-
-- **WHEN** a new artifact is produced into the service directory after
-  startup
-- **THEN** it does not appear in the Catalog until `reload_catalog()` is
-  called
-
-### Requirement: Explicit catalog reload
-
-`reload_catalog()` SHALL re-scan the service directory and SHALL affect future
-loads only: loaded instances SHALL keep running untouched with their library
-handles held, and a disappeared entry SHALL only prevent new loads. When a
-re-scan finds a name that already exists, the new entry SHALL replace the old
-Catalog entry; already-loaded instances of the replaced entry SHALL NOT be
-affected.
-
-#### Scenario: Reload picks up new artifacts
-
-- **WHEN** a new artifact appears in the service directory and
-  `reload_catalog()` is called
-- **THEN** the new entry is present in the Catalog and can be loaded
-
-#### Scenario: Reload does not disturb running instances
-
-- **WHEN** instances of a Catalog entry are loaded and `reload_catalog()`
-  replaces or removes that entry
-- **THEN** the running instances continue in their current state and remain
-  addressable; only future `load()` calls see the new Catalog
-
-#### Scenario: Removed entry cannot load new instances
-
-- **WHEN** a service artifact has been deleted and `reload_catalog()` has run
-- **THEN** `load()` for that service name fails while existing instances of
-  it keep running
-
-### Requirement: Build fingerprint verification
-
-Each DLL service artifact SHALL embed a build fingerprint (rustc version plus
-contract-crate metadata hash) exposed as a fixed exported symbol. Before
-creating an instance from a DLL entry, the Loader SHALL compare the artifact
-fingerprint against the host fingerprint and SHALL refuse to load on mismatch,
-surfacing the refusal as an explicit error — never as a silent failure.
-
-#### Scenario: Matching fingerprint loads
-
-- **WHEN** `load()` targets a DLL entry whose embedded fingerprint matches the
-  host fingerprint
-- **THEN** the instance is created and enters `loading`
-
-#### Scenario: Mismatched fingerprint is rejected explicitly
-
-- **WHEN** a plugin artifact was built against a different contract build than
-  the host and `load()` is attempted
-- **THEN** the load is refused with an explicit error naming the fingerprint
-  mismatch, and no instance is created
-
-### Requirement: Single-instance loading per contract
-
-`load()` SHALL create the one instance of its service contract. While an
-instance of that contract exists in the instance table — in any state,
-including `error` — every further `load()` resolving to it SHALL be refused
-with an explicit error naming the occupying and the requested service, and no
-instance SHALL be created. `unload()` SHALL remove the instance and release
-that contract; it SHALL NOT dlclose the library — reclamation happens only at
-process exit.
-
-#### Scenario: Second load of the same service is refused
-
-- **WHEN** `load()` is called for a service name whose contract already has
-  an instance in the table
-- **THEN** the load is refused with an explicit error naming the occupying
-  and the requested service, and no second instance is created
-
-#### Scenario: Same contract under a different name is refused
-
-- **WHEN** a different Catalog name resolving to the same contract attempts
-  `load()` while an instance of that contract exists
-- **THEN** the load is refused with an explicit error instead of creating a
-  second instance of the same class
-
-#### Scenario: Unload releases the contract slot but keeps the library resident
-
-- **WHEN** an instance is unloaded
-- **THEN** it disappears from the instance table, its contract becomes
-  loadable again, and the DLL remains loaded for the rest of the process
-  lifetime
-
-### Requirement: Contract identity declaration
-
-Every Catalog service SHALL carry a contract identity minted by the host.
-Internal services SHALL declare it at registration; a DLL artifact SHALL
-expose its contract name as a fixed exported symbol. The Loader SHALL resolve
-that name through a host-registered contract table before creating an
-instance, and SHALL refuse the load with an explicit error when the symbol is
-missing or the name is unknown — never a silent failure.
-
-#### Scenario: Internal service declares its contract
-
-- **WHEN** an internal service registers with a contract marker and is loaded
-- **THEN** its Catalog entry and its instance carry that contract identity in
-  the instance table
-
-#### Scenario: Missing or unknown contract symbol is refused explicitly
-
-- **WHEN** `load()` targets a DLL artifact whose contract symbol is absent or
-  names a contract the host contract table does not know
-- **THEN** the load is refused with an explicit error and no instance is
-  created
-
-#### Scenario: Distinct contracts load side by side
-
-- **WHEN** two loaded services declare different contract identities
-- **THEN** both instances coexist in the instance table
-
-### Requirement: Per-instance state machine
-
-Each loaded instance SHALL carry exactly one of the states `loading`,
-`available`, `offline` (actively deactivated), `error` (failed to start or
-crashed). Transitions: `load()` → `loading`; init ok → `available`; init
-failure → `error`; `disable()` → `offline`; `enable()` → `loading`; crash →
-`error`; `retry()` → `loading`. Not-loaded services SHALL NOT exist in the
-instance table; instance deletion SHALL be accepted only from `error`.
-
-#### Scenario: Successful initialization
-
-- **WHEN** `load()` completes service init successfully
-- **THEN** the instance transitions `loading` → `available`
-
-#### Scenario: Initialization failure lands in error
-
-- **WHEN** service init fails during `load()`
-- **THEN** the instance transitions `loading` → `error` and is retryable
-
-#### Scenario: Disable and re-enable
-
-- **WHEN** the host calls `disable()` on an `available` instance and later
-  `enable()`
-- **THEN** the instance transitions `available` → `offline` → `loading` and
-  re-enters `available` if init succeeds again
+- **WHEN** direct-starting a service fails
+- **THEN** its registry entry is `error` and no actor task runs for it
 
 #### Scenario: Deletion only from error
 
-- **WHEN** the host requests instance deletion while the instance is
-  `available` or `offline`
-- **THEN** the request is refused; deletion is accepted only from `error`
-
+- **WHEN** the host requests registry entry removal while the entry is
+  `available`
+- **THEN** the request is refused; removal is accepted only from `error`
 ### Requirement: Supervisor-only recovery
 
-Recovery authority is the supervisor state machine alone: actor auto-restart
-SHALL be disabled. A crashed actor SHALL only report to the supervisor, which
-moves the instance to `error` without restarting it; rebuilding happens only
-via explicit `retry()` or `enable()`.
+恢复权威只在**显式动作**：actor SHALL 裸 spawn（无 supervision 链，kameo
+自动 restart 结构上不存在）；崩溃 SHALL 只上报（登记件落 `error` + 日志
+留痕），SHALL NOT 自动重启。重建只经显式重起调用或应用重启；起动失败与
+崩溃后的 typed 发送 SHALL fail-fast（打不到死 actor），直到重起落地。
 
 #### Scenario: Crash lands in error without auto-restart
 
 - **WHEN** a running service actor crashes
-- **THEN** the instance transitions `available` → `error` and is not
-  restarted automatically; messages to it fail fast until `retry()` or
-  deletion
+- **THEN** its registry entry transitions to `error`, the crash is reported
+  with a log record, and no actor is restarted automatically; typed sends to
+  it fail fast until an explicit restart
 
-### Requirement: State transition event delivery
+#### Scenario: Only explicit action restores a crashed service
 
-Every state transition SHALL be delivered to subscribed participants through
-the bus. Subscribing to an instance's state changes SHALL add a routing rule
-that forwards transition events to the subscriber's address. Delivery SHALL be
-ordered per subscriber.
-
-#### Scenario: Subscriber receives transition sequence
-
-- **WHEN** a participant subscribes to an instance which then goes
-  `loading` → `available` → `error`
-- **THEN** the participant receives the three transition events in order at
-  its mailbox
+- **WHEN** a registry entry is `error`
+- **THEN** it returns to `available` only through an explicit restart call
+  or an application restart, never by itself

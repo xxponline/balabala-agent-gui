@@ -88,7 +88,7 @@ fn panel_entity(cx: &mut TestAppContext, app: &Entity<TerminalApp>, id: &str) ->
     cx.update(|cx| {
         let app = app.read(cx);
         let panel_id = app
-            .tab_panel_id(view_model_layer::TabKind::ConfigPanel, id, cx)
+            .tab_panel_id(crate::tabs_vm::TabKind::ConfigPanel, id, cx)
             .expect("账本登记面板");
         let area = app.dock_area.read(cx);
         let handle = area.panel(panel_id).expect("面板在 dock 中");
@@ -138,7 +138,7 @@ fn settings_menu_item_opens_panel_tab(cx: &mut TestAppContext) {
 
     let panel_id = cx.update(|cx| {
         app.read(cx)
-            .tab_panel_id(view_model_layer::TabKind::ConfigPanel, "test::cfg-menu-open", cx)
+            .tab_panel_id(crate::tabs_vm::TabKind::ConfigPanel, "test::cfg-menu-open", cx)
             .expect("菜单项 action → 开签入口命中")
     });
     let (panels, _) = center_tabs(cx, &app);
@@ -179,7 +179,7 @@ fn open_twice_yields_single_tab_and_focus(cx: &mut TestAppContext) {
     let (after_second, active_second) = center_tabs(cx, &app);
     assert_eq!(after_second.len(), 2, "二次开签不产生第三签 (dedup)");
     assert_eq!(active_second, 1, "既有签保持 active");
-    let dedup_len = cx.update(|cx| app.read(cx).tab_count(view_model_layer::TabKind::ConfigPanel, cx));
+    let dedup_len = cx.update(|cx| app.read(cx).tab_count(crate::tabs_vm::TabKind::ConfigPanel, cx));
     assert_eq!(dedup_len, 1, "账本族内单条登记");
 
     let focused_again = cx
@@ -212,7 +212,7 @@ fn close_then_reopen_yields_fresh_tab(cx: &mut TestAppContext) {
     .expect("remove panel");
     cx.run_until_parked();
     assert!(
-        cx.update(|cx| { !app.read(cx).tab_open(view_model_layer::TabKind::ConfigPanel, "test::cfg-reopen", cx) }),
+        cx.update(|cx| { !app.read(cx).tab_open(crate::tabs_vm::TabKind::ConfigPanel, "test::cfg-reopen", cx) }),
         "关签即账本摘除"
     );
 
@@ -220,7 +220,7 @@ fn close_then_reopen_yields_fresh_tab(cx: &mut TestAppContext) {
     let (reopened, _) = center_tabs(cx, &app);
     assert_eq!(reopened.len(), 2, "重开得新签 (console + 面板)");
     assert!(
-        cx.update(|cx| { app.read(cx).tab_open(view_model_layer::TabKind::ConfigPanel, "test::cfg-reopen", cx) }),
+        cx.update(|cx| { app.read(cx).tab_open(crate::tabs_vm::TabKind::ConfigPanel, "test::cfg-reopen", cx) }),
         "重开后账本重登记"
     );
 }
@@ -285,7 +285,7 @@ fn cpp_clangd_panel_lists_in_menu_and_opens_via_action(cx: &mut TestAppContext) 
 
     let panel_id = cx.update(|cx| {
         app.read(cx)
-            .tab_panel_id(view_model_layer::TabKind::ConfigPanel, "cpp.clangd", cx)
+            .tab_panel_id(crate::tabs_vm::TabKind::ConfigPanel, "cpp.clangd", cx)
             .expect("菜单项 action → 开签入口命中")
     });
     let (panels, active) = center_tabs(cx, &app);

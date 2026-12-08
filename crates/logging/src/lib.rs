@@ -9,10 +9,14 @@
 //! - 权威过滤（D5 闸3）：唯一过滤点在 [`Funnel`]，插件镜像侧不过滤；
 //! - [`ring`]：有界内存保留，日志查看器 live 数据源（全量历史在文件）。
 
+mod bootstrap;
 mod entry;
 mod funnel;
 mod ring;
 
+// 自举诊断出口 (change retire-router-vml design D1: 自 service-core 迁入,
+// 全工作区唯一 stderr 豁免点语义不变)。
+pub use bootstrap::bootstrap_warn;
 pub use entry::LogEntry;
 pub use funnel::{Funnel, FunnelOptions, DEFAULT_KEEP, DEFAULT_MAX_SIZE};
 pub use ring::{Ring, DEFAULT_RING_CAPACITY};
@@ -53,14 +57,22 @@ pub struct InitOptions {
 
 impl InitOptions {
     /// 生产默认：ProjectDirs data_dir/logs（与 history/theme 同居），
-    /// spec 默认 debug 构建 `debug` / release 构建 `info`（RUST_LOG 覆盖
-    /// 在 [`init`] 解析），release 无控制台。
+    /// spec 默认 debug 构建 `debug,kameo=warn` / release 构建
+    /// `info,kameo=warn`（RUST_LOG 覆盖在 [`init`] 解析），release
+    /// 无控制台。`kameo=warn` = 默认档细化（change `retire-router-vml`：
+    /// actor runtime 的 INFO 级 span chatter —— `actor.lifecycle` /
+    /// `actor.handle_message`（每条消息一行）—— 滤除，warn/error
+    /// 照走；单一权威内的目标级默认，整体覆盖仍只走 `RUST_LOG`）。
     pub fn production() -> Self {
         let dir = directories::ProjectDirs::from("com.balabala", "", "balabala-agent-gui")
             .map(|d| d.data_dir().join("logs"));
         InitOptions {
             dir,
-            spec: if cfg!(debug_assertions) { "debug".into() } else { "info".into() },
+            spec: if cfg!(debug_assertions) {
+                "debug,kameo=warn".into()
+            } else {
+                "info,kameo=warn".into()
+            },
             max_size: DEFAULT_MAX_SIZE,
             keep: DEFAULT_KEEP,
             console: cfg!(debug_assertions),
@@ -68,14 +80,18 @@ impl InitOptions {
     }
 }
 
-/// spec 解析：`RUST_LOG` 覆盖 cfg 默认（debug=Debug / release=Info）。
-/// [`init`] 与测试同源调用（task 5.2 抽查缝）。
+/// spec 解析：`RUST_LOG` 覆盖 cfg 默认（debug=`debug,kameo=warn` /
+/// release=`info,kameo=warn`）。`kameo=warn` 为默认档细化（change
+/// `retire-router-vml`：滤掉 actor runtime 的 INFO 级 span chatter
+/// —— `actor.lifecycle` 与每条消息一行的 `actor.handle_message`；其
+/// warn/error 照走 —— 单一权威内的目标级默认；`RUST_LOG` 仍是整体
+/// 覆盖口，设之即可放宽）。[`init`] 与测试同源调用（task 5.2 抽查缝）。
 pub fn resolve_spec() -> String {
     std::env::var("RUST_LOG").unwrap_or_else(|_| {
         if cfg!(debug_assertions) {
-            "debug".into()
+            "debug,kameo=warn".into()
         } else {
-            "info".into()
+            "info,kameo=warn".into()
         }
     })
 }
@@ -137,32 +153,3 @@ pub fn level_filter() -> Option<LevelFilter> {
     FUNNEL.get().map(Funnel::level_filter)
 }
 
-/// 宿主侧 sink（[`service_core::LogSinkFn`] 实现, design D2/D9）：
-/// 插件 Forwarder 拍平的参数在此还原为 `log::Record`，经 [`with_src`] 作用域
-/// 进入单漏斗——与宿主宏记录同一条过滤/格式/ring/文件通路。
-/// 未 init 时记录丢弃（启动极早期的插件日志窗口, design 已接受）。
-pub fn host_log_sink(args: &service_core::LogRecordArgs<'_>) {
-    let Some(funnel) = FUNNEL.get() else {
-        return;
-    };
-    let level = match args.level {
-        1 => log::Level::Error,
-        2 => log::Level::Warn,
-        3 => log::Level::Info,
-        4 => log::Level::Debug,
-        5 => log::Level::Trace,
-        _ => return, // 非法编码: 丢弃 (契约 bug 不应污染日志)
-    };
-    funnel::with_src(args.src, || {
-        log::Log::log(
-            funnel,
-            &log::Record::builder()
-                .level(level)
-                .target(args.target)
-                .file(args.file)
-                .line(args.line)
-                .args(format_args!("{}", args.msg))
-                .build(),
-        );
-    });
-}

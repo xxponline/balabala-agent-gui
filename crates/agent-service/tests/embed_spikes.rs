@@ -10,7 +10,7 @@ use kameo::error::{Infallible, SendError};
 use kameo::message::{Context, Message};
 use pi_shell_rs::gpui_agent::actor::RpcActor;
 use pi_shell_rs::rpc::client::CommandSender;
-use service_core::Payload;
+use contracts::payload::Payload;
 
 // ---------- 测试桩 actor ----------
 

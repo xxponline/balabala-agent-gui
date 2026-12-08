@@ -23,8 +23,8 @@ use gpui_kit::{AnyWindowHandle, AppContext, Entity, TestAppContext};
 
 use crate::app::TerminalApp;
 use crate::debug::panel::DebugSectionPanel;
-use view_model_layer::types::lua::contract::IndexSnapshot;
-use view_model_layer::types::lua::IndexPhase;
+use lua_language_service::contract::IndexSnapshot;
+use lua_language_service::IndexPhase;
 
 // ---------- helper (term_rate_tests 同款副本) ----------
 
@@ -52,7 +52,7 @@ fn section_entity(
     cx.update(|cx| {
         let app = app.read(cx);
         let panel_id = app
-            .tab_panel_id(view_model_layer::TabKind::DebugSection, id, cx)
+            .tab_panel_id(crate::tabs_vm::TabKind::DebugSection, id, cx)
             .expect("账本登记 section");
         let area = app.dock_area.read(cx);
         let handle = area.panel(panel_id).expect("section 在 dock 中");

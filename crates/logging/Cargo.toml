@@ -5,7 +5,6 @@ edition.workspace = true
 description = "核心日志组件: 结构化 JSONL 落盘 + ring + 插件 sink (change add-core-logging design D1/D3)"
 
 [dependencies]
-service-core = { path = "../service-core" }
 log = "0.4"
 # design D1: 骨干 = flexi_logger。本组件自持 log::Log 实现 (单漏斗 D3),
 # flexi 提供: FileLogWriter 滚动机制 (Age/Dating/Cleanup) + LogSpecification

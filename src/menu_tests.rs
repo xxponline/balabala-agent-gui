@@ -466,7 +466,7 @@ mod dispatch_tests {
         let section_panel = cx.update(|cx| {
             app.read(cx)
                 .tab_panel_id(
-                    view_model_layer::TabKind::DebugSection,
+                    crate::tabs_vm::TabKind::DebugSection,
                     "test::menu-open",
                     cx,
                 )
@@ -518,7 +518,7 @@ mod dispatch_tests {
         opened.push(
             cx.update(|cx| {
                 app.read(cx)
-                    .tab_panel_id(view_model_layer::TabKind::DebugSection, id, cx)
+                    .tab_panel_id(crate::tabs_vm::TabKind::DebugSection, id, cx)
                     .expect("开签命中标记 (账本)")
             }),
         );

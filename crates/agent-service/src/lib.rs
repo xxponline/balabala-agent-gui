@@ -1,9 +1,11 @@
 //! agent-service — 进程内会话薄服务 + AgentTerminal 渲染层（change: `agent-service`）。
 //!
 //! 设计与消息契约见 change design.md（D1 进程内服务 / D2 薄服务切分 /
-//! D3 消息契约 / D7 依赖边）。本 crate **不依赖 service-manager**：
-//! 服务经 `service_core::Service` 契约出厂（`ServiceCtx` 自带出站
-//! [`service_core::Messaging`] 与 runtime token），GUI 才是 `Listener` 的持有者。
+//! D3 消息契约 / D7 依赖边）。change `retire-router-vml` 5.1：总线与
+//! 中间层三件套退役 —— 服务经 [`service::spawn_service`] **直起**
+//! （有界信箱 + 裸 spawn + crash 回调），view-model 角色直持 `ActorRef`
+//! 注入域 VM（spec `view-model`：service access is exclusive to the
+//! view-model role）。
 //!
 //! # 消息契约表（change agent-sessions-kameo-migration D3/D4/D5）
 //!
@@ -37,7 +39,7 @@ pub mod session;
 // change agent-sessions-kameo-migration 3.1: sessions 域 VM actor (自 vml 随迁)
 pub mod vm;
 
-pub use service::{agent_service_factory, AgentService};
+pub use service::AgentService;
 
 #[cfg(test)]
 pub(crate) mod testkit;

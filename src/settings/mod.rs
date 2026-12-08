@@ -121,7 +121,7 @@ impl TerminalApp {
     pub fn open_config_panel(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         // task 3.5 (D8): 账本单入口 (debug 同构); 未登记 id 由建面器落
         // None 兜住。
-        self.open_tab(view_model_layer::TabKind::ConfigPanel, id.to_string(), window, cx);
+        self.open_tab(crate::tabs_vm::TabKind::ConfigPanel, id.to_string(), window, cx);
     }
 }
 

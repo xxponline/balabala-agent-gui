@@ -29,7 +29,7 @@ pub mod vm;
 #[cfg(debug_assertions)]
 pub mod view;
 
-pub use service::{LuaIndexService, lua_service_factory};
+pub use service::LuaIndexService;
 pub use types::{DiagnosticSeverity, IndexPhase, IndexStatus, LuaDiagnostic, SymbolHit, SymbolKind};
 pub use vm::{LuaCounters, LuaDomain, LuaEffect, LuaVM, LuaVmSnapshot};
 #[cfg(debug_assertions)]

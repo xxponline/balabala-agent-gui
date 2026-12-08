@@ -1,4 +1,5 @@
-//! threads/pipeline section 无头契约 (task 7.2): 已知五项 → 断言渲染;
+//! threads/pipeline section 无头契约 (task 7.2; retire-router-vml 换血:
+//! pending/积压行随总线退役 → 四项): 已知四项 → 断言渲染;
 //! `threads: None` → unavailable; **不可见即不采样** (OS 查询
 //! 调用计数探针: 可见时涨 / 切走冻结 / 关闭冻结)。
 //!
@@ -11,8 +12,8 @@
 //! 放大既有 pdm 时序 flake (HEAD c4b1365 同类), 合并控制负载。
 //!
 //! task 5.5 (design D14): 原 `cfg(test) OVERRIDE` 静态注入缝**退役** ——
-//! 五项真源是 `BusHealthVM`, 测试改为**无头喂 VM** ([`feed`])。喂完立刻
-//! 渲染一帧, 中间不泵 (泵会用真值覆盖 pending/backlog)。
+//! 真源是 `BusHealthVM`, 测试改为**无头喂 VM** ([`feed`])。喂完立刻
+//! 渲染一帧, 中间不泵 (泵会用真值覆盖环境拍)。
 //!
 //! 探针 `os_query_calls` 是线程本地 (测试同步跑在本线程), 只数本测试
 //! 自己的 OS 查询。
@@ -32,32 +33,41 @@ use crate::debug::thread_count::os_query_calls;
 
 use super::{Snapshot, factory, rows};
 
-/// 已知五项 — 值互不为子集 (42/17/13/19/23), 断"值在场"即断字段渲染。
+/// 已知四项 — 值互不为子集 (42/17/23/5/2), 断"值在场"即断字段渲染。
+/// actor 计数喂**全域六键** (retire-router-vml 4.2: section 可见时拍
+/// 按域采样六键全落 —— 期望行与 VM 实况同形; asset 为非零探测值)。
 fn known_snapshot() -> Snapshot {
+    let zero = crate::service_layer::bus_health::ActorDomainCounts {
+        send_fails: 0,
+        ask_timeouts: 0,
+    };
     Snapshot {
         threads: Some(42),
         dropped_frames: 17,
-        pending: 13,
-        listener_backlog: 19,
         sessions: 23,
-        actor_counts: std::collections::BTreeMap::from([(
-            "asset",
-            view_model_layer::ActorDomainCounts { send_fails: 5, ask_timeouts: 2 },
-        )]),
+        actor_counts: std::collections::BTreeMap::from([
+            ("agent", zero),
+            (
+                "asset",
+                crate::service_layer::bus_health::ActorDomainCounts {
+                    send_fails: 5,
+                    ask_timeouts: 2,
+                },
+            ),
+            ("cpp", zero),
+            ("lua", zero),
+            ("missive", zero),
+            ("workspace", zero),
+        ]),
     }
 }
 
-/// **无头喂 VM** (task 5.5: 注入缝退役) —— 五项真源 `BusHealthVM`,
-/// 直接 `sample_*` 写进去 (脏门: 与上拍不同值才翻转)。
+/// **无头喂 VM** (task 5.5: 注入缝退役) —— 真源 `BusHealthVM`,
+/// 直接 `sample_*` 写进去 (脏门: 与上拍不同值才翻转)。状态拍
+/// (`sample_states`) 无行文消费, 不在本喂面 (脏门钉在 bus_health 单测)。
 fn feed(cx: &mut TestAppContext, app: &Entity<TerminalApp>, s: &Snapshot) {
     cx.update(|cx| {
         app.update(cx, |app, cx| {
-            app.service_layer.sample_bus(
-                Some(cx),
-                s.pending,
-                s.listener_backlog,
-                &std::collections::HashMap::new(),
-            );
             app.service_layer.sample_env(Some(cx), s.threads, s.dropped_frames, s.sessions);
             for (domain, c) in &s.actor_counts {
                 app.service_layer.sample_actor(Some(cx), domain, c.send_fails, c.ask_timeouts);
@@ -92,7 +102,7 @@ fn section_entity(
     cx.update(|cx| {
         let app = app.read(cx);
         let panel_id = app
-            .tab_panel_id(view_model_layer::TabKind::DebugSection, id, cx)
+            .tab_panel_id(crate::tabs_vm::TabKind::DebugSection, id, cx)
             .expect("账本登记 section");
         let area = app.dock_area.read(cx);
         let handle = area.panel(panel_id).expect("section 在 dock 中");
@@ -164,7 +174,7 @@ fn renders_metrics_unavailable_and_invisible_stops_sampling(cx: &mut TestAppCont
     });
 
     // ---- 阶段 A: 开签 → 推进首拍 (构造拍不可行, 见 factory 注) →
-    // 无头喂五项 → 断言行文 + 五值 ----
+    // 无头喂四项 → 断言行文 + 三值 (actor 计数走行文末行) ----
     let known = known_snapshot();
     open_section_in(cx, handle, &app, "test::threads/all");
     cx.executor().advance_clock(Duration::from_secs(2));
@@ -178,12 +188,19 @@ fn renders_metrics_unavailable_and_invisible_stops_sampling(cx: &mut TestAppCont
             "字段行须渲染: {row}\n实际 texts={texts:?}"
         );
     }
+    // spec delta 场景 "Retired bus metrics are gone": 退役行不渲染。
+    assert!(
+        !texts.iter().any(|t| t.contains("pending=")),
+        "pending 行已随 Router 退役, 不得渲染: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t.contains("listener积压=")),
+        "listener 积压行已随 Listener 退役, 不得渲染: {texts:?}"
+    );
     let joined = texts.join("\n");
     let values = [
         known.threads.unwrap().to_string(),
         known.dropped_frames.to_string(),
-        known.pending.to_string(),
-        known.listener_backlog.to_string(),
         known.sessions.to_string(),
     ];
     for value in values {

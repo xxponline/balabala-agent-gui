@@ -5,9 +5,6 @@ edition.workspace = true
 description = "书信域总线服务 (change add-missive-service): 记录/状态机/因果链 + SQLite 持久化 + 右槽书信面板 + debug 结构化调用"
 
 [dependencies]
-# design D1 依赖边: missive-service -> service-core (对齐 agent/asset/solution
-# —— 骨架侧职责不进服务 crate)。
-service-core = { path = "../service-core" }
 # design D1: 结构化操作词汇 (OpSpec / 字段级校验) —— 中立 crate, 不依赖
 # schemars; debug 视图与未来 agent 工具共享同一份规格与校验器。
 op-schema = { path = "../op-schema" }

@@ -26,7 +26,7 @@ pub mod view;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 
-pub use service::{CppIndexService, cpp_service_factory};
+pub use service::CppIndexService;
 pub use types::{
     ClangdSource, CppDiagnostic, DiagnosticSeverity, IndexPhase, IndexStatus, SymbolHit,
     SymbolKind,

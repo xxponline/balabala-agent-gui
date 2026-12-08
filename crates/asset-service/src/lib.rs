@@ -63,5 +63,3 @@ pub mod vm;
 /// 出口经宿主窄缝 `AssetHost` 回访, 零服务触碰）。
 pub mod view;
 
-#[cfg(test)]
-mod testkit;

@@ -9,7 +9,7 @@
         PushPort, solution_node_id,
     };
     use crate::testkit::block_on;
-    use service_core::Payload;
+    use contracts::payload::Payload;
     use std::any::Any;
     use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
@@ -41,7 +41,7 @@
     /// 结构性为真（design D1 语义换载体）。
     struct Ev {
         kind: &'static str,
-        corr: Option<service_core::Corr>,
+        corr: Option<()>,
         payload: Arc<dyn Any + Send + Sync>,
     }
 

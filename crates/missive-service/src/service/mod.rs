@@ -38,12 +38,11 @@
 //!
 //! ## 监督分工（对齐试点 D3/D11）
 //!
-//! [`missive_service_factory`] 产出**生命周期适配壳**：装载期把真实 actor
-//! 交宿主 runtime **裸 spawn**（无链接/无 supervision 链 ⇒ kameo 自动
-//! restart 结构上不存在）；handler panic 被 kameo 收敛为
-//! `ActorStopReason::Panicked` —— 适配壳据此在 driver 任务内显式 panic，
-//! 走既有 monitor 的 JoinErr 上报（`available → error`，**只上报不拉起**）。
-//! 生命周期状态机与 `StateChange` 事件仍走既有通路。
+//! [`spawn_service`] 直起真实 actor（有界信箱 + **裸 spawn**，无链接/
+//! 无 supervision 链 ⇒ kameo 自动 restart 结构上不存在）；handler panic
+//! 被 kameo 收敛为 `ActorStopReason::Panicked` → crash 监视 `log::error`
+//! 留痕 + `on_crash` 回调（登记件 `available → error`，**只上报不拉起**；
+//! change `retire-router-vml` D2/D4，原生命周期适配壳随 5.1 退役）。
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -62,7 +61,6 @@ use kameo::actor::{Actor, ActorRef, PreparedActor};
 use kameo::error::{ActorStopReason, Infallible};
 use kameo::mailbox;
 use kameo::message::{Context, Message};
-use service_core::{Envelope, InstanceId, Service, ServiceCtx, ServiceFuture};
 use tokio::sync::oneshot;
 
 /// 自投回环满载时的重试延时（asset 同款；仅故障注入路径能走到 ——
@@ -659,18 +657,7 @@ impl Message<Fill> for MissiveService {
 // ---------- 装载期句柄登记（VM 转口取用 / 测试查句柄） ----------
 
 /// 工厂起出的 actor 句柄（按 InstanceId）：适配壳 drop 即摘。
-static SPAWNED: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::HashMap<InstanceId, ActorRef<MissiveService>>>,
-> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
 
-/// 查已装载实例的 actor 句柄（未装载/已停用 → `None`）。
-pub fn missive_actor_for(instance: InstanceId) -> Option<ActorRef<MissiveService>> {
-    SPAWNED
-        .lock()
-        .expect("missive actor registry poisoned")
-        .get(&instance)
-        .cloned()
-}
 
 #[cfg(test)]
 impl MissiveService {
@@ -700,94 +687,44 @@ impl MissiveService {
 
 // ---------- 生命周期适配壳（装载/状态机/事件照旧） ----------
 
-/// 从 `ServiceCtx::runtime_token` 取宿主运行时句柄（asset 同款路线甲纪律）。
-fn runtime_handle(ctx: &ServiceCtx) -> Option<tokio::runtime::Handle> {
-    let ptr = ctx.runtime_token.handle_ptr();
-    if ptr.is_null() {
-        return None;
-    }
-    // SAFETY: 宿主保证指针指向存活的 `tokio::runtime::Handle`；两侧同
-    // rustc / 同 tokio 版本 / 同 target（"一起编译"前提）。
-    let handle: &tokio::runtime::Handle = unsafe { &*(ptr as *const tokio::runtime::Handle) };
-    Some(handle.clone())
-}
 
-/// 适配壳：Supervisor 装载流程 ↔ kameo actor 的接缝（asset 同款）。
-/// missive 域**无 envelope 数据面**：残留信封显式丢弃, 绝不静默转发。
-pub struct MissiveServiceAdapter {
-    actor: ActorRef<MissiveService>,
-    #[allow(dead_code)]
-    instance: InstanceId,
-}
 
-impl Service for MissiveServiceAdapter {
-    fn start(&mut self) -> Result<(), String> {
-        // 无外部依赖要拉起 — 存储随工作区绑定惰性打开。
-        Ok(())
-    }
 
-    fn handle(&mut self, env: Envelope) -> ServiceFuture<'_> {
-        let _ = env;
-        Box::pin(std::future::ready(()))
-    }
-}
 
-/// 工厂（`ServiceOrigin::Internal` 编译期函数指针）。装载流程 / Supervisor
-/// 状态机 / `StateChange` 事件全部照旧，变的只是数据消息的道。
-pub fn missive_service_factory(ctx: ServiceCtx) -> Box<dyn Service> {
-    let handle = runtime_handle(&ctx).expect("missive factory requires the host layer runtime");
-    // 有界信箱 = fail-fast 边界；裸 prepare = 无 supervision 链。
+/// 直起（change `retire-router-vml` design D2）：装载流程退役后的唯一起动面。
+///
+/// - 有界信箱 `PreparedActor` + 裸 `handle.spawn`（无 supervision 链 ⇒
+///   自动 restart 结构上不存在 —— 与工厂同款纪律, D3）；
+/// - **crash 监视随 spawn 走**：`Panicked`/任务级 panic → `log::error`
+///   留痕 + `on_crash()` 回调（登记件落 `error` —— **只上报不拉起**, D4）；
+///   正常停止（kill/stop）与运行时取消（关窗）零动作；
+/// - 装载期句柄登记（`messaging.attach_actor` + SPAWNED）随装配换代退役（D5）——
+///   调用方（bootstrap）直持返回的 `ActorRef` 注入 VM。
+pub fn spawn_service(
+    handle: &tokio::runtime::Handle,
+    on_crash: impl FnOnce() + Send + 'static,
+) -> Result<ActorRef<MissiveService>, String> {
     let pair = mailbox::bounded::<MissiveService>(SERVICE_MAILBOX_BOUND);
     let prepared = PreparedActor::new(pair);
     let actor_ref = prepared.actor_ref().clone();
-    let service = MissiveService::new().with_self_ref(actor_ref.clone());
-    // actor 生命周期交 `Messaging::spawn_task`（自带 crash 监视）：
-    // handler panic 被 kameo 收敛为 `Panicked` 终态（不重启）—— 本 future
-    // **重放**为任务 panic → monitor 的 JoinErr → supervisor 落 `error`
-    // （唯一恢复权威, 只上报不拉起）。
-    let run = async move {
-        let _ = &handle;
-        let replay = match prepared.run(service).await {
+    let actor = MissiveService::new().with_self_ref(actor_ref.clone());
+    handle.spawn(async move {
+        let outcome = match prepared.run(actor).await {
             Ok((_, ActorStopReason::Panicked(err))) => Some(err),
-            Err(err) => Some(err),
-            _ => None,
+            Err(err) if err.is_panic() => Some(err),
+            _ => None, // 正常停 (kill/stop) / 运行时取消 (关窗) —— 零动作
         };
-        if let Some(err) = replay {
-            if err.is_panic() {
-                let detail = err
-                    .with_str(str::to_string)
-                    .unwrap_or_else(|| format!("actor stopped: {:?}", err.reason()));
-                panic!("missive actor panicked: {detail}");
-            }
+        if let Some(err) = outcome {
+            let detail = err
+                .with_str(str::to_string)
+                .unwrap_or_else(|| format!("actor stopped: {:?}", err.reason()));
+            log::error!("missive actor 异常终止: {detail}"); // 日志留痕 (spec: Crash)
+            on_crash(); // 登记件落 error —— 只上报不拉起 (D4)
         }
-    };
-    // 句柄入本实例槽（manager.actor_handle::<MissiveService> 读回）——
-    // VM 侧拿 typed 句柄的正路（无全局表, 并行 manager 互不串扰）。
-    ctx.messaging
-        .attach_actor(std::sync::Arc::new(actor_ref.clone()));
-    let actor_ref_for_reg = actor_ref.clone();
-    ctx.messaging.spawn_task(Box::pin(run));
-    SPAWNED
-        .lock()
-        .expect("missive actor registry poisoned")
-        .insert(ctx.instance, actor_ref_for_reg);
-    Box::new(MissiveServiceAdapter {
-        actor: actor_ref,
-        instance: ctx.instance,
-    })
+    });
+    Ok(actor_ref)
 }
 
-impl Drop for MissiveServiceAdapter {
-    fn drop(&mut self) {
-        // retry 重建 = 新工厂调用重登；旧壳离场前摘句柄, 不留悬引用。
-        SPAWNED
-            .lock()
-            .expect("missive actor registry poisoned")
-            .remove(&self.instance);
-        // 适配壳离场即停 actor（kill：立即中止, 无 supervision ⇒ 不会复活）。
-        self.actor.kill();
-    }
-}
 
 // ---------- 纯操作辅助（阻塞池内执行；测试可直接调用） ----------
 

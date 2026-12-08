@@ -24,25 +24,10 @@ pub const DEFAULT_MAX_SIZE: u64 = 10 * 1024 * 1024;
 pub const DEFAULT_KEEP: usize = 14;
 
 thread_local! {
-    /// 当前记录的来源标签（`host` | `plugin:<id>`）。
-    ///
-    /// 只被**宿主镜像**代码触碰：插件 Forwarder 经 sink 参数把 src 传进来，
-    /// 宿主 sink 用 [`with_src`] 作用域设置——跨镜像 TLS 各自独立（D12 同款
-    /// 边界），故 src 绝不依赖插件侧 TLS。
+    /// 当前记录的来源标签 —— 插件面退役后恒为 `host`（change
+    /// `retire-router-vml` 5.1：原 `plugin:<id>` 作用域设置随宿主 sink
+    /// 一并退役，字段形状保留）。
     static SRC: RefCell<String> = RefCell::new(String::from("host"));
-}
-
-/// 作用域设置 src（宿主 sink 调用插件转发记录时使用），Drop 守卫防泄漏。
-pub(crate) fn with_src<T>(src: &str, f: impl FnOnce() -> T) -> T {
-    struct Guard(String);
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            SRC.with(|c| *c.borrow_mut() = std::mem::take(&mut self.0));
-        }
-    }
-    let prev = SRC.with(|c| std::mem::replace(&mut *c.borrow_mut(), src.to_string()));
-    let _guard = Guard(prev);
-    f()
 }
 
 /// 构建选项（生产默认见 [`crate::InitOptions`]；单测直造 Funnel 用）。
@@ -85,9 +70,16 @@ impl Funnel {
         *self.spec.write().expect("spec poisoned") = spec;
     }
 
-    /// 运行时按单级过滤（`LogSpecification` 默认级）。
+    /// 运行时按单级过滤（`LogSpecification` 默认级）。**默认档细化保留**：
+    /// `kameo` 恒 warn+（actor 的 INFO 级 span chatter 不因控件调级
+    /// 回灌 —— 整体覆盖仍只走 `RUST_LOG`，change `retire-router-vml`）。
     pub fn set_level_filter(&self, level: LevelFilter) {
-        self.set_spec(LogSpecification::builder().default(level).build());
+        self.set_spec(
+            LogSpecification::builder()
+                .default(level)
+                .module("kameo", LevelFilter::Warn)
+                .build(),
+        );
     }
 
     /// 当前默认级（viewer 显示用）。
@@ -137,11 +129,12 @@ fn build_writer(dir: &PathBuf, max_size: u64, keep: usize) -> Option<FileLogWrit
 
 /// 启动早期的自举警告：此时日志系统尚未接管，直写 stderr 是唯一通道。
 ///
-/// 出口在 [`service_core::bootstrap_warn`]（全工作区唯一豁免点，change
-/// `restore-print-lint-gate` D1/D2）；本 crate 只补上 `logging` 标签，不另持
+/// 出口在 [`crate::bootstrap_warn`]（全工作区唯一豁免点，change
+/// `restore-print-lint-gate` D1/D2；change `retire-router-vml` D1 随迁
+/// 本 crate）；本 crate 只补上 `logging` 标签，不另持
 /// `#[allow]`。
 pub(crate) fn bootstrap_warn(msg: &str) {
-    service_core::bootstrap_warn("logging", msg);
+    crate::bootstrap_warn("logging", msg);
 }
 
 /// JSONL 序列化（文件路径唯一格式器；ring 条目经同一 [`entry_from`] 同源）。
@@ -340,20 +333,31 @@ mod tests {
         assert_eq!(funnel.level_filter(), LevelFilter::Debug);
     }
 
+    /// change `retire-router-vml`: 默认档细化 —— kameo 的 INFO 级 span
+    /// chatter (`actor.lifecycle` / 每条消息一行的 `actor.handle_message`)
+    /// 被滤 (用户报障刷屏), kameo warn/error 与他域 info/debug 照走;
+    /// 控件调级 (`set_level_filter`) 同样保针。
     #[test]
-    fn src_scope_leaks_not_between_records() {
-        let ring = Arc::new(Ring::new(8));
-        let funnel = Funnel::build(opts(None, "trace", DEFAULT_MAX_SIZE, 14), ring.clone());
-        log_msg(&funnel, log::Level::Info, "kameo::actor", "host 侧");
-        with_src("plugin:example-plugin", || {
-            log_msg(&funnel, log::Level::Info, "kameo::actor", "插件侧");
-        });
-        log_msg(&funnel, log::Level::Info, "kameo::actor", "又回 host");
-        let snap = ring.snapshot();
-        assert_eq!(snap[0].src, "host");
-        assert_eq!(snap[1].src, "plugin:example-plugin");
-        assert_eq!(snap[2].src, "host");
-        // tag 消歧: 同 target 两实例靠 src 区分 (spec scenario)
-        assert_eq!(snap[0].tag, snap[1].tag);
+    fn kameo_info_chatter_filtered_by_default_refinement() {
+        fn meta(level: log::Level, target: &str) -> log::Metadata<'_> {
+            log::Metadata::builder().level(level).target(target).build()
+        }
+        let funnel =
+            Funnel::build(opts(None, "debug,kameo=warn", DEFAULT_MAX_SIZE, 14), Arc::new(Ring::new(8)));
+        // kameo INFO span chatter → 滤 (原刷屏面: lifecycle/handle_message)
+        assert!(!funnel.enabled(&meta(log::Level::Info, "kameo::actor::kind")));
+        assert!(!funnel.enabled(&meta(log::Level::Debug, "kameo::actor::spawn")));
+        // kameo warn/error → 放行 (依赖收集语义保留)
+        assert!(funnel.enabled(&meta(log::Level::Warn, "kameo::actor::kind")));
+        // 他域 info/debug → 放行 (gpui 依赖 INFO 一行 / spec: Debug build
+        // emits debug records by default)
+        assert!(funnel.enabled(&meta(log::Level::Info, "gpui_macos")));
+        assert!(funnel.enabled(&meta(log::Level::Debug, "workspace_service::vm")));
+        // 控件调级保针 (viewer set_record_level 路径)
+        funnel.set_level_filter(LevelFilter::Debug);
+        assert!(!funnel.enabled(&meta(log::Level::Info, "kameo::actor::kind")));
+        assert!(funnel.enabled(&meta(log::Level::Debug, "workspace_service::vm")));
+        assert_eq!(funnel.level_filter(), LevelFilter::Debug, "默认级读数不变");
     }
+
 }

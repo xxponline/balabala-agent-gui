@@ -1,13 +1,15 @@
 //! 消息契约（design D1/D5）：kind 常量与载荷类型——GUI 与 `SolutionService`
 //! 之间唯一的共享词汇。形态对齐 `agent_service::contract`：全部类型宿主同
-//! 二进制（非 dylib 边界），wire 载荷经 `Payload::Typed(Arc<..>)` 零拷贝透传；
+//! 二进制（非 dylib 边界），载荷经 `Payload::Typed(Arc<..>)` 零拷贝透传
+//! （typed 通路；change `retire-router-vml` D1：`Payload` 自 service-core
+//! 迁 `contracts`）；
 //! 仅 **solutions 文件契约**（`balabala.solutions.json`）走 serde（design D8）。
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use service_core::Payload;
+use contracts::payload::Payload;
 
 // 节点动作描述符归中立命名空间 (change asset-service design D6) ——
 // solution 与 asset 两侧共用同一类型, 服务之间不互相依赖。

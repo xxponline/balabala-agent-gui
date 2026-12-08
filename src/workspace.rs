@@ -14,4 +14,4 @@
 // 路径兼容缝 (change merge-workspace-domain 2.1): 主 crate/测试使用点
 // `crate::workspace::Workspace` 零改动。非测试构建无引用 → allow。
 #[allow(unused_imports)]
-pub use view_model_layer::Workspace;
+pub use workspace_service::vm::Workspace;

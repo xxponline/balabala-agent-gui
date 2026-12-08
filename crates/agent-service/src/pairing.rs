@@ -202,3 +202,63 @@ mod pairing_tests {
         assert!(table.is_empty());
     }
 }
+
+// ---- change `retire-router-vml` 3.4 (D5 归位): SinkRef 自
+// `view-model-layer::sink` 迁回本 crate (pairing 同居 —— 类型本就只指
+// TerminalSink)。原 sink.rs 文档随迁:
+//
+// `SinkRef` 不透明柄 (task 4.5, design D2): `components`/`sinks` 两表在
+// shell 持有它、drop 它 —— sink actor 起停封在本 crate, 类型面与
+// agent 域同居。attach 经 `SessionsDomain::attach` typed 命令,
+// 载荷取 `SinkRef::actor_ref`。
+
+/// 会话身份 actor 的强引用柄 (S2: 表内存柄, 掉表即 drop, actor 自停)。
+/// 字段 pub(crate): 只有本 crate 能取用底层 actor 发信封。
+#[derive(Clone)]
+pub struct SinkRef {
+    pub(crate) actor: kameo::actor::ActorRef<TerminalSink>,
+}
+
+impl std::fmt::Debug for SinkRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SinkRef")
+    }
+}
+
+impl SinkRef {
+    /// 起一个 sink actor ([`spawn_sink`] 直连点)。
+    pub fn spawn(session_id: SessionId) -> Self {
+        Self {
+            actor: spawn_sink(session_id),
+        }
+    }
+}
+
+impl SinkRef {
+    /// 取底层 actor 引用（attach 命令的载荷；调用方**不点名类型** ——
+    /// kameo 类型仍止步本 crate 的类型面，主 crate 只经推断透传）。
+    pub fn actor_ref(&self) -> kameo::actor::ActorRef<TerminalSink> {
+        self.actor.clone()
+    }
+}
+
+#[cfg(test)]
+mod sink_ref_tests {
+    use super::*;
+
+    /// change `retire-router-vml` 3.4 (sink 归位): GUI 侧 sink 句柄的跨线程
+    /// 约束 (原 `view-model-layer/tests/sink_send.rs` 探针随类型迁 pairing,
+    /// 断言零改写)。
+    #[test]
+    fn sink_handle_is_send_sync_static() {
+        fn assert_send_sync_static<T: Send + Sync + 'static>() {}
+        // 底层 actor 载荷类型仍是 TerminalSink (服务侧登记面)
+        assert_send_sync_static::<TerminalSink>();
+        // 门面柄满足跨线程约束 (S2 表内 Clone/Drop 驱动 actor 自停)
+        assert_send_sync_static::<SinkRef>();
+        let s = TerminalSink {
+            session_id: "sess-probe".to_string(),
+        };
+        assert_eq!(s.session_id, "sess-probe");
+    }
+}

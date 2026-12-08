@@ -16,7 +16,6 @@ use gpui_kit::base::dock::layout::PaneRef;
 use gpui_kit::component::dock::DockPlacement;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{AnyWindowHandle, AppContext, Entity, TestAppContext};
-use view_model_layer::types::ServiceState;
 
 use crate::app::TerminalApp;
 use crate::workspace::Workspace;
@@ -105,26 +104,14 @@ fn right_dock_hosts_asset_and_missive_tabs_with_asset_active(cx: &mut TestAppCon
 /// 4.4: 真实服务写下书信 → 镜像更新 → 面板行在真实 app 里渲染。
 #[gpui_kit::test]
 fn missive_panel_renders_a_missive_from_the_service_mirror(cx: &mut TestAppContext) {
-    use view_model_layer::types::missive::contract::{Actor, ActorType, CreateReq};
-    use view_model_layer::types::missive::ops::ParsedRequest;
+    use missive_service::contract::{Actor, ActorType, CreateReq};
+    use missive_service::ops::ParsedRequest;
 
     let (handle, app) = open_app(cx);
     let dir = temp_ws("mirror");
 
-    // 等工作区绑定落地（服务开库在阻塞池内，给足时间再发写）。
-    let bound = wait_until(
-        || {
-            cx.update(|cx| {
-                app.update(cx, |app, cx| {
-                    app.poll_sessions(cx);
-                    app.service_layer.states.get(&app.service_layer.missive_id)
-                        == Some(&ServiceState::Available)
-                })
-            })
-        },
-        Duration::from_secs(5),
-    );
-    assert!(bound, "missives 服务应可用");
+    // change retire-router-vml 3.2: 原 "服务 Available" 状态门随直起退役
+    // (bootstrap 即 available, 同步) —— 绑定落地帧门 (下方 gen>=2) 不变。
     // 走 app 的工作区同步单点（poll_sessions → sync_missive_workspace）。
     cx.update(|cx| {
         app.update(cx, |app, _| {

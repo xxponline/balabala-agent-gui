@@ -9,7 +9,7 @@
 use gpui_kit::base::dock::{DockArea, PanelId};
 use gpui_kit::component::dock::DockPlacement;
 
-use view_model_layer::types::asset::contract::AssetKind;
+use asset_service::contract::AssetKind;
 
 pub mod editor_panel;
 pub mod md_panel;

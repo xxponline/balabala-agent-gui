@@ -25,6 +25,9 @@ vt100 = "0.18.1"
 rfd = "0.15.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+# change retire-router-vml 3.4 (D5 归位): TabsVM 签账本域自 vml 迁入
+# 主 crate —— IndexSet 成员账本 (原 vml 依赖面随迁)。
+indexmap = "2"
 crossterm = "0.29.0"
 # Cargo 需要 ssh:// 形式（scp 风格 git@host:path 不被 URL 解析器接受）
 # change embed-gpui-agent-terminal task 1.2 (design D11): gpui-support 开启
@@ -39,18 +42,28 @@ crossterm = "0.29.0"
 # master 就动过三次) —— rev 让升级成为一次有意的改行。
 pi-shell-rs = { git = "https://github.com/xxponline/pi-shell-rs.git", rev = "7dc431ea974aa72d742861b88c5f6b116c60b232", features = ["gpui-support"] }
 directories = "6.0.0"
-# GUI = 框架的普通参与者 (D11): 依赖 contracts + service-manager;
-# kameo 不由宿主直接驱动业务 (design D8 —— 原"kameo 不在宿主侧"注记随
-# gpui-support 进宿主编译面而废止): 宿主业务仍走 envelope; kameo 类型仅
-# 作为 pi-shell-rs 数据面句柄穿过 (RpcActor ActorRef / CommandSender)。
+# GUI = 框架的普通参与者: 依赖 contracts + 六服务直起 (change
+# retire-router-vml D2 —— 主 crate 经 `spawn_service` 直起、view-model
+# 角色直持 ActorRef 注入域 VM); kameo 另作 pi-shell-rs 数据面句柄穿过
+# (RpcActor ActorRef / CommandSender)。
 contracts = { path = "crates/contracts" }
-# change introduce-view-model-layer task 1.1: GUI 侧 view-model 层 ——
-# ViewModelRoot (transport 骨架, 随 1.2 收域五件套); 主 crate 经它转口
-# 总线, 4.5 起删 kameo / service-manager / 六服务 crate 直接依赖。
-# task 4.5 (D2): 主 crate 的总线/服务契约唯一通道 —— kameo /
-# service-manager / 六个服务 crate 的直接依赖已删 (cargo build 通过
-# 即"编译期不可达"证明)。dev 面经 `test-support` feature 取 cpp 桩。
-view-model-layer = { path = "crates/view-model-layer" }
+# change retire-router-vml 5.1: view-model-layer 随总线整册退役 ——
+# 门面通道已由 3.3 直连六服务取代 (types 门面清零)。
+# change retire-router-vml D2 (直起面): 主 crate 直起六服务 ——
+# "主 crate 不直连服务 crate" 禁令随总线退役 (merge-workspace-domain
+# 终局注记 + proposal Why: 唯一通道 vml 门面随 vml 消亡)。
+# ⚠ features/版本与 workspace 其余引用统一 (TypeId 纪律, 同一编译单元)。
+agent-service = { path = "crates/agent-service" }
+asset-service = { path = "crates/asset-service" }
+workspace-service = { path = "crates/workspace-service" }
+lua-language-service = { path = "crates/lua-language-service" }
+cpp-language-service = { path = "crates/cpp-language-service" }
+missive-service = { path = "crates/missive-service" }
+# change retire-router-vml D2: bootstrap 直持 `ActorRef` (直起注入 VM) 与
+# WatchLedger 的 actor 身份 —— kameo 类型首次进主 crate 命名面 (仅
+# view-model 角色持有; 视图仍只持不透明柄, spec R1 角色边界不变)。
+# 版本与六服务统一 (TypeId 纪律, 同一 workspace 构建)。
+kameo = "0.22.2"
 # change add-lua-language-service: lua 索引薄壳 (design D1 — crate 持 view,
 # 主 crate 只在 register_builtin 里 3 行接线)。
 # change cpp-language-service task 4.1: C++ 索引薄壳 (design D1 — crate 持
@@ -69,17 +82,18 @@ log = "0.4"
 # ⚠ 与 service-plugin 侧同 feature 互指: `cargo build -p example-plugin` 是
 # 独立 feature 图, 漏锚 = 插件图 tracing 事件静默丢失 (D12 分叉前科)。
 tracing = { version = "0.1", features = ["log"] }
+# change retire-router-vml D3: 直起运行时 (src/actor_runtime.rs) 属生产
+# 面 —— tokio 提升为正依赖 (原 dev-dep 上移)。**features 与各服务 crate
+# 完全一致** (TypeId 纪律; 同一 workspace 构建, 同一编译单元)。
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"] }
 
 [dev-dependencies]
-# task 4.5 (D2): 测试面经门面取 cpp `test_support` (桩 clangd) ——
-# dev feature 转发, 生产构建不点亮。
-view-model-layer = { path = "crates/view-model-layer", features = ["test-support"] }
+# 测试面取 cpp `test_support` (桩 clangd) —— dev feature 转发 (原经
+# view-model-layer, 随 retire-router-vml 5.1 直连), 生产构建不点亮。
+cpp-language-service = { path = "crates/cpp-language-service", features = ["test-support"] }
 # 仅测试构建启用 (resolver 不会把 dev 特性并入 cargo build)：
 # gpui_kit::test 无头窗口 + ElementSnapshot bounds 断言 (pane 网格宽度契约)
 gpui-kit = { version = "0.9.0", features = ["test-support"] }
-# 测试 setup 驱动 workspace-service 的异步 git 出口 (spawn_blocking 需要
-# tokio 上下文) —— **features 与各服务 crate 完全一致** (TypeId 纪律)。
-tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"] }
 # service_layer 测试: 非 tokio executor await ask future (task 6.1)
 futures = "0.3"
 # change cpp-language-service 4.1/4.2: 测试构建启用假 clangd 桩写入器 (design D12 `test-support` feature — 主 crate 测试复用同一桩)。

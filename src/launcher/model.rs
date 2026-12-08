@@ -28,8 +28,8 @@ use std::path::{Path, PathBuf};
 use crate::launcher::history::History;
 
 /// 预检判决与创建落盘的读口 —— 实现在 `workspace-service::lifecycle`
-/// （经 D2 门面 `view_model_layer::types::solution` 取，不直连服务 crate）。
-pub use view_model_layer::types::solution::lifecycle::{Choice, create, precheck};
+/// （经 D2 门面 `workspace_service` 取，不直连服务 crate）。
+pub use workspace_service::lifecycle::{Choice, create, precheck};
 
 /// 读历史（构造时一次，只读；写侧 `commit_open` 的 push 仍归主窗 —
 /// 两窗不共享状态，只交接 path）。

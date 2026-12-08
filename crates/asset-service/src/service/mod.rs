@@ -46,7 +46,6 @@ use kameo::actor::{Actor, ActorRef, PreparedActor};
 use kameo::error::{ActorStopReason, Infallible};
 use kameo::mailbox;
 use kameo::message::{Context, Message};
-use service_core::{Envelope, InstanceId, Service, ServiceCtx, ServiceFuture};
 
 /// 资产枚举引擎（service 块专属：扫盘与过滤是服务侧职责, 面板不触）。
 pub mod enumerate;
@@ -57,8 +56,7 @@ pub mod filter;
 /// 路径能走到 —— 信箱 64 深，回环消息每轮枚举至多一条在途）。
 const SELF_RETRY_DELAY: Duration = Duration::from_millis(5);
 
-/// actor 信箱容量（design D4：容量即失败边界，对齐
-/// `service_manager::INSTANCE_OUTLET_BOUND = 64`）。
+/// actor 信箱容量（design D4：容量即失败边界 —— 满即 fail-fast, 不背压）。
 pub const SERVICE_MAILBOX_BOUND: usize = 64;
 
 /// 资产域服务 actor（信箱顺序执行流 = 唯一写者；同步簿记 + 同步回执，
@@ -519,13 +517,6 @@ impl Message<Fill> for AssetService {
     }
 }
 
-// ---------- 装载期句柄登记 (VM 转口取用) ----------
-
-/// 工厂起出的 actor 句柄（按 InstanceId）：适配壳 drop 即摘。VM 侧经
-/// 本表拿 `ActorRef` —— 主 crate/模型层不碰装载细节。
-static SPAWNED: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::HashMap<service_core::InstanceId, ActorRef<AssetService>>>,
-> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
 
 /// 测试缝（`vm-bridge` feature）：免 ServiceManager 把裸起的 service actor
 /// 绑到任意实例 id —— view-model-layer 侧 VM 集成用例专用, 生产边零表面。
@@ -564,14 +555,6 @@ impl AssetService {
     }
 }
 
-/// 查已装载实例的 actor 句柄（未装载/已停用 → `None`）。
-pub fn asset_actor_for(instance: InstanceId) -> Option<ActorRef<AssetService>> {
-    SPAWNED
-        .lock()
-        .expect("asset actor registry poisoned")
-        .get(&instance)
-        .cloned()
-}
 
 /// 崩溃注入钉（task 1.2 / D3）：panic 被 kameo 收敛为
 /// `ActorStopReason::Panicked` → 适配壳重放为任务 panic → 既有 monitor 的
@@ -591,114 +574,47 @@ impl Message<CrashProbe> for AssetService {
 
 // ---------- 生命周期适配壳（design D11：装载/状态机/事件照旧） ----------
 
-/// 从 `ServiceCtx::runtime_token` 取宿主运行时句柄（`service-plugin::actor`
-/// 同款路线甲纪律：同构建、同 rustc、同 tokio 版本 ⇒ 布局一致；core 不
-/// 依赖 tokio，故走不透明载体）。
-fn runtime_handle(ctx: &ServiceCtx) -> Option<tokio::runtime::Handle> {
-    let ptr = ctx.runtime_token.handle_ptr();
-    if ptr.is_null() {
-        return None;
-    }
-    // SAFETY: 宿主保证指针指向存活的 `tokio::runtime::Handle`；两侧同
-    // rustc / 同 tokio 版本 / 同 target（D12 "一起编译"前提）。
-    let handle: &tokio::runtime::Handle = unsafe { &*(ptr as *const tokio::runtime::Handle) };
-    Some(handle.clone())
-}
 
-/// 适配壳：Supervisor 装载流程 ↔ kameo actor 的接缝。
+
+
+
+/// 直起（change `retire-router-vml` design D2）：装载流程退役后的唯一起动面。
 ///
-/// - 工厂期：有界信箱 `PreparedActor` + 裸 `tokio::spawn`（无链接/无
-///   supervision ⇒ 自动 restart 结构上不存在, D3）；
-/// - `handle()`（driver 首件起永久待命）：等 actor 任务出口 ——
-///   `Panicked` → **在 driver 任务内 panic** → 既有 monitor JoinErr 上报
-///   （D7）；正常停止（disable/retry/unload 的 ctrl 先赢, select 落败即
-///   detach）零动作 —— 恢复只经显式 retry/enable。
-/// - asset 域**无 envelope 数据面**（task 2.4 退役完成面）：残留信封显式
-///   丢弃, 绝不静默转发。
-pub struct AssetServiceAdapter {
-    actor: ActorRef<AssetService>,
-    #[allow(dead_code)]
-    instance: InstanceId,
-}
-
-impl Service for AssetServiceAdapter {
-    fn start(&mut self) -> Result<(), String> {
-        // 无外部依赖要拉起 — 注册由 GUI（经 VM）随 workspace 到达。
-        Ok(())
-    }
-
-    fn handle(&mut self, env: Envelope) -> ServiceFuture<'_> {
-        // asset 域无 envelope 数据面 (task 2.4 退役完成面)：残留信封显式
-        // 丢弃, 绝不静默转发; actor 死讯上报走 spawn_task 的 monitor 路。
-        let _ = env;
-        Box::pin(std::future::ready(()))
-    }
-}
-
-/// 工厂（对齐 `workspace_service_factory`；`ServiceOrigin::Internal`
-/// 编译期函数指针）。装载流程 / Supervisor 状态机 / `StateChange` 事件全部照旧
-/// （design D11），变的只是数据消息的道。
-pub fn asset_service_factory(ctx: ServiceCtx) -> Box<dyn Service> {
-    let handle = runtime_handle(&ctx).expect("asset factory requires the host layer runtime");
-    // 有界信箱 = fail-fast 边界 (design D4)；裸 prepare = 无 supervision 链
-    // （agent-service::pairing / service-plugin::actor 同款路线）。
+/// - 有界信箱 `PreparedActor` + 裸 `handle.spawn`（无 supervision 链 ⇒
+///   自动 restart 结构上不存在 —— 与工厂同款纪律, D3）；
+/// - **crash 监视随 spawn 走**：`Panicked`/任务级 panic → `log::error`
+///   留痕 + `on_crash()` 回调（登记件落 `error` —— **只上报不拉起**, D4）；
+///   正常停止（kill/stop）与运行时取消（关窗）零动作；
+/// - 装载期句柄登记（SPAWNED / `messaging.attach_actor`）随装配换代退役
+///   （D5）—— 调用方（bootstrap）直持返回的 `ActorRef` 注入 VM。
+pub fn spawn_service(
+    handle: &tokio::runtime::Handle,
+    on_crash: impl FnOnce() + Send + 'static,
+) -> Result<ActorRef<AssetService>, String> {
     let pair = mailbox::bounded::<AssetService>(SERVICE_MAILBOX_BOUND);
     let prepared = PreparedActor::new(pair);
     let actor_ref = prepared.actor_ref().clone();
-    let service = AssetService {
+    let actor = AssetService {
         self_ref: Some(actor_ref.clone()),
         ..AssetService::new()
     };
-    // actor 生命周期交 `Messaging::spawn_task` —— 该口自带 crash 监视
-    // (manager.rs: "panic 按 crash 上报", driver 与 kameo actor 共用此路):
-    // handler panic 被 kameo 收敛为 `Panicked` 终态 (不重启) —— 本 future
-    // **重放**为任务 panic → monitor 的 JoinErr → supervisor 落 `error`
-    // （唯一恢复权威, 只上报不拉起, design D3/D7）。
-    let run = async move {
-        // (spawn_task 落在层 runtime 任务内 poll —— 上下文自带, 无需 enter;
-        // `Handle::enter` 的 guard 非 Send, 恰证此路不需要它)
-        let _ = &handle;
-        let replay = match prepared.run(service).await {
+    handle.spawn(async move {
+        let outcome = match prepared.run(actor).await {
             Ok((_, ActorStopReason::Panicked(err))) => Some(err),
-            Err(err) => Some(err),
-            _ => None,
+            Err(err) if err.is_panic() => Some(err),
+            _ => None, // 正常停 (kill/stop) / 运行时取消 (关窗) —— 零动作
         };
-        if let Some(err) = replay {
-            if err.is_panic() {
-                let detail = err
-                    .with_str(str::to_string)
-                    .unwrap_or_else(|| format!("actor stopped: {:?}", err.reason()));
-                panic!("asset actor panicked: {detail}");
-            }
+        if let Some(err) = outcome {
+            let detail = err
+                .with_str(str::to_string)
+                .unwrap_or_else(|| format!("actor stopped: {:?}", err.reason()));
+            log::error!("asset actor 异常终止: {detail}"); // 日志留痕 (spec: Crash)
+            on_crash(); // 登记件落 error —— 只上报不拉起 (D4)
         }
-    };
-    // 句柄入本实例槽 (manager.actor_handle::<AssetService> 读回) —— 这是
-    // VM 侧拿 typed 句柄的**正路**（无全局表, 并行 manager 互不串扰）。
-    ctx.messaging
-        .attach_actor(std::sync::Arc::new(actor_ref.clone()));
-    let actor_ref_for_reg = actor_ref.clone();
-    ctx.messaging.spawn_task(Box::pin(run));
-    SPAWNED
-        .lock()
-        .expect("asset actor registry poisoned")
-        .insert(ctx.instance, actor_ref_for_reg);
-    Box::new(AssetServiceAdapter {
-        actor: actor_ref,
-        instance: ctx.instance,
-    })
+    });
+    Ok(actor_ref)
 }
 
-impl Drop for AssetServiceAdapter {
-    fn drop(&mut self) {
-        // retry 重建 = 新工厂调用重登；旧壳离场前摘句柄, 不留悬引用。
-        SPAWNED
-            .lock()
-            .expect("asset actor registry poisoned")
-            .remove(&self.instance);
-        // 适配壳离场即停 actor（kill：立即中止, 无 supervision ⇒ 不会复活）。
-        self.actor.kill();
-    }
-}
 
 
 #[cfg(test)]

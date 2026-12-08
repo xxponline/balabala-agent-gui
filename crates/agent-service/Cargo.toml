@@ -7,7 +7,6 @@ edition.workspace = true
 # design D7 依赖边: agent-service -> service-core (不含 service-manager);
 # gpui-kit/vt100/crossterm 为 AgentTerminal 渲染层 (4.1 迁入) 预置,
 # pi-shell-rs 为会话所有权 (SessionIo 实现) —— 与 GUI 侧同版本同特性。
-service-core = { path = "../service-core" }
 # change workspace-kameo-migration D7: 会话投影/关闭动词七件迁中立命名空间
 # (workspace 域跨域消费), 本 crate 原路径 re-export 保既有 use 零改写。
 contracts = { path = "../contracts" }

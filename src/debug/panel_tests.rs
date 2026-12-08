@@ -20,7 +20,7 @@ use crate::app::TerminalApp;
 use crate::debug::panel::DebugSectionPanel;
 use crate::debug::{DebugSection, register};
 use crate::center::OpenObject;
-use view_model_layer::types::asset::contract::AssetKind;
+use asset_service::contract::AssetKind;
 
 // ---------- 测试替身 ----------
 
@@ -122,7 +122,7 @@ fn section_entity(
     cx.update(|cx| {
         let app = app.read(cx);
         let panel_id = app
-            .tab_panel_id(view_model_layer::TabKind::DebugSection, id, cx)
+            .tab_panel_id(crate::tabs_vm::TabKind::DebugSection, id, cx)
             .expect("账本登记 section");
         let area = app.dock_area.read(cx);
         let handle = area.panel(panel_id).expect("section 在 dock 中");
@@ -187,7 +187,7 @@ fn section_opens_after_console_and_focuses(cx: &mut TestAppContext) {
     );
     let section_id = cx.update(|cx| {
         app.read(cx)
-            .tab_panel_id(view_model_layer::TabKind::DebugSection, "test::tail-insert", cx)
+            .tab_panel_id(crate::tabs_vm::TabKind::DebugSection, "test::tail-insert", cx)
             .expect("账本登记")
     });
     assert_eq!(after[1], section_id, "section 尾插 index 1");
@@ -262,7 +262,7 @@ fn closed_section_can_be_reopened(cx: &mut TestAppContext) {
     open_section_in(cx, handle, &app, "test::reopen");
     let first_id = cx.update(|cx| {
         app.read(cx)
-            .tab_panel_id(view_model_layer::TabKind::DebugSection, "test::reopen", cx)
+            .tab_panel_id(crate::tabs_vm::TabKind::DebugSection, "test::reopen", cx)
             .expect("账本登记")
     });
     let first = section_entity(cx, &app, "test::reopen");
@@ -270,7 +270,7 @@ fn closed_section_can_be_reopened(cx: &mut TestAppContext) {
     close_section(cx, handle, &app, first);
 
     let gone = cx.update(|cx| {
-        !app.read(cx).tab_open(view_model_layer::TabKind::DebugSection, "test::reopen", cx)
+        !app.read(cx).tab_open(crate::tabs_vm::TabKind::DebugSection, "test::reopen", cx)
     });
     assert!(gone, "关闭即账本摘除 (spec: Closing a tab removes its entry)");
     let (tabs, _) = center_tabs(cx, &app);
@@ -284,7 +284,7 @@ fn closed_section_can_be_reopened(cx: &mut TestAppContext) {
     open_section_in(cx, handle, &app, "test::reopen");
     let second_id = cx.update(|cx| {
         app.read(cx)
-            .tab_panel_id(view_model_layer::TabKind::DebugSection, "test::reopen", cx)
+            .tab_panel_id(crate::tabs_vm::TabKind::DebugSection, "test::reopen", cx)
             .expect("重开后账本重登记")
     });
     let (tabs2, active) = center_tabs(cx, &app);
@@ -330,8 +330,8 @@ fn section_id_independent_of_file_path_identity(cx: &mut TestAppContext) {
     let (file_panel, section_panel) = cx.update(|cx| {
         let app = app.read(cx);
         (
-            app.tab_panel_id(view_model_layer::TabKind::File, &path, cx),
-            app.tab_panel_id(view_model_layer::TabKind::DebugSection, id, cx),
+            app.tab_panel_id(crate::tabs_vm::TabKind::File, &path, cx),
+            app.tab_panel_id(crate::tabs_vm::TabKind::DebugSection, id, cx),
         )
     });
     let file_panel = file_panel.expect("文件账本登记");

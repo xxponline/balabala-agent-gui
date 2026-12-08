@@ -37,7 +37,6 @@ use kameo::actor::{Actor, ActorRef, PreparedActor};
 use kameo::error::{ActorStopReason, Infallible};
 use kameo::mailbox;
 use kameo::message::{Context, Message};
-use service_core::{Service, ServiceCtx, ServiceFuture, TaskFuture};
 use tokio::sync::oneshot;
 
 /// 未绑定工作区就发 create/configure 的回执文案（design D5）。
@@ -195,6 +194,11 @@ fn deliver_self(
         sink.lock().expect("done sink poisoned").push(done);
     }
 }
+
+/// 后台任务句柄（git offload 投放口；原总线词汇 `TaskFuture` ——
+/// change `retire-router-vml` 5.1 中间层退役，形状逐字保留）。
+pub(crate) type TaskFuture =
+    std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>>;
 
 /// workspace/solution 域服务 actor（信箱顺序执行流 = 唯一写者；同步簿记 +
 /// 嵌入式回执，状态机语义逐字对齐旧 envelope 版）。
@@ -1121,65 +1125,50 @@ impl Message<Gate> for WorkspaceService {
     }
 }
 
-/// 工厂（`ServiceOrigin::Internal` 编译期函数指针）：产出生命周期适配壳
-/// （design D11 —— 装载流程 / Supervisor 状态机 / `StateChange` 事件照旧）。
-pub fn workspace_service_factory(ctx: ServiceCtx) -> Box<dyn Service> {
-    let handle = runtime_handle(&ctx).expect("workspace factory requires the host layer runtime");
+
+/// 直起（change `retire-router-vml` design D2）：装载流程退役后的唯一起动面。
+///
+/// - 有界信箱 `PreparedActor` + 裸 `handle.spawn`（无 supervision 链 ⇒
+///   自动 restart 结构上不存在 —— 与工厂同款纪律, D3）；
+/// - **crash 监视随 spawn 走**：`Panicked`/任务级 panic → `log::error`
+///   留痕 + `on_crash()` 回调（登记件落 `error` —— **只上报不拉起**, D4）；
+///   正常停止（kill/stop）与运行时取消（关窗）零动作；
+/// - 装载期句柄登记（`messaging.attach_actor`）随装配换代退役（D5）——
+///   调用方（bootstrap）直持返回的 `ActorRef` 注入 VM。
+pub fn spawn_service(
+    handle: &tokio::runtime::Handle,
+    on_crash: impl FnOnce() + Send + 'static,
+) -> Result<ActorRef<WorkspaceService>, String> {
     let pair = mailbox::bounded::<WorkspaceService>(SERVICE_MAILBOX_BOUND);
     let prepared = PreparedActor::new(pair);
     let actor_ref = prepared.actor_ref().clone();
-    let service = WorkspaceService {
+    let actor = WorkspaceService {
         self_ref: Some(actor_ref.clone()),
         ..WorkspaceService::new()
     };
-    // actor 生命周期交 `Messaging::spawn_task`（自带 crash 监视）：handler
-    // panic 被 kameo 收敛为 `Panicked` 终态（不重启）—— 本 future 重放为
-    // 任务 panic → monitor JoinErr → supervisor 落 error（只上报不拉起）。
-    let run = async move {
-        let _ = &handle;
-        let replay = match prepared.run(service).await {
+    handle.spawn(async move {
+        let outcome = match prepared.run(actor).await {
             Ok((_, ActorStopReason::Panicked(err))) => Some(err),
-            Err(err) => Some(err),
-            _ => None,
+            Err(err) if err.is_panic() => Some(err),
+            _ => None, // 正常停 (kill/stop) / 运行时取消 (关窗) —— 零动作
         };
-        if let Some(err) = replay {
-            if err.is_panic() {
-                let detail = err
-                    .with_str(str::to_string)
-                    .unwrap_or_else(|| format!("actor stopped: {:?}", err.reason()));
-                panic!("workspace actor panicked: {detail}");
-            }
+        if let Some(err) = outcome {
+            let detail = err
+                .with_str(str::to_string)
+                .unwrap_or_else(|| format!("actor stopped: {:?}", err.reason()));
+            log::error!("workspace actor 异常终止: {detail}"); // 日志留痕 (spec: Crash)
+            on_crash(); // 登记件落 error —— 只上报不拉起 (D4)
         }
-    };
-    // 句柄入本实例槽（`manager.actor_handle::<WorkspaceService>` 读回）——
-    // VM 侧拿 typed 句柄的正路（无全局表, 并行 manager 互不串扰）。
-    ctx.messaging
-        .attach_actor(std::sync::Arc::new(actor_ref.clone()));
-    ctx.messaging.spawn_task(Box::pin(run));
-    Box::new(WorkspaceServiceAdapter {
-        actor: actor_ref,
-        _instance: ctx.instance,
-    })
+    });
+    Ok(actor_ref)
 }
 
-/// 从 `ServiceCtx::runtime_token` 取宿主运行时句柄（asset 同款路线甲）。
-fn runtime_handle(ctx: &ServiceCtx) -> Option<tokio::runtime::Handle> {
-    let ptr = ctx.runtime_token.handle_ptr();
-    if ptr.is_null() {
-        return None;
-    }
-    // SAFETY: 宿主保证指针指向存活的 `tokio::runtime::Handle`；两侧同
-    // rustc / 同 tokio 版本 / 同 target（"一起编译"前提）。
-    let handle: &tokio::runtime::Handle = unsafe { &*(ptr as *const tokio::runtime::Handle) };
-    Some(handle.clone())
-}
 
 /// 操作 ask 截止（对齐旧 `DEFAULT_CALL_TIMEOUT = 5s` —— 调用方持死线，
 /// 超时点名回显）。
 pub const OP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// actor 信箱容量（design D4：容量即失败边界，对齐
-/// `service_manager::INSTANCE_OUTLET_BOUND = 64`）。
+/// actor 信箱容量（design D4：容量即失败边界 —— 满即 fail-fast, 不背压）。
 pub const SERVICE_MAILBOX_BOUND: usize = 64;
 
 /// 裸起已接线自身引用的服务 actor（`vm` 侧集成用例专用 —— asset
@@ -1216,31 +1205,8 @@ pub(crate) fn spawn_bridged_gated(
     (me, tx)
 }
 
-/// 适配壳：Supervisor 装载流程 ↔ kameo actor 的接缝（asset 同款）。
-/// 本域无 envelope 数据面（旧入口已退役）：残留信封显式丢弃，绝不静默转发。
-pub struct WorkspaceServiceAdapter {
-    actor: ActorRef<WorkspaceService>,
-    #[allow(dead_code)]
-    _instance: service_core::InstanceId,
-}
 
-impl Service for WorkspaceServiceAdapter {
-    fn start(&mut self) -> Result<(), String> {
-        Ok(())
-    }
 
-    fn handle(&mut self, _env: service_core::Envelope) -> ServiceFuture<'_> {
-        Box::pin(std::future::ready(()))
-    }
-}
-
-impl Drop for WorkspaceServiceAdapter {
-    fn drop(&mut self) {
-        // retry 重建 = 新工厂调用重登；旧壳离场即停 actor（kill：无
-        // supervision ⇒ 不会复活）。
-        self.actor.kill();
-    }
-}
 
 
 #[cfg(test)]

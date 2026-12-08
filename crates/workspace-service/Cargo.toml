@@ -4,9 +4,6 @@ version = "0.1.0"
 edition.workspace = true
 
 [dependencies]
-# design D7 依赖边: workspace-service -> service-core (对齐 agent-service,
-# 不含 service-manager —— 骨架侧职责不进服务 crate)。
-service-core = { path = "../service-core" }
 # `ActionDesc`/`ExecutedBy` 落在中立命名空间 (change asset-service design D6):
 # 多个服务都发布带动作的节点, 共享类型不能住在某一个服务里 —— 否则 asset
 # 服务会对 solution 服务形成编译期依赖。contracts 零依赖, 不引入外部面。

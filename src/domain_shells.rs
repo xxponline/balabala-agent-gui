@@ -50,8 +50,8 @@ mod tests {
     /// actor 等价：无消息即无事件）。
     #[test]
     fn unrelated_domain_flip_does_not_wake_a_domain() {
-        let ses = view_model_layer::SessionsDomain::spawn(None);
-        let ws = view_model_layer::WorkspaceDomain::spawn(None, None);
+        let ses = agent_service::vm::SessionsDomain::spawn(None);
+        let ws = workspace_service::vm::WorkspaceDomain::spawn(None, None);
         // 首版快照由 on_start 异步发布 —— 落定后再取基线 (否则把自家的
         // 首发误判成"跨域牵动")
         let deadline = Instant::now() + Duration::from_secs(5);

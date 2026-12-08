@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 
 /// 路径规范化(失败保留原路径 — 原 `app.rs` worktree 门内联闭包上移,
 /// D26: "这算输入归一化不算 IO"的白名单**不开**, IO 挪到调用方,
-/// 判决本体退化为纯路径比较, 见 `view_model_layer::worktree_gate`)。
+/// 判决本体退化为纯路径比较, 见 `workspace_service::vm::worktree_gate`)。
 pub fn canonicalize_or_self(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
