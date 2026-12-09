@@ -1,0 +1,27 @@
+[package]
+name = "detail-content"
+version = "0.1.0"
+edition.workspace = true
+
+[dependencies]
+# change detail-content-file-service design D9: 依赖单向 detail-content →
+# file-service（contract 五动词 + FileService actor 句柄）。
+file-service = { path = "../file-service" }
+# vm 块: kameo 域 actor（asset 模板；features 与 workspace 统一 TypeId 纪律）
+kameo = "0.22.2"
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"] }
+# vm 块: 版本化快照的无锁读面（asset vm 同款）
+arc-swap = "1"
+# 走 workspace 统一 log 漏斗
+log = "0.4"
+# view 块（task 3.1 落地）: 面板渲染 —— 与 asset-service/agent-service 同款
+# 预置（gpui-component 的 BasePanel 重导出面）。
+gpui-kit = { version = "0.9.0", features = ["syntect"] }
+
+# add-core-logging 3.3: 采纳 workspace print 守门
+[lints]
+workspace = true
+
+[dev-dependencies]
+# view 测试随迁 (task 3.x): 无头窗口 + ElementSnapshot（与 GUI dev-dep 同款）。
+gpui-kit = { version = "0.9.0", features = ["test-support"] }

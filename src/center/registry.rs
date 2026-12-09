@@ -147,15 +147,11 @@ impl TabRegistry {
 
 // ---------- 认领谓词 (纯) ----------
 
-/// `File` 族认领 = 退役前三 handler 的并集: `.rs` ∪ `.lua` ∪ `.md`
-/// (editor 管线两扩展同面板类, md 走 viewer; 判定逐字同 `claims_rust` /
-/// `claims_lua` / `claims_markdown`)。
+/// `File` 族认领 —— **委托 detail-content 的认领门**（决议 #4: 一份知识
+/// 一处收口 —— `rs`/`lua`/`md` 谓词只住 `detail_content::claim_file`，
+/// 本函数只剩 `File` 种门面）。
 fn claims_file(obj: &OpenObject) -> bool {
-    obj.kind == AssetKind::File
-        && obj
-            .path
-            .extension()
-            .is_some_and(|ext| ext == "rs" || ext == "lua" || ext == "md")
+    obj.kind == AssetKind::File && detail_content::claim_file(&obj.path).is_some()
 }
 
 // ---------- 建面器 ----------
@@ -165,7 +161,9 @@ fn built<P: gpui_kit::component::dock::Panel + 'static>(panel: gpui_kit::Entity<
     BuiltPanel::of(panel)
 }
 
-/// `.rs` / `.lua` → EditorPanel; `.md` → MdPanel (同今两 handler 类)。
+/// 分派建面（决议 #4: 分派纯函数归 detail-content —— registry 只借它）：
+/// `md` → `MdView`、`rs`/`lua` → `PureTextView`；构造期**零读盘**（内容
+/// 经 `DetailDomain` 快照落地 —— task 3.1/3.2）。
 fn build_file(
     this: &mut TabSurface,
     spec: &TabKey,
@@ -173,28 +171,25 @@ fn build_file(
     cx: &mut gpui_kit::Context<TabSurface>,
 ) -> Option<BuiltPanel> {
     let path = PathBuf::from(&spec.key);
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|s| s.to_string())
-        .unwrap_or_default();
-    let obj = OpenObject {
-        path,
-        kind: AssetKind::File,
-    };
-    let app = this.app.clone();
-    if ext == "md" {
-        let panel = cx.new(|cx| {
-            crate::center::md_panel::MdPanel::new(&obj, app, window, cx)
-        });
-        Some(built(panel))
-    } else {
-        let panel = cx.new(|cx| {
-            crate::center::editor_panel::EditorPanel::new(
-                &obj, app, window, cx,
-            )
-        });
-        Some(built(panel))
+    let view = detail_content::claim_file(&path)?;
+    let detail = this
+        .handles
+        .detail
+        .clone()
+        .expect("装配期注入 detail 句柄 (spec R2; 两态同注入)");
+    match view {
+        detail_content::FileViewKind::Markdown => {
+            let panel = cx.new(|cx| {
+                detail_content::view::md::MdView::new(path, detail, window, cx)
+            });
+            Some(built(panel))
+        }
+        detail_content::FileViewKind::Text => {
+            let panel = cx.new(|cx| {
+                detail_content::view::text::PureTextView::new(path, detail, window, cx)
+            });
+            Some(built(panel))
+        }
     }
 }
 

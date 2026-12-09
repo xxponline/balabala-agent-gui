@@ -1,6 +1,7 @@
 //! `center/` —— 中槽 (及右槽) 签族的家。task 3.1 起承载签族注册表;
-//! task 3.9: 旧打开系统目录 (D11 退役) 的 handler + editor_panel/md_panel
-//! 已并入本目录, 整目录消失 —— `grep property…manager` 字面门清零。
+//! task 3.9: 旧打开系统目录 (D11 退役) 的住户并入本目录; change
+//! detail-content-file-service: 两 viewer 面板迁出至 detail-content crate
+//! —— `grep property…manager` 字面门清零。
 //!
 //! 命名取舍: 本目录名对齐 `DockPlacement::Center` 与 specs/center-tabs,
 //! 但也承载右槽签族的 KindMeta —— 定名 **签族注册表** 而非中槽专用,
@@ -11,14 +12,12 @@ use gpui_kit::component::dock::DockPlacement;
 
 use asset_service::contract::AssetKind;
 
-pub mod editor_panel;
-pub mod md_panel;
 pub mod registry;
 pub mod surface;
 
 // ── task 3.9 (D11): 旧打开系统目录退役, 住户并入 `center/` ──
 // (OpenObject + active_center_panel_id 从旧 mod.rs 逐字搬; 测试整块
-//  迁 `tab_tests.rs`, editor_panel/md_panel 随目录迁移。)
+//  迁 `tab_tests.rs`。)
 /// 待打开对象的中立封装——不含 gpui 类型，可跨插件边界
 /// （design D2; `kind` 由镜像视图 `find_kind` 给出 —— change asset-service 4.4）。
 #[derive(Clone, Debug, PartialEq, Eq)]

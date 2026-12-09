@@ -17,8 +17,9 @@
 //!
 //! 提交仍走 workspace-service `Create` ask（app 缝 `request_create_solution`,
 //! design D3）；成功回执由 `poll_sessions` 消费并 **defer 关签** —
-//! 直接嵌套 `remove_panel` 会在 `on_removed` 里重入 TerminalApp，撞 gpui
-//! `double_lease_panic`（cannot update … while it is already being updated）；
+//! 直接嵌套 `remove_panel` 撞 gpui 租约纪律（`double_lease_panic`:
+//! cannot update … while it is already being updated —— 重入面已随 D20
+//! 摘表通道退役, defer 纪律保留）；
 //! `App::defer` 效果只在外层 update 结束后 flush，届时租约已释放。
 
 use std::path::{Path, PathBuf};

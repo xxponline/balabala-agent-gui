@@ -103,12 +103,13 @@ pub fn filtered(entries: &[LogEntry], f: &FilterState) -> Vec<LogEntry> {
 }
 
 /// 日志查看器签面板（PanelView 形态 = solution-config/debug section 同款）。
-// task 3.5 (D20): 同 EditorPanel - 摘表通道暂留。
+// task 3.5 (D20): 摘表通道退役 —— on_removed 走空钩 (关签回写 =
+// TabSurface::note_layout 的 LayoutChanged 回边一条)。
 #[allow(dead_code)]
 pub struct LogViewerPanel {
-    /// 弱引用工作台（on_removed 摘 dedup + 清句柄）。
+    /// 弱引用工作台（遗留位; D20 摘表通道退役后无读者）。
     app: WeakEntity<TerminalApp>,
-    /// 自身面板身份（= entity_id 派生），供摘表比对。
+    /// 自身面板身份（= entity_id 派生），供身份比对（遗留位）。
     panel_id: PanelId,
     /// 签焦点 handle。
     focus: FocusHandle,
@@ -220,7 +221,7 @@ impl BasePanel for LogViewerPanel {
     fn closable(&self, _: &App) -> bool {
         true // specs/center-tabs delta: viewer 签可关
     }
-    /// 关签 → 摘 `open_tabs` dedup + 清句柄（固定 id 可重开 fresh）。
+    /// 关签 → 空钩（D20: 摘表退役; 关签回写 = LayoutChanged 回边）。
     fn on_removed(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {
         // task 3.5 (D20): 摘表链路退役 —— 关签的账本回写只有
         // LayoutChanged 回边一条 (TabSurface::note_layout), 幂等。

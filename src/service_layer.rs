@@ -144,6 +144,14 @@ pub struct ServiceLayer {
     /// worker 线程的 VM actor, 本字段是唯一出入口 —— 两态同型, 实体壳
     /// 对该域退役。
     pub asset: asset_service::vm::AssetDomain,
+    /// detail-content 域 handle（change detail-content-file-service D9）：
+    /// 文件内容数据主权住 `DetailContentVM` actor，本字段是 GUI 唯一入口
+    /// （版本化快照读 / open·reload·close 命令出口）—— kameo 句柄无 gpui，
+    /// 两态同型。
+    pub detail: detail_content::DetailDomain,
+    /// 排队开签口（VM actor 线程入队；app 的 detail_wake 泵出队调
+    /// `open_tab` —— 开签唯一实现不旁路，D11）。
+    pub detail_opener: Arc<detail_content::QueueOpener>,
     /// lua 域 handle（change clean-batch-actor-migration，asset 同款）：
     /// 状态住 worker 线程的 VM actor, 本字段是唯一出入口 —— 两态同型。
     pub lua: LuaDomain,
@@ -499,6 +507,14 @@ impl ServiceLayer {
         )
         .map_err(|e| format!("直起 missives: {e}"))?;
         registry.mark_available("missive");
+        // change detail-content-file-service D9: 文件读路直起（七服务;
+        // crash 只上报不拉起，六服务同款纪律）。
+        let file_actor = file_service::spawn_service(
+            &handle,
+            on_crash_hook(registry.clone(), "file"),
+        )
+        .map_err(|e| format!("直起 file: {e}"))?;
+        registry.mark_available("file");
         // ---- 域 spawn 句柄直注 (原 `manager.actor_handle` 同位等价) ----
         let sessions = SessionsDomain::spawn(Some(agent_actor.clone()));
         let close_port: Arc<dyn ClosePort> = Arc::new(SessionsClosePort {
@@ -509,6 +525,11 @@ impl ServiceLayer {
         let lua = LuaDomain::spawn(Some(lua_actor));
         let cpp = CppDomain::spawn(Some(cpp_actor));
         let missive = MissiveDomain::spawn(Some(missive_actor));
+        // detail-content 域（D9）: 内容数据主权住 VM；开签口 = 排队
+        // （VM 线程无 window, app 的 detail_wake 泵出队）。
+        let detail_opener = Arc::new(detail_content::QueueOpener::new());
+        let detail =
+            detail_content::DetailDomain::spawn(Some(file_actor), detail_opener.clone());
         // ---- agent PushPort 双直订 (agent-sessions D5 原样: 注册即推,
         //     冷启动不等 Available —— kameo actor 装载即收信) ----
         let agent_watch_sent; // 块内必赋 (deferred init, 初值死读告警)
@@ -552,6 +573,8 @@ impl ServiceLayer {
             lua,
             cpp,
             missive,
+            detail,
+            detail_opener,
             workspace,
             #[cfg(not(test))]
             theme_pref: cx.new(|_| ThemePrefVM::default()),
@@ -984,14 +1007,18 @@ mod tests {
     fn bootstrap_direct_starts_all_services() {
         let layer = ServiceLayer::bootstrap(None).expect("bootstrap");
         let snap = layer.registry.snapshot();
-        for name in ["agent", "solution", "asset", "lua", "cpp", "missive"] {
+        for name in ["agent", "solution", "asset", "lua", "cpp", "missive", "file"] {
             assert_eq!(
                 snap.get(name),
                 Some(&RegistryState::Available),
                 "直起成功即 available: {name}"
             );
         }
-        assert_eq!(snap.len(), 6, "登记恰六服务 (core.fake 随插件面退役)");
+        assert_eq!(
+            snap.len(),
+            7,
+            "登记恰七服务 (file 随 detail-content-file-service D9 直起)"
+        );
         assert!(layer.watch.agent_watch_sent, "agent PushPort 双直订在场");
         assert!(layer.watch.agent_ready, "注册即接上 (app 补推主题同位)");
         assert!(layer.watch.agent_actor.is_some(), "actor 身份登记在场");

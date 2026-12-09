@@ -5,8 +5,8 @@
 //!   与 PaneTree 现场对差, dumb apply 执行库公开操作 (`add_panel_view` /
 //!   摘除闭包 / `select_panel`; `move_panel` 不经对齐 —— 位次归树);
 //! - **回边只有一条** (D20): `DockEvent::LayoutChanged` → 重读本槽树 →
-//!   `TabsVM::reconcile` 对差回写 (幂等; 正向增删触发的二次对差零变化,
-//!   破"remove → on_removed → 回写 → 再 remove"的递归);
+//!   `TabsVM::reconcile` 对差回写 (幂等; 正向增删触发的二次对差零变化
+//!   —— 历史递归坑的解, D20 后回边唯一仍保留);
 //! - **位置不在 VM**: 新签走库默认 (当前组尾插 + activate), 用户拖拽
 //!   换位后对齐只看成员集, 不会把签搬回去;
 //! - **焦点边沿触发** (D22): `applied_active` 是本 surface 的位 (非 VM
@@ -285,6 +285,22 @@ impl TabSurface {
         self.tabs.update(cx, |vm, _| {
             vm.reconcile(self.slot, &keys);
         });
+        // 决议 #3（账本单一回边的落点, task 4.4）: File 族键离场 → Tell
+        // detail-content 撤内容/停听/取消在途读。拖拽换位不改成员集 ⇒
+        // 不触发; 只有真关签/整体置换缺席才走此臂（D20 语义原样）。
+        let removed: Vec<TabKey> = self
+            .site
+            .keys()
+            .filter(|k| k.kind == crate::tabs_vm::TabKind::File && !keys.contains(k))
+            .cloned()
+            .collect();
+        if !removed.is_empty() {
+            if let Some(detail) = self.handles.detail.clone() {
+                for key in removed {
+                    detail.close(std::path::PathBuf::from(&key.key));
+                }
+            }
+        }
         self.site.retain(|k, _| keys.iter().any(|p| p == k));
         self.by_panel
             .retain(|_, k| keys.iter().any(|p| p == k));

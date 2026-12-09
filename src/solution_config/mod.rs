@@ -56,8 +56,8 @@ impl TerminalApp {
 
     /// 成功回执 → 表单签自关（specs/project-model: Successful creation closes
     /// the tab）。**defer 落关**：调用点在 `poll_sessions`（TerminalApp 外层
-    /// 租约内），直接 `remove_panel` 会让 `on_removed` 重入 TerminalApp 撞
-    /// double-lease panic；defer 效果只在外层 update 结束后 flush。
+    /// 租约内），直接 `remove_panel` 撞租约纪律（重入面已随 D20 摘表
+    /// 通道退役, defer 纪律保留）；defer 效果只在外层 update 结束后 flush。
     pub(crate) fn close_solution_config_tab(&mut self, cx: &mut Context<Self>) {
         // task 3.5: 自关 = 账本摘成员, 面板拆除是 align 的推论;
         // double-lease 纪律由 close_tab 的 defer 承接 (同今)。

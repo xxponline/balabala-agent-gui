@@ -35,7 +35,7 @@ use pi_shell_rs::gpui_agent::terminal::GPUIAgentTerminal;
 // Tab 在 Terminal context 下的转发动作: gpui-base 的 Root 全局绑定
 // `tab` → 焦点遍历会吞掉 Tab (原始 key event 不再派发), 更深的
 // Terminal context 绑定胜出 (design D5, spike 已验证)。
-use crate::center::md_panel::ToggleMdView;
+use detail_content::view::md::ToggleMdView;
 
 /// 窗口内应用菜单栏 (spec: Application menu bar is always present — 非原生
 /// 平台渲染在 dock 之上) 的定高, 单位 px。
@@ -101,6 +101,8 @@ pub struct TerminalApp {
     /// change asset-kameo-actor-pilot (design D6): asset 域 wake 前台任务
     /// (版本翻转才 notify 面板; drop 即停)。
     _asset_wake: Task<()>,
+    /// change detail-content-file-service D11: 开签口排水泵（队列 → open_tab）。
+    _detail_wake: Task<()>,
     /// change workspace-kameo-migration (design D8): workspace 域 wake
     /// 前台任务 (版本号两道门驱动本域面板重绘)。
     _workspace_wake: Task<()>,
@@ -193,6 +195,9 @@ fn platform_binding(
 
 /// asset 域 wake 查检间隔 (design D6 初值; 相位 ≤ 一个查检间隔, 验收后调参)。
 pub(crate) const ASSET_WAKE_INTERVAL_MS: u64 = 16;
+/// detail 开签口排水拍 (change detail-content-file-service D11: VM 线程
+/// 入队 → 本泵出队开签; 50ms 与主泵同拍)。
+pub(crate) const DETAIL_WAKE_INTERVAL_MS: u64 = 50;
 
 /// change workspace-kameo-migration (design D8): workspace 域 wake 查检
 /// 间隔 (asset 同款协议; 版本号两道门, 相位 ≤ 一个查检间隔)。
@@ -244,7 +249,7 @@ impl TerminalApp {
             let app: &gpui_kit::App = cx;
             [
                 // md 查看切换 (md-viewer-toggle task 3.1): context=None 任意
-                // context 匹配 — MdPanel 无专属 key_context, 且无键位冲突
+                // context 匹配 — MdView 无专属 key_context, 且无键位冲突
                 platform_binding(app, "secondary-shift-m", ToggleMdView, None),
             ]
         };
@@ -262,6 +267,7 @@ impl TerminalApp {
         let domain_handles = crate::domain_handles::DomainHandles {
             sessions: Some(service_layer.sessions.clone()),
             asset: Some(service_layer.asset.clone()),
+            detail: Some(service_layer.detail.clone()),
             missive: Some(service_layer.missive.clone()),
             lua: Some(service_layer.lua.clone()),
             cpp: Some(service_layer.cpp.clone()),
@@ -270,7 +276,12 @@ impl TerminalApp {
             bus_health: Some(service_layer.bus_health.clone()),
         };
         #[cfg(test)]
-        let domain_handles = crate::domain_handles::DomainHandles::default();
+        let domain_handles = crate::domain_handles::DomainHandles {
+            // detail-content 两态同型: 测试装配同样注入（面板读快照要真域;
+            // 其余字段仍 None —— 各面板经 *_of 助手读纯值, 口径不变）。
+            detail: Some(service_layer.detail.clone()),
+            ..Default::default()
+        };
         // 面板 (asset-package-merge design D7: 构造注入, 无兄弟跳)
         let shell::ShellParts {
             dock_area,
@@ -399,6 +410,27 @@ impl TerminalApp {
                 }
             })
         };
+        // ---- change detail-content-file-service D11: 开签口排水泵 ----
+        // VM actor 线程无 window —— 只入队 (QueueOpener); 本泵每拍出队走
+        // `open_tab`（开签唯一实现: 新签 align 建面 / 既有签 select+回焦,
+        // 账本语义不旁路）。定时器走 gpui 前台执行器 (asset wake 同款)。
+        let detail_wake = {
+            let opener = service_layer.detail_opener.clone();
+            cx.spawn(async move |this, cx: &mut AsyncApp| {
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(DETAIL_WAKE_INTERVAL_MS))
+                        .await;
+                    let pending = opener.take_pending();
+                    if pending.is_empty() {
+                        continue;
+                    }
+                    let _ = this.update(cx, |app, cx| {
+                        app.enqueue_detail_opens(pending, cx);
+                    });
+                }
+            })
+        };
         // ---- change workspace-kameo-migration (design D8) ----
         // workspace 域 wake: 前台任务定时查 VM actor 快照版本, 翻转才
         // 重绘本域面板 (旧 dispatch→notify_panels 广播臂的继任)。效果消息
@@ -506,6 +538,7 @@ impl TerminalApp {
             last_handoff: None,
             // asset 域 wake 前台任务 (drop 即停; design D6)
             _asset_wake: asset_wake,
+            _detail_wake: detail_wake,
             // workspace 域 wake 前台任务 (drop 即停; D8)
             _workspace_wake: workspace_wake,
             // missive 域 wake 前台任务 (drop 即停; clean-batch)
@@ -1273,11 +1306,38 @@ impl TerminalApp {
     /// object opens nothing)。
     pub fn open_object(&mut self, obj: OpenObject, window: &mut Window, cx: &mut Context<Self>) {
         let Some(meta) = self.tab_registry.claim(&obj) else {
-            return; // 无认领者: 不可见
+            return; // 无认领者: 不可见 (认领已委托 detail-content, 决议 #4)
         };
+        if meta.kind == crate::tabs_vm::TabKind::File {
+            // 决议 #1: 只发起轻量 open（仅 path —— 数据直落 DetailContentVM,
+            // 不经本域转手）；先开签/分派/读路全链在域侧（决议 #2/#4/#8）。
+            self.service_layer.detail.open(obj.path);
+            return;
+        }
         let kind = meta.kind;
         let key = obj.path.to_string_lossy().into_owned();
         self.open_tab(kind, key, window, cx);
+    }
+
+    /// 开签口排水（detail_wake 泵调用）：队列项 → `open_tab`（唯一开签
+    /// 实现不旁路；defer + with_window 取窗 —— close_tab 同款租约纪律）。
+    fn enqueue_detail_opens(
+        &mut self,
+        pending: Vec<(std::path::PathBuf, detail_content::FileViewKind)>,
+        cx: &mut Context<Self>,
+    ) {
+        for (path, _view) in pending {
+            let key = path.to_string_lossy().into_owned();
+            let app_entity = cx.entity();
+            let entity_id = cx.entity().entity_id();
+            cx.defer(move |app| {
+                app.with_window(entity_id, move |window, cx| {
+                    let _ = app_entity.update(cx, |app, cx| {
+                        app.open_tab(crate::tabs_vm::TabKind::File, key, window, cx);
+                    });
+                });
+            });
+        }
     }
 
     /// 把键盘/IME 焦点交回中心 active tab 的面板 (design D6-3):
@@ -1587,7 +1647,7 @@ impl TerminalApp {
         }
         // solution Create 成功回执 → 表单签自关 (specs/project-model:
         // Successful creation closes the tab)。defer 落关 — 直接 remove 会
-        // 在 on_removed 重入 TerminalApp (double-lease panic), 见
+        // 撞租约纪律 (重入面已随 D20 摘表通道退役, defer 纪律保留), 见
         // solution_config::close_solution_config_tab 文档。无签在场 = 空操作
         // (测试缝直调路径, inflight 照清)。
         let sol_oks = self.service_layer.take_sol_successes(Some(cx), );

@@ -27,6 +27,10 @@ pub struct DomainHandles {
     /// 资产域 handle（change asset-kameo-actor-pilot：视图态住 worker 上的
     /// VM actor，本字段是版本化快照的命令/读口）。
     pub asset: Option<asset_service::vm::AssetDomain>,
+    /// 详情内容域 handle（change detail-content-file-service D9：内容数据
+    /// 主权住 `DetailContentVM`，面板构造经它读快照；两态同前 —— 生产
+    /// `Some`，测试装配同样注入（域 spawn 不依赖窗口））。
+    pub detail: Option<detail_content::DetailDomain>,
     /// 书信域 handle（change clean-batch-actor-migration：视图态住 worker
     /// 上的 VM actor，asset 同款模板）。
     pub missive: Option<missive_service::vm::MissiveDomain>,

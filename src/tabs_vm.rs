@@ -8,8 +8,8 @@
 //!   不持 active、不持句柄 (次序与 active 的真相在 `PaneTree`,句柄在壳);
 //! - **开签的唯一实现 = 记一笔成员** —— 去重在这里,不再靠五张查找表;
 //! - **回边只有一条** (D20):`LayoutChanged` 后壳重读 tree 调
-//!   [`TabsVM::reconcile`] 对差回写 —— 摘除不在场的成员,幂等 (正向
-//!   remove 触发的 `on_removed` 再写回来时集合已等,不递归);
+//!   [`TabsVM::reconcile`] 对差回写 —— 摘除不在场的成员, 幂等
+//!   (历史防 remove→回写递归的解; D20 后回边唯一, 幂等保留);
 //! - `Slot` 四值镜像库 `DockPlacement` (D19):`From` 一对一,库类型不进
 //!   VM crate;将来开底槽 = 壳侧注册表加一行,枚举不动。
 
@@ -137,8 +137,8 @@ impl TabsVM {
     /// 账本中**不在场**的成员被摘除 (用户点 X / zoom / 拖出槽位都汇到
     /// 这里)。正向 add 不经此 —— 建树只由账本驱动。
     ///
-    /// 幂等: 同集重复对差 = false (no change), 破"remove → on_removed →
-    /// 回写 → 再 remove"的递归。
+    /// 幂等: 同集重复对差 = false (no change) —— 历史 "remove → 回写 →
+    /// 再 remove" 递归坑的解; D20 后回边唯一, 幂等保留。
     pub fn reconcile(&mut self, slot: Slot, present: &[TabKey]) -> bool {
         let ledger = &mut self.ledgers[Self::ix(slot)];
         let before = ledger.members.len();

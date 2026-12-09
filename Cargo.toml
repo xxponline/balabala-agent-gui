@@ -59,6 +59,10 @@ workspace-service = { path = "crates/workspace-service" }
 lua-language-service = { path = "crates/lua-language-service" }
 cpp-language-service = { path = "crates/cpp-language-service" }
 missive-service = { path = "crates/missive-service" }
+# change detail-content-file-service design D9: 详情内容域（DetailContentVM
+# + 只读 viewer）与文件读路纯服务 —— bootstrap 直起（六服务同款纪律）。
+detail-content = { path = "crates/detail-content" }
+file-service = { path = "crates/file-service" }
 # change retire-router-vml D2: bootstrap 直持 `ActorRef` (直起注入 VM) 与
 # WatchLedger 的 actor 身份 —— kameo 类型首次进主 crate 命名面 (仅
 # view-model 角色持有; 视图仍只持不透明柄, spec R1 角色边界不变)。

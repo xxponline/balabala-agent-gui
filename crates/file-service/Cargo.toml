@@ -1,0 +1,19 @@
+[package]
+name = "file-service"
+version = "0.1.0"
+edition.workspace = true
+
+[dependencies]
+# change detail-content-file-service design D9/D10: 纯服务 crate —— **零 GUI
+# 依赖**（不碰 gpui-kit）；读路跑在自有 work thread，actor 只做簿记。
+# kameo features 与 workspace 其余引用统一 (TypeId 纪律, 同一编译单元)。
+kameo = "0.22.2"
+# work 线程回执用 tokio oneshot；actor 自持定时用 time。features 与
+# asset-service / service-manager 等同款统一。
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"] }
+# 满载重投/终失败留痕 (design D4): 走 workspace 统一 log 漏斗
+log = "0.4"
+
+# add-core-logging 3.3: 采纳 workspace print 守门
+[lints]
+workspace = true

@@ -192,8 +192,8 @@ fn open_twice_yields_single_tab_and_focus(cx: &mut TestAppContext) {
     );
 }
 
-/// 关签摘 dedup 后可重开 (specs/center-tabs: Closing a tab removes its
-/// entry — 面板签 on_removed → config_tab_removed)。
+/// 关签后可重开 (specs/center-tabs: Closing a tab removes its entry
+/// — 关签回写走 LayoutChanged 回边)。
 #[gpui_kit::test]
 fn close_then_reopen_yields_fresh_tab(cx: &mut TestAppContext) {
     register_stub("test::cfg-reopen", "Cfg Reopen");
@@ -203,7 +203,7 @@ fn close_then_reopen_yields_fresh_tab(cx: &mut TestAppContext) {
     let (opened, _) = center_tabs(cx, &app);
     assert_eq!(opened.len(), 2, "开签");
 
-    // 关签 (库公开 API — 不得包在 app.update 内, 否则 on_removed 重入)
+    // 关签 (库公开 API — 不得包在 app.update 内, 租约纪律)
     let panel = panel_entity(cx, &app, "test::cfg-reopen");
     cx.update_window(handle, |_, window, cx| {
         let area = app.read(cx).dock_area.clone();

@@ -634,7 +634,9 @@ dependencies = [
  "contracts",
  "cpp-language-service",
  "crossterm",
+ "detail-content",
  "directories",
+ "file-service",
  "futures",
  "gpui-kit",
  "indexmap 2.14.2",
@@ -1696,6 +1698,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "detail-content"
+version = "0.1.0"
+dependencies = [
+ "arc-swap",
+ "file-service",
+ "gpui-kit",
+ "kameo",
+ "log",
+ "tokio",
+]
+
+[[package]]
 name = "digest"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2164,6 +2178,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1e6853b52649d4ac5c0bd02320cddc5ba956bdb407c4b75a2c6b75bf51500f8c"
 dependencies = [
  "simd-adler32",
+]
+
+[[package]]
+name = "file-service"
+version = "0.1.0"
+dependencies = [
+ "kameo",
+ "log",
+ "tokio",
 ]
 
 [[package]]

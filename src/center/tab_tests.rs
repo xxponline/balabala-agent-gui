@@ -6,11 +6,14 @@
 
 use super::*;
 use crate::app::TerminalApp;
+use detail_content::view::md::{MdView, ViewMode};
+use detail_content::view::text::PureTextView;
 use gpui_kit::component::dock::BasePanel;
 use gpui_kit::component::dock::PanelHandle;
 use gpui_kit::test::{TestQueryExt, TestWindowExt};
 use gpui_kit::{AnyWindowHandle, AppContext, Focusable, TestAppContext};
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 /// 中心 tab 组 (panels 预序, active_ix) — 签序断言的观测口。
 fn center_tabs(
@@ -46,8 +49,56 @@ fn write_temp_file(tag: &str, ext: &str, content: &str) -> String {
     path.to_string_lossy().into_owned()
 }
 
-/// 走统一后端开一个对象（真实调用链: update_window → app.update）。
+/// 域句柄读口（等链判据源）。
+fn detail_of(
+    app: &gpui_kit::Entity<TerminalApp>,
+    cx: &mut TestAppContext,
+) -> detail_content::DetailDomain {
+    cx.update(|cx| app.read(cx).service_layer.detail.clone())
+}
+
+fn opener_len(app: &gpui_kit::Entity<TerminalApp>, cx: &mut TestAppContext) -> usize {
+    cx.update(|cx| app.read(cx).service_layer.detail_opener.pending_len())
+}
+
+/// 跨线程/假时钟等链（VM actor 真线程 + 泵假时钟 —— 双推进；asset
+/// `wait_asset_state` 同款轮询口径）。
+fn wait_until(cx: &mut TestAppContext, mut cond: impl FnMut(&mut TestAppContext) -> bool, what: &str) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        cx.executor().advance_clock(Duration::from_millis(60));
+        cx.run_until_parked();
+        if cond(cx) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "等链超时: {what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// 走统一后端开一个对象并**等链走完**（决议 #1 换轨: open_object →
+/// DetailContentVM → 开签队列 → detail_wake 泵 → open_tab —— 驱动缝随
+/// 入口换轨, 期望值不变）。
 fn open_object_in(
+    cx: &mut TestAppContext,
+    handle: AnyWindowHandle,
+    app: &gpui_kit::Entity<TerminalApp>,
+    obj: OpenObject,
+) {
+    let detail = detail_of(app, cx);
+    let opens0 = detail.counters().opens;
+    cx.update_window(handle, |_, window, cx| {
+        app.update(cx, |app, cx| app.open_object(obj, window, cx));
+    })
+    .expect("update window");
+    // ① VM 受理（认领门在域侧）② 开签队列排空（泵已出队）③ defer 落地
+    wait_until(cx, |cx| detail_of(app, cx).counters().opens > opens0, "VM 受理 open");
+    wait_until(cx, |cx| opener_len(app, cx) == 0, "开签队列排空");
+    cx.run_until_parked();
+}
+
+/// 发起但**不等**（未认领路径: 链路应静默 —— 固定落定后断言无签）。
+fn open_object_fire(
     cx: &mut TestAppContext,
     handle: AnyWindowHandle,
     app: &gpui_kit::Entity<TerminalApp>,
@@ -57,16 +108,20 @@ fn open_object_in(
         app.update(cx, |app, cx| app.open_object(obj, window, cx));
     })
     .expect("update window");
-    cx.run_until_parked();
+    for _ in 0..3 {
+        cx.executor().advance_clock(Duration::from_millis(60));
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 /// viewer 面板实体（dedup 表 → dock → 两跳 downcast: PanelHandle →
-/// 裸 Entity<EditorPanel>）。
+/// 裸 Entity<PureTextView>）。
 fn viewer_entity(
     cx: &mut TestAppContext,
     app: &gpui_kit::Entity<TerminalApp>,
     key: &str,
-) -> gpui_kit::Entity<crate::center::editor_panel::EditorPanel> {
+) -> gpui_kit::Entity<PureTextView> {
     cx.update(|cx| {
         let app = app.read(cx);
         let panel_id = app
@@ -78,19 +133,20 @@ fn viewer_entity(
         wrapped
             .panel()
             .as_any()
-            .downcast_ref::<gpui_kit::Entity<crate::center::editor_panel::EditorPanel>>()
-            .expect("inner 是 Entity<EditorPanel>")
+            .downcast_ref::<gpui_kit::Entity<PureTextView>>()
+            .expect("inner 是 Entity<PureTextView>")
             .clone()
     })
 }
 
-/// 关闭 viewer 签（库公开 API; 栈为 App → DockArea, on_removed 回摘
-/// dedup 时 TerminalApp 无 lease — 不得包在 app.update 内, 否则重入）。
+/// 关闭 viewer 签（库公开 API; 关签回写走 LayoutChanged 唯一回边 ——
+/// TabSurface::note_layout 对差 + 转发 VmUnwatch, D20 口径; 不得包在
+/// app.update 内, 否则重入）。
 fn close_viewer(
     cx: &mut TestAppContext,
     handle: AnyWindowHandle,
     app: &gpui_kit::Entity<TerminalApp>,
-    viewer: gpui_kit::Entity<crate::center::editor_panel::EditorPanel>,
+    viewer: gpui_kit::Entity<PureTextView>,
 ) {
     cx.update_window(handle, |_, window, cx| {
         let area = app.read(cx).dock_area.clone();
@@ -154,9 +210,9 @@ fn open_object_without_handler_is_noop(cx: &mut TestAppContext) {
     assert_eq!(before.len(), 1, "初始仅 console 签");
     assert_eq!(before[0], console_id(cx, &app), "console 恒 index 0");
 
-    // 无 handler 认领: 非 rs/md 文件 + 目录 (md 现由 md viewer 认领)
+    // 无认领者: 非 rs/lua/md 文件 + 目录 (认领门在 detail-content 域)
     let unclaimed = write_temp_file("noop", "toml", "k = 1");
-    open_object_in(
+    open_object_fire(
         cx,
         handle,
         &app,
@@ -165,7 +221,7 @@ fn open_object_without_handler_is_noop(cx: &mut TestAppContext) {
             kind: AssetKind::File,
         },
     );
-    open_object_in(
+    open_object_fire(
         cx,
         handle,
         &app,
@@ -174,7 +230,6 @@ fn open_object_without_handler_is_noop(cx: &mut TestAppContext) {
             kind: AssetKind::Dir,
         },
     );
-    cx.run_until_parked();
 
     let (after, active_after) = center_tabs(cx, &app);
     assert_eq!(after, before, "未认领对象不建签 (spec: Unclaimed opens nothing)");
@@ -235,6 +290,18 @@ fn closed_tab_can_be_reopened(cx: &mut TestAppContext) {
     close_viewer(cx, handle, &app, viewer);
     let (after_close, _) = center_tabs(cx, &app);
     assert_eq!(after_close.len(), 1, "viewer 已关, 仅剩 console");
+    // task 4.4（决议 #3）: 关签经 LayoutChanged 回边转发 VmUnwatch ——
+    // 域 entry 撤除（内容即丢, spec: Content is dropped on close）。
+    wait_until(
+        cx,
+        |cx| {
+            detail_of(&app, cx)
+                .snapshot()
+                .map(|s| !s.entries.contains_key(std::path::Path::new(&path)))
+                .unwrap_or(true)
+        },
+        "关签撤域 entry (note_layout → VmUnwatch)",
+    );
     assert!(
         cx.update(|cx| {
             let app = app.read(cx);
@@ -244,7 +311,7 @@ fn closed_tab_can_be_reopened(cx: &mut TestAppContext) {
                 .len()
                 == 1 // 只剩 console (pinned)
         }),
-        "on_removed 必须摘 dedup (design D5)"
+        "关签即账本摘除 (LayoutChanged 回边, D20)"
     );
 
     open_object_in(cx, handle, &app, obj());
@@ -307,6 +374,12 @@ fn viewer_shows_content_readonly(cx: &mut TestAppContext) {
     );
 
     let viewer = viewer_entity(cx, &app, &path);
+    // 内容异步落地 (先开签 → 读路 → Ready → 唤醒重绘 → 灌 editor)
+    wait_until(
+        cx,
+        |cx| cx.update(|cx| !viewer.read(cx).state.read(cx).value().to_string().is_empty()),
+        "viewer 内容落地",
+    );
     let (value, readonly, lang, cursor) = cx.update(|cx| {
         let state = viewer.read(cx).state.clone();
         let state = state.read(cx);
@@ -372,7 +445,7 @@ fn rs_file_opens_viewer_non_rs_noop(cx: &mut TestAppContext) {
         .into_owned();
     assert_eq!(title.to_string(), expected, "tab 标题 = 文件名");
 
-    open_object_in(
+    open_object_fire(
         cx,
         handle,
         &app,
@@ -381,7 +454,7 @@ fn rs_file_opens_viewer_non_rs_noop(cx: &mut TestAppContext) {
             kind: AssetKind::File,
         },
     );
-    open_object_in(
+    open_object_fire(
         cx,
         handle,
         &app,
@@ -424,6 +497,11 @@ fn lua_viewer_shows_content_readonly(cx: &mut TestAppContext) {
         ".lua → 开 viewer 签 (spec: Read-only Lua viewer handler)"
     );
     let viewer = viewer_entity(cx, &app, &path);
+    wait_until(
+        cx,
+        |cx| cx.update(|cx| !viewer.read(cx).state.read(cx).value().to_string().is_empty()),
+        "lua viewer 内容落地",
+    );
     let (value, readonly, lang) = cx.update(|cx| {
         let state = viewer.read(cx).state.clone();
         let state = state.read(cx);
@@ -525,14 +603,12 @@ fn syntect_syntax_set_contains_lua() {
 
 // ---------- md-viewer-toggle (1.3 / 2.x / 3.x / 4.x) ----------
 
-use crate::center::md_panel::{MdPanel, ViewMode};
-
 /// md 面板实体（dedup 表 → dock → 两跳 downcast, viewer_entity 同款）。
-fn md_panel_entity(
+fn md_view_entity(
     cx: &mut TestAppContext,
     app: &gpui_kit::Entity<TerminalApp>,
     key: &str,
-) -> gpui_kit::Entity<MdPanel> {
+) -> gpui_kit::Entity<MdView> {
     cx.update(|cx| {
         let app = app.read(cx);
         let panel_id = app
@@ -544,8 +620,8 @@ fn md_panel_entity(
         wrapped
             .panel()
             .as_any()
-            .downcast_ref::<gpui_kit::Entity<MdPanel>>()
-            .expect("inner 是 Entity<MdPanel>")
+            .downcast_ref::<gpui_kit::Entity<MdView>>()
+            .expect("inner 是 Entity<MdView>")
             .clone()
     })
 }
@@ -567,12 +643,12 @@ fn open_md(
     );
 }
 
-/// 关闭 md 签（remove_panel; on_removed 摘 dedup — close_viewer 同款）。
+/// 关闭 md 签（remove_panel; 关签回写走 LayoutChanged 回边 — close_viewer 同款）。
 fn close_md(
     cx: &mut TestAppContext,
     handle: AnyWindowHandle,
     app: &gpui_kit::Entity<TerminalApp>,
-    md: gpui_kit::Entity<MdPanel>,
+    md: gpui_kit::Entity<MdView>,
 ) {
     cx.update_window(handle, |_, window, cx| {
         let area = app.read(cx).dock_area.clone();
@@ -589,7 +665,7 @@ fn md_opens_rendered_with_dual_states(cx: &mut TestAppContext) {
     open_md(cx, handle, &app, &md);
 
     assert_eq!(center_tabs(cx, &app).0.len(), 2, ".md → 开 md viewer 签 (2.1)");
-    let panel = md_panel_entity(cx, &app, &md);
+    let panel = md_view_entity(cx, &app, &md);
     let (mode, title, has_md, has_editor) = cx.update(|cx| {
         let p = panel.read(cx);
         (
@@ -624,7 +700,7 @@ fn md_dedup_close_reopen_resets_to_rendered(cx: &mut TestAppContext) {
     );
 
     // 切到 source (按钮点击, 端到端)
-    let panel = md_panel_entity(cx, &app, &md);
+    let panel = md_view_entity(cx, &app, &md);
     let _ = render(handle, cx);
     cx.update_window(handle, |_, window, cx| window.click("md-toggle", cx))
         .expect("click toggle");
@@ -641,7 +717,7 @@ fn md_dedup_close_reopen_resets_to_rendered(cx: &mut TestAppContext) {
         "关签即账本摘除 (2.2)"
     );
     open_md(cx, handle, &app, &md);
-    let reopened = md_panel_entity(cx, &app, &md);
+    let reopened = md_view_entity(cx, &app, &md);
     let mode = cx.update(|cx| reopened.read(cx).view_mode);
     assert_eq!(
         mode,
@@ -656,7 +732,7 @@ fn md_toggle_action_dispatches_in_place(cx: &mut TestAppContext) {
     let (handle, app) = open_app(cx);
     let md = write_temp_file("md-action", "md", "# action");
     open_md(cx, handle, &app, &md);
-    let panel = md_panel_entity(cx, &app, &md);
+    let panel = md_view_entity(cx, &app, &md);
     let _ = render(handle, cx);
 
     // action 路径 (3.1): on_action 沿焦点路径冒泡 → 先聚焦面板再 dispatch
@@ -724,7 +800,12 @@ fn md_readonly_source_mode(cx: &mut TestAppContext) {
     let (handle, app) = open_app(cx);
     let md = write_temp_file("md-ro", "md", "# readonly probe");
     open_md(cx, handle, &app, &md);
-    let panel = md_panel_entity(cx, &app, &md);
+    let panel = md_view_entity(cx, &app, &md);
+    wait_until(
+        cx,
+        |cx| cx.update(|cx| !panel.read(cx).editor.read(cx).value().to_string().is_empty()),
+        "md source 内容落地",
+    );
     let value = cx.update(|cx| panel.read(cx).editor.read(cx).value().to_string());
     assert!(value.contains("# readonly probe"), "source 灌入: {value:?}");
 
@@ -766,7 +847,7 @@ fn md_rendered_view_renders_format(cx: &mut TestAppContext) {
     assert!(!in_source, "源码元素未挂载 (4.1)");
 
     // 切 source: 反转
-    let panel = md_panel_entity(cx, &app, &md);
+    let panel = md_view_entity(cx, &app, &md);
     cx.update_window(handle, |_, window, cx| window.click("md-toggle", cx))
         .expect("click");
     cx.run_until_parked();

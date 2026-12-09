@@ -84,16 +84,37 @@ fn write_temp_file(tag: &str, ext: &str, content: &str) -> String {
 }
 
 /// 走统一后端开一个对象 (pdm open_object_in 同款: 真实调用链)。
+/// **等链落账**（决议 #1 换轨: open_object → DetailContentVM → 开签队列 →
+/// detail_wake 泵 → open_tab —— 异步链, 等到签在账本才返回）。
 fn open_object_in(
     cx: &mut TestAppContext,
     handle: AnyWindowHandle,
     app: &Entity<TerminalApp>,
     obj: OpenObject,
 ) {
+    let key = obj.path.to_string_lossy().into_owned();
     cx.update_window(handle, |_, window, cx| {
         app.update(cx, |app, cx| app.open_object(obj, window, cx));
     })
     .expect("update window");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(60));
+        cx.run_until_parked();
+        let opened = cx.update(|cx| {
+            app.read(cx)
+                .tab_open(crate::tabs_vm::TabKind::File, &key, cx)
+        });
+        if opened {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "等链超时: viewer 签未落账 ({key})"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     cx.run_until_parked();
 }
 
@@ -136,9 +157,8 @@ fn section_entity(
     })
 }
 
-/// 关闭 section 签 (库公开 API; 栈为 App → DockArea, on_removed 回摘
-/// dedup 时 TerminalApp 无 lease — 不得包在 app.update 内, 否则重入;
-/// pdm close_viewer 同款)。
+/// 关闭 section 签 (库公开 API; 栈为 App → DockArea, 关签回写走
+/// LayoutChanged 回边 — 不得包在 app.update 内, pdm close_viewer 同款)。
 fn close_section(
     cx: &mut TestAppContext,
     handle: AnyWindowHandle,

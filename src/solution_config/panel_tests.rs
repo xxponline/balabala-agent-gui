@@ -196,8 +196,8 @@ fn set_path_in(
     cx.run_until_parked();
 }
 
-/// 模拟用户关签：**不经 TerminalApp 租约**直接 remove（on_removed 重入
-/// TerminalApp — app.update 内嵌套即 double-lease panic, 见 close 文档）。
+/// 模拟用户关签：**不经 TerminalApp 租约**直接 remove（租约纪律,
+/// 见 close 文档）。
 fn close_tab_user_style(
     cx: &mut TestAppContext,
     handle: AnyWindowHandle,

@@ -42,21 +42,23 @@ show all tabs.
 中槽(及各槽位)的签 SHALL 有唯一一本账,住在 view-model 侧的槽位账本
 (SlotLedger),SHALL 只回答"哪些签该在场"。**面板构造与落位策略 SHALL 由
 shell 侧签族注册表决定**:每个签族在启动期登记自身、所在槽位、是否常驻
-(pinned)、以及构造器。当无已登记签族认领某对象时,SHALL 不发生任何可见
-变化。应用内每一次开签——文件对象、debug section、设置与配置面板、表单签
-——SHALL 经此唯一入口;SHALL NOT 有任何签族维护平行的"开签加交焦"抄本。
+(pinned)、以及构造器。文件对象 SHALL 经 detail-content 域受理(认领与
+md/text 分派归该域),由该域经开签口落到账本;非文件族(debug section、
+设置与配置面板、表单签、日志查看器)SHALL 经各自登记入口落账。当无任何
+入口认领某对象时,SHALL 不发生任何可见变化。应用内每一次开签 SHALL 经此
+唯一账本;SHALL NOT 有任何签族维护平行的"开签加交焦"抄本。
 
 #### Scenario: .rs file opens a viewer tab
 
-- **WHEN** a wrapped object for `/a/proj/src/main.rs` is submitted to the
-  entry
-- **THEN** the ledger gains that identity, the slot surface builds the
-  first claiming kind's panel, and it becomes the active tab of its slot
+- **WHEN** a file object for `/a/proj/src/main.rs` is submitted and the
+  detail content domain claims it
+- **THEN** the ledger gains that identity and the built viewer becomes the
+  active tab of its slot
 
 #### Scenario: Unclaimed object opens nothing
 
-- **WHEN** a wrapped object for a directory or for a file no registered
-  kind claims is submitted
+- **WHEN** a wrapped object for a directory or for a file no entry
+  claims is submitted
 - **THEN** the ledger does not change, no tab is created, no existing tab
   changes, and the slot looks unchanged
 
@@ -92,80 +94,6 @@ the same object can be opened again later.
 - **WHEN** the user closes the `main.rs` tab and later opens the same file
   again
 - **THEN** a new `main.rs` tab opens
-
-### Requirement: Read-only Rust viewer handler
-
-The first registered handler SHALL claim files whose extension is `rs` and
-open them in a read-only code editor tab titled with the file's name. The
-editor SHALL display the file's contents with Rust syntax highlighting and
-SHALL NOT permit modifying the buffer or saving.
-
-#### Scenario: Viewer shows file content highlighted
-
-- **WHEN** the user opens `/a/proj/src/main.rs` containing Rust source
-- **THEN** a tab titled `main.rs` displays the file content with Rust syntax
-  highlighting
-
-#### Scenario: Viewer is read-only
-
-- **WHEN** the user types printable characters while the viewer tab is active
-- **THEN** the displayed file content is unchanged
-
-#### Scenario: Non-rs file has no viewer
-
-- **WHEN** the user left-clicks a `.toml` file row (neither `rs` nor `md`)
-- **THEN** no viewer tab opens
-
-### Requirement: Read-only markdown viewer handler
-
-A registered handler SHALL claim files whose extension is `md` and open them
-in a read-only viewer tab titled with the file's name. The viewer SHALL offer
-two modes: a rendered view that displays the file's markdown as formatted
-content, and a source view that displays the raw markdown with syntax
-highlighting. The rendered view SHALL be the mode shown when the tab opens.
-Neither mode SHALL permit modifying the buffer or saving.
-
-#### Scenario: md file opens rendered
-
-- **WHEN** the user opens `/a/proj/README.md` containing markdown source
-- **THEN** a tab titled `README.md` displays the content as formatted
-  markdown (headings, lists, and code blocks rendered), not as raw source
-
-#### Scenario: Source mode shows raw markdown highlighted
-
-- **WHEN** the user switches the open `README.md` tab to source view
-- **THEN** the raw markdown source is displayed with markdown syntax
-  highlighting and remains unchanged from the file on disk
-
-#### Scenario: Viewer is read-only
-
-- **WHEN** the user types printable characters in either mode of the viewer
-- **THEN** the displayed file content is unchanged
-
-### Requirement: Markdown view toggle
-
-The markdown viewer tab SHALL provide a single toggle control in the center
-tab bar that switches between rendered and source mode. Toggling SHALL
-replace the visible representation in place without reopening the tab or
-losing the tab's position. The mode SHALL NOT persist: reopening the file
-(after closing its tab) SHALL start in rendered mode again.
-
-#### Scenario: Toggle switches representation in place
-
-- **WHEN** the user clicks the toggle control on the open `README.md` tab
-- **THEN** the view switches from rendered to source (or back), the tab
-  stays in place and remains active, and no second tab is created
-
-#### Scenario: Reopen resets to rendered
-
-- **WHEN** the user toggles `README.md` to source view, closes the tab, and
-  opens the same file again
-- **THEN** the new tab shows the rendered view
-
-#### Scenario: Console and non-md tabs have no toggle
-
-- **WHEN** the user looks at the console tab or a `.rs` viewer tab
-- **THEN** no markdown toggle control is shown for that tab
 
 ### Requirement: Debug section tabs open through the section entry point
 
@@ -223,27 +151,6 @@ closable and SHALL reopen fresh after closing.
 - **WHEN** the user closes the SolutionConfig tab and later activates the
   add-solution entry again
 - **THEN** a fresh SolutionConfig tab opens
-
-### Requirement: Read-only Lua viewer handler
-
-A registered handler SHALL claim files whose extension is `lua` and open
-them in a read-only code editor tab titled with the file's name. The
-editor SHALL display the file's contents with Lua syntax highlighting
-and SHALL NOT permit modifying the buffer or saving.
-
-#### Scenario: Opening a Lua file highlights it
-
-- **WHEN** a wrapped object for `/a/proj/src/net.lua` containing Lua
-  source is submitted to the default-open backend
-- **THEN** a read-only editor tab titled `net.lua` opens displaying the
-  contents with Lua syntax highlighting
-
-#### Scenario: Lua tab is read-only and deduplicated
-
-- **WHEN** the `net.lua` tab is open and the same object is submitted
-  again
-- **THEN** no second tab is created, the existing tab is selected, and
-  the buffer remains unmodifiable
 
 ### Requirement: Log viewer tab opens through its own entry point
 

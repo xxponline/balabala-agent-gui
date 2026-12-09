@@ -401,11 +401,26 @@
         // 中槽 viewer 签登记; dedup 保证恰一个 (恰一次语义)
         click_id(handle, &format!("cell-{}", ws.join("stub-top.rs").display()), cx);
         click_id(handle, &format!("cell-{}", ws.join("stub-top.rs").display()), cx);
-        let opened = cx.update(|cx| {
-            let app = app.read(cx);
-            app.tab_open(crate::tabs_vm::TabKind::File, &ws.join("stub-top.rs").to_string_lossy().to_string(), cx)
-                && app.tabs.read(cx).members(crate::tabs_vm::Slot::Center).len() == 2
-        });
+        // Tell 链等落账（决议 #1 换轨: 点击 → open_object → 域 → 泵 → 签）
+        let key = ws.join("stub-top.rs").to_string_lossy().to_string();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let opened = loop {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(60));
+            cx.run_until_parked();
+            let ok = cx.update(|cx| {
+                let app = app.read(cx);
+                app.tab_open(crate::tabs_vm::TabKind::File, &key, cx)
+                    && app.tabs.read(cx).members(crate::tabs_vm::Slot::Center).len() == 2
+            });
+            if ok {
+                break true;
+            }
+            if std::time::Instant::now() > deadline {
+                break false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
         assert!(
             opened,
             "文件行点击端到端分发到 open_object (.rs → viewer 签, 恰一个)"
@@ -460,8 +475,27 @@
 
         let term_focus = cx.update(|cx| app.read(cx).console_surface.read(cx).focus_handle(cx));
 
-        // 点 .rs 行 → open 分发 → viewer 签开且成 active tab
+        // 点 .rs 行 → open 分发 → viewer 签开且成 active tab（Tell 链等落账）
         click_id(handle, &format!("cell-{}", ws.join("stub-top.rs").display()), cx);
+        let key = ws.join("stub-top.rs").to_string_lossy().to_string();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(60));
+            cx.run_until_parked();
+            let opened = cx.update(|cx| {
+                app.read(cx)
+                    .tab_open(crate::tabs_vm::TabKind::File, &key, cx)
+            });
+            if opened {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "等链超时: 点 .rs 行应开 viewer 签"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         render(handle, cx);
 
         let viewer_focus = cx.update(|cx| {

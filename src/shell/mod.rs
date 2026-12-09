@@ -64,6 +64,8 @@ impl AssetHost for AppAssetHost {
     }
 
     fn open_object(&self, path: PathBuf, kind: AssetKind, window: &mut Window, cx: &mut App) {
+        // 注入口（决议 #1, task 4.2）: 只转发轻量 path —— asset 侧不经手
+        // 文件数据; open_object → DetailContentVM（认领/读路/开签全链在域）。
         let obj = OpenObject { path, kind };
         self.app
             .update(cx, |app, cx| app.open_object(obj, window, cx))

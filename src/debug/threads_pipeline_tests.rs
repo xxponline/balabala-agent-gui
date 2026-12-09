@@ -116,8 +116,8 @@ fn section_entity(
     })
 }
 
-/// 关闭 section 签 (on_removed 回摘 dedup 时 TerminalApp 无 lease —
-/// 不得包在 app.update 内, pdm close_viewer 同款)。
+/// 关闭 section 签 (关签回写走 LayoutChanged 回边, 不得包在
+/// app.update 内 — pdm close_viewer 同款)。
 fn close_section(
     cx: &mut TestAppContext,
     handle: AnyWindowHandle,
