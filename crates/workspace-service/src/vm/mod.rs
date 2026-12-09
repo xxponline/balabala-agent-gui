@@ -219,7 +219,7 @@ pub fn worktree_gate(
 /// 域侧需要界面做的动作（asset `VmEffect` 同款：actor 不持 gpui 句柄）。
 #[derive(Debug, Clone)]
 pub enum VmEffect {
-    /// 失败提示（(路由键, 文案)）→ bus_health 红条（notice 链路）。
+    /// 失败提示（(路由键, 文案)）→ notice 红条。
     Notice(Option<String>, String),
     /// 打开落地 → shell 执行 IO 副作用（MRU push / asset 注册 / 书信绑定 /
     /// notify，D25：IO 在壳、事实作参数）。

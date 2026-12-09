@@ -3,7 +3,7 @@
 //!
 //! **DTO 是 `Project`/`Module` 与服务之间的边界**（design D3 修订）：
 //! `src/project_model/` 被 launcher / workspace / workspace_overview /
-//! service_layer / app 广泛使用，**不能整体搬进本 crate**；而枚举与过滤
+//! vm::Domains / app 广泛使用，**不能整体搬进本 crate**；而枚举与过滤
 //! 是纯逻辑，应随服务走。
 //!
 //! **分工**：GUI 只出**纯结构**（字段映射，不读文件、不构造过滤集）；

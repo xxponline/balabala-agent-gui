@@ -9,7 +9,7 @@
 //! - **命令** — root 注入 / 符号搜索经信箱进入，**单写者顺序执行流**
 //!   ask 服务（future 直答 + 调用方自持截止）；GUI 不再直接 submit；
 //! - **效果** — 注入失败点名回显（spec: failure surfaced naming the
-//!   operation）以消息入队，主线程前台 watcher 取件落 bus_health 红条。
+//!   operation）以消息入队，主线程前台 watcher 取件落 notice 红条。
 //!   **搜索失败静默**（spec: no error is shown）——只计观测数，不回显。
 //!
 //! 服务推送（`IndexChanged`）经 `PushPort` typed tell 直达本 actor 信箱；

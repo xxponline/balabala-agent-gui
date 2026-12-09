@@ -12,7 +12,7 @@
 //! GUI ── asset.register (ask, DTO) ──▶ AssetService
 //! AssetService ── spawn_task ──▶ 后台枚举   ← 单 worker, 不得内联 (design D4)
 //! AssetService ── asset.tree_changed (tell) ──▶ GUI 镜像
-//! AssetOverview ◀── 读镜像 ── service_layer.rs
+//! AssetOverview ◀── 读镜像 ── vm/mod.rs (Domains)
 //! ```
 //!
 //! 模块划分（change asset-kameo-actor-pilot 定型模板：**一个域 = 三块**）：

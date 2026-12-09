@@ -1,8 +1,8 @@
 //! 右槽书信面板（change add-missive-service design D10；形态对齐
 //! `asset_service::view::AssetOverview`）。
 //!
-//! 面板只做**显示**：读服务推来的视图镜像（`missive.changed` → service_layer
-//! 镜像），把中立 DTO 适配成 gpui 元素。数据语义（状态机、因果链、持久化）
+//! 面板只做**显示**：读服务推来的视图镜像（`missive.changed` → 主 crate
+//! `Domains` 镜像），把中立 DTO 适配成 gpui 元素。数据语义（状态机、因果链、持久化）
 //! 全在服务端 —— 本模块零业务规则。
 //!
 //! chrome（dock-layout spec 修订）：header = 标题 + 计数 + `×`；body = 空态 /

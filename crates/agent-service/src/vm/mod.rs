@@ -42,7 +42,7 @@ pub const OP_TIMEOUT: Duration = Duration::from_secs(5);
 /// 域侧需要界面做的动作（asset/workspace `VmEffect` 同款）。
 #[derive(Debug, Clone)]
 pub enum VmEffect {
-    /// 失败提示（(路由键, 文案)）→ bus_health 红条（notice 链路；控制
+    /// 失败提示（(路由键, 文案)）→ notice 红条（控制
     /// 失败路由键 = None，与旧 `push_notice(notices, None, …)` 逐字）。
     Notice(Option<String>, String),
 }
@@ -68,7 +68,7 @@ pub struct SessionsSnapshot {
     pub pending_select: Option<SessionId>,
 }
 
-/// 单域 actor 通路计数（fail-fast 即败 + ask 截止命中；BusHealth 采样源）。
+/// 单域 actor 通路计数（fail-fast 即败 + ask 截止命中；metrics 采样源）。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SessionsCounters {
     pub op_sends: usize,
@@ -606,7 +606,7 @@ impl SessionsDomain {
         std::mem::take(&mut *self.shared.effects.lock().expect("sessions effects poisoned"))
     }
 
-    /// 观测计数快照（BusHealth 采样源）。
+    /// 观测计数快照（metrics 采样源）。
     pub fn counters(&self) -> SessionsCounters {
         self.shared.counters()
     }

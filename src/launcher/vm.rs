@@ -1,7 +1,7 @@
 //! Launcher 的 view-model（change merge-workspace-domain T5 —— 取代已归档
 //! D17「替代一（建 LauncherVM）……否决」，见 design.md T5 取代关系）。
 //!
-//! **纯状态、零 IO、不挂总线**：它先于 `ServiceLayer::bootstrap` 存在
+//! **纯状态、零 IO、不挂总线**：它先于 `Domains::bootstrap` 存在
 //! （`main.rs` 只开 Launcher 窗，那时 VM root 还不存在），交棒即亡、无服务
 //! 下属 —— 故 delta 成文「不挂总线、不享有任何豁免通道」。
 //!

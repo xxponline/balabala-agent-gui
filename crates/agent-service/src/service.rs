@@ -323,7 +323,7 @@ fn empty_view() -> SessionView {
 }
 
 /// 默认工厂：会话 spawn 尚未接线（生产工厂由 `agent_service_factory_with`
-/// 注入 —— service_layer 的 `gui_agent_factory` 同款接缝）。
+/// 注入 —— 主 crate `vm::Domains` 的 `gui_agent_factory` 同款接缝）。
 fn default_factory() -> SessionFactory {
     Arc::new(|_, _| Err("agent: session spawn 未接线 (change task 3.2)".into()))
 }
@@ -438,7 +438,7 @@ pub fn spawn_service(
 }
 
 /// 直起（带会话工厂）：原 `agent_service_factory_with` 的直起等价位 ——
-/// service_layer `agent_session_factory`（生产/测试两态）的可检视缝随
+/// 主 crate `vm::Domains` 的 `agent_session_factory`（生产/测试两态）的可检视缝随
 /// 签名保留（change `retire-router-vml` 2.2）。
 ///
 /// - 有界信箱 `PreparedActor` + 裸 `handle.spawn`（无 supervision 链 ⇒

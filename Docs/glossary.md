@@ -105,6 +105,10 @@
   `service-lifecycle` 管辖的总线服务。
 - `-layer`(如 `view-model-layer`)= **host 侧参与者**,自建 listener、自 pump、
   不由 manager 装载。**不要**给 VM crate 加 `-service` 后缀。
+  **(本条已随 change vm-view-restructure 出清**:定义要素 listener/pump/
+  manager 装载已随总线全数退役; 主 crate 装配 struct 原名 `ServiceLayer`
+  已改名 `Domains` 落 `src/vm/`; **新代码不得再 `-layer` 后缀**。
+  「不加 `-service`」半句仍有效, 历史行留档不回改。)
 - **书信 = missive**(旧名 ticket 已于 2026-12-02 全层改名;归档目录里仍存
   `ticket-service` / `ticket-view` 旧名,属历史证据,不回改)。列出以防新代码
   把"工单/票券"写回来。

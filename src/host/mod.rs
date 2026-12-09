@@ -15,6 +15,10 @@
 //!
 //! 门:VM 侧零 IO (D27);IO 的正经住处就是这里。
 
+// 主题偏好的宿主半边 (change vm-view-restructure D7 拆半: 镜像 IO +
+// gpui apply; 纯状态住 `crate::vm::theme_pref`)
+pub mod theme_preference;
+
 use std::path::{Path, PathBuf};
 
 /// 路径规范化(失败保留原路径 — 原 `app.rs` worktree 门内联闭包上移,

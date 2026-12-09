@@ -211,7 +211,7 @@ fn open_inner(cx: &mut App, history_path: PathBuf, legacy_path: PathBuf) -> AnyW
     // 菜单栏两步装的第一步 (design D5): Launcher 期至少一个菜单
     // (spec: Application menu bar is always present)。带 Debug 的完整版
     // 由主窗 `menu::install` 整根重推。
-    cx.set_menus(crate::menu::build_launcher());
+    cx.set_menus(crate::view::menu::build_launcher());
 
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::centered(size(px(480.), px(560.)), cx)),

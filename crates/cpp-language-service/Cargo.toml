@@ -30,7 +30,7 @@ rfd = "0.15.0"
 
 [features]
 # change cpp-language-service design D12: 暴露假 clangd 桩写入器给
-# 主 crate 测试 (service_layer / cpp_index) 复用, 避免四处复制 shell。
+# 主 crate 测试 (vm / cpp_index) 复用, 避免四处复制 shell。
 test-support = []
 
 [dev-dependencies]
