@@ -6301,7 +6301,7 @@ dependencies = [
 [[package]]
 name = "pi-shell-rs"
 version = "0.1.0"
-source = "git+https://github.com/xxponline/pi-shell-rs.git?rev=7dc431ea974aa72d742861b88c5f6b116c60b232#7dc431ea974aa72d742861b88c5f6b116c60b232"
+source = "git+https://github.com/xxponline/pi-shell-rs.git?rev=0381823b286b4580c14790c026615ba9eef80022#0381823b286b4580c14790c026615ba9eef80022"
 dependencies = [
  "crossterm",
  "gpui-kit",

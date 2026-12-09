@@ -21,7 +21,7 @@ crossterm = "0.29.0"
 # https + 显式 rev 与根 Cargo.toml 一致 (change restore-print-lint-gate 5.1):
 # 两处声明必须是**同一个 source id**, 否则 Cargo.lock 会出现两个 pi-shell-rs
 # 条目, ssh 那条会让 CI 仍需部署密钥。
-pi-shell-rs = { git = "https://github.com/xxponline/pi-shell-rs.git", rev = "7dc431ea974aa72d742861b88c5f6b116c60b232", features = ["gpui-support"] }
+pi-shell-rs = { git = "https://github.com/xxponline/pi-shell-rs.git", rev = "0381823b286b4580c14790c026615ba9eef80022", features = ["gpui-support"] }
 # attach 回执 probe = get_state 原始返回 (serde_json::Value, design D4)
 serde_json = "1"
 # pairing::TerminalSink = kameo Actor (task 2.2; 与 workspace 同版本同 features)
