@@ -1,0 +1,168 @@
+# Spec Delta
+
+## Purpose
+
+Lets an agent session ask the operator for a decision as a durable, visible
+missive: the model-visible `ask_user` contract, one missive per asking
+event, the idle-until-answered turn end, and the answer/delivery outcomes
+that close the loop.
+
+## ADDED Requirements
+
+### Requirement: ask_user is available in every agent session
+
+Every agent session SHALL expose an `ask_user` tool to the model with a
+title and a content body, and its model-visible description SHALL state
+when to ask (a decision from the operator is needed) and how to batch:
+coupled questions in one call as a numbered list, independent questions
+in separate calls.
+
+#### Scenario: The model sees the tool
+
+- **WHEN** an agent session starts with the tool injected
+- **THEN** the model's tool declarations include `ask_user` with title and
+  content parameters and a description of when to ask
+
+#### Scenario: Batch guidance is part of the surface
+
+- **WHEN** the model reads the tool's prompt guidance
+- **THEN** it states that coupled questions are batched into one call as a
+  numbered list and independent questions are asked in separate calls
+
+### Requirement: Injected tool names never collide with reserved names
+
+An injected tool name that equals a pi built-in tool name or carries the
+reserved `mcp__` prefix SHALL be rejected before the session starts, SHALL
+NOT reach the model, and SHALL be logged with the rejection reason; the
+session SHALL start without that tool.
+
+#### Scenario: A reserved name never reaches the model
+
+- **WHEN** an injected tool name collides with a built-in name or the
+  `mcp__` prefix
+- **THEN** the host rejects that entry with a named reason, the session
+  starts without it, and the rejection is logged
+
+### Requirement: One asking event records one missive
+
+A successful `ask_user` call SHALL create exactly one missive: sender is
+the calling session (agent), recipient is the operator (user), status is
+`new`, it has no predecessor (each asking event starts a new chain), and
+the content body is stored verbatim and may hold several numbered
+questions. The creation SHALL reach the published panel like any other
+missive creation.
+
+#### Scenario: A single question becomes one missive
+
+- **WHEN** the model calls ask_user with one question
+- **THEN** exactly one missive exists carrying that title and content,
+  with agent sender, user recipient, status `new`, and no predecessor
+
+#### Scenario: Several coupled questions stay in one missive
+
+- **WHEN** the model calls ask_user with three coupled questions written
+  as a numbered list in the content body
+- **THEN** exactly one missive is stored carrying all three questions and
+  no additional missives exist
+
+#### Scenario: The panel shows the new question
+
+- **WHEN** the creation succeeds while the missive panel is open
+- **THEN** the new row appears in the active side of the panel without any
+  refresh action
+
+#### Scenario: A failed creation stores nothing and says why
+
+- **WHEN** the call fails because no workspace is bound, the service is
+  unavailable, or the operation times out
+- **THEN** no missive is stored and the model receives an error result
+  naming the reason
+
+### Requirement: Asking ends the turn and the session waits
+
+On a successful call the tool result SHALL name the new missive id and
+state that the session now waits for the operator's answer, and the session
+SHALL become idle without generating a further model turn. On a failed call
+the result SHALL be an error and the session SHALL NOT end its turn on
+that account.
+
+#### Scenario: Success idles the session
+
+- **WHEN** ask_user succeeds
+- **THEN** the tool result names the missive id, the session becomes idle,
+  and no further model generation starts until an answer arrives
+
+#### Scenario: Failure leaves the turn to the model
+
+- **WHEN** ask_user fails
+- **THEN** the model receives an error result and may continue its turn
+  normally instead of going idle
+
+### Requirement: The answer is recorded as a successor missive
+
+Submitting an answer SHALL deliver first and record second: after the
+reply is injected into the asking session, the question moves
+`new → PhaseDone` and an answer missive (sender operator, recipient the
+asking session, predecessor the question) is created and immediately
+completed. At most one answer SHALL be recorded per question.
+
+#### Scenario: A successful answer completes the pair
+
+- **WHEN** the operator submits an answer for a question whose asking
+  session is live
+- **THEN** the reply reaches the session first, the question is `PhaseDone`,
+  and a completed answer missive with the question as predecessor exists in
+  the same chain
+
+#### Scenario: A racing second submission records one answer
+
+- **WHEN** two submissions for the same question race
+- **THEN** only one answer missive exists, the second submission fails
+  with an explicit state-machine error, and a duplicated delivery is
+  tolerated (the model may see the reply twice)
+
+#### Scenario: A failed delivery records nothing
+
+- **WHEN** injecting the reply into a live session fails
+- **THEN** no record changes occur, the question stays `new`, and the
+  answer box remains available for retry
+
+### Requirement: The reply is injected as correlated feedback
+
+Delivery SHALL inject the operator's reply into the asking session as a
+prompt whose message carries the `[反馈 <missive-id>]` prefix followed by
+the answer text, so the model can correlate which question is being
+answered; the prompt SHALL queue while the session is busy and start a new
+turn when it is idle.
+
+#### Scenario: An idle session resumes with the answer
+
+- **WHEN** the asking session is idle and the reply is delivered
+- **THEN** it receives a prompt starting with `[反馈 <missive-id>]` and the
+  answer text, and the session resumes
+
+#### Scenario: A busy session queues the answer
+
+- **WHEN** the asking session is still running when the reply is delivered
+- **THEN** the reply is queued and reaches the model after the current run
+
+### Requirement: Dead-session answers are recorded with an undelivered notice
+
+When the sender of the question is not a live session (closed, exited, or
+unknown), delivery SHALL be skipped without attempting injection, the
+answer SHALL still be recorded by the normal record sequence, and a notice
+SHALL surface stating that the answer was recorded but not delivered,
+naming the session.
+
+#### Scenario: An exited session still gets the record
+
+- **WHEN** the question's asking session has exited while the question is
+  still `new` and the operator answers
+- **THEN** no delivery is attempted, the question and answer missive are
+  recorded normally, and a notice names the session as not delivered
+
+#### Scenario: An unknown sender is treated the same
+
+- **WHEN** the question's sender no longer exists in the session registry
+- **THEN** the answer is recorded, delivery is skipped, and the notice
+  states the answer was not delivered

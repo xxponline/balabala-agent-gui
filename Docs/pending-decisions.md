@@ -15,7 +15,7 @@
 runner 排队 15 分钟会 `cancelled`（不是 clippy 红）的先例；② "clippy 豁免
 看编译单元不看文件名"的双条件真值表。需要时重查 `git log -S` 或上游文档。
 
-文件只留**真正待决**的 12 节。
+文件只留**真正待决**的 13 节。
 
 最近一次对齐: 2026-11-30 (change `embed-gpui-agent-terminal` 落地后) ——
 渲染层换代波及节逐节重写/改述, 受影响条款对照 `openspec/specs/agent-shell`。
@@ -405,3 +405,30 @@ Finder with that file selected"), 跨平台化需同步改 spec。
   dedup 条款)
 - 同步 file-tree spec 的左键场景 (其 "v1: rs" 措辞与 "README.md 无 handler"
   例已落后于 md handler — md 查看器上线后 `.md` 即被认领, 2026-11-15 发现)
+
+## 提问到达的提注意 (书信面板自动展开)
+
+**状态**: 挂账 (2026-12-10, change `add-agent-ask-tool` 探索拆出; 接线前提 =
+notice-system 落地)。
+
+**当前选择**: v1 **不做**任何提注意 —— 右 dock 关着 (或开着停在资产签) 时
+新提问不可见; 兜底只有会话控制台里的工具卡 "已提问 missive #N" (且仅当正看
+着该会话)。红条 notice 不掺: 其 spec 锚全是 failure ("Action failures surface
+as a named notice"), 信息型消息会把 "红条=出错了" 的读法冲淡。
+
+**未来需要重新评估的信号**:
+- notice-system 立项 / 落地 (本条接线前提)
+- 用户反馈 "agent 提问了但没注意到"
+
+**要做的事 (notice-system 之后)**:
+- 新提问到达时调 `ShowMissivesPanel` —— 现成单点 `show_right_slot_panel`
+  一次做完开坞 → 选书信签 → 焦点交回 active center tab (不抢键盘)
+- 只在**到达**时触发一次, 不持续驻留 (用户看过又关掉, 尊重到下一个提问
+  到来)
+- 同步 dock-layout spec 补一条需求
+
+**备选方案**:
+- 红条 notice: 语义污染 (见上), 且显示位 `notice` 清于 `on_open_landed`,
+  错过就没了; 连"把面板摆出来"都做不到, 用户还要二次操作
+- 徽章 (会话行 / View 菜单): 持久但被动, 要跨域投影 (missive → sessions),
+  多会话时才有价值 — 留作 notice-system 之后的增强
