@@ -30,7 +30,7 @@ use crate::vm::theme_pref::ThemePreference;
 use crate::launcher::history::{History, push_mru};
 use asset_service::view::AssetOverview;
 use missive_service::panel::MissivesPanel;
-use pi_shell_rs::gpui_agent::terminal::GPUIAgentTerminal;
+use pi_shell_rs::gpui_agent::terminal::{Event as TerminalEvent, GPUIAgentTerminal};
 
 // Tab 在 Terminal context 下的转发动作: gpui-base 的 Root 全局绑定
 // `tab` → 焦点遍历会吞掉 Tab (原始 key event 不再派发), 更深的
@@ -54,6 +54,15 @@ pub struct ShowAssetsPanel;
 #[derive(Clone, PartialEq, gpui_kit::Action)]
 #[action(namespace = app_menu, no_json)]
 pub struct ShowMissivesPanel;
+
+/// 关闭类执行体分派词（change `activity-badge-and-quit-intent` design D6）：
+/// `Close` = 退进程 + 摘行（× 按钮），`Quit` = 只退进程、留行转红
+/// （宿主退出意图）。三态判决（`needs_interrupt_confirm`）两家共用。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum IdleOp {
+    Close,
+    Quit,
+}
 
 pub struct TerminalApp {
     /// 树镜像 → 资产注册的装配单点记忆 `(workspace path, handoff 投影)`:
@@ -121,6 +130,13 @@ pub struct TerminalApp {
     _input_drain_task: Option<Task<()>>,
     /// 进行中的异步文件夹/确认对话任务 (design D8; 换新对话框时旧任务被取消)
     _dialog_task: Option<Task<()>>,
+    /// 关闭类动词单槽（change `activity-badge-and-quit-intent` design D6）：
+    /// 与 `idle_for_close` 回执同序同覆盖——ask **受理**才落槽，回执按 id
+    /// 配对取用；`Close` = 退进程摘行，`Quit` = 退进程留行。
+    pending_idle_op: Option<(SessionId, IdleOp)>,
+    /// 弹框在途动词（design D6）：confirm 落槽、决策取用——单槽与
+    /// `_dialog_task` 同寿命（同时至多一框）。
+    dialog_op: Option<IdleOp>,
     // change workspace-kameo-migration: `_open_task`（后台 probe 存根）
     // 随打开合一退役 —— 打开任务住 VM actor 的 spawn, 不占 app 存根。
     /// task 2.8 (D23): 打开失败的延后弹框位 —— `advance_open` 在 lease 内
@@ -555,6 +571,8 @@ impl TerminalApp {
             _update_task: None,
             _input_drain_task: None,
             _dialog_task: None,
+            pending_idle_op: None,
+            dialog_op: None,
             // task 2.8 (D23): 打开失败延后弹框位 —— advance_open 记,
             // 循环体 update 返回后 lease 外 surface_fatal (D8)。
             open_fatal: None,
@@ -692,24 +710,62 @@ impl TerminalApp {
     /// confirmation before closing a busy session）。投递即败与旧路径同位
     /// 红条点名（spec: Session control failure feedback）。
     pub fn close_agent(&mut self, id: SessionId, cx: &mut Context<Self>) {
-        if !self.domains.sessions.ask_idle(id) {
+        if self.domains.sessions.ask_idle(id) {
+            // design D6 配对：受理才落槽——投递即败不污染单槽（与回执
+            // 单槽同序同覆盖）。
+            self.pending_idle_op = Some((id, IdleOp::Close));
+        } else {
             self.domains.with_notice_mut(Some(&mut *cx), |vm| {
                 vm.notice = Some("关闭会话失败: route: target not available".to_string())
             });
         }
     }
 
-    /// idle 回执三态分派（design D5）：`Exited` / idle → 直接关（零打扰）；
-    /// 忙 / **不可答** → 弹框（保守：宁可多问一次，绝不静默中断在跑的轮次）。
+    /// 组件退出意图（`/quit`、500ms 内双击 ctrl+c、空输入 ctrl+d —— spec
+    /// `Observed subprocess exit` 的 quit 触发面；task 4.2）：与 × 同走
+    /// `ask_idle` 三态判决（design D6：idle/Exited 直退零打扰、忙弹确认），
+    /// 执行体换 [`IdleOp::Quit`]（退进程、留行转红）。
+    pub fn quit_intent(&mut self, id: SessionId, cx: &mut Context<Self>) {
+        if self.domains.sessions.ask_idle(id) {
+            self.pending_idle_op = Some((id, IdleOp::Quit));
+        } else {
+            self.domains.with_notice_mut(Some(&mut *cx), |vm| {
+                vm.notice = Some("退出会话失败: route: target not available".to_string())
+            });
+        }
+    }
+
+    /// idle 回执三态分派（design D5 判决 + D6 动词配对）：按 id 取回
+    /// 配对的执行体（无配对/陈槽 → Close 兑底，既有关闭语义逐字不变）；
+    /// `Exited` / idle → 直接执行（零打扰）；忙 / **不可答** → 弹框
+    /// （保守：宁可多问一次，绝不静默中断在跑的轮次）。
     fn on_close_idle(&mut self, id: SessionId, idle: Option<bool>, cx: &mut Context<Self>) {
         let status = self
             .domains
             .sessions_view()
             .and_then(|v| v.sessions.iter().find(|s| s.id == id).map(|s| s.status));
+        let op = match self.pending_idle_op.take() {
+            Some((pid, op)) if pid == id => op,
+            // 非本回执的槽（连问竞态）：留给它自己的回执，本条按 Close 兑底。
+            other => {
+                if other.is_some() {
+                    self.pending_idle_op = other;
+                }
+                IdleOp::Close
+            }
+        };
         if Self::needs_interrupt_confirm(status, idle) {
-            self.confirm_close(id, cx);
+            self.confirm_close(op, id, cx);
         } else {
-            self.finish_close(id, cx);
+            self.finish_op(op, id, cx);
+        }
+    }
+
+    /// 执行体分派（design D6）：`Close` → 既有摘行关闭，`Quit` → 留行退出。
+    fn finish_op(&mut self, op: IdleOp, id: SessionId, cx: &mut Context<Self>) {
+        match op {
+            IdleOp::Close => self.finish_close(id, cx),
+            IdleOp::Quit => self.finish_quit(id, cx),
         }
     }
 
@@ -725,13 +781,39 @@ impl TerminalApp {
         }
     }
 
+    /// Quit 执行体（task 4.3；design D5 动词分野）：经服务 `Quit` 退进程、
+    /// **留行**——退出经 liveness 链下一拍转 `exited`（红点 + 断开通知，
+    /// 与 `/exit` 自退同下游）。投递即败红条点名（与关闭路径同款）。
+    fn finish_quit(&mut self, id: SessionId, cx: &mut Context<Self>) {
+        if self.domains.sessions.quit(id) {
+            self.kick_input_drain(cx);
+        } else {
+            self.domains.with_notice_mut(Some(&mut *cx), |vm| {
+                vm.notice = Some("退出会话失败: route: target not available".to_string())
+            });
+        }
+    }
+
     /// 弹框**外壳**（design D2，沿用 `launcher::confirm_create` 惯例）：
-    /// 只管 rfd，判决副作用全在 [`Self::on_close_decision`]（无头可测）。
-    fn confirm_close(&mut self, id: SessionId, cx: &mut Context<Self>) {
+    /// 只管 rfd（文案按动词参数化），判决副作用全在
+    /// [`Self::on_close_decision`]（无头可测）；动词落 `dialog_op` 单槽
+    /// （与 `_dialog_task` 同寿命）供决策取用。
+    fn confirm_close(&mut self, op: IdleOp, id: SessionId, cx: &mut Context<Self>) {
+        self.dialog_op = Some(op);
+        let (title, desc) = match op {
+            IdleOp::Close => (
+                "Interrupt and close?",
+                "This session is still running. Interrupt it and close?",
+            ),
+            IdleOp::Quit => (
+                "Interrupt and quit?",
+                "This session is still running. Interrupt it and quit?",
+            ),
+        };
         let task = cx.spawn(async move |this, cx: &mut AsyncApp| {
             let answer = rfd::AsyncMessageDialog::new()
-                .set_title("Interrupt and close?")
-                .set_description("This session is still running. Interrupt it and close?")
+                .set_title(title)
+                .set_description(desc)
                 .set_level(rfd::MessageLevel::Warning)
                 .set_buttons(rfd::MessageButtons::YesNo)
                 .show()
@@ -742,12 +824,14 @@ impl TerminalApp {
         self._dialog_task = Some(task);
     }
 
-    /// 弹框**决策执行体**（rfd 之外的全部副作用 —— 无头可测）：
-    /// 确认 → 关闭；取消 → 会话与 active 投影**逐字不变**
-    /// （spec: Cancelling keeps the session）。
+    /// 弹框**决策执行体**（rfd 之外的全部副作用 —— 无头可测）：取回
+    /// 在途动词（缺省 Close = 既有语义），确认 → 按动词执行；取消 → 取消
+    /// 槽位并让会话与 active 投影**逐字不变**（spec: Cancelling keeps the
+    /// session）。
     fn on_close_decision(&mut self, confirmed: bool, id: SessionId, cx: &mut Context<Self>) {
+        let op = self.dialog_op.take().unwrap_or(IdleOp::Close);
         if confirmed {
-            self.finish_close(id, cx);
+            self.finish_op(op, id, cx);
         }
     }
 
@@ -1745,6 +1829,8 @@ impl TerminalApp {
             // `VmProjection` 落地臂 —— 此处只剩壳侧 components/sinks retain。
             self.console_surface.update(cx, |cs, _| {
                 cs.components.retain(|id, _| live_ids.contains(id));
+                // 退出意图订阅随实体同落（task 4.1：同表同寿命）。
+                cs.quit_subs.retain(|id, _| live_ids.contains(id));
                 cs.sinks.retain(|id, _| live_ids.contains(id));
                 cs.mounting.retain(|id| live_ids.contains(id));
             });
@@ -1840,8 +1926,16 @@ impl TerminalApp {
                 return; // 窗口缺席 (收尾期) — 回执已消费, 不悬挂
             };
             this.update(cx, |app, cx| {
+                // 退出意图订阅（task 4.1）：随组件实体同生共死——重挂
+                // 覆盖即换订（旧 Subscription drop 即退订）。
+                let sub = cx.subscribe(&comp, move |app, _entity, event: &TerminalEvent, cx| {
+                    if matches!(event, TerminalEvent::QuitIntent) {
+                        app.quit_intent(id, cx);
+                    }
+                });
                 app.console_surface.update(cx, |cs, _| {
                     cs.components.insert(id, comp.clone());
+                    cs.quit_subs.insert(id, sub);
                     // D7: 组件落位 = 挂载确认 (attached 销账 + 在途位清空)
                     cs.mounting.remove(&id);
                 });
@@ -3483,6 +3577,20 @@ pub(crate) mod tests {
     /// 跨平台：写 cwd 标记 + 返回共享 rpc 假 pi exe（原 `.sh` 已移植）。
     fn write_selection_stub(dir: &std::path::Path) -> std::path::PathBuf {
         let _ = fs::write(dir.join("rpc-mode"), "selection");
+        ensure_fake_pi("rpc")
+    }
+
+    /// 退出意图 e2e 夹具（task 4.4）：`rpc-mode=idle` —— get_state 双 false
+    /// → 宿主 `ask_idle` 回 `Some(true)` → 退出路径零弹框（不碰 rfd）。
+    fn write_idle_stub(dir: &std::path::Path) -> std::path::PathBuf {
+        let _ = fs::write(dir.join("rpc-mode"), "idle");
+        ensure_fake_pi("rpc")
+    }
+
+    /// pi 自退场景夹具（task 5.2: Subprocess exits on its own）：
+    /// `rpc-mode=natural-exit` —— 收到 prompt 即进程结束。
+    fn write_natural_exit_stub(dir: &std::path::Path) -> std::path::PathBuf {
+        let _ = fs::write(dir.join("rpc-mode"), "natural-exit");
         ensure_fake_pi("rpc")
     }
 
@@ -6123,6 +6231,530 @@ pub(crate) mod tests {
         );
     }
 
+    // ---- change activity-badge-and-quit-intent task 4.x：退出意图接线 ----
+
+    /// task 4.1：`QuitIntent` 订阅与组件实体同生共死——挂载即订阅、
+    /// 意图持续被消费（多次发射均落槽）、投影掉行随 `live_ids` retain
+    /// 同落（退订后同一实体再发不再被消费）。
+    #[gpui_kit::test]
+    fn quit_intent_subscription_mounts_and_lives_with_component(
+        cx: &mut TestAppContext,
+    ) {
+        use agent_service::contract::SessionView;
+        use pi_shell_rs::gpui_agent::terminal::Event as TerminalEvent;
+        use std::time::Duration;
+
+        cx.update(gpui_kit::init);
+        cx.executor().allow_parking();
+        let (handle, app_entity) = open_app(cx, fresh_history_path(), None);
+        let _ = handle;
+        app_entity.update(cx, |app, _cx| {
+            inject_test_workspace(app, "quit-sub");
+        });
+        let ws_path = cx.update(|cx| {
+            app_entity
+                .read(cx)
+                .domains
+                .workspace_of(None)
+                .workspace
+                .as_ref()
+                .unwrap()
+                .path
+                .clone()
+        });
+        fs::create_dir_all(&ws_path).unwrap();
+        let stub = write_rpc_stub(&ws_path);
+        fs::write(Path::new(&ws_path).join(".rpc_bin"), stub.to_str().unwrap()).unwrap();
+        let (id, _) = test_sessions::create_session(cx, &app_entity, &ws_path);
+
+        // 等组件挂载（attach 回执 + defer flush）
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let comp = loop {
+            cx.run_until_parked();
+            app_entity.update(cx, |app, cx| app.poll_sessions(cx));
+            cx.run_until_parked();
+            let got = cx.update(|cx| {
+                app_entity
+                    .read(cx)
+                    .console_surface
+                    .read(cx)
+                    .components
+                    .get(&id)
+                    .cloned()
+            });
+            if let Some(c) = got {
+                break c;
+            }
+            assert!(Instant::now() < deadline, "组件未挂载");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+
+        // 挂载即订阅
+        assert!(
+            cx.update(|cx| app_entity.read(cx).console_surface.read(cx).quit_subs.contains_key(&id)),
+            "挂载即建 QuitIntent 订阅"
+        );
+
+        // 发射 → 意图被消费（pending 落 Quit 槽；不泵回执，避免进弹框）
+        comp.update(cx, |_, cx| cx.emit(TerminalEvent::QuitIntent));
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|cx| app_entity.read(cx).pending_idle_op),
+            Some((id, super::IdleOp::Quit)),
+            "意图消费 → Quit 槽"
+        );
+
+        // 清槽再发：订阅持续有效（多次意图逐次消费）
+        app_entity.update(cx, |app, _| app.pending_idle_op = None);
+        comp.update(cx, |_, cx| cx.emit(TerminalEvent::QuitIntent));
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|cx| app_entity.read(cx).pending_idle_op),
+            Some((id, super::IdleOp::Quit)),
+            "重复意图仍被消费"
+        );
+
+        // 投影掉行 → retain 同落（订阅与实体同寿命）
+        app_entity.update(cx, |app, cx| {
+            app.pending_idle_op = None;
+            app.domains.set_sessions_view_for_test(SessionView {
+                sessions: std::sync::Arc::from(vec![]),
+                active: None,
+            });
+            app.poll_sessions(cx);
+        });
+        let (subs_gone, comps_gone) = cx.update(|cx| {
+            let cs = app_entity.read(cx).console_surface.read(cx);
+            (!cs.quit_subs.contains_key(&id), !cs.components.contains_key(&id))
+        });
+        assert!(subs_gone && comps_gone, "投影掉行 → 订阅与实体同落");
+
+        // 已退订：同一实体（测试仍持强引用）再发不再被消费
+        comp.update(cx, |_, cx| cx.emit(TerminalEvent::QuitIntent));
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|cx| app_entity.read(cx).pending_idle_op),
+            None,
+            "退订后不再消费"
+        );
+    }
+
+    /// task 4.2/4.3：idle 路径直接执行 Quit——不弹框、执行体为退进程
+    /// **留行**（行在、转 `exited` = 红点态），计数走 quit 口不走 close 口。
+    #[gpui_kit::test]
+    fn quit_idle_finishes_quit_and_keeps_row(cx: &mut TestAppContext) {
+        use super::IdleOp;
+        use std::time::Duration;
+
+        let (_handle, app, id) = setup_close_session(cx, "quit-idle");
+        let before = cx.update(|cx| app.read(cx).domains.sessions.counters());
+        app.update(cx, |app, cx| {
+            app.pending_idle_op = Some((id, IdleOp::Quit));
+            app.on_close_idle(id, Some(true), cx); // idle → 直接执行
+        });
+        // 不弹：确认分支未进
+        let (task, d_op) = cx.update(|cx| {
+            let a = app.read(cx);
+            (a._dialog_task.is_some(), a.dialog_op)
+        });
+        assert!(!task && d_op.is_none(), "idle 零打扰，不进弹框");
+
+        // 泵到行在且转 exited（若误走 Close，行会被删 → 本循环到点必红）
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            cx.run_until_parked();
+            app.update(cx, |app, cx| app.poll_sessions(cx));
+            let hit = cx.update(|cx| {
+                app.read(cx)
+                    .domains
+                    .sessions_view()
+                    .and_then(|v| v.sessions.iter().find(|s| s.id == id).map(|s| s.status))
+            });
+            if hit == Some(agent_service::contract::SessionStatus::Exited) {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "quit 后行应在且转 exited: {hit:?}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let after = cx.update(|cx| app.read(cx).domains.sessions.counters());
+        assert!(after.op_sends > before.op_sends, "quit 消息已发出");
+        assert_eq!(
+            after.close_sends, before.close_sends,
+            "Quit 不计 close 口（动词分野）"
+        );
+    }
+
+    /// task 4.2：忙 / 不可答 → 确认分支（判决复用 `needs_interrupt_confirm`），
+    /// 动词落 `dialog_op` 供决策取用；取消 → 槽取走、会话逐字不变。
+    /// （弹框外壳 rfd 按 design D2 不测——任务未轮询即取消，rfd 不会被调用。）
+    #[gpui_kit::test]
+    fn quit_busy_routes_to_confirm_slot_and_cancel_keeps_session(cx: &mut TestAppContext) {
+        use super::IdleOp;
+
+        let (_handle, app, id) = setup_close_session(cx, "quit-busy");
+        let before = cx.update(|cx| {
+            app.read(cx)
+                .domains
+                .sessions_view()
+                .map(|v| (v.sessions.len(), v.active))
+        });
+
+        // 忙 → 确认分支：Quit 槽 + 弹框在途
+        app.update(cx, |app, cx| {
+            app.pending_idle_op = Some((id, IdleOp::Quit));
+            app.on_close_idle(id, Some(false), cx);
+            assert_eq!(app.dialog_op, Some(IdleOp::Quit), "忙 → 确认分支落 Quit 槽");
+            assert!(app._dialog_task.is_some(), "弹框在途");
+            app._dialog_task = None; // 未轮询即取消 —— rfd 不被调用
+        });
+        // 取消 → 取走槽、零变化
+        app.update(cx, |app, cx| {
+            app.on_close_decision(false, id, cx);
+            assert!(app.dialog_op.is_none(), "决策取走弹框槽");
+        });
+        cx.run_until_parked();
+        app.update(cx, |app, cx| app.poll_sessions(cx));
+        cx.run_until_parked();
+        let after = cx.update(|cx| {
+            app.read(cx)
+                .domains
+                .sessions_view()
+                .map(|v| (v.sessions.len(), v.active))
+        });
+        assert_eq!(after, before, "取消 → 会话与 active 逐字不变");
+
+        // 不可答 → 同入确认分支（保守口径）
+        app.update(cx, |app, cx| {
+            app.pending_idle_op = Some((id, IdleOp::Quit));
+            app.on_close_idle(id, None, cx);
+            assert_eq!(app.dialog_op, Some(IdleOp::Quit), "不可答 → 确认分支");
+            app._dialog_task = None;
+            app.dialog_op = None;
+        });
+    }
+
+    /// task 4.2 配对序列：连点 × 与 /quit —— 后问覆盖先问（真实 ask 路），
+    /// 回执按最后问的动词分派；非本回执的陈槽不被误取、按 Close 兑底。
+    #[gpui_kit::test]
+    fn quit_pairing_last_ask_wins_and_unmatched_slot_survives(cx: &mut TestAppContext) {
+        use agent_service::contract::SessionId;
+        use super::IdleOp;
+        use std::time::Duration;
+
+        let (_handle, app, id) = setup_close_session(cx, "quit-pair");
+        // 真实 ask：close_agent 受理 → quit_intent 覆盖（后问赢）
+        app.update(cx, |app, cx| {
+            app.close_agent(id, cx);
+            app.quit_intent(id, cx);
+            assert_eq!(
+                app.pending_idle_op,
+                Some((id, IdleOp::Quit)),
+                "受理才落槽，后问覆盖先问"
+            );
+        });
+        // 泵回执 → 按最后问的 Quit 分派（selection 桩 idle 不可答 → 确认分支）。
+        // 不用 run_until_parked：弹框任务一旦被轮询就会拉起 rfd 原生框
+        // （design D2：外壳不测）——sleep 给 vm_runtime 完成 ask，手动 pump
+        // 取件，见槽即刻在下一拍前取消任务。
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            std::thread::sleep(Duration::from_millis(10));
+            app.update(cx, |app, cx| app.poll_sessions(cx));
+            let d_op = cx.update(|cx| app.read(cx).dialog_op);
+            if d_op == Some(IdleOp::Quit) {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "回执应按最后问的 Quit 分派: {d_op:?}"
+            );
+        }
+        app.update(cx, |app, cx| {
+            assert!(app._dialog_task.is_some(), "确认分支在途");
+            app._dialog_task = None; // 未轮询即取消，rfd 不被调用
+            app.dialog_op = None;
+            let _ = cx;
+        });
+
+        // 陈槽不误配：别 id 的回执按 Close 兑底执行，槽留给它自己的回执
+        app.update(cx, |app, cx| {
+            app.pending_idle_op = Some((id, IdleOp::Quit));
+            app.domains.notice.notice = None;
+            app.on_close_idle(SessionId(999_999), Some(true), cx);
+            assert_eq!(
+                app.pending_idle_op,
+                Some((id, IdleOp::Quit)),
+                "非本回执不取槽"
+            );
+        });
+        let notice_deadline = Instant::now() + Duration::from_secs(3);
+        let notice = loop {
+            std::thread::sleep(Duration::from_millis(10));
+            app.update(cx, |app, cx| app.poll_sessions(cx));
+            let n = cx.update(|cx| app.read(cx).domains.notice.notice.clone());
+            if n.as_deref().is_some_and(|t| t.contains("关闭会话失败")) {
+                break n;
+            }
+            assert!(
+                Instant::now() < notice_deadline,
+                "陈回执应按 Close 兑底并红条点名: {n:?}"
+            );
+        };
+        let _ = notice;
+    }
+
+    /// task 4.3 失败面：quit 未知 id → 回执 Err → notice 点名（与关闭
+    /// 路径同款文案前缀，spec: Session control failure feedback）。
+    #[gpui_kit::test]
+    fn quit_absent_session_fails_with_notice(cx: &mut TestAppContext) {
+        use agent_service::contract::SessionId;
+        use std::time::Duration;
+
+        let (_handle, app, _id) = setup_close_session(cx, "quit-absent");
+        app.update(cx, |app, cx| {
+            app.domains.notice.notice = None;
+            app.quit_intent(SessionId(999_999), cx);
+        });
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            cx.run_until_parked();
+            app.update(cx, |app, cx| app.poll_sessions(cx));
+            let notice = cx.update(|cx| app.read(cx).domains.notice.notice.clone());
+            if notice
+                .as_deref()
+                .is_some_and(|n| n.contains("退出会话失败"))
+            {
+                break;
+            }
+            assert!(Instant::now() < deadline, "未知 id 应红条点名: {notice:?}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    // ---- change activity-badge-and-quit-intent task 4.4：退出意图端到端 ----
+
+    /// e2e 地基：挂载一个 idle 种子会话（`rpc-mode=idle` → get_state 双
+    /// false → 宿主 `ask_idle` 回 `Some(true)` → 退出路径零弹框，不碰 rfd）。
+    fn setup_quit_intent_session(
+        cx: &mut TestAppContext,
+        tag: &str,
+        stub_fn: fn(&std::path::Path) -> std::path::PathBuf,
+    ) -> (
+        gpui_kit::AnyWindowHandle,
+        gpui_kit::Entity<TerminalApp>,
+        agent_service::contract::SessionId,
+        gpui_kit::Entity<pi_shell_rs::gpui_agent::terminal::GPUIAgentTerminal>,
+    ) {
+        use std::time::Duration;
+        cx.update(gpui_kit::init);
+        cx.executor().allow_parking();
+        let (handle, app_entity) = open_app(cx, fresh_history_path(), None);
+        app_entity.update(cx, |app, _cx| {
+            inject_test_workspace(app, tag);
+        });
+        let ws_path = cx.update(|cx| {
+            app_entity
+                .read(cx)
+                .domains
+                .workspace_of(None)
+                .workspace
+                .as_ref()
+                .unwrap()
+                .path
+                .clone()
+        });
+        fs::create_dir_all(&ws_path).unwrap();
+        let stub = stub_fn(&ws_path);
+        fs::write(Path::new(&ws_path).join(".rpc_bin"), stub.to_str().unwrap()).unwrap();
+        let (id, _) = test_sessions::create_session(cx, &app_entity, &ws_path);
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let comp = loop {
+            cx.run_until_parked();
+            app_entity.update(cx, |app, cx| app.poll_sessions(cx));
+            cx.run_until_parked();
+            let got = cx.update(|cx| {
+                app_entity
+                    .read(cx)
+                    .console_surface
+                    .read(cx)
+                    .components
+                    .get(&id)
+                    .cloned()
+            });
+            if let Some(c) = got {
+                break c;
+            }
+            assert!(Instant::now() < deadline, "组件未挂载");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        (handle, app_entity, id, comp)
+    }
+
+    /// 进程退出收场断言（spec: Observed subprocess exit —— quit 触发面与
+    /// pi 自退共用同一下游）：行留且转 `exited`（Close 会删行 → 到点必红）、
+    /// overview 徽章红点锚点、组件断开通知（`is_closed`）、宿主窗口未被移除
+    /// （应用不退）。
+    fn wait_process_exit_end_state(
+        cx: &mut TestAppContext,
+        handle: gpui_kit::AnyWindowHandle,
+        app: &gpui_kit::Entity<TerminalApp>,
+        comp: &gpui_kit::Entity<pi_shell_rs::gpui_agent::terminal::GPUIAgentTerminal>,
+        id: agent_service::contract::SessionId,
+    ) {
+        use agent_service::contract::SessionStatus;
+        use std::time::Duration;
+
+        // 泵到行在且转 exited（行不在 = 误走 Close 删行 → 循环到点必红）
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            std::thread::sleep(Duration::from_millis(10));
+            app.update(cx, |a, cx| a.poll_sessions(cx));
+            let st = cx.update(|cx| {
+                app.read(cx)
+                    .domains
+                    .sessions_view()
+                    .and_then(|v| v.sessions.iter().find(|s| s.id == id).map(|s| s.status))
+            });
+            if st == Some(SessionStatus::Exited) {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "quit 后行应在且转 exited: {st:?}"
+            );
+        }
+
+        // overview 徽章红点（面板随 notify 重渲读到新投影）
+        let badge = cx
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window.try_find(format!("agent-status-{id}-exited")).is_some()
+            })
+            .expect("窗口应仍在（未被移除）");
+        assert!(badge, "徽章红点锚点 agent-status-{id}-exited");
+
+        // 断开通知（组件呈现断开态 —— 上游 6.1 宿主观测点）。Closed 事件
+        // 经组件归约泵落地，需 park 消费（泵内无弹框风险：quit 已执行完）。
+        let closed_deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            cx.run_until_parked();
+            if cx.update(|cx| comp.read(cx).is_closed()) {
+                break;
+            }
+            assert!(
+                Instant::now() < closed_deadline,
+                "断开通知（组件断开态）"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        // 宿主窗口数不变 —— 应用不退
+        let n = cx.update(|cx| cx.windows().len());
+        assert_eq!(n, 1, "退出意图 MUST NOT 移除宿主窗口/退出应用");
+    }
+
+    /// task 4.4 径 1：`/quit` 斜杠命令 → 退出意图 → 进程退 → 红点留行。
+    #[gpui_kit::test]
+    fn quit_intent_e2e_via_slash_quit(cx: &mut TestAppContext) {
+        let (handle, app, id, comp) = setup_quit_intent_session(cx, "quit-e2e-slash", write_idle_stub);
+        cx.update_window(handle, |_, window, cx| {
+            let c = app
+                .read(cx)
+                .console_surface
+                .read(cx)
+                .components
+                .get(&id)
+                .expect("组件在场")
+                .clone();
+            assert!(
+                c.read(cx).input_focus().is_focused(window),
+                "焦点应在组件输入区"
+            );
+            window.input("/quit", cx);
+            window.press("enter", cx);
+        })
+        .expect("驱动 /quit 径");
+        wait_process_exit_end_state(cx, handle, &app, &comp, id);
+    }
+
+    /// task 4.4 径 2：500ms 内双击 ctrl+c（手滑可触 —— busy 时确认框的
+    /// 动因；上游 host_form_quit_paths_emit_single_intent 同径）。
+    #[gpui_kit::test]
+    fn quit_intent_e2e_via_double_ctrl_c(cx: &mut TestAppContext) {
+        let (handle, app, id, comp) = setup_quit_intent_session(cx, "quit-e2e-ctrlc", write_idle_stub);
+        cx.update_window(handle, |_, window, cx| {
+            window.press("ctrl-c", cx);
+            window.press("ctrl-c", cx); // 500ms 内双击 = 退出意图
+        })
+        .expect("驱动双击 ctrl+c 径");
+        wait_process_exit_end_state(cx, handle, &app, &comp, id);
+    }
+
+    /// task 4.4 径 3：空输入 ctrl+d → 退出意图 → 进程退 → 红点留行。
+    #[gpui_kit::test]
+    fn quit_intent_e2e_via_empty_ctrl_d(cx: &mut TestAppContext) {
+        let (handle, app, id, comp) = setup_quit_intent_session(cx, "quit-e2e-ctrld", write_idle_stub);
+        cx.update_window(handle, |_, window, cx| window.press("ctrl-d", cx))
+            .expect("驱动空输入 ctrl+d 径");
+        wait_process_exit_end_state(cx, handle, &app, &comp, id);
+    }
+
+    /// task 5.2 场景 "Subprocess exits on its own"：pi 自退（提交 prompt 后
+    /// 进程结束 → Closed）→ 行留转红 + 断开通知 + 应用不退——与 quit 触发面
+    /// 共用同一下游（无 quit 意图参与）。
+    #[gpui_kit::test]
+    fn natural_process_exit_keeps_row_and_badges_exited(cx: &mut TestAppContext) {
+        let (handle, app, id, comp) =
+            setup_quit_intent_session(cx, "natural-exit", write_natural_exit_stub);
+        cx.update_window(handle, |_, window, cx| {
+            window.input("hi", cx);
+            window.press("enter", cx); // prompt → fake pi 即退（pi 自退同途）
+        })
+        .expect("驱动 prompt");
+        wait_process_exit_end_state(cx, handle, &app, &comp, id);
+    }
+
+    /// task 5.2 场景 "User closes an exited session"：对已退出（红点）会话
+    /// 点关闭 → 行移除、零弹框（无进程可终止）。
+    #[gpui_kit::test]
+    fn close_exited_session_removes_item(cx: &mut TestAppContext) {
+        use std::time::Duration;
+
+        let (handle, app, id, comp) =
+            setup_quit_intent_session(cx, "close-exited", write_natural_exit_stub);
+        cx.update_window(handle, |_, window, cx| {
+            window.input("hi", cx);
+            window.press("enter", cx);
+        })
+        .expect("驱动 prompt");
+        wait_process_exit_end_state(cx, handle, &app, &comp, id);
+
+        // 关闭已退出会话：Exited 直接关（needs_interrupt_confirm = false）→ 零弹框
+        app.update(cx, |app, cx| app.close_agent(id, cx));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            std::thread::sleep(Duration::from_millis(10));
+            app.update(cx, |app, cx| app.poll_sessions(cx));
+            let gone = cx.update(|cx| {
+                app.read(cx)
+                    .domains
+                    .sessions_view()
+                    .map(|v| v.sessions.iter().all(|s| s.id != id))
+                    .unwrap_or(true)
+            });
+            if gone {
+                break;
+            }
+            assert!(Instant::now() < deadline, "已退出会话关闭后行应移除");
+        }
+        let dialog = cx.update(|cx| app.read(cx)._dialog_task.is_some());
+        assert!(!dialog, "Exited 直接关，零弹框");
+    }
+
     /// change agent-service task 3.2 (spec delta: Session control failure
     /// feedback 三场景): 失败选/失败关/失败建 → 状态保持原样 + notice 点名。
     /// 失败注入: select/close = 未知 id (回执 Err 路径); create = `.pi_bin`
@@ -6660,6 +7292,7 @@ pub(crate) mod tests {
                 name: name.into(),
                 project_root: root.to_path_buf(),
                 status,
+                busy: false,
             }]),
             active: None,
         };
@@ -6963,12 +7596,14 @@ pub(crate) mod tests {
                         name: "feat/pi-1".into(),
                         project_root: wt_path.clone(),
                         status: SessionStatus::Running,
+                        busy: false,
                     },
                     SessionInfo {
                         id: SessionId(2),
                         name: "with-wt/pi-1".into(),
                         project_root: with_wt.clone(),
                         status: SessionStatus::Running,
+                        busy: false,
                     },
                 ]),
                 active: None,

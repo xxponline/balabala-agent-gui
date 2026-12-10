@@ -631,11 +631,14 @@ fn build_agent_row(agent: &AgentRow, cx: &mut Context<WorkspaceOverviewPanel>) -
     let theme_success = cx.theme().success;
     let theme_hover = cx.theme().list_hover;
     let theme_active = cx.theme().list_active;
-    // 状态点颜色 (warning/success/danger 语义)
-    let dot_color = match agent.status {
-        SessionStatus::Starting => theme_warning,
-        SessionStatus::Running => theme_success,
-        SessionStatus::Exited => theme_danger,
+    // 徽章三色 (change activity-badge-and-quit-intent design D3): **先存活
+    // 后忙闲**——Exited 红优先 (上游活动位关闭后不复位, 反判会把死会话刷
+    // 黄); 其余 busy 黄 (执行中: 流式/工具/压缩) / 闲绿 (等待输入, 含新建
+    // 会话——探活种子即闲)。状态词进锚点 (repo-badge 同款) 供观测断言。
+    let (dot_color, status_state) = match agent.status {
+        SessionStatus::Exited => (theme_danger, "exited"),
+        _ if agent.busy => (theme_warning, "busy"),
+        _ => (theme_success, "idle"),
     };
     let name = agent.name.clone();
     let is_active = agent.is_active;
@@ -648,6 +651,7 @@ fn build_agent_row(agent: &AgentRow, cx: &mut Context<WorkspaceOverviewPanel>) -
         .child(
             div()
                 .id(format!("agent-close-btn-{id}"))
+                .test_support() // 观测锚点 (spec: Close button on hover)
                 .cursor_pointer()
                 .hover(|style| style.text_color(theme_danger))
                 .on_click(on_close)
@@ -674,7 +678,13 @@ fn build_agent_row(agent: &AgentRow, cx: &mut Context<WorkspaceOverviewPanel>) -
         row
     };
 
-    row.child(div().text_color(dot_color).child("●"))
+    row.child(
+        div()
+            .id(format!("agent-status-{id}-{status_state}"))
+            .test_support()
+            .text_color(dot_color)
+            .child("●"),
+    )
         .child(
             div()
                 // 观测/点击锚点 (no-op): 内层子元素, 点击冒泡到行 on_select

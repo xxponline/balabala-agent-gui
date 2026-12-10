@@ -108,12 +108,20 @@ pub enum SessionStatus {
 }
 
 /// 单会话清单项（列表/徽章/状态栏渲染源）。
+///
+/// 两轴语义（change `activity-badge-and-quit-intent` design D1）：
+/// [`SessionInfo::status`] 是**生命周期**（单调，关闭判决/占位/删除门消费）；
+/// [`SessionInfo::busy`] 是**活动位**（非单调，徽章黄/绿专用）——
+/// `status == Exited` 时 busy 保留关闭前值，徽章 MUST 先判 status 再看 busy
+/// （上游活动观察口同款约束）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionInfo {
     pub id: SessionId,
     pub name: String,
     pub project_root: std::path::PathBuf,
     pub status: SessionStatus,
+    /// 忙闲位：`true` = agent 执行中（流式/工具/压缩），`false` = 等待用户输入。
+    pub busy: bool,
 }
 
 /// 全量会话投影（`sessions_changed` 事件载荷 = 快照，零回程，D10）。

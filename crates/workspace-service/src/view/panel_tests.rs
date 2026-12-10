@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use gpui_kit::test::TestWindowExt;
+use gpui_kit::component::ActiveTheme;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext, Bounds, Entity, Point, TestAppContext, Window, WindowBounds,
     WindowOptions, px, size,
@@ -21,7 +22,8 @@ use super::{
     SidebarSnapshot, WorkspaceOverviewEvent, WorkspaceOverviewHost, WorkspaceOverviewPanel,
 };
 use crate::contract::{SolutionItem, TreeSnapshot};
-use crate::vm::WsView;
+use crate::vm::{AgentRow, ProjectRow, SolutionRow, WsView};
+use contracts::shared::{SessionId, SessionStatus};
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
@@ -158,8 +160,96 @@ fn overview_panel_opens_without_terminal_app(cx: &mut TestAppContext) {
     );
 }
 
-// ---------- 桩宿主: solution-config (5.2) ----------
+/// change `activity-badge-and-quit-intent` task 3.2 (design D3 徽章三色)：
+/// **先存活后忙闲**——Exited 红优先（busy 残留不改判）、执行中黄、等待
+/// 输入绿（含新建 Starting 即绿）；状态词在锚点 id 上，三态互斥。
+#[gpui_kit::test]
+fn agent_badge_three_colors_follow_liveness_then_activity(cx: &mut TestAppContext) {
+    let (handle, _view, host) = open_overview(cx);
 
+    let agent = |id: u64, status: SessionStatus, busy: bool| AgentRow {
+        id: SessionId(id),
+        name: format!("foo/pi-{id}"),
+        status,
+        busy,
+        is_active: false,
+    };
+    host.set_snapshot(SidebarSnapshot {
+        save_error: None,
+        notice: None,
+        ws: Some(WsView {
+            solutions: vec![SolutionRow {
+                id: "solution://ws".into(),
+                label: "ws · simple".into(),
+                tooltip: "/ws".into(),
+                collapsed: false,
+                actions: vec![],
+                projects: vec![ProjectRow {
+                    root: "/ws/foo".into(),
+                    name: "foo".into(),
+                    collapsed: false,
+                    agents: vec![
+                        // 新建会话（Starting、探活闲）→ 绿
+                        agent(1, SessionStatus::Starting, false),
+                        // 执行中（流式/工具/压缩）→ 黄
+                        agent(2, SessionStatus::Running, true),
+                        // 等待输入 → 绿
+                        agent(3, SessionStatus::Running, false),
+                        // 已退出且忙位残留 → 红优先（上游约束）
+                        agent(4, SessionStatus::Exited, true),
+                    ],
+                    worktrees: vec![],
+                    actions: vec![],
+                    badge: None,
+                }],
+            }],
+            show_add_solution: false,
+        }),
+    });
+
+    let hits = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let theme = cx.theme();
+            [
+                ("agent-status-1-idle", window.try_find("agent-status-1-idle").is_some()),
+                ("agent-status-2-busy", window.try_find("agent-status-2-busy").is_some()),
+                ("agent-status-3-idle", window.try_find("agent-status-3-idle").is_some()),
+                ("agent-status-4-exited", window.try_find("agent-status-4-exited").is_some()),
+                // 互斥与红优先两条边界
+                ("4 非 busy", window.try_find("agent-status-4-busy").is_none()),
+                ("2 非 idle", window.try_find("agent-status-2-idle").is_none()),
+                // spec: Close button on hover —— 关闭钮随行渲染（hover 显隐
+                // 是 group_hover 纯 CSS，快照面不可观测，先例同仓）
+                ("close-btn 在场", window.try_find("agent-close-btn-1").is_some()),
+                // spec: Status badges … distinguishable from the row background：
+                // 三徽章 token 两两互异且不等于行底色 token（可辨性代理——
+                // ElementSnapshot 无颜色 API，先例：repo-badge 同为状态词断言）
+                (
+                    "badge tokens 互异",
+                    theme.success != theme.warning
+                        && theme.success != theme.danger
+                        && theme.warning != theme.danger,
+                ),
+                (
+                    "badge tokens != 行底色",
+                    [theme.success, theme.warning, theme.danger]
+                        .iter()
+                        .all(|c| {
+                            *c != theme.background
+                                && *c != theme.list_hover
+                                && *c != theme.list_active
+                        }),
+                ),
+            ]
+        })
+        .expect("update window");
+    for (what, ok) in hits {
+        assert!(ok, "徽章断言失败: {what}");
+    }
+}
+
+// ---------- 桩宿主: solution-config (5.2) ----------
 /// 测试用宿主：树镜像/行内错误内存态 + 记录提交载荷。
 #[derive(Default)]
 struct StubSolutionHost {

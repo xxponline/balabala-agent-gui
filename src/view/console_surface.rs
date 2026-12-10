@@ -17,7 +17,7 @@ use gpui_kit::component::dock::{BasePanel, Panel as ComponentPanel};
 use gpui_kit::base::TestTextExt;
 use gpui_kit::{
     App, Context, Entity, EventEmitter, Focusable, FocusHandle, InteractiveElement, IntoElement,
-    ParentElement, Render, Styled, TestSupportExt, WeakEntity, Window,
+    ParentElement, Render, Styled, Subscription, TestSupportExt, WeakEntity, Window,
     div,
 };
 
@@ -45,6 +45,10 @@ pub struct ConsoleSurface {
     /// 挂载在途位 (task 3.6/D7): attach 回执链从 kick 到组件落位期间占位,
     /// 防对齐每拍重 kick (异步 get_state 窗口最长 15s)。
     pub mounting: HashSet<SessionId>,
+    /// 组件退出意图订阅（change `activity-badge-and-quit-intent` task 4.1）：
+    /// `Event::QuitIntent`（/quit、双击 ctrl+c、空 ctrl+d）随组件实体同生
+    /// 共死——重挂覆盖即换订，投影掉行随 `live_ids` retain 同落。
+    pub quit_subs: HashMap<SessionId, Subscription>,
     /// 诊断/测试观测（task 4.4）：最近一次 render 读到的全局 Theme mode。
     /// 主题切换后重绘落新值 —— "控制台随全局 Theme 热切换"（spec:
     /// Theme change updates live sessions）的可观测面（test kit 无
@@ -61,6 +65,7 @@ impl ConsoleSurface {
             components: HashMap::new(),
             sinks: HashMap::new(),
                 mounting: HashSet::new(),
+            quit_subs: HashMap::new(),
             #[cfg(test)]
             rendered_mode: gpui_kit::component::theme::ThemeMode::default(),
         }

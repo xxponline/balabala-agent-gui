@@ -40,7 +40,7 @@ crossterm = "0.29.0"
 # 无需部署密钥 (change restore-print-lint-gate 5.1)。**显式 rev 是必需的**:
 # 换 URL 会让 cargo 重新解析源, 无 rev 时会跟到 master 最新提交 (规划期
 # master 就动过三次) —— rev 让升级成为一次有意的改行。
-pi-shell-rs = { git = "https://github.com/xxponline/pi-shell-rs.git", rev = "0381823b286b4580c14790c026615ba9eef80022", features = ["gpui-support"] }
+pi-shell-rs = { git = "https://github.com/xxponline/pi-shell-rs.git", rev = "76022e5fa32701232b70a9ed3f4496d5089cbfd8", features = ["gpui-support"] }
 directories = "6.0.0"
 # GUI = 框架的普通参与者: 依赖 contracts + 六服务直起 (change
 # retire-router-vml D2 —— 主 crate 经 `spawn_service` 直起、view-model

@@ -38,6 +38,8 @@ pub struct SelectOk;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CloseOk;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QuitOk;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CreateOk(pub SessionId);
 
 /// 控制失败载荷（spec delta: notice 点名失败操作的文案来源）。
@@ -54,6 +56,9 @@ pub enum CtrlOp {
     Select,
     Create,
     Close,
+    /// 退出进程留行（change `activity-badge-and-quit-intent` design D5）：
+    /// 成功回执**不含** Select → 不触发切台。
+    Quit,
     Attach,
 }
 
@@ -88,6 +93,14 @@ pub struct Create {
 
 /// 关闭会话（ask → `ControlResult<CloseOk>`；清场 typed 化 D6 的载具）。
 pub struct Close(pub SessionId);
+
+/// 退出会话进程、**保留注册表行**（ask → `ControlResult<QuitOk>`）。
+///
+/// change `activity-badge-and-quit-intent` design D5 的动词分野：
+/// `Close` = 退进程 + 摘行；`Quit` = 只退进程——不动 registry / active /
+/// 配对表，退出经 liveness 链下一拍转 `exited`（红点留行，与 `/exit`
+/// 自退同下游）。宿主退出意图（`/quit` 等）的执行体。
+pub struct Quit(pub SessionId);
 
 /// 会话 idle 查询（ask → `Option<bool>`；`None` = **不可答**）。
 ///

@@ -124,6 +124,10 @@ pub struct AgentRow {
     /// 显示名（如 "foo/pi-1"）。
     pub name: String,
     pub status: SessionStatus,
+    /// 活动位（change `activity-badge-and-quit-intent` design D1 两轴）：
+    /// `true` = 执行中（徽章黄）；`false` = 等待输入（绿）。`status` 为
+    /// `Exited` 时本值保留关闭前状态——徽章 MUST 先判 status（红优先）。
+    pub busy: bool,
     /// 是否是当前 active（高亮 + 粗体）。
     pub is_active: bool,
 }
@@ -139,6 +143,7 @@ fn agent_rows_for(sessions: Option<&SessionView>, root: &Path) -> Vec<AgentRow> 
                     id: s.id,
                     name: s.name.clone(),
                     status: s.status,
+                    busy: s.busy,
                     is_active: v.active == Some(s.id),
                 })
                 .collect::<Vec<_>>()
@@ -1268,6 +1273,7 @@ mod tests {
             name: name.into(),
             project_root: root.to_path_buf(),
             status: SessionStatus::Running,
+            busy: false,
         }
     }
 
@@ -1313,6 +1319,38 @@ mod tests {
         ws_collapsed.collapsed_projects.insert(proj.to_path_buf());
         let row = project_row(&p, &ws_collapsed, sessions);
         assert!(row.agents.is_empty() && row.worktrees.is_empty());
+    }
+
+    /// change `activity-badge-and-quit-intent` task 3.1：会话的活动位
+    /// （`SessionInfo.busy`）随投影落进 `AgentRow`——徽章黄/绿的数据源。
+    #[test]
+    fn agent_row_carries_busy_from_projection() {
+        let proj = std::path::Path::new("/ws/foo");
+        let ws = Workspace::new(std::path::PathBuf::from("/ws"));
+        let p = ProjectNode {
+            desc: ProjectDesc {
+                name: "foo".into(),
+                root: proj.to_path_buf(),
+                is_git: false,
+            },
+            worktrees: std::sync::Arc::from(vec![]),
+            actions: crate::contract::project_actions(&[]),
+        };
+        let sessions = Some(&SessionView {
+            sessions: std::sync::Arc::from(vec![SessionInfo {
+                id: SessionId(1),
+                name: "foo/pi-1".into(),
+                project_root: proj.to_path_buf(),
+                status: SessionStatus::Running,
+                busy: true,
+            }]),
+            active: Some(SessionId(1)),
+        });
+
+        let row = project_row(&p, &ws, sessions);
+        assert_eq!(row.agents.len(), 1, "行在");
+        assert!(row.agents[0].busy, "busy 随投影落行");
+        assert!(row.agents[0].is_active, "active 同拍不丢");
     }
 
     // ---- 随迁: 门判决三面（纯路径, 零 IO）----

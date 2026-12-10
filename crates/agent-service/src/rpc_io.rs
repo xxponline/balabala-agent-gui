@@ -101,6 +101,13 @@ impl SessionIo for RpcSessionIo {
         idle_from_reply(reply)
     }
 
+    /// 忙闲 = 上游活动观察口直读（change `activity-badge-and-quit-intent`
+    /// design D2：纯原子读——不发 `get_state`、不订阅数据面、任意线程
+    /// 短临界区，与 `liveness()` 同款纪律）。
+    fn busy(&self) -> bool {
+        self.session.lock().expect("rpc session lock").activity().busy()
+    }
+
     /// attach 三件（design D4 回执；`Some` = 可 attach）。
     fn attach_handles(&self) -> Option<AttachOk> {
         let s = self.session.lock().expect("rpc session lock");

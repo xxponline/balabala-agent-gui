@@ -143,6 +143,7 @@ fn one_projection_lands_in_both_vms_independently() {
             name: "pi-1".into(),
             project_root: std::path::PathBuf::from("/ws"),
             status: SessionStatus::Running,
+            busy: false,
         }]),
         active: None,
     };

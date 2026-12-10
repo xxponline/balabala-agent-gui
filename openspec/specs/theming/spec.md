@@ -85,8 +85,8 @@ No chrome surface SHALL keep a color that is legible in only one theme.
 
 #### Scenario: Status badges and destructive affordances
 
-- **WHEN** a session badge shows starting/running/exited and hover reveals a
-  close control
+- **WHEN** a session badge shows green (waiting), yellow (executing), or
+  red (exited) and hover reveals a close control
 - **THEN** badge and control colors remain distinguishable from the row
   background in the active theme
 

@@ -11,32 +11,35 @@ session-creation affordances on tree rows live here (moved from
 
 ## Requirements
 
-### Requirement: Session item display
+### Requirement: Agent item display
 
 Each agent item in the solution-overview SHALL be indented under its parent
 project row and SHALL display the session's prefixed name (e.g. `foo/pi-1`),
-a status badge, and a close button that is visible on hover. The status badge
-SHALL reflect one of three states: `starting` (session created but no output
-yet), `running` (session has produced output and its agent connection is
-still open), or `exited` (the session's `pi` process has ended its agent
-connection).
+a status badge, and a close button visible on hover. The badge SHALL reflect
+activity under lifecycle: red for `exited` regardless of the last observed
+activity; otherwise yellow while the agent executes (a run is active —
+streaming, tool calling, or compaction) and green while waiting for user
+input, including a just-created session.
 
-#### Scenario: Newly created session shows starting
+#### Scenario: Waiting session shows green
 
-- **WHEN** a session is created and has not yet produced any output
-- **THEN** the sidebar item shows the prefixed name with a `starting` badge
+- **WHEN** a session is alive and its agent is waiting for user input,
+  including a session just created that has not begun executing
+- **THEN** the sidebar item shows the prefixed name with a green badge
 
-#### Scenario: Running session shows running
+#### Scenario: Executing session shows yellow
 
-- **WHEN** a session has emitted output and its agent connection is still
-  open
-- **THEN** the sidebar item shows a `running` badge
+- **WHEN** a session is alive and its agent is streaming, calling tools, or
+  compacting
+- **THEN** the sidebar item shows a yellow badge, and the badge flips back
+  to green when execution ends and the session returns to waiting for input
 
-#### Scenario: Exited session shows exited
+#### Scenario: Exited session shows red
 
 - **WHEN** a session's `pi` process ends its agent connection
-- **THEN** the sidebar item switches its badge to `exited` and remains in
-  the sidebar until the user closes it
+- **THEN** the sidebar item switches its badge to red (`exited`), regardless
+  of the activity observed before the exit, and remains in the sidebar until
+  the user closes it
 
 #### Scenario: Close button on hover
 

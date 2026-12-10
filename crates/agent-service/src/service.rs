@@ -17,8 +17,8 @@
 //! 在 driver 任务内重放 panic → 既有 monitor JoinErr 上报 supervisor。
 
 use crate::contract::{
-    Attach, AttachOk, Close, CloseOk, ControlErr, ControlResult, Create, CreateOk, IsIdle, Select,
-    SelectOk, SessionId, SessionInfo, SessionStatus, SessionView, StatusTick, Watch,
+    Attach, AttachOk, Close, CloseOk, ControlErr, ControlResult, Create, CreateOk, IsIdle, Quit,
+    QuitOk, Select, SelectOk, SessionId, SessionInfo, SessionStatus, SessionView, StatusTick, Watch,
 };
 use crate::session::{SessionFactory, QUIT_TIMEOUT, SessionHandle, SessionIo};
 use arc_swap::ArcSwap;
@@ -152,12 +152,15 @@ impl AgentService {
         let id = SessionId(self.next_id);
         // 状态唯一来源 = liveness (design D6): 新会话按三原子位推导
         // (正常 spawn 后 = Starting；探活前已死则直接 Exited)。
+        // 活动位同拍取自探活种子（design D2：insert 即真值，不等首拍）。
         let status = io.liveness().derive();
+        let busy = io.busy();
         self.sessions.push(SessionHandle {
             id,
             name,
             root,
             status,
+            busy,
             io,
         });
         id
@@ -184,6 +187,8 @@ impl AgentService {
                     name: h.name.clone(),
                     project_root: h.root.clone(),
                     status: h.status,
+                    // 两轴：生命周期 × 活动位（design D1/D2）。
+                    busy: h.busy,
                 })
                 .collect::<Vec<_>>()
                 .into(),
@@ -197,12 +202,18 @@ impl AgentService {
     /// 徽章换源）——`Starting` 未见事件 → `Running` 已见事件 → `Exited`
     /// 已关闭或进程终止；变化即推投影。embed group4：字节/帧通路已删，
     /// 本 tick 纯状态。
+    ///
+    /// 活动位同拍（change `activity-badge-and-quit-intent` design D2）：
+    /// `busy` 与三态**任一**变化即推——徽章黄/绿翻转走同一条发布链，
+    /// 稳态零重复推。
     pub(crate) fn tick(&mut self) -> TickOutcome {
         let mut changed = false;
         for h in &mut self.sessions {
             let new_status = h.io.liveness().derive();
-            if new_status != h.status {
+            let new_busy = h.io.busy();
+            if new_status != h.status || new_busy != h.busy {
                 h.status = new_status;
+                h.busy = new_busy;
                 changed = true;
             }
         }
@@ -288,8 +299,20 @@ impl AgentService {
         Ok(CloseOk)
     }
 
+    /// 退出会话进程、**保留注册表行**（change `activity-badge-and-quit-intent`
+    /// design D5 动词分野）：不动 registry / active / 配对表——退出经
+    /// liveness 链在下一 tick 转 `exited`（红点留行，与 `/exit` 自退同
+    /// 下游）。`io.quit(false, QUIT_TIMEOUT)` 优雅链与 `core_close` 同款
+    /// 等待语义（超时自兜底强杀）；会话不在表 → `Err`。
+    fn core_quit(&mut self, id: SessionId) -> ControlResult<QuitOk> {
+        let Some(h) = self.sessions.iter_mut().find(|h| h.id == id) else {
+            return Err(ControlErr(format!("no such session: {}", id.0)));
+        };
+        let _ = h.io.quit(false, QUIT_TIMEOUT);
+        Ok(QuitOk)
+    }
+
     /// idle 查询（change `graceful-session-close` design D5）：
-    ///
     /// - 会话不在表 → `None`（不可答 → 调用方**保守弹框**）；
     /// - 在表 → 问 `SessionIo::idle()`，桩 / 未接 rpc 后端走默认 `None`；
     /// - `IDLE_TIMEOUT` 上界与失败折 `None` 都在 `RpcSessionIo` 侧收口。
@@ -410,6 +433,17 @@ impl Message<Close> for AgentService {
         _ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
         self.core_close(msg.0)
+    }
+}
+
+impl Message<Quit> for AgentService {
+    type Reply = ControlResult<QuitOk>;
+    async fn handle(
+        &mut self,
+        msg: Quit,
+        _ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.core_quit(msg.0)
     }
 }
 
@@ -891,6 +925,117 @@ mod tests {
 
         // 位单调 → Exited 稳态
         assert!(!svc.tick().changed, "Exited 稳态不再翻转");
+    }
+
+    /// change `activity-badge-and-quit-intent` task 2.1 (design D2)：活动位
+    /// 与三态**任一**变化即推投影——只翻 busy（三态不变）必须 publish，
+    /// 稳态零重复推，快照携带 busy 两轴。
+    #[test]
+    fn tick_publishes_on_busy_flip_only() {
+        let script = Arc::new(Mutex::new(StubScript::default()));
+        let mut svc = rig(Arc::clone(&script));
+        let id = svc.insert_session(
+            "pi-1".into(),
+            PathBuf::from("/p"),
+            Box::new(StubSession::new(Arc::clone(&script))),
+        );
+        let got = recorder();
+        watch(&svc, &got);
+        let n0 = views(&got).len();
+        let busy_of = |got: &Arc<Mutex<Vec<SessionView>>>| {
+            views(got)
+                .last()
+                .expect("快照应在")
+                .sessions
+                .iter()
+                .find(|s| s.id == id)
+                .expect("行应在")
+                .busy
+        };
+
+        // 只翻 busy：三态不动（Starting → Starting），必须推
+        script.lock().expect("script").busy = true;
+        assert!(svc.tick().changed, "busy 翻转必须推投影（三态未变）");
+        assert_eq!(views(&got).len(), n0 + 1, "busy 翻转恰推一次");
+        assert!(busy_of(&got), "快照携带 busy=true");
+        assert_eq!(
+            svc.session_status(id),
+            Some(SessionStatus::Starting),
+            "三态未动"
+        );
+
+        // 稳态：同值再 tick 零推
+        assert!(!svc.tick().changed, "busy 稳态零产出");
+        assert_eq!(views(&got).len(), n0 + 1, "稳态零投影");
+
+        // 回翻同样推（非单调位双向都走发布链）
+        script.lock().expect("script").busy = false;
+        assert!(svc.tick().changed, "busy 回翻必须推投影");
+        assert!(!busy_of(&got), "快照回闲");
+    }
+
+    /// change `activity-badge-and-quit-intent` task 2.2 (design D5 动词分野)：
+    /// `core_quit` 只退进程——不动 registry（行留）、不动 active、不发
+    /// 注册表投影；进程死后下一 tick 转 `exited`（红点留行）；
+    /// `core_close` 对照仍删行；未知 id 回 `Err`。
+    #[test]
+    fn quit_keeps_row_while_close_removes_it() {
+        let script = Arc::new(Mutex::new(StubScript::default()));
+        let mut svc = rig(Arc::clone(&script));
+        let a = svc.insert_session(
+            "pi-1".into(),
+            PathBuf::from("/p"),
+            Box::new(StubSession::new(Arc::clone(&script))),
+        );
+        assert!(svc.core_select(a).is_ok(), "选中作 active");
+        let got = recorder();
+        watch(&svc, &got);
+        let n0 = views(&got).len();
+
+        // quit：Ok + 行留注册表 + active 不动 + 零注册表投影
+        assert_eq!(svc.core_quit(a), Ok(QuitOk), "quit 应成功");
+        assert!(
+            svc.session_view().sessions.iter().any(|s| s.id == a),
+            "quit 后行留注册表"
+        );
+        assert_eq!(svc.active(), Some(a), "quit 不动 active");
+        assert_eq!(views(&got).len(), n0, "quit 不发注册表投影");
+
+        // 进程退（桩 alive=false 折 process_alive）→ 下一 tick 转 Exited，行仍在
+        script.lock().expect("script").alive = false;
+        assert!(svc.tick().changed, "退出翻转应推投影");
+        let vs = views(&got);
+        let s = vs
+            .last()
+            .expect("快照应在")
+            .sessions
+            .iter()
+            .find(|s| s.id == a)
+            .expect("行应在");
+        assert_eq!(s.status, SessionStatus::Exited, "红点态");
+
+        // close 对照：仍删行（与 quit 的分野钉死）
+        let b = svc.insert_session(
+            "pi-2".into(),
+            PathBuf::from("/p2"),
+            Box::new(StubSession::new(Arc::clone(&script))),
+        );
+        assert_eq!(svc.core_close(b), Ok(CloseOk), "close 应成功");
+        assert!(
+            !views(&got)
+                .last()
+                .expect("快照应在")
+                .sessions
+                .iter()
+                .any(|s| s.id == b),
+            "close 对照删行"
+        );
+
+        // 未知 id → Err（与 close 同款错误面）
+        assert!(
+            svc.core_quit(SessionId(999_999)).is_err(),
+            "未知 id 回 Err"
+        );
     }
 
     /// change `graceful-session-close` 验证 (spec: Manual session close):

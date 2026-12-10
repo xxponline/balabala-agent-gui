@@ -26,7 +26,7 @@ use kameo::mailbox;
 use kameo::message::{Context, Message};
 
 use crate::contract::{
-    Attach, AttachOk, AttachReq, Close, CreateOk, CtrlOp, Create, IsIdle, Select, SessionId,
+    Attach, AttachOk, AttachReq, Close, CreateOk, CtrlOp, Create, IsIdle, Quit, Select, SessionId,
     SessionView,
 };
 use crate::pairing::TerminalSink;
@@ -112,6 +112,12 @@ pub struct VmClose {
     pub id: SessionId,
     pub silent: bool,
 }
+/// 退出会话进程、保留行（change `activity-badge-and-quit-intent` design D5：
+/// 与 [`VmClose`] 的分野——不摘行，退出经 liveness 链转 `exited`）。
+#[derive(Clone)]
+pub struct VmQuit {
+    pub id: SessionId,
+}
 /// 查询会话是否 idle（关闭前判定是否需征求中断同意；design D5）。
 /// 回执经 [`VmIdleForClose`] 自投落态，消费方 `take_idle_for_close` 拉取。
 #[derive(Clone)]
@@ -160,6 +166,8 @@ pub enum Outcome {
     Select,
     Create(SessionId),
     Close,
+    /// 退出进程留行（design D5 分野）。
+    Quit,
     Attach { id: SessionId, ok: AttachOk },
 }
 
@@ -415,6 +423,41 @@ impl Message<VmClose> for SessionsVM {
     }
 }
 
+impl Message<VmQuit> for SessionsVM {
+    type Reply = ();
+    async fn handle(&mut self, msg: VmQuit, _ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        let Some(agent) = self.agent.clone() else {
+            self.shared.notice(
+                None,
+                "退出会话失败: route: target not available".to_string(),
+            );
+            return;
+        };
+        let me = self.me.clone();
+        let id = msg.id;
+        let fut = async move {
+            // ask 上界：服务侧 io.quit 自持 QUIT_TIMEOUT(5s) + 开销 →
+            // 与 close 同用 CLOSE_TIMEOUT(8s) 包裹。
+            let result = tokio::time::timeout(CLOSE_TIMEOUT, agent.ask(Quit(id))).await;
+            let outcome = match result {
+                Ok(Ok(_)) => Ok(Outcome::Quit),
+                Ok(Err(SendError::HandlerError(e))) => Err(e.0),
+                Ok(Err(_)) => Err("route: target not available".to_string()),
+                Err(_) => Err("route: request timed out".to_string()),
+            };
+            let _ = me
+                .tell(CtrlOutcome {
+                    op: CtrlOp::Quit,
+                    outcome,
+                    silent: false,
+                })
+                .try_send();
+        };
+        let _guard = vm_runtime().enter();
+        tokio::spawn(fut);
+    }
+}
+
 impl Message<VmIdle> for SessionsVM {
     type Reply = ();
     async fn handle(&mut self, msg: VmIdle, _ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
@@ -540,6 +583,14 @@ impl Message<CtrlOutcome> for SessionsVM {
             }
             (Op::Close, Err(e)) => {
                 self.shared.notice(None, format!("关闭会话失败: {e}"));
+            }
+            (Op::Quit, Ok(_)) => {
+                // 成功回执不含 Select → 不触发切台（design D5）。
+                self.state.successes.push(Op::Quit);
+                self.touch();
+            }
+            (Op::Quit, Err(e)) => {
+                self.shared.notice(None, format!("退出会话失败: {e}"));
             }
             (Op::Attach, Ok(Outcome::Attach { id, ok })) => {
                 self.state.attached.insert(id, ok);
@@ -730,6 +781,13 @@ impl SessionsDomain {
         self.send(VmClose { id, silent: true })
     }
 
+    /// 退出会话进程、保留行（change `activity-badge-and-quit-intent`
+    /// design D5；失败进 notice，与 `close` 同款回执面）。
+    pub fn quit(&self, id: SessionId) -> bool {
+        self.shared.c_op.fetch_add(1, Ordering::Relaxed);
+        self.send(VmQuit { id })
+    }
+
     /// 关闭前查 idle（design D5；tell —— 回执经 [`Self::take_idle_for_close`]
     /// 拉取，**不经 notice/成功回执**，避免误触失败红条）。
     pub fn ask_idle(&self, id: SessionId) -> bool {
@@ -835,6 +893,7 @@ mod tests {
                     name: format!("pi-{}", id.0),
                     project_root: PathBuf::from("/p"),
                     status: SessionStatus::Running,
+                    busy: false,
                 })
                 .collect::<Vec<_>>()
                 .into(),
@@ -1249,6 +1308,98 @@ mod tests {
                 "quit(force = false, QUIT_TIMEOUT)"
             );
         }
+        agent.kill();
+    }
+
+    /// change `activity-badge-and-quit-intent` task 2.2 (design D5)：
+    /// `quit` 全链——成功回执落账**含 Quit 不含 Select**（不触发切台）、
+    /// 投影**不移除该行**（与 close 删行对照）、未知 id 失败进 notice 点名
+    /// （与关闭路径同款回执面）。
+    #[test]
+    fn quit_keeps_row_and_receipt_excludes_select() {
+        let script = Arc::new(Mutex::new(crate::testkit::StubScript::default()));
+        let _guard = vm_runtime().enter();
+        let agent =
+            crate::service::spawn_bridged(crate::testkit::stub_factory(Arc::clone(&script)));
+        let dom = SessionsDomain::spawn(Some(agent.clone()));
+        drop(_guard);
+
+        // 投影直订（生产装配同路）
+        let watcher = dom.clone();
+        vm_runtime().block_on(async {
+            agent
+                .ask(crate::contract::Watch {
+                    deliver: Arc::new(move |v: SessionView| {
+                        let _ = watcher.push_projection(v);
+                    }),
+                })
+                .await
+                .expect("watch 注册");
+        });
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let poll = |pred: &dyn Fn() -> bool, what: &str| {
+            while !pred() {
+                assert!(std::time::Instant::now() < deadline, "{what} 未达成");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let in_view = |id: SessionId, present: bool| {
+            let d = dom.clone();
+            move || {
+                d.snapshot()
+                    .sessions_view
+                    .as_ref()
+                    .is_some_and(|v| v.sessions.iter().any(|s| s.id == id) == present)
+            }
+        };
+
+        // 建会话 → 行在场
+        assert!(dom.create(PathBuf::from("/p-quit")));
+        poll(
+            &|| !dom.snapshot().pending_attach_submit.is_empty(),
+            "create 落账",
+        );
+        let id = dom
+            .snapshot()
+            .pending_attach_submit
+            .iter()
+            .next()
+            .copied()
+            .expect("create 出 id");
+        let _ = dom.take_successes();
+        poll(&in_view(id, true), "投影已含该会话");
+
+        // quit → 回执含 Quit、不含 Select；行仍在投影（分野核心）
+        assert!(dom.quit(id), "quit 应受理");
+        poll(
+            &|| dom.snapshot().successes.contains(&CtrlOp::Quit),
+            "quit 成功回执",
+        );
+        let ops = dom.take_successes();
+        assert!(ops.contains(&CtrlOp::Quit), "回执含 Quit: {ops:?}");
+        assert!(!ops.contains(&CtrlOp::Select), "回执不含 Select → 不切台");
+        poll(&in_view(id, true), "quit 后行留投影");
+        {
+            let s = script.lock().expect("script");
+            assert_eq!(s.shutdowns, 0, "不得硬杀 shutdown");
+            assert_eq!(
+                s.quits,
+                vec![(false, crate::session::QUIT_TIMEOUT.as_millis())],
+                "quit(force = false, QUIT_TIMEOUT)"
+            );
+        }
+
+        // 未知 id → 失败 notice 点名（与关闭路径同款回执面）
+        assert!(dom.quit(SessionId(999_999)), "投递应成功");
+        poll(
+            &|| {
+                dom.take_effects().iter().any(|e| {
+                    matches!(e, VmEffect::Notice(_, t) if t.contains("退出会话失败"))
+                })
+            },
+            "未知 id 失败 notice",
+        );
         agent.kill();
     }
 

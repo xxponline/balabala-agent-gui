@@ -10,7 +10,11 @@
 //! os error 193）：四个 sh 变体（plain/tagged/restore/selection）逐字
 //! 协议移植到本 exe。行为由**会话根（cwd）标记文件**配置，测试侧
 //! writer 写标记 + 返回本 exe 路径进 `.rpc_bin`：
-//! - `rpc-mode`: `restore` | `selection`（缺省 = plain/tagged）
+//! - `rpc-mode`: `restore` | `selection` | `streaming` | `idle` |
+//!   `natural-exit`（缺省 = plain/tagged；`streaming` 的 get_state 恒回
+//!   `isStreaming:true`——活动位探活种子用；`idle` 的 get_state 回双 false——
+//!   退出意图 e2e 零弹框用；`natural-exit` 收到 prompt 即进程结束——
+//!   "pi 自退"场景用）
 //! - `rpc-tag`: 标签（tagged 的 delta/end、restore 的 state 命名）
 //! - `rpc-pairs`: restore 的 get_messages 历史对数
 //! - `rpc-slow`: 存在 = 慢尾（tagged 主循环内联 sleep1；restore 后台 2s）
@@ -93,6 +97,34 @@ fn rpc_main() {
         let id = greedy(&line, "\"id\":\"");
         let cmd = greedy(&line, "\"type\":\"");
         match mode.as_str() {
+            "streaming" => {
+                // 活动位探活种子（change activity-badge-and-quit-intent
+                // task 1.3）：get_state 恒 isStreaming=true → 上游
+                // Activity::from_probe 播种为忙；其余命令空 data 应答。
+                match cmd.as_str() {
+                    "get_state" => emit(&resp(
+                        &id,
+                        r#"{"isStreaming":true,"isCompacting":false}"#,
+                    )),
+                    _ => emit(&resp(&id, "{}")),
+                }
+            }
+            // 退出意图 e2e 种子（task 4.4）：get_state 双 false → 宿主
+            // ask_idle 回 Some(true) → 退出路径零弹框；其余命令走 plain。
+            "idle" if cmd == "get_state" => emit(&resp(
+                &id,
+                r#"{"model":{"name":"StubModel-9"},"isStreaming":false,"isCompacting":false}"#,
+            )),
+            // 自然自退（task 5.2 场景: Subprocess exits on its own）：
+            // 收到 prompt 即进程结束 —— pi 自退同途（Closed → exited）。
+            "natural-exit" => match cmd.as_str() {
+                "get_state" => emit(&resp(
+                    &id,
+                    r#"{"model":{"name":"StubModel-9"},"isStreaming":false,"isCompacting":false}"#,
+                )),
+                "prompt" => std::process::exit(0),
+                _ => emit(&resp(&id, "{}")),
+            },
             "restore" => match cmd.as_str() {
                 "get_state" => {
                     state_n += 1;

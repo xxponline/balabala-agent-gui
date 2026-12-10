@@ -28,6 +28,9 @@ pub(crate) struct StubScript {
     /// 桩的 idle 应答（design D5 三态：`Some(true)` idle / `Some(false)` 忙 /
     /// `None` 不可答）。默认 `None` = "查询超时/不可答"同途。
     pub idle: Option<bool>,
+    /// 桩的活动位（change `activity-badge-and-quit-intent` design D2）：
+    /// `true` = 执行中。默认 `false`（新会话即闲）。
+    pub busy: bool,
     /// 优雅退出调用记录 `(force, timeout_ms)`（change
     /// `graceful-session-close` design D4）—— 与 [`StubScript::shutdowns`]
     /// 互斥见证：换底后前者有值、后者为 0。
@@ -52,6 +55,7 @@ impl Default for StubScript {
             saw_event: false,
             shutdowns: 0,
             idle: None,
+            busy: false,
             quits: Vec::new(),
             log: Arc::new(Mutex::new(Vec::new())),
         }
@@ -87,6 +91,11 @@ impl SessionIo for StubSession {
     /// idle 应答（design D5）：原样透传剧本值 —— 服务侧不得改写或推断。
     fn idle(&self) -> Option<bool> {
         self.script.lock().expect("stub script").idle
+    }
+
+    /// 活动位（design D2）：原样透传剧本值——tick 只采样不推断。
+    fn busy(&self) -> bool {
+        self.script.lock().expect("stub script").busy
     }
 
     /// 优雅退出（design D4 换底后的断言面）：只**记录**不退化调用

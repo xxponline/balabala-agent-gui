@@ -30,6 +30,7 @@ mod tests {
                     name: format!("pi-{n}"),
                     project_root: std::path::PathBuf::from("/ws"),
                     status: SessionStatus::Running,
+                    busy: false,
                 })
                 .collect::<Vec<_>>()
                 .into(),

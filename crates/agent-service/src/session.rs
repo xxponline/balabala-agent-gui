@@ -90,6 +90,15 @@ pub trait SessionIo: Send + Sync + 'static {
         None
     }
 
+    /// 忙闲读口（change `activity-badge-and-quit-intent` design D2）：
+    /// `true` = agent 执行中（流式 / 工具 / 压缩），`false` = 等待用户输入。
+    /// 纯读——零 RPC、零订阅、不改事件流向（与 `liveness()` 同纪律）。
+    /// 默认 `false`：桩 / 未接 rpc 的后端按"新会话即闲"折算，与探活种子
+    /// 缺字段的口径一致（上游 `Activity::from_probe` 同款）。
+    fn busy(&self) -> bool {
+        false
+    }
+
     /// attach 三件（embed change task 2.3, design D4 回执）：
     /// `None` = 不可 attach（测试桩/未接 rpc 的会话）——handler 显式 Err，
     /// **不动配对表**。RpcSession 后端（D2）返回 `Some`。
@@ -113,6 +122,9 @@ pub struct SessionHandle {
     pub name: String,
     pub root: PathBuf,
     pub status: crate::contract::SessionStatus,
+    /// 活动位快照（change `activity-badge-and-quit-intent` design D2，
+    /// 两轴第二轴）：`tick()` 与 `status` 同拍采样，任一变化即推投影。
+    pub busy: bool,
     pub io: Box<dyn SessionIo>,
 }
 
