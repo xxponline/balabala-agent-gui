@@ -6,8 +6,10 @@
 #![allow(dead_code)] // 见上: 测试消费的预置件按需取用
 
 use crate::session::{Liveness, SessionFactory, SessionIo};
+use pi_shell_rs::rpc::QuitOutcome;
 use std::any::Any;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 // ---------- 会话桩 (task 2.1) ----------
 
@@ -23,6 +25,16 @@ pub(crate) struct StubScript {
     /// 「输出即事件」落在 [`StubScript::inject_output`]）。
     pub saw_event: bool,
     pub shutdowns: u32,
+    /// 桩的 idle 应答（design D5 三态：`Some(true)` idle / `Some(false)` 忙 /
+    /// `None` 不可答）。默认 `None` = "查询超时/不可答"同途。
+    pub idle: Option<bool>,
+    /// 优雅退出调用记录 `(force, timeout_ms)`（change
+    /// `graceful-session-close` design D4）—— 与 [`StubScript::shutdowns`]
+    /// 互斥见证：换底后前者有值、后者为 0。
+    pub quits: Vec<(bool, u128)>,
+    /// 关闭链**顺序**见证（design D4：`publish` 先于 `quit`）：桩 `quit`
+    /// 追加 `"quit"`，测试侧投影 recorder 追加 `"publish"`，同一 Arc 见先后。
+    pub log: Arc<Mutex<Vec<&'static str>>>,
 }
 
 impl StubScript {
@@ -39,6 +51,9 @@ impl Default for StubScript {
             alive: true,
             saw_event: false,
             shutdowns: 0,
+            idle: None,
+            quits: Vec::new(),
+            log: Arc::new(Mutex::new(Vec::new())),
         }
     }
 }
@@ -67,6 +82,21 @@ impl SessionIo for StubSession {
 
     fn shutdown(&mut self) {
         self.script.lock().expect("stub script").shutdowns += 1;
+    }
+
+    /// idle 应答（design D5）：原样透传剧本值 —— 服务侧不得改写或推断。
+    fn idle(&self) -> Option<bool> {
+        self.script.lock().expect("stub script").idle
+    }
+
+    /// 优雅退出（design D4 换底后的断言面）：只**记录**不退化调用
+    /// `shutdown` —— 换底是否生效由 `quits` 非空且 `shutdowns == 0` 见证。
+    /// 顺序见证见 [`StubScript::log`]。
+    fn quit(&mut self, force: bool, timeout: Duration) -> QuitOutcome {
+        let mut s = self.script.lock().expect("stub script");
+        s.quits.push((force, timeout.as_millis()));
+        s.log.lock().expect("stub seq log").push("quit");
+        QuitOutcome::KilledAfterTimeout
     }
 
     fn as_any(&self) -> &dyn Any {

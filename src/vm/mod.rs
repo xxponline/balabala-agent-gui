@@ -940,6 +940,12 @@ impl Domains {
         self.sessions.take_pending_select()
     }
 
+    /// 取走关闭前 idle 查询回执（`Some((id, idle))`；读到即清，二次取空）。
+    /// design D1：独立于成功回执/notice —— 查询失败不产红条。
+    pub fn take_idle_for_close(&self) -> Option<(SessionId, Option<bool>)> {
+        self.sessions.take_idle_for_close()
+    }
+
 
     /// 读取 + 消费 solution 操作成功回执（表单签自关 —— design D7: 按 id
     /// 配对, 不按 label 文案）。读走快照克隆, 再发消费命令只删读到的那批

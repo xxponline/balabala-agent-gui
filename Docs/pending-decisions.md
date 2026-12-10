@@ -392,6 +392,26 @@ metrics 从可用面积推导行列, 宿主无网格概念, 无跨端传播、�
 
 ## Agent 关闭的优雅退出
 
+**状态**: **已落地** (2026-12-10, change `graceful-session-close`)。
+
+- **本仓**: `AgentService::core_close` 由硬杀换底 —— 第 5 环改
+  `io.quit(false, QUIT_TIMEOUT)` (内含 abort → 清队 → 关 stdin → 等退出,
+  5s 兜底强杀), 且 `publish()` 提前到 quit **之前** (条目立即消失, 无
+  "关闭中"可见状态)。新增 `SessionIo::{quit, idle}` (带默认实现, 桩零改动);
+  关闭前经 `ask_idle` 查 idle, **非 idle / 不可答弹框征求中断同意**。
+  **spec delta**: `agent-shell` `Manual session close` **MODIFIED** ("SHALL
+  **immediately** shut down" → 有界优雅 + 超时兜底) + **ADDED** `Interrupt
+  confirmation before closing a busy session` (archive 时同步主 spec)。
+- **上游**: pin `0381823b` (change `bump-pi-shell-rs-pin`), `quit(force,
+  timeout)` 四态回执, `quit(false)` 已内含 abort 与 clear_queue。
+  下面"协议能力待上游确认"的疑问已由 **`pi-shell-rs` 的
+  `Docs/graceful-quit.md`** 答复: **不需要协议能力 —— `stdin` EOF 就是钩子**
+  (pi 侧 `process.stdin.on("end")` → dispose + flush + `exit(0)`)。
+- 下面「当前选择 / 为什么这样选 / 要做的事」是**硬杀期的历史口径**, 按
+  本仓惯例保留不删; 其中"待上游确认"一条已由上述上游文档结案。
+
+**以下为历史记录 (硬杀期, 2026-11-30)**:
+
 **当前选择 (2026-11-30 更新, 随 `embed-gpui-agent-terminal` 换代)**: 仍是
 序列化硬杀, 序列全在 RPC 层 — `RpcSessionIo::shutdown()` → 上游
 `RpcSession::shutdown()` → `RpcClient::shutdown()` 回收 pi 子进程;

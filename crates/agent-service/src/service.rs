@@ -17,10 +17,10 @@
 //! 在 driver 任务内重放 panic → 既有 monitor JoinErr 上报 supervisor。
 
 use crate::contract::{
-    Attach, AttachOk, Close, CloseOk, ControlErr, ControlResult, Create, CreateOk, Select,
+    Attach, AttachOk, Close, CloseOk, ControlErr, ControlResult, Create, CreateOk, IsIdle, Select,
     SelectOk, SessionId, SessionInfo, SessionStatus, SessionView, StatusTick, Watch,
 };
-use crate::session::{SessionFactory, SessionHandle, SessionIo};
+use crate::session::{SessionFactory, QUIT_TIMEOUT, SessionHandle, SessionIo};
 use arc_swap::ArcSwap;
 use kameo::actor::{Actor, ActorRef, PreparedActor};
 use kameo::error::{ActorStopReason, Infallible, SendError};
@@ -264,6 +264,13 @@ impl AgentService {
     /// 失、active 退位；task 2.7 链序不变：close → 配对表清理 →
     /// `io.shutdown()` 杀 pi → 投影推送 → GUI 按快照差量丢组件实体）。
     /// 未知/重复 id → 幂等 Err。
+    /// 五环（change `graceful-session-close` design D4 重排）：
+    /// 摘表 → 摘配对 → active 退位 → **publish（条目此刻消失）** →
+    /// `io.quit(false, QUIT_TIMEOUT)` 有界优雅退出（超时自兜底强杀）。
+    ///
+    /// `publish` 必须**先于** quit：选项 A 承诺条目立即移除，不给"关闭中"
+    /// 可见状态；组件无 `Drop`（design Context 第 2 条），先行 publish 不会
+    /// 被 GUI 抢先杀 pi。代价是服务 actor 有界停摆（典型 ~100ms）。
     fn core_close(&mut self, id: SessionId) -> ControlResult<CloseOk> {
         let Some(idx) = self.sessions.iter().position(|h| h.id == id) else {
             return Err(ControlErr(format!("no such session: {}", id.0)));
@@ -272,12 +279,24 @@ impl AgentService {
         // 配对表清理 (task 2.7 链第 2 环): 会话 id 消失即摘 sink 身份条目 —
         // 防陈旧条目积压 (GUI 侧强引用随快照差量脱落 = actor 自停, S2)。
         self.attachments.remove(id);
-        handle.io.shutdown();
         if self.active == Some(id) {
             self.active = self.sessions.last().map(|h| h.id);
         }
         self.publish(); // 注册表 (+ active退位) 变化 (task 2.5)
+        // design D3/D4: 优雅退出 (abort → 清队 → 关 stdin → 等退出), 5s 兜底强杀
+        let _ = handle.io.quit(false, QUIT_TIMEOUT);
         Ok(CloseOk)
+    }
+
+    /// idle 查询（change `graceful-session-close` design D5）：
+    ///
+    /// - 会话不在表 → `None`（不可答 → 调用方**保守弹框**）；
+    /// - 在表 → 问 `SessionIo::idle()`，桩 / 未接 rpc 后端走默认 `None`；
+    /// - `IDLE_TIMEOUT` 上界与失败折 `None` 都在 `RpcSessionIo` 侧收口。
+    ///
+    /// **只读**：不推投影、不产生数据面订阅方、不在读路径 panic。
+    fn core_idle(&self, id: SessionId) -> Option<bool> {
+        self.sessions.iter().find(|h| h.id == id)?.io.idle()
     }
 
     /// `attach`（task 2.3, design D4）：配对登记 + 回执三件。
@@ -391,6 +410,17 @@ impl Message<Close> for AgentService {
         _ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
         self.core_close(msg.0)
+    }
+}
+
+impl Message<IsIdle> for AgentService {
+    type Reply = Option<bool>;
+    async fn handle(
+        &mut self,
+        msg: IsIdle,
+        _ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.core_idle(msg.0)
     }
 }
 
@@ -644,9 +674,13 @@ mod tests {
             "/p3 首个名额 `<project>/pi-1` (spec)"
         );
 
-        // close 非 active → 不动 active; io 必须 shutdown
+        // close 非 active → 不动 active; io 必须走优雅 quit (非硬杀)
         assert_eq!(svc.core_close(a), Ok(CloseOk));
-        assert!(script.lock().expect("script").shutdowns >= 1, "close 须 shutdown io");
+        {
+            let s = script.lock().expect("script");
+            assert_eq!(s.shutdowns, 0, "换底后不得再走硬杀 shutdown");
+            assert!(!s.quits.is_empty(), "close 须调 io.quit");
+        }
         assert_eq!(svc.active(), Some(created));
 
         // close active → 退位剩余最后一个 (b)
@@ -859,13 +893,17 @@ mod tests {
         assert!(!svc.tick().changed, "Exited 稳态不再翻转");
     }
 
-    /// task 2.7 验证 (Manual session close 链路回归, spec: Manual session
-    /// close): close → 配对表清理 → `io.shutdown()` 杀 pi → 投影推送 →
-    /// GUI 按快照差量丢组件实体。本测钉服务侧三环一次贯通: 配对表条目
-    /// 随 close 摘除、io shutdown 发生、投影快照已移除该会话。
+    /// change `graceful-session-close` 验证 (spec: Manual session close):
+    /// close → 配对表清理 → active 退位 → **publish 先行** →
+    /// `io.quit(false, QUIT_TIMEOUT)` 优雅退出 → GUI 按快照差量丢组件实体。
+    /// 本测钉三件: ① 配对表条目随 close 摘除; ② 换底生效 —— 走 `quit` 而非
+    /// 硬杀 `shutdown`; ③ **投影推送先于 quit** (design D4: 条目立即消失,
+    /// 不给"关闭中"可见状态)。
     #[test]
-    fn close_chain_cleans_pairing_table_and_shuts_io() {
+    fn close_chain_cleans_pairing_table_and_quits_io() {
         let script = Arc::new(Mutex::new(StubScript::default()));
+        // 顺序见证与桩共享同一 Arc: 桩 quit 追加 "quit", 下面的 recorder 追加 "publish"
+        let seq = script.lock().expect("script").log.clone();
         let mut svc = rig(Arc::clone(&script));
         let a = svc.insert_session(
             "pi-1".into(),
@@ -878,10 +916,18 @@ mod tests {
         svc.attachments.register(a, &sink).expect("首挂登记");
         assert!(svc.attachments.is_live(a), "配对在场");
 
-        // watch → 冷启动快照
+        // 冷启动快照 + 顺序见证: 同一记录器既存投影也追加 "publish"
         let got = recorder();
-        watch(&svc, &got);
-        assert_eq!(views(&got).len(), 1, "watch 冷启动快照");
+        let (g2, s2) = (got.clone(), Arc::clone(&seq));
+        let current = svc.session_view();
+        svc.push().attach(
+            Arc::new(move |v: SessionView| {
+                g2.lock().expect("push recorder").push(v);
+                s2.lock().expect("顺序见证").push("publish");
+            }),
+            current,
+        );
+        assert_eq!(views(&got).len(), 1, "冷启动快照");
 
         // close (链第 1 环)
         assert_eq!(svc.core_close(a), Ok(CloseOk), "close 回执");
@@ -892,14 +938,25 @@ mod tests {
             "close 须摘除配对表条目 (无陈旧条目积压)"
         );
 
-        // io.shutdown() 杀 pi (链第 3 环)
+        // 换底生效: 走 quit 不走硬杀 shutdown (design D3/D4)
+        {
+            let s = script.lock().expect("script");
+            assert_eq!(s.shutdowns, 0, "换底后不得再走硬杀 shutdown");
+            assert_eq!(
+                s.quits,
+                vec![(false, QUIT_TIMEOUT.as_millis())],
+                "close 须发 quit(force = false, QUIT_TIMEOUT)"
+            );
+        }
+
+        // 顺序: publish 先于 quit (design D4)
+        let log = seq.lock().expect("顺序见证").clone();
         assert!(
-            script.lock().expect("script").shutdowns >= 1,
-            "close 须 shutdown io"
+            log.ends_with(&["publish", "quit"]),
+            "投影推送必须先于 quit, 否则条目要等退出完成才消失: {log:?}"
         );
 
-        // 投影推送 (链第 4 环) → 快照差量丢组件的输入 (链第 5 环,
-        // GUI 侧 components/sinks retain —— 快照已无该行)
+        // 投影推送 → 快照差量丢组件的输入 (GUI 侧 components/sinks retain)
         let vs = views(&got);
         assert_eq!(vs.len(), 2, "close 推第 2 条投影");
         assert!(
@@ -908,6 +965,53 @@ mod tests {
         );
 
         drop(sink);
+    }
+
+    /// change `graceful-session-close` design D5：`core_idle` 不在表 → `None`
+    /// （不可答 → 调用方保守弹框）。
+    #[test]
+    fn core_idle_reports_none_for_unknown_session() {
+        let script = Arc::new(Mutex::new(StubScript::default()));
+        let svc = rig(Arc::clone(&script));
+        assert_eq!(svc.core_idle(SessionId(999_999)), None, "不在表 → 不可答");
+    }
+
+    /// design D5：桩的 idle 应答**原样透传** —— 服务不改写、不推断。
+    #[test]
+    fn core_idle_passes_stub_answer_through() {
+        let script = Arc::new(Mutex::new(StubScript::default()));
+        let mut svc = rig(Arc::clone(&script));
+        let a = svc.insert_session(
+            "pi-1".into(),
+            PathBuf::from("/p1"),
+            Box::new(StubSession::new(Arc::clone(&script))),
+        );
+
+        script.lock().expect("script").idle = Some(true);
+        assert_eq!(svc.core_idle(a), Some(true), "idle 原样透传");
+
+        script.lock().expect("script").idle = Some(false);
+        assert_eq!(svc.core_idle(a), Some(false), "忙原样透传");
+    }
+
+    /// design D5：查询超时 / 断链 / 默认桩 → `None`（与 rpc_io 侧
+    /// `idle_from_reply` 的失败折叠同途），调用方据此保守弹框，不静默中断。
+    #[test]
+    fn core_idle_maps_unanswerable_to_none() {
+        let script = Arc::new(Mutex::new(StubScript::default()));
+        let mut svc = rig(Arc::clone(&script));
+        let a = svc.insert_session(
+            "pi-1".into(),
+            PathBuf::from("/p1"),
+            Box::new(StubSession::new(Arc::clone(&script))),
+        );
+
+        assert_eq!(
+            script.lock().expect("script").idle,
+            None,
+            "默认桩即不可答"
+        );
+        assert_eq!(svc.core_idle(a), None, "不可答 → None");
     }
 
     #[test]

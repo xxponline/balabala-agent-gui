@@ -11,11 +11,13 @@
 //! spawn` 同款阻塞，非回归，记录即可。
 
 use crate::contract::AttachOk;
-use crate::session::{Liveness, SessionIo};
+use crate::session::{IDLE_TIMEOUT, Liveness, SessionIo};
 use pi_shell_rs::gpui_agent::actor::RpcSession;
+use pi_shell_rs::rpc::{ClientError, QuitOutcome, ResponsePolicy};
 use std::any::Any;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::Duration;
 
 /// 持 `RpcSession` 的会话后端（服务侧持有生死，D2：组件不接管）。
 ///
@@ -70,6 +72,35 @@ impl SessionIo for RpcSessionIo {
         self.session.lock().expect("rpc session lock").shutdown();
     }
 
+    /// 优雅退出（design D7）：转调上游 `RpcSession::quit` —— abort → 清队 →
+    /// 关 stdin → 等退出 → 超时兜底强杀，四态回执原样透传。
+    fn quit(&mut self, force: bool, timeout: Duration) -> QuitOutcome {
+        self.session
+            .lock()
+            .expect("rpc session lock")
+            .quit(force, timeout)
+    }
+
+    /// agent 是否 idle（design D5）：发 `get_state` 按
+    /// `!isStreaming && !isCompacting` 推导。
+    ///
+    /// **短临界区**：只取可克隆的命令句柄，阻塞的 ask 在锁外执行 —— 一次
+    /// 最长 `IDLE_TIMEOUT` 的查询不得拖住同锁上的 `liveness`/`attach`。
+    /// 任何失败折成 `None`（保守 → 弹框），不 panic。
+    fn idle(&self) -> Option<bool> {
+        let sender = self
+            .session
+            .lock()
+            .expect("rpc session lock")
+            .command_sender();
+        let reply = sender.send_command(
+            serde_json::json!({"type": "get_state"}),
+            IDLE_TIMEOUT,
+            ResponsePolicy::RequireSuccess,
+        );
+        idle_from_reply(reply)
+    }
+
     /// attach 三件（design D4 回执；`Some` = 可 attach）。
     fn attach_handles(&self) -> Option<AttachOk> {
         let s = self.session.lock().expect("rpc session lock");
@@ -82,5 +113,66 @@ impl SessionIo for RpcSessionIo {
 
     fn as_any(&self) -> &dyn Any {
         self
+    }
+}
+
+/// `get_state` 回执 → idle 判定（design D5 的**单一收口**）。
+///
+/// `Ok` 按 `!isStreaming && !isCompacting` 推导；`Err`（超时 / transport 断 /
+/// 失败回执）与字段缺失、非 bool 一律 `None` —— 调用方据此保守弹框，
+/// 绝不静默中断在跑的轮次，也不在读路径上 panic。
+fn idle_from_reply(reply: Result<serde_json::Value, ClientError>) -> Option<bool> {
+    let state = reply.ok()?;
+    let streaming = state.get("isStreaming")?.as_bool()?;
+    let compacting = state.get("isCompacting")?.as_bool()?;
+    Some(!streaming && !compacting)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn ok(streaming: bool, compacting: bool) -> Result<serde_json::Value, ClientError> {
+        Ok(json!({"isStreaming": streaming, "isCompacting": compacting}))
+    }
+
+    /// design D5 推导口径：idle ⇔ 既不流式也不压缩。
+    #[test]
+    fn idle_from_state_covers_all_four_combinations() {
+        assert_eq!(idle_from_reply(ok(false, false)), Some(true), "双假 = idle");
+        assert_eq!(idle_from_reply(ok(true, false)), Some(false), "流式中 = 忙");
+        assert_eq!(idle_from_reply(ok(false, true)), Some(false), "压缩中 = 忙");
+        assert_eq!(idle_from_reply(ok(true, true)), Some(false), "双真 = 忙");
+    }
+
+    /// `get_state` 失败 / 超时 / 断链 → `None`（保守弹框），不得 panic。
+    /// 超时走的就是 `ClientError::Timeout` 这条臂，与 transport/失败回执同途。
+    #[test]
+    fn idle_from_reply_maps_every_failure_to_none() {
+        assert_eq!(idle_from_reply(Err(ClientError::Timeout)), None, "超时");
+        assert_eq!(
+            idle_from_reply(Err(ClientError::Transport("pump gone".into()))),
+            None,
+            "transport 断"
+        );
+        assert_eq!(
+            idle_from_reply(Err(ClientError::Response(json!({"error": "boom"})))),
+            None,
+            "失败回执"
+        );
+    }
+
+    /// 字段缺失 / 类型不对 → `None`（缺一不可猜，猜错就会静默中断）。
+    #[test]
+    fn idle_from_reply_requires_both_fields_as_bools() {
+        assert_eq!(idle_from_reply(Ok(json!({"isStreaming": false}))), None, "缺 compacting");
+        assert_eq!(idle_from_reply(Ok(json!({"isCompacting": false}))), None, "缺 streaming");
+        assert_eq!(idle_from_reply(Ok(json!({}))), None, "空对象");
+        assert_eq!(
+            idle_from_reply(Ok(json!({"isStreaming": "no", "isCompacting": false}))),
+            None,
+            "非 bool"
+        );
     }
 }

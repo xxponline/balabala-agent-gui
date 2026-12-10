@@ -26,16 +26,26 @@ use kameo::mailbox;
 use kameo::message::{Context, Message};
 
 use crate::contract::{
-    Attach, AttachOk, AttachReq, Close, CreateOk, CtrlOp, Create, Select, SessionId, SessionView,
+    Attach, AttachOk, AttachReq, Close, CreateOk, CtrlOp, Create, IsIdle, Select, SessionId,
+    SessionView,
 };
 use crate::pairing::TerminalSink;
 use crate::service::AgentService;
+use crate::session::IDLE_TIMEOUT;
 
 /// actor 信箱容量（asset `VM_MAILBOX_BOUND` 同款：容量即失败边界）。
 pub const VM_MAILBOX_BOUND: usize = 64;
 /// 控制 ask 死线（对齐旧 `route: request timed out` 语义，workspace
 /// `OP_TIMEOUT` 同款）。
 pub const OP_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// 关闭链 ask **专用**上界（change `graceful-session-close` design D3）。
+///
+/// 必须 **严格大于** `session::QUIT_TIMEOUT`（5s）：两者同大时 quit 顶满，
+/// 本 ask 会先判 `route: request timed out` 发出**假失败红条** —— 而 close
+/// 其实已生效（spec: Session control failure feedback 的"before taking
+/// effect"不成立）。其余控制 ask 仍用 [`OP_TIMEOUT`]。
+pub const CLOSE_TIMEOUT: Duration = Duration::from_secs(8);
 
 // ---- 效果消息（VM → 主线程 watcher）----
 
@@ -66,6 +76,10 @@ pub struct SessionsSnapshot {
     pub successes: Vec<CtrlOp>,
     /// Select 的在途目标 (D10 一步焦点竞态钉; 判决侧状态, 焦点执行归 surface)。
     pub pending_select: Option<SessionId>,
+    /// 关闭前 idle 查询回执（`Some((id, idle))` 待消费；`idle = None` =
+    /// 不可答 → **保守弹框**）。独立于 `successes` —— 查询是读不是控制操作，
+    /// 失败不得触发 `Session control failure feedback`（design D1）。
+    pub idle_for_close: Option<(SessionId, Option<bool>)>,
 }
 
 /// 单域 actor 通路计数（fail-fast 即败 + ask 截止命中；metrics 采样源）。
@@ -97,6 +111,12 @@ pub struct VmCreate {
 pub struct VmClose {
     pub id: SessionId,
     pub silent: bool,
+}
+/// 查询会话是否 idle（关闭前判定是否需征求中断同意；design D5）。
+/// 回执经 [`VmIdleForClose`] 自投落态，消费方 `take_idle_for_close` 拉取。
+#[derive(Clone)]
+pub struct VmIdle {
+    pub id: SessionId,
 }
 /// attach 配对登记（sink 强引用由壳侧 `sinks` 表持有, S2 RAII 同旧）。
 #[derive(Clone)]
@@ -142,6 +162,18 @@ pub enum Outcome {
     Close,
     Attach { id: SessionId, ok: AttachOk },
 }
+
+/// idle 查询回执（spawn 任务自投；**独立于 [`CtrlOutcome`]** —— 查询失败
+/// 不得产生红条，design D1）。
+#[derive(Clone)]
+pub struct VmIdleForClose {
+    pub id: SessionId,
+    pub idle: Option<bool>,
+}
+
+/// 取走 idle 查询回执（读到即清，二次取空）。
+#[derive(Clone)]
+pub struct VmTakeIdleForClose;
 
 // ---- actor 状态 ----
 
@@ -203,6 +235,7 @@ impl SessionsVM {
             attached: self.state.attached.clone(),
             successes: self.state.successes.clone(),
             pending_select: self.state.pending_select,
+            idle_for_close: self.state.idle_for_close,
         };
         self.shared.published.store(Some(Arc::new(snap)));
     }
@@ -362,7 +395,7 @@ impl Message<VmClose> for SessionsVM {
         let me = self.me.clone();
         let id = msg.id;
         let fut = async move {
-            let result = tokio::time::timeout(OP_TIMEOUT, agent.ask(Close(id))).await;
+            let result = tokio::time::timeout(CLOSE_TIMEOUT, agent.ask(Close(id))).await;
             let outcome = match result {
                 Ok(Ok(_)) => Ok(Outcome::Close),
                 Ok(Err(SendError::HandlerError(e))) => Err(e.0),
@@ -379,6 +412,59 @@ impl Message<VmClose> for SessionsVM {
         };
         let _guard = vm_runtime().enter();
         tokio::spawn(fut);
+    }
+}
+
+impl Message<VmIdle> for SessionsVM {
+    type Reply = ();
+    async fn handle(&mut self, msg: VmIdle, _ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        let id = msg.id;
+        // agent 缺位 = 不可答 —— 就地落态回 `None`（调用方保守弹框），
+        // 不 spawn、不发回执消息，避免依赖 `me` 的时序。
+        let Some(agent) = self.agent.clone() else {
+            self.state.idle_for_close = Some((id, None));
+            self.touch();
+            return;
+        };
+        let me = self.me.clone();
+        let fut = async move {
+            // 超时 / 路由失败一律折 `None` —— 与 rpc_io 侧 `idle_from_reply`
+            // 的失败折叠同途（design D5 保守口径）。
+            let idle = match tokio::time::timeout(IDLE_TIMEOUT, agent.ask(IsIdle(id))).await {
+                Ok(Ok(v)) => v,
+                Ok(Err(_)) | Err(_) => None,
+            };
+            let _ = me.tell(VmIdleForClose { id, idle }).try_send();
+        };
+        let _guard = vm_runtime().enter();
+        tokio::spawn(fut);
+    }
+}
+
+impl Message<VmIdleForClose> for SessionsVM {
+    type Reply = ();
+    async fn handle(
+        &mut self,
+        msg: VmIdleForClose,
+        _ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.state.idle_for_close = Some((msg.id, msg.idle));
+        self.touch();
+    }
+}
+
+impl Message<VmTakeIdleForClose> for SessionsVM {
+    type Reply = Option<(SessionId, Option<bool>)>;
+    async fn handle(
+        &mut self,
+        _msg: VmTakeIdleForClose,
+        _ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let out = self.state.idle_for_close.take();
+        if out.is_some() {
+            self.touch();
+        }
+        out
     }
 }
 
@@ -644,6 +730,13 @@ impl SessionsDomain {
         self.send(VmClose { id, silent: true })
     }
 
+    /// 关闭前查 idle（design D5；tell —— 回执经 [`Self::take_idle_for_close`]
+    /// 拉取，**不经 notice/成功回执**，避免误触失败红条）。
+    pub fn ask_idle(&self, id: SessionId) -> bool {
+        self.shared.c_op.fetch_add(1, Ordering::Relaxed);
+        self.send(VmIdle { id })
+    }
+
     /// attach 配对登记（壳起 sink 后投递; 强引用住壳侧 `sinks` 表, S2 同旧）。
     pub fn attach(&self, id: SessionId, sink: ActorRef<TerminalSink>) -> bool {
         self.shared.c_op.fetch_add(1, Ordering::Relaxed);
@@ -665,6 +758,11 @@ impl SessionsDomain {
     /// 取走控制成功回执（app 据此切 console tab）。
     pub fn take_successes(&self) -> Vec<CtrlOp> {
         self.ask_sync(VmDrainSuccesses).unwrap_or_default()
+    }
+
+    /// 取走 idle 查询回执（`Some((id, idle))`；读到即清，二次取空）。
+    pub fn take_idle_for_close(&self) -> Option<(SessionId, Option<bool>)> {
+        self.ask_sync(VmTakeIdleForClose).flatten()
     }
 
     /// 取走 Select 在途目标（成功回执后消费）。
@@ -962,5 +1060,208 @@ mod tests {
         );
         assert_eq!(dom.take_pending_select(), Some(created[0]), "D10 目标可取");
         agent.kill();
+    }
+
+    /// change `graceful-session-close` design D5/D1：
+    /// ① `ask_idle` → `VmIdleForClose` 回执**值正确**（idle / 忙都原样）；
+    /// ② 不可答（会话不在表）→ `idle = None`；
+    /// ③ **全程不产生 `CtrlOutcome`** —— 成功回执面与 notice 都为空
+    /// （查询是读不是控制操作，失败不得误触 `Session control failure
+    /// feedback` 红条）。
+    /// 驱动 = 快照轮询（非破坏读；`ask_sync` 的 `block_on` 不进 runtime 线程）。
+    #[test]
+    fn ask_idle_answers_value_and_produces_no_ctrl_outcome() {
+        let script = Arc::new(Mutex::new(crate::testkit::StubScript::default()));
+        let _guard = vm_runtime().enter();
+        let agent =
+            crate::service::spawn_bridged(crate::testkit::stub_factory(Arc::clone(&script)));
+        let dom = SessionsDomain::spawn(Some(agent.clone()));
+        drop(_guard);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let poll = |pred: &dyn Fn() -> bool, what: &str| {
+            while !pred() {
+                assert!(std::time::Instant::now() < deadline, "{what} 未达成");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+
+        // 建会话（create 成功会落 `CtrlOp::Create`，先清干净再断言零噪音）
+        assert!(dom.create(PathBuf::from("/p-idle")));
+        poll(
+            &|| !dom.snapshot().pending_attach_submit.is_empty(),
+            "create 落账",
+        );
+        let id = dom
+            .snapshot()
+            .pending_attach_submit
+            .iter()
+            .next()
+            .copied()
+            .expect("create 出 id");
+        let _ = dom.take_successes();
+
+        // ① idle = true
+        script.lock().expect("script").idle = Some(true);
+        assert!(dom.ask_idle(id), "ask_idle 应受理");
+        poll(&|| dom.snapshot().idle_for_close.is_some(), "idle 回执落态");
+        assert_eq!(
+            dom.take_idle_for_close(),
+            Some((id, Some(true))),
+            "① idle 值原样回执"
+        );
+
+        // ① 忙 = false
+        script.lock().expect("script").idle = Some(false);
+        assert!(dom.ask_idle(id), "ask_idle 应受理");
+        poll(&|| dom.snapshot().idle_for_close.is_some(), "忙回执落态");
+        assert_eq!(
+            dom.take_idle_for_close(),
+            Some((id, Some(false))),
+            "① 忙值原样回执"
+        );
+
+        // ② 会话不在表 → None
+        assert!(dom.ask_idle(sid(999_999)), "ask_idle 应受理");
+        poll(&|| dom.snapshot().idle_for_close.is_some(), "不可答回执落态");
+        assert_eq!(
+            dom.take_idle_for_close(),
+            Some((sid(999_999), None)),
+            "② 不在表 → None"
+        );
+
+        // ③ 零 CtrlOutcome、零 notice
+        assert!(
+            dom.take_successes().is_empty(),
+            "③ idle 查询不得产生 CtrlOutcome"
+        );
+        assert!(
+            dom.take_effects().is_empty(),
+            "③ idle 查询不得产生 notice"
+        );
+        agent.kill();
+    }
+
+    /// design D5 保守臂：agent 缺位（路由失败）与真超时同果 —— 都折
+    /// `None`，调用方据此弹框而非静默中断。
+    #[test]
+    fn ask_idle_maps_unreachable_agent_to_none() {
+        let dom = SessionsDomain::spawn(None);
+        assert!(dom.ask_idle(sid(1)), "ask_idle 应受理");
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while dom.snapshot().idle_for_close.is_none() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "不可答回执未落态"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            dom.take_idle_for_close(),
+            Some((sid(1), None)),
+            "agent 缺位 / 超时 / 路由失败 → None"
+        );
+        assert!(dom.take_successes().is_empty(), "不得产生 CtrlOutcome");
+        assert!(dom.take_effects().is_empty(), "不得产生 notice");
+    }
+
+    /// change `graceful-session-close` task 2.3：服务侧 idle → close **全链贯通**。
+    /// `ask_idle` 回执 → 发 `close` → 成功回执落账 → **投影移除该会话** →
+    /// 桩记录 `quit(force = false, QUIT_TIMEOUT)`（换底生效，非硬杀）。
+    /// 投影经 `Watch` 直订服务 push（与生产装配同路），故"投影变化"是真断言。
+    #[test]
+    fn idle_then_close_flows_end_to_end() {
+        let script = Arc::new(Mutex::new(crate::testkit::StubScript::default()));
+        let _guard = vm_runtime().enter();
+        let agent =
+            crate::service::spawn_bridged(crate::testkit::stub_factory(Arc::clone(&script)));
+        let dom = SessionsDomain::spawn(Some(agent.clone()));
+        drop(_guard);
+
+        // 投影直订（生产装配同路：服务 push → VmProjection → sessions_view）
+        let watcher = dom.clone();
+        vm_runtime().block_on(async {
+            agent
+                .ask(crate::contract::Watch {
+                    deliver: Arc::new(move |v: SessionView| {
+                        let _ = watcher.push_projection(v);
+                    }),
+                })
+                .await
+                .expect("watch 注册");
+        });
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let poll = |pred: &dyn Fn() -> bool, what: &str| {
+            while !pred() {
+                assert!(std::time::Instant::now() < deadline, "{what} 未达成");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let in_view = |id: SessionId, present: bool| {
+            let d = dom.clone();
+            move || {
+                d.snapshot()
+                    .sessions_view
+                    .as_ref()
+                    .is_some_and(|v| v.sessions.iter().any(|s| s.id == id) == present)
+            }
+        };
+
+        // 建会话并等投影在场
+        assert!(dom.create(PathBuf::from("/p-e2e")));
+        poll(
+            &|| !dom.snapshot().pending_attach_submit.is_empty(),
+            "create 落账",
+        );
+        let id = dom
+            .snapshot()
+            .pending_attach_submit
+            .iter()
+            .next()
+            .copied()
+            .expect("create 出 id");
+        let _ = dom.take_successes();
+        poll(&in_view(id, true), "投影已含该会话");
+
+        // idle 回执
+        script.lock().expect("script").idle = Some(true);
+        assert!(dom.ask_idle(id), "ask_idle 应受理");
+        poll(&|| dom.snapshot().idle_for_close.is_some(), "idle 回执落态");
+        assert_eq!(
+            dom.take_idle_for_close(),
+            Some((id, Some(true))),
+            "idle 值原样回执"
+        );
+
+        // close → 成功回执 + 投影移除 + quit 换底
+        assert!(dom.close(id), "close 应受理");
+        poll(
+            &|| dom.snapshot().successes.contains(&CtrlOp::Close),
+            "close 成功回执",
+        );
+        poll(&in_view(id, false), "投影移除该会话");
+        {
+            let s = script.lock().expect("script");
+            assert_eq!(s.shutdowns, 0, "不得硬杀 shutdown");
+            assert_eq!(
+                s.quits,
+                vec![(false, crate::session::QUIT_TIMEOUT.as_millis())],
+                "quit(force = false, QUIT_TIMEOUT)"
+            );
+        }
+        agent.kill();
+    }
+
+    /// change `graceful-session-close` design D3 超时配平：`CLOSE_TIMEOUT`
+    /// 必须**严格大于** `session::QUIT_TIMEOUT` —— 两者同大时 quit 顶满 5s，
+    /// close 的 ask 会先判 `route: request timed out` 发出**假失败红条**，
+    /// 而 close 其实已生效。本断言钉死这层依赖，防回归撞回去。
+    #[test]
+    fn close_timeout_strictly_exceeds_quit_timeout() {
+        assert!(
+            CLOSE_TIMEOUT > crate::session::QUIT_TIMEOUT,
+            "CLOSE_TIMEOUT ({CLOSE_TIMEOUT:?}) 必须严格大于 QUIT_TIMEOUT ({:?})",
+            crate::session::QUIT_TIMEOUT
+        );
     }
 }

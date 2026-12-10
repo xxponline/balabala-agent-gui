@@ -666,15 +666,86 @@ impl TerminalApp {
         }
     }
 
-    /// 用户点了某个 agent 的 "×": 经服务关闭 (ask; 关 active 后退位归服务
-    /// — spec: next remaining session; 失败 notice, spec delta 场景 1)。
+    /// 关闭前是否需征求中断同意（change `graceful-session-close` design D5
+    /// 三态的**纯判决** —— 无头可测；弹框外壳本身走 rfd 不测，见 design D2）。
+    ///
+    /// - 清单里没有该会话 / `Exited` → `false`：无可中断，直接关（失败走
+    ///   红条，与旧路径同位 —— 否则未知 id 会被问"要中断吗"）；
+    /// - `Some(true)` idle → `false`：零打扰；
+    /// - `Some(false)` 忙 / `None` 不可答 → `true`：**保守**弹框。
+    pub(crate) fn needs_interrupt_confirm(
+        status: Option<agent_service::contract::SessionStatus>,
+        idle: Option<bool>,
+    ) -> bool {
+        use agent_service::contract::SessionStatus;
+        match status {
+            None | Some(SessionStatus::Exited) => false,
+            Some(_) => idle != Some(true),
+        }
+    }
+
+    /// 用户点了某个 agent 的 "×" —— **先查 idle**（change
+    /// `graceful-session-close` design D5）：回执经泵入 [`Self::on_close_idle`]
+    /// 三态分派，非 idle / 不可答才弹框征求中断同意（spec: Interrupt
+    /// confirmation before closing a busy session）。投递即败与旧路径同位
+    /// 红条点名（spec: Session control failure feedback）。
     pub fn close_agent(&mut self, id: SessionId, cx: &mut Context<Self>) {
+        if !self.domains.sessions.ask_idle(id) {
+            self.domains.with_notice_mut(Some(&mut *cx), |vm| {
+                vm.notice = Some("关闭会话失败: route: target not available".to_string())
+            });
+        }
+    }
+
+    /// idle 回执三态分派（design D5）：`Exited` / idle → 直接关（零打扰）；
+    /// 忙 / **不可答** → 弹框（保守：宁可多问一次，绝不静默中断在跑的轮次）。
+    fn on_close_idle(&mut self, id: SessionId, idle: Option<bool>, cx: &mut Context<Self>) {
+        let status = self
+            .domains
+            .sessions_view()
+            .and_then(|v| v.sessions.iter().find(|s| s.id == id).map(|s| s.status));
+        if Self::needs_interrupt_confirm(status, idle) {
+            self.confirm_close(id, cx);
+        } else {
+            self.finish_close(id, cx);
+        }
+    }
+
+    /// 关闭执行体（`close_agent` 拆分后的原主体：经服务 ask 关闭；
+    /// 失败 notice 点名 —— spec delta 场景 1）。
+    fn finish_close(&mut self, id: SessionId, cx: &mut Context<Self>) {
         if self.domains.sessions.close(id) {
             self.kick_input_drain(cx);
         } else {
             self.domains.with_notice_mut(Some(&mut *cx), |vm| {
                 vm.notice = Some("关闭会话失败: route: target not available".to_string())
             });
+        }
+    }
+
+    /// 弹框**外壳**（design D2，沿用 `launcher::confirm_create` 惯例）：
+    /// 只管 rfd，判决副作用全在 [`Self::on_close_decision`]（无头可测）。
+    fn confirm_close(&mut self, id: SessionId, cx: &mut Context<Self>) {
+        let task = cx.spawn(async move |this, cx: &mut AsyncApp| {
+            let answer = rfd::AsyncMessageDialog::new()
+                .set_title("Interrupt and close?")
+                .set_description("This session is still running. Interrupt it and close?")
+                .set_level(rfd::MessageLevel::Warning)
+                .set_buttons(rfd::MessageButtons::YesNo)
+                .show()
+                .await;
+            let yes = matches!(answer, rfd::MessageDialogResult::Yes);
+            let _ = this.update(cx, |this, cx| this.on_close_decision(yes, id, cx));
+        });
+        self._dialog_task = Some(task);
+    }
+
+    /// 弹框**决策执行体**（rfd 之外的全部副作用 —— 无头可测）：
+    /// 确认 → 关闭；取消 → 会话与 active 投影**逐字不变**
+    /// （spec: Cancelling keeps the session）。
+    fn on_close_decision(&mut self, confirmed: bool, id: SessionId, cx: &mut Context<Self>) {
+        if confirmed {
+            self.finish_close(id, cx);
         }
     }
 
@@ -1557,6 +1628,13 @@ impl TerminalApp {
                 None
             };
             self.switch_console_tab(cx, target);
+            changed = true;
+        }
+        // 关闭前 idle 回执 → 三态分派 (change `graceful-session-close`
+        // design D5; 回执与投影两通道无序, 取件即本拍有事 —— 与
+        // take_successes 同拍次序, 不另开拍)
+        if let Some((id, idle)) = self.domains.take_idle_for_close() {
+            self.on_close_idle(id, idle, cx);
             changed = true;
         }
         // ---- embed change task 2.4: attach 流程 (design D4) ----
@@ -5830,6 +5908,193 @@ pub(crate) mod tests {
         );
 
         let _ = fs::remove_dir_all(&stub_dir);
+    }
+
+    // ---- change `graceful-session-close`：关闭链三态 + 中断确认 ----
+    // (spec: Manual session close / Interrupt confirmation before closing a
+    // busy session；design D2/D5。弹框外壳走 rfd 不测，只测判决与执行体。)
+
+    /// 关闭链测试的公共装配（task 3.1/3.2/3.3 三测共用）：hermetic
+    /// workspace + `.rpc_bin` 真 spawn + 投影就位。返回 (窗口, 实体, 会话 id)。
+    fn setup_close_session(
+        cx: &mut TestAppContext,
+        tag: &str,
+    ) -> (
+        gpui_kit::AnyWindowHandle,
+        gpui_kit::Entity<TerminalApp>,
+        agent_service::contract::SessionId,
+    ) {
+        cx.update(gpui_kit::init);
+        cx.executor().allow_parking();
+        let (handle, app_entity) = open_app(cx, fresh_history_path(), None);
+        app_entity.update(cx, |app, _cx| {
+            inject_test_workspace(app, tag);
+        });
+        let ws_path = cx.update(|cx| {
+            app_entity
+                .read(cx)
+                .domains
+                .workspace_of(None)
+                .workspace
+                .as_ref()
+                .unwrap()
+                .path
+                .clone()
+        });
+        fs::create_dir_all(&ws_path).unwrap();
+        let root = std::env::temp_dir().join(format!(
+            "{tag}-root-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let stub = write_selection_stub(&root);
+        fs::write(root.join(".rpc_bin"), stub.to_str().unwrap()).unwrap();
+        let (id, _) = test_sessions::create_session(cx, &app_entity, &root);
+        cx.run_until_parked();
+        (handle, app_entity, id)
+    }
+
+    /// 泵到投影不再含该会话（关闭链是两跳异步：idle 回执 → 分派 → ask）。
+    fn wait_session_gone(
+        cx: &mut TestAppContext,
+        app: &gpui_kit::Entity<TerminalApp>,
+        id: agent_service::contract::SessionId,
+    ) {
+        use std::time::Duration;
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            cx.run_until_parked();
+            app.update(cx, |app, cx| app.poll_sessions(cx));
+            let gone = cx.update(|cx| {
+                app.read(cx)
+                    .domains
+                    .sessions_view()
+                    .map(|v| v.sessions.iter().all(|s| s.id != id))
+                    .unwrap_or(true)
+            });
+            if gone {
+                break;
+            }
+            assert!(Instant::now() < deadline, "会话未被关闭: {id:?}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// task 3.1：三态判决表（design D5 纯函数，无头可测）。
+    /// `None`（不在清单）也必须**不弹** —— 否则未知 id 会被问"要中断吗"，
+    /// 且与 `Session control failure feedback` 的红条路径打架。
+    #[test]
+    fn close_gate_decides_three_states_without_prompt() {
+        use agent_service::contract::SessionStatus as St;
+        let cases: [(Option<St>, Option<bool>, bool, &str); 7] = [
+            (None, None, false, "不在清单 → 直接关 (失败走红条)"),
+            (Some(St::Exited), None, false, "Exited → 直接关"),
+            (Some(St::Running), Some(true), false, "idle → 零打扰"),
+            (Some(St::Running), Some(false), true, "忙 → 弹框"),
+            (Some(St::Running), None, true, "不可答 → 保守弹框"),
+            (Some(St::Starting), Some(true), false, "starting 且 idle → 直接关"),
+            (Some(St::Starting), None, true, "starting 不可答 → 保守弹框"),
+        ];
+        for (status, idle, want, what) in cases {
+            assert_eq!(
+                TerminalApp::needs_interrupt_confirm(status, idle),
+                want,
+                "{what}"
+            );
+        }
+    }
+
+    /// `None` 状态（不在清单）那一支的**真实分派**：直接关 → 失败走红条，
+    /// **不弹框**（若误走弹框分支，原生框会阻断红条 → 本测到点必红）。
+    #[gpui_kit::test]
+    fn close_gate_absent_session_closes_without_prompt(cx: &mut TestAppContext) {
+        use agent_service::contract::SessionId;
+        use std::time::Duration;
+        let (_handle, app, _id) = setup_close_session(cx, "close-absent");
+        app.update(cx, |app, cx| {
+            app.domains.notice.notice = None;
+            app.on_close_idle(SessionId(999_999), None, cx);
+        });
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            cx.run_until_parked();
+            app.update(cx, |app, cx| app.poll_sessions(cx));
+            let notice = cx.update(|cx| app.read(cx).domains.notice.notice.clone());
+            if notice
+                .as_deref()
+                .is_some_and(|n| n.contains("关闭会话失败"))
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "未知 id 应直接关并走红条 (不弹框)"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// spec 场景 "Idle session closes without a prompt"：idle 关闭零打扰 ——
+    /// `on_close_idle(..., Some(true))` 走直接关分支，全程不进弹框。
+    #[gpui_kit::test]
+    fn idle_close_skips_prompt_and_closes(cx: &mut TestAppContext) {
+        let (_handle, app, id) = setup_close_session(cx, "close-idle");
+        app.update(cx, |app, cx| app.on_close_idle(id, Some(true), cx));
+        wait_session_gone(cx, &app, id);
+    }
+
+    /// spec 场景 "Confirming interrupts and closes" + design D2 决策执行体
+    /// （rfd 之外的全部副作用 —— 无头可测）：确认 → 关闭。
+    #[gpui_kit::test]
+    fn close_decision_confirmed_closes_session(cx: &mut TestAppContext) {
+        let (_handle, app, id) = setup_close_session(cx, "close-yes");
+        app.update(cx, |app, cx| app.on_close_decision(true, id, cx));
+        wait_session_gone(cx, &app, id);
+    }
+
+    /// spec 场景 "Cancelling keeps the session"：取消 → 会话与 active
+    /// **逐字不变**、零 notice（spec: Interrupt confirmation … cancellation）。
+    #[gpui_kit::test]
+    fn close_decision_cancelled_keeps_session(cx: &mut TestAppContext) {
+        let (_handle, app, id) = setup_close_session(cx, "close-no");
+        let before = cx.update(|cx| {
+            app.read(cx)
+                .domains
+                .sessions_view()
+                .map(|v| (v.sessions.len(), v.active))
+        });
+        assert!(
+            before.is_some_and(|(_, active)| active.is_some()),
+            "前置: 会话在场且为 active"
+        );
+
+        app.update(cx, |app, cx| {
+            app.domains.notice.notice = None;
+            app.on_close_decision(false, id, cx);
+        });
+        cx.run_until_parked();
+        app.update(cx, |app, cx| app.poll_sessions(cx));
+        cx.run_until_parked();
+
+        let after = cx.update(|cx| {
+            app.read(cx)
+                .domains
+                .sessions_view()
+                .map(|v| (v.sessions.len(), v.active))
+        });
+        assert_eq!(
+            after, before,
+            "取消 → 会话与 active 逐字不变 (spec: Cancelling keeps the session)"
+        );
+        assert_eq!(
+            cx.update(|cx| app.read(cx).domains.notice.notice.clone()),
+            None,
+            "取消零 notice"
+        );
     }
 
     /// change agent-service task 3.2 (spec delta: Session control failure

@@ -2,9 +2,25 @@
 //! 具体实现（`RpcSessionIo` 后端）与测试桩可互换。
 
 use crate::contract::{SessionId, SessionStatus};
+use pi_shell_rs::rpc::QuitOutcome;
 use std::any::Any;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
+
+/// 优雅退出的等待上界（change `graceful-session-close` design D3）：
+/// 取上游默认 5s —— 覆盖秒级 `session_shutdown` 扩展钩子与 Windows
+/// 控制台关闭 ~5s 上限。
+///
+/// **必须严格小于 VM 侧的 `CLOSE_TIMEOUT`**：`Close` 的 ask 与本值同大时，
+/// quit 顶满 5s 会让 VM 先判 `route: request timed out` 发出**假失败红条**，
+/// 而 close 其实已生效（见 design D3）。
+pub const QUIT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// idle 查询的等待上界（design D5）：`get_state` 是轻量读，2s 足够。
+/// 超时 / 失败 / 字段缺失一律折成 `None` —— 读路径上不 panic，调用方按
+/// 保守口径走弹框。
+pub const IDLE_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// 三原子位活性观察快照（embed change task 2.6，design D6 徽章换源）：
 /// 上游 `RpcSession::liveness()` 的本仓投影——桩 / legacy 后端按各自
@@ -49,6 +65,30 @@ pub trait SessionIo: Send + Sync + 'static {
 
     /// 关闭（终止 embed 线程 + 杀 pi 子进程；幂等）。
     fn shutdown(&mut self);
+
+    /// 请求退出（change `graceful-session-close` D7）：`force = true` ≡
+    /// [`SessionIo::shutdown`]（立即强杀）；`force = false` 走优雅链
+    /// （abort → 清队 → 关 stdin → 等退出），到 `timeout` 自兜底强杀，
+    /// 返回四态回执供调用方确认"确实关掉了"。
+    ///
+    /// **默认实现不区分 force**：直接强杀并回 `KilledAfterTimeout`（与上游
+    /// `RpcClient::quit(force = true)` 同一回执）。生产后端 `RpcSessionIo`
+    /// 覆写为真优雅链；测试桩按需覆写以记录入参（design D7：三个实现者
+    /// 靠默认实现零改动即可编译）。
+    fn quit(&mut self, force: bool, timeout: Duration) -> QuitOutcome {
+        let _ = (force, timeout); // 默认后端无优雅链，入参仅占签名位
+        self.shutdown();
+        QuitOutcome::KilledAfterTimeout
+    }
+
+    /// agent 是否 idle（关闭前判定是否需征求中断同意，design D5）：
+    /// `Some(true)` = idle、`Some(false)` = 忙、`None` = **不可答**。
+    ///
+    /// 默认 `None`（桩 / 未接 rpc 的后端零改动）。`None` 在关闭链上按
+    /// **保守**处理 —— 走弹框征求同意，绝不静默中断在跑的轮次。
+    fn idle(&self) -> Option<bool> {
+        None
+    }
 
     /// attach 三件（embed change task 2.3, design D4 回执）：
     /// `None` = 不可 attach（测试桩/未接 rpc 的会话）——handler 显式 Err，

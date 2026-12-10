@@ -89,6 +89,14 @@ pub struct Create {
 /// 关闭会话（ask → `ControlResult<CloseOk>`；清场 typed 化 D6 的载具）。
 pub struct Close(pub SessionId);
 
+/// 会话 idle 查询（ask → `Option<bool>`；`None` = **不可答**）。
+///
+/// 关闭前判定是否需征求中断同意（change `graceful-session-close`
+/// design D5）。它是**读**不是控制操作：失败/超时一律折 `None`，
+/// **不得**走 `CtrlOutcome`/notice（否则误触 `Session control
+/// failure feedback` 红条）。
+pub struct IsIdle(pub SessionId);
+
 /// attach 配对登记（ask → `ControlResult<AttachOk>`）。
 pub struct Attach(pub AttachReq);
 
