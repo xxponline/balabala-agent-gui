@@ -129,6 +129,12 @@ impl MissiveHost for AppMissiveHost {
             .update(cx, |app, cx| app.close_right_dock(window, cx))
             .ok();
     }
+
+    fn open_missive(&self, id: i64, cx: &mut App) {
+        // 注入链（add-missive-chain-detail D4）：app 漏斗转达 detail 域 ——
+        // 面板只表达语义，链读/开签/去重全在域内。
+        self.app.update(cx, |app, _| app.open_missive_detail(id)).ok();
+    }
 }
 
 /// `WorkspaceOverviewPanel` 出站窄缝的 GUI 实现（change

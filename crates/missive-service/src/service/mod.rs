@@ -9,7 +9,8 @@
 //!
 //! - **写只在自身信箱顺序执行流**（kameo actor = 单写者逻辑执行流，无锁）；
 //! - 入站 = typed 消息：`OpCall`（六操作 + **嵌入式回执通道** oneshot）/
-//!   `GetState` ask / `WatchReq`、`SetWorkspaceReq` tell / `StoreDone`、
+//!   `GetState`、`GetChain` ask（链读 = `ctx.spawn` 延迟直答，走链在
+//!   `spawn_blocking` 内）/ `WatchReq`、`SetWorkspaceReq` tell / `StoreDone`、
 //!   `WorkspaceOpened` 自投；
 //! - 出站 = oneshot 直答（**corr/requester 台账对本域退役**）+
 //!   `MissivesChanged` tell（订阅者经 [`crate::contract::VmHandle`] 推口）；
@@ -48,9 +49,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::contract::{
-    ClaimReq, CompleteReq, CreateReq, DeleteReq, FinalizeReq, GetState, MissiveInfo,
-    MissiveSnapshot, MissivesChanged, OpCall, OpError, OpResult, SetWorkspaceReq, Status,
-    UpdateReq, VmHandle, WatchReq,
+    ChainResult, ClaimReq, CompleteReq, CreateReq, DeleteReq, FinalizeReq, GetChain, GetState,
+    MissiveInfo, MissiveSnapshot, MissivesChanged, OpCall, OpError, OpResult, SetWorkspaceReq,
+    Status, UpdateReq, VmHandle, WatchReq,
 };
 use crate::ops::ParsedRequest;
 use crate::store::{
@@ -60,6 +61,7 @@ use kameo::actor::{Actor, ActorRef, PreparedActor};
 use kameo::error::{ActorStopReason, Infallible};
 use kameo::mailbox;
 use kameo::message::{Context, Message};
+use kameo::reply::DelegatedReply;
 use tokio::sync::oneshot;
 
 /// 自投回环满载时的重试延时（asset 同款；仅故障注入路径能走到 ——
@@ -584,6 +586,42 @@ impl Message<GetState> for MissiveService {
     }
 }
 
+impl Message<GetChain> for MissiveService {
+    // kameo 0.22：链读走 `ctx.spawn` 延迟直答（change add-missive-chain-detail
+    // D1）—— handler 立即返回，走链在 `spawn_blocking` 内完成（spec:
+    // Message handler never blocks on storage），回执随 future 结算直答
+    // ask 调用方；调用方自持截止时限（D7）。
+    type Reply = DelegatedReply<Result<ChainResult, Infallible>>;
+    async fn handle(
+        &mut self,
+        msg: GetChain,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let Some(store) = self.store.clone() else {
+            // 未绑定工作区（注册从未到达 / 开库失败）—— 显式错误，不空显
+            return ctx.reply(Ok(Err(OpError::NoWorkspace)));
+        };
+        // 句柄在受理时克隆：读不改状态、无落地面 —— 回执反映受理时刻的
+        // 存储（工作区在途切换不产生旧态残留，只影响本次回执的新鲜度）。
+        let id = msg.id;
+        ctx.spawn(async move {
+            let outcome = tokio::task::spawn_blocking(move || {
+                let mut guard = match store.lock() {
+                    Ok(guard) => guard,
+                    Err(_) => return Err(OpError::Store("store lock poisoned".into())),
+                };
+                walk_chain(&mut **guard, id)
+            })
+            .await;
+            let result = match outcome {
+                Ok(result) => result,
+                Err(join) => Err(OpError::Store(format!("store task failed: {join}"))),
+            };
+            Ok(result)
+        })
+    }
+}
+
 impl Message<WatchReq> for MissiveService {
     type Reply = ();
     async fn handle(&mut self, msg: WatchReq, _ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
@@ -746,6 +784,56 @@ fn active_snapshot(store: &mut dyn MissiveStore) -> OpResult {
         finished: finished.into_iter().map(MissiveInfo::from).collect(),
         generation: 0,
     })
+}
+
+/// 两头走链（add-missive-chain-detail design D1）：从任意成员沿 `prev`
+/// 回溯到链头，再沿后继顺序走到链尾（线性链：每节点至多一个后继，
+/// `PredecessorHasSuccessor` 写时守卫）。只在 `spawn_blocking` 内、持锁
+/// 执行 —— handler 不碰存储。
+///
+/// 终止论证：插入时恒 `prev < id`（rowid 单调 + 前驱先存在）⇒ 回溯
+/// 严格递减；后继唯一 ⇒ 前向严格递增 —— 双向必达端点。单调校验兜底
+/// 外部篡改的存储（违例 = `Store` 显式错误，不死循环持锁）。
+fn walk_chain(store: &mut dyn MissiveStore, id: i64) -> ChainResult {
+    // 回溯收集到链头（自身缺失 = NotFound；祖先缺失 = PredecessorMissing）
+    let mut chain: Vec<MissiveInfo> = Vec::new();
+    let mut cursor = Some(id);
+    while let Some(cid) = cursor {
+        let Some(node) = store.get(cid).map_err(store_error)? else {
+            return Err(if chain.is_empty() {
+                OpError::NotFound(cid)
+            } else {
+                OpError::PredecessorMissing(cid)
+            });
+        };
+        if let Some(prev) = node.prev {
+            if prev >= node.id {
+                return Err(OpError::Store(format!(
+                    "chain predecessor {prev} of {cid} is not monotonic"
+                )));
+            }
+        }
+        cursor = node.prev;
+        chain.push(MissiveInfo::from(node));
+    }
+    chain.reverse(); // 链头在前（head → tail）
+
+    // 从链头沿后继补齐到尾（线性链：至多一个后继）
+    let mut tail = chain.last().expect("chain never empty").id;
+    while let Some(next) = store.successor_of(tail).map_err(store_error)? {
+        if next <= tail {
+            return Err(OpError::Store(format!(
+                "chain successor {next} of {tail} is not monotonic"
+            )));
+        }
+        let node = store
+            .get(next)
+            .map_err(store_error)?
+            .ok_or(OpError::NotFound(next))?;
+        chain.push(MissiveInfo::from(node));
+        tail = next;
+    }
+    Ok(chain)
 }
 
 impl From<Missive> for MissiveInfo {

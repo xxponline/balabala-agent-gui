@@ -10,7 +10,9 @@
 //!
 //! actor 通路（clean-batch design D5）：操作 = `OpCall`（嵌入式回执通道，
 //! D3 同款 —— 存储 offload 不阻塞信箱，spec "Message handler never blocks
-//! on storage"）；读视图 = `GetState` ask；订阅 = `WatchReq` 携 `VmHandle`
+//! on storage"）；读视图 = `GetState` ask；链整读 = `GetChain` ask
+//! （add-missive-chain-detail D1 —— `ctx.spawn` 延迟直答，走链在
+//! `spawn_blocking` 内，handler 不碰存储）；订阅 = `WatchReq` 携 `VmHandle`
 //! 推口；绑定 = `SetWorkspaceReq` tell。六个**操作 id** 是结构化调用面
 //! 的下拉键（非总线 kind）。
 
@@ -222,6 +224,24 @@ pub struct WatchReq {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GetState;
 
+/// 读整条链（ask，链中任意成员 id —— detail-content 链详情签的取链面，
+/// change add-missive-chain-detail design D1）。
+///
+/// 真 ask + `ctx.spawn` 延迟直答：链读要碰存储，handler 立即返回、走链在
+/// `spawn_blocking` 内完成（spec: Message handler never blocks on storage），
+/// 回执随 future 结算直答调用方 —— 调用方自持截止时限（`VM_ASK_TIMEOUT`
+/// 同款，detail-content design D7）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GetChain {
+    /// 链中任意成员 id（未知 id → [`OpError::NotFound`]）。
+    pub id: i64,
+}
+
+/// 链读回执：head→tail 有序全链（全字段记录、含活跃/已完成两面混态
+/// 成员），或显式错误（[`OpError::NotFound`] / [`OpError::NoWorkspace`] /
+/// [`OpError::Store`]）。链读零视图发布。
+pub type ChainResult = Result<Vec<MissiveInfo>, OpError>;
+
 /// 结构化操作调用（tell + **嵌入式回执通道**，clean-batch design D3/D5）：
 /// 存储 offload 期间信箱不阻塞（spec: Message handler never blocks on
 /// storage），结果经 `reply` oneshot 直答调用方（调用方自持截止时限）。
@@ -359,5 +379,70 @@ where
     fn push(&self, event: MissivesChanged) {
         // fail-fast: try_send 满即弃（快照单调，下一条必达 ⇒ 无旧态残留）
         let _ = self.tell(event).try_send();
+    }
+}
+
+// ---------- 契约面测试（change add-missive-chain-detail task 1.1） ----------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 链回执保持调用方给定的 head→tail 顺序与全字段记录。
+    #[test]
+    fn chain_receipt_preserves_order_and_fields() {
+        let head = MissiveInfo {
+            id: 1,
+            title: "head".into(),
+            content: "c1".into(),
+            from: Actor {
+                kind: ActorType::Agent,
+                id: "a".into(),
+            },
+            to: Actor {
+                kind: ActorType::User,
+                id: "u".into(),
+            },
+            status: Status::PhaseDone,
+            solution: None,
+            project: None,
+            prev: None,
+            created_at: 0,
+            updated_at: 0,
+        };
+        let tail = MissiveInfo {
+            id: 2,
+            title: "tail".into(),
+            status: Status::New,
+            prev: Some(1),
+            ..head.clone()
+        };
+        let chain: ChainResult = Ok(vec![head.clone(), tail]);
+        let chain = chain.expect("chain ok");
+        assert_eq!(chain.len(), 2);
+        assert_eq!(chain[0].id, 1, "head first");
+        assert_eq!(chain[1].id, 2, "tail last");
+        assert_eq!(chain[0].title, "head", "成员保留全字段");
+        assert_eq!(chain[1].prev, Some(1), "成员保留全字段");
+    }
+
+    /// 链读错误族归因文案（spec: fail explicitly —— 点名原因）。
+    #[test]
+    fn chain_error_attribution_display() {
+        assert_eq!(OpError::NotFound(7).to_string(), "missive 7 not found");
+        assert_eq!(OpError::NoWorkspace.to_string(), "no workspace bound");
+        assert_eq!(
+            OpError::Store("disk full".into()).to_string(),
+            "store failure: disk full"
+        );
+    }
+
+    /// `GetChain` 为轻量值消息（Clone/Copy/Debug/PartialEq，ask 链路可搬）。
+    #[test]
+    fn get_chain_is_a_lightweight_value_message() {
+        let a = GetChain { id: 42 };
+        let b = a;
+        assert_eq!(a, b);
+        assert_eq!(format!("{a:?}"), "GetChain { id: 42 }");
     }
 }

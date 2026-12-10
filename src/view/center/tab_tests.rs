@@ -297,7 +297,7 @@ fn closed_tab_can_be_reopened(cx: &mut TestAppContext) {
         |cx| {
             detail_of(&app, cx)
                 .snapshot()
-                .map(|s| !s.entries.contains_key(std::path::Path::new(&path)))
+                .map(|s| s.file_entry(std::path::Path::new(&path)).is_none())
                 .unwrap_or(true)
         },
         "关签撤域 entry (note_layout → VmUnwatch)",
@@ -858,6 +858,161 @@ fn md_rendered_view_renders_format(cx: &mut TestAppContext) {
     .expect("find");
     assert!(!in_rendered && in_source, "切换后源码视图元素在场 (3.2/4.1)");
     let _ = panel;
+    let _ = render(handle, cx);
+}
+
+// ---------- add-missive-chain-detail 4.2: MissiveChain 签族 ----------
+
+/// 链签队列在队数 (泵排水观测)。
+fn missive_opener_len(app: &gpui_kit::Entity<TerminalApp>, cx: &mut TestAppContext) -> usize {
+    cx.update(|cx| app.read(cx).domains.detail_opener.pending_missive_len())
+}
+
+/// 走全链路开链签 (4.1 漏斗 → 域受理 → 泵排水 → open_tab)。
+fn open_missive_in(cx: &mut TestAppContext, app: &gpui_kit::Entity<TerminalApp>, id: i64) {
+    let detail = detail_of(app, cx);
+    let opens0 = detail.counters().opens;
+    cx.update(|cx| app.update(cx, |app, _| app.open_missive_detail(id)));
+    wait_until(
+        cx,
+        |cx| detail_of(app, cx).counters().opens > opens0,
+        "VM 受理 open_missive",
+    );
+    wait_until(cx, |cx| missive_opener_len(app, cx) == 0, "链签队列排空");
+    cx.run_until_parked();
+}
+
+/// 链面板实体 (账本 → dock → 两跳 downcast, viewer_entity 同款)。
+fn chain_viewer_entity(
+    cx: &mut TestAppContext,
+    app: &gpui_kit::Entity<TerminalApp>,
+    key: &str,
+) -> gpui_kit::Entity<detail_content::view::missive::MissiveChainView> {
+    cx.update(|cx| {
+        let app = app.read(cx);
+        let panel_id = app
+            .tab_panel_id(crate::vm::tabs::TabKind::MissiveChain, key, cx)
+            .expect("账本登记链签");
+        let area = app.dock_area.read(cx);
+        let handle = area.panel(panel_id).expect("链签在 dock 中");
+        let wrapped = PanelHandle::of(handle).expect("panel_handle 包装");
+        wrapped
+            .panel()
+            .as_any()
+            .downcast_ref::<gpui_kit::Entity<detail_content::view::missive::MissiveChainView>>()
+            .expect("inner 是 Entity<MissiveChainView>")
+            .clone()
+    })
+}
+
+/// 关闭链签 (close_viewer 同款; 回写走 LayoutChanged 唯一回边)。
+fn close_chain(
+    cx: &mut TestAppContext,
+    handle: AnyWindowHandle,
+    app: &gpui_kit::Entity<TerminalApp>,
+    chain: gpui_kit::Entity<detail_content::view::missive::MissiveChainView>,
+) {
+    cx.update_window(handle, |_, window, cx| {
+        let area = app.read(cx).dock_area.clone();
+        area.update(cx, |area, cx| area.remove_panel(chain, window, cx));
+    })
+    .expect("update window");
+    cx.run_until_parked();
+}
+
+/// spec: Chain tab opens after the console —— 点行全链路开签: console
+/// 之后尾插即 active, console 仍钉首。
+#[gpui_kit::test]
+fn missive_chain_opens_after_console(cx: &mut TestAppContext) {
+    let (handle, app) = open_app(cx);
+    let (tabs0, _) = center_tabs(cx, &app);
+    assert_eq!(tabs0.len(), 1, "console only");
+
+    open_missive_in(cx, &app, 42);
+
+    let (tabs, active) = center_tabs(cx, &app);
+    assert_eq!(tabs.len(), 2, "console + chain tab");
+    assert_eq!(active, 1, "新签尾插即 activate");
+    assert_eq!(tabs[0], console_id(cx, &app), "console 仍钉首、可关性不变");
+    let registered = cx.update(|cx| {
+        let app = app.read(cx);
+        app.tab_panel_id(crate::vm::tabs::TabKind::MissiveChain, "42", cx)
+    });
+    assert!(registered.is_some(), "账本登记 MissiveChain:\"42\"");
+    let _ = render(handle, cx);
+}
+
+/// spec: Chain identity is namespaced from file paths —— 文件签与链签
+/// 并存不串签 (同串隔离的账本不变量在 tabs.rs 单测钉; 这里钉全链路
+/// 并存与独立身份)。
+#[gpui_kit::test]
+fn missive_chain_tab_coexists_with_file_tabs(cx: &mut TestAppContext) {
+    let (handle, app) = open_app(cx);
+    let path = write_temp_file("ns", "rs", "fn ns_probe() {}");
+    open_object_in(
+        cx,
+        handle,
+        &app,
+        OpenObject {
+            path: PathBuf::from(&path),
+            kind: AssetKind::File,
+        },
+    );
+    assert_eq!(center_tabs(cx, &app).0.len(), 2, "console + viewer");
+
+    open_missive_in(cx, &app, 7);
+
+    let (tabs, active) = center_tabs(cx, &app);
+    assert_eq!(
+        tabs.len(),
+        3,
+        "console + viewer + chain —— 两族并存不串签"
+    );
+    assert_eq!(active, 2, "链签尾插即 active, 文件签未被当同一签夺换");
+    let _ = render(handle, cx);
+}
+
+/// spec: Closing a chain tab removes its dedup entry —— 关签经回边撤域
+/// entry (关签即丢) + 账本摘除; 重开 = 全新 (重新受理、签再现)。
+#[gpui_kit::test]
+fn closed_chain_tab_can_be_reopened(cx: &mut TestAppContext) {
+    let (handle, app) = open_app(cx);
+    open_missive_in(cx, &app, 7);
+    assert_eq!(center_tabs(cx, &app).0.len(), 2, "开链签");
+
+    let chain = chain_viewer_entity(cx, &app, "7");
+    close_chain(cx, handle, &app, chain);
+    let (after_close, _) = center_tabs(cx, &app);
+    assert_eq!(after_close.len(), 1, "链签已关, 仅剩 console");
+
+    // 回边: 关签即丢域 entry (surface reconcile → close_missive)
+    wait_until(
+        cx,
+        |cx| {
+            detail_of(&app, cx)
+                .snapshot()
+                .map(|s| {
+                    !s.entries
+                        .contains_key(&detail_content::ObjectKey::Missive(7))
+                })
+                .unwrap_or(true)
+        },
+        "关签撤域 entry (回边 → close_missive)",
+    );
+    let members = cx.update(|cx| {
+        app.read(cx)
+            .tabs
+            .read(cx)
+            .members(crate::vm::tabs::Slot::Center)
+            .len()
+    });
+    assert_eq!(members, 1, "关签即账本摘除 (dedup 表随签离场)");
+
+    // 重开 = 全新 (entry 已在关签时撤除 → 重新受理立新 entry)
+    open_missive_in(cx, &app, 7);
+    let (after_reopen, active) = center_tabs(cx, &app);
+    assert_eq!(after_reopen.len(), 2, "摘表后同锚可重开 (spec: Reopen)");
+    assert_eq!(active, 1, "重开的签 active");
     let _ = render(handle, cx);
 }
 

@@ -15,8 +15,10 @@ use gpui_kit::{
 };
 
 use super::md::{MdView, ToggleMdView, ViewMode};
+use super::missive::MissiveChainView;
 use super::text::PureTextView;
-use crate::vm::{DetailDomain, QueueOpener};
+use crate::test_fixtures::{TempWorkspace, complete_missive, create_missive};
+use crate::vm::{DetailDomain, EntryState, ObjectKey, QueueOpener};
 use file_service::contract::FileChanged;
 use file_service::contract::FileEvent;
 
@@ -55,7 +57,47 @@ fn test_detail() -> DetailDomain {
             .expect("detail view test runtime")
     });
     let svc = file_service::spawn_service(rt.handle(), || {}).expect("spawn file-service");
-    DetailDomain::spawn(Some(svc), Arc::new(QueueOpener::new()))
+    DetailDomain::spawn(Some(svc), None, Arc::new(QueueOpener::new()))
+}
+
+/// 三链成员 id（head → mid → tail；mid = 中间开签点）。
+#[derive(Clone, Copy)]
+struct ChainIds {
+    head: i64,
+    mid: i64,
+}
+
+/// 真域 + 已绑书信服务 + 三链（A(PhaseDone) → B(PhaseDone) → C(new)）。
+/// 返回 `TempWorkspace` 由调用方保活（服务句柄与库目录随它）；同步测试
+/// 经 `block_on` 建链（测试线程不在 tokio 内）。
+fn test_detail_chain() -> (DetailDomain, TempWorkspace, ChainIds) {
+    static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+    let rt = RT.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .thread_name("detail-chain-view-test")
+            .build()
+            .expect("detail chain view test runtime")
+    });
+    let (ws, ids) = rt.block_on(async {
+        let ws = TempWorkspace::new(rt.handle()).await;
+        let head = create_missive(&ws.svc, None, "链头标题").await;
+        complete_missive(&ws.svc, head).await;
+        let mid = create_missive(&ws.svc, Some(head), "中段标题").await;
+        complete_missive(&ws.svc, mid).await;
+        // 尾节点（new）—— 只进链，id 不需断言（渲染侧按标题断言）
+        create_missive(&ws.svc, Some(mid), "尾段标题").await;
+        (
+            ws,
+            ChainIds {
+                head,
+                mid,
+            },
+        )
+    });
+    let detail = DetailDomain::spawn(None, Some(ws.svc.clone()), Arc::new(QueueOpener::new()));
+    (detail, ws, ids)
 }
 
 /// 跨线程等待（VM/服务在真实线程 —— run_until_parked + 真睡轮询，
@@ -86,7 +128,7 @@ fn wait_entry_state(
     wait_for(cx, move |_| {
         detail
             .snapshot()
-            .and_then(|s| s.entries.get(&path).map(|e| e.state.clone()))
+            .and_then(|s| s.file_entry(&path).map(|e| e.state.clone()))
             .is_some_and(|s| ok(&s))
     })
 }
@@ -539,5 +581,196 @@ fn loading_and_failed_render_pages(cx: &mut TestAppContext) {
         value.contains("fn pages()"),
         "Ready 内容页经域快照灌入 editor: {value:?}"
     );
+}
+
+// ================= task 3.1/3.2: missive chain viewer =================
+
+/// 以链面板为根开窗。
+fn open_chain_panel(
+    cx: &mut TestAppContext,
+    anchor: i64,
+    detail: DetailDomain,
+) -> (AnyWindowHandle, Entity<MissiveChainView>) {
+    cx.update(gpui_kit::init);
+    let (handle, view) = cx.update(|cx| {
+        gpui_kit::open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds {
+                    origin: Point::default(),
+                    size: size(px(800.), px(600.)),
+                })),
+                ..Default::default()
+            },
+            cx,
+            |window, cx| cx.new(|cx| MissiveChainView::new(anchor, detail, window, cx)),
+        )
+        .expect("open chain window")
+    });
+    cx.run_until_parked();
+    (handle, view)
+}
+
+/// 等链 entry 到某态。
+fn wait_chain_state(
+    cx: &mut TestAppContext,
+    detail: &DetailDomain,
+    anchor: i64,
+    ok: impl Fn(&EntryState) -> bool,
+) -> bool {
+    let detail = detail.clone();
+    wait_for(cx, move |_| {
+        detail
+            .snapshot()
+            .and_then(|s| {
+                s.entries
+                    .get(&ObjectKey::Missive(anchor))
+                    .map(|e| e.state.clone())
+            })
+            .is_some_and(|s| ok(&s))
+    })
+}
+
+/// entry 缺位 → 防御 Loading 页 + 占位标题（spec: loading state；
+/// design D6 落地前占位 `书信 #<id>`）。
+#[gpui_kit::test]
+fn chain_viewer_renders_loading_page_without_entry(cx: &mut TestAppContext) {
+    let detail = test_detail();
+    let (handle, view) = open_chain_panel(cx, 42, detail);
+    cx.executor().advance_clock(Duration::from_millis(200));
+    cx.run_until_parked();
+
+    let texts = render_texts(handle, &view, cx);
+    assert!(
+        texts.iter().any(|t| t.contains("加载中")),
+        "entry 缺位兜底 Loading 页: {texts:?}"
+    );
+    let title = cx.update(|cx| view.read(cx).title.clone());
+    assert_eq!(title.as_ref(), "书信 #42", "链未达占位标题");
+}
+
+/// 链全字段渲染（标题 / from→to / 状态 / 时间戳 / 正文）+ 只读
+/// （键入不变、无保存口 —— spec: All viewers are read-only）。
+#[gpui_kit::test]
+fn chain_viewer_renders_whole_chain_fields_readonly(cx: &mut TestAppContext) {
+    let (detail, _ws, ids) = test_detail_chain();
+    let (handle, view) = open_chain_panel(cx, ids.mid, detail.clone());
+    detail.open_missive(ids.mid);
+    assert!(
+        wait_chain_state(cx, &detail, ids.mid, |s| matches!(
+            s,
+            EntryState::Ready
+        )),
+        "链落地"
+    );
+
+    let texts = render_texts(handle, &view, cx);
+    // 三节点标题全在场（head → tail）
+    for t in ["链头标题", "中段标题", "尾段标题"] {
+        assert!(
+            texts.iter().any(|x| x.contains(t)),
+            "节点标题 {t} 在场: {texts:?}"
+        );
+    }
+    // from → to
+    assert!(
+        texts.iter().any(|x| x.contains("agent:agent-1 → user:user-1")),
+        "from→to 在场: {texts:?}"
+    );
+    // 状态（两面混态：mid = PhaseDone、tail = new）
+    assert!(
+        texts.iter().any(|x| x.contains("PhaseDone · 创建")),
+        "历史面状态在场: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|x| x.contains("new · 创建")),
+        "行动面状态在场: {texts:?}"
+    );
+    // 时间戳
+    assert!(
+        texts.iter().any(|x| x.contains("创建") && x.contains("更新")),
+        "时间戳在场: {texts:?}"
+    );
+    // 正文
+    assert!(
+        texts.iter().any(|x| x.contains("中段标题 content")),
+        "正文在场: {texts:?}"
+    );
+    // 无保存口（spec: no save affordance）
+    assert!(
+        !texts
+            .iter()
+            .any(|t| t.contains("保存") || t.contains("save") || t.contains("Save")),
+        "不得有保存控件: {texts:?}"
+    );
+
+    // 键入不改快照（spec: typed characters SHALL NOT modify content）
+    let before = render_texts(handle, &view, cx);
+    let focus = cx.update(|cx| view.read(cx).focus_handle(cx));
+    cx.update_window(handle, |_, window, cx| {
+        focus.clone().focus(window, cx);
+    })
+    .expect("focus");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        let mut scope = window.within("missive-chain-pane");
+        scope.input("HACKED", cx);
+    })
+    .expect("input");
+    cx.run_until_parked();
+    let after = render_texts(handle, &view, cx);
+    assert_eq!(after, before, "只读：键入后快照不变");
+}
+
+/// 取链失败 → 错误页点名原因（spec: A failed chain request shows the
+/// reason —— 绝不伪装空内容）。
+#[gpui_kit::test]
+fn chain_viewer_shows_error_page_on_failed_fetch(cx: &mut TestAppContext) {
+    let detail = test_detail(); // missive 服务缺位
+    let (handle, view) = open_chain_panel(cx, 7, detail.clone());
+    detail.open_missive(7);
+    assert!(
+        wait_chain_state(cx, &detail, 7, |s| matches!(
+            s,
+            EntryState::Failed { .. }
+        )),
+        "必须落 Failed"
+    );
+    let texts = render_texts(handle, &view, cx);
+    assert!(
+        texts
+            .iter()
+            .any(|t| t.contains("无法显示书信链") && t.contains("书信服务未就绪")),
+        "错误页点名原因: {texts:?}"
+    );
+}
+
+/// 标题两阶段：占位 `书信 #<id>` → 链头标题（spec/design D6 —— 邮件线程
+/// subject 语义）。
+#[gpui_kit::test]
+fn chain_title_lands_head_title_after_chain(cx: &mut TestAppContext) {
+    let (detail, _ws, ids) = test_detail_chain();
+    let (handle, view) = open_chain_panel(cx, ids.head, detail.clone());
+
+    // 链未取：占位标题
+    let _ = render_texts(handle, &view, cx);
+    let placeholder = cx.update(|cx| view.read(cx).title.clone());
+    assert_eq!(
+        placeholder.as_ref(),
+        format!("书信 #{}", ids.head),
+        "链未达占位"
+    );
+
+    // 开签取链 → 标题落链头
+    detail.open_missive(ids.head);
+    assert!(
+        wait_chain_state(cx, &detail, ids.head, |s| matches!(
+            s,
+            EntryState::Ready
+        )),
+        "链落地"
+    );
+    let _ = render_texts(handle, &view, cx);
+    let landed = cx.update(|cx| view.read(cx).title.clone());
+    assert_eq!(landed.as_ref(), "链头标题", "标题 = 链头标题");
 }
 

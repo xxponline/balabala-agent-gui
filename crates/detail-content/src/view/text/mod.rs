@@ -81,10 +81,10 @@ impl PureTextView {
     /// Loading/Failed 不动 editor（渲染层按 entry 状态换页）。
     fn sync_content(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let snap = self.detail.snapshot();
-        let Some(entry) = snap.as_ref().and_then(|s| s.entries.get(&self.path)) else {
+        let Some(entry) = snap.as_ref().and_then(|s| s.file_entry(&self.path)) else {
             return;
         };
-        let Some(content) = entry.content.clone() else {
+        let Some(content) = entry.file_content() else {
             return; // Loading / Failed：内容位空，不动 editor
         };
         if self.applied.as_ref() == Some(&content) {
@@ -103,7 +103,7 @@ impl PureTextView {
     fn entry_state(&self) -> EntryState {
         self.detail
             .snapshot()
-            .and_then(|s| s.entries.get(&self.path).map(|e| e.state.clone()))
+            .and_then(|s| s.file_entry(&self.path).map(|e| e.state.clone()))
             .unwrap_or(EntryState::Loading {
                 handle: None,
                 pct: 0,

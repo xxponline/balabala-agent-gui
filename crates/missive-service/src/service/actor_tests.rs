@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::contract::{
-    Actor, ActorType, CompleteReq, CreateReq, GetState, MissivesChanged, OpCall,
-    OpError, PushPort, SetWorkspaceReq, VmHandle, WatchReq,
+    Actor, ActorType, CompleteReq, CreateReq, GetChain, GetState, MissiveSnapshot,
+    MissivesChanged, OpCall, OpError, PushPort, SetWorkspaceReq, Status, VmHandle, WatchReq,
 };
 use crate::ops::ParsedRequest;
 use crate::service::{Fill, Gate, MissiveService, SERVICE_MAILBOX_BOUND};
@@ -310,4 +310,105 @@ async fn workspace_bind_offload_lands() {
 
     let _ = std::fs::remove_file(crate::store::store_path(&dir));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---------------- 链读（change add-missive-chain-detail task 1.2） ----------------
+
+/// 带 `prev` 的创建请求（链构造用）。
+fn create_prev(title: &str, prev: Option<i64>) -> CreateReq {
+    CreateReq {
+        prev,
+        ..create_req(title)
+    }
+}
+
+/// 发一个操作并等待回执（超时即失败，不挂死）。
+async fn op_snapshot(me: &ActorRef<MissiveService>, req: ParsedRequest) -> MissiveSnapshot {
+    let rx = call_op(me, req);
+    let result = tokio::time::timeout(Duration::from_secs(5), rx)
+        .await
+        .expect("回执在截止内")
+        .expect("回执通道在");
+    result.expect("操作被受理")
+}
+
+/// 一次链读 ask（超时/传输失败即失败，不挂死）。
+async fn ask_chain(me: &ActorRef<MissiveService>, id: i64) -> crate::contract::ChainResult {
+    tokio::time::timeout(Duration::from_secs(5), me.ask(GetChain { id }))
+        .await
+        .expect("链读在截止内")
+        .expect("链读 ask 可达")
+}
+
+/// spec: Chain reads reply the whole chain in order —— 从中间成员取链：
+/// head→tail 有序、全字段、两面混态成员齐；链读期间订阅者零消息。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn chain_read_replies_whole_chain_in_order() {
+    let me = spawn_with(Box::new(SqliteStore::open_in_memory().expect("memory db")));
+    let p = probe();
+    me.tell(WatchReq {
+        vm: VmHandle(p.clone()),
+    })
+    .try_send()
+    .expect("握手必达");
+    assert!(wait_until(|| probe_count(&p) >= 1, 5).await, "握手先推当前快照");
+
+    // A(PhaseDone) → B(PhaseDone) → C(new)：前驱出历史面、尾在行动面。
+    let a = op_snapshot(&me, ParsedRequest::Create(create_prev("head", None)))
+        .await
+        .missives[0]
+        .id;
+    op_snapshot(&me, ParsedRequest::Complete(CompleteReq { id: a })).await;
+    let b = op_snapshot(&me, ParsedRequest::Create(create_prev("mid", Some(a))))
+        .await
+        .missives[0]
+        .id;
+    op_snapshot(&me, ParsedRequest::Complete(CompleteReq { id: b })).await;
+    let c = op_snapshot(&me, ParsedRequest::Create(create_prev("tail", Some(b))))
+        .await
+        .missives[0]
+        .id;
+
+    // 链读零发布：清空探针后再取链。
+    p.0.lock().expect("probe poisoned").clear();
+
+    let chain = ask_chain(&me, b).await.expect("中间成员取链必达");
+    assert_eq!(
+        chain.iter().map(|m| m.id).collect::<Vec<_>>(),
+        vec![a, b, c],
+        "head→tail 有序"
+    );
+    assert_eq!(chain[0].title, "head", "全字段保留");
+    assert_eq!(chain[1].title, "mid", "全字段保留");
+    assert_eq!(chain[2].prev, Some(b), "全字段保留");
+    assert_eq!(chain[0].status, Status::PhaseDone, "前驱在历史面");
+    assert_eq!(chain[2].status, Status::New, "尾在行动面 —— 两面混态");
+
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert_eq!(probe_count(&p), 0, "链读期间订阅者零消息");
+}
+
+/// spec: Chain reads fail explicitly —— 未绑工作区回 NoWorkspace、未知 id
+/// 回 NotFound，均点名原因、不返回部分链。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn chain_read_failures_are_explicit() {
+    // 未绑工作区（裸 actor，无存储）
+    let pair = mailbox::bounded::<MissiveService>(SERVICE_MAILBOX_BOUND);
+    let prepared = PreparedActor::new(pair);
+    let me = prepared.actor_ref().clone();
+    let svc = MissiveService::new().with_self_ref(me.clone());
+    let _join = prepared.spawn(svc);
+    let chain = ask_chain(&me, 1).await;
+    assert_eq!(
+        chain.expect_err("未绑工作区必须显式报错"),
+        OpError::NoWorkspace
+    );
+
+    // 已绑工作区但 id 不存在
+    let me = spawn_with(Box::new(SqliteStore::open_in_memory().expect("memory db")));
+    let chain = ask_chain(&me, 999).await;
+    assert_eq!(
+        chain.expect_err("未知 id 必须显式报错"),
+        OpError::NotFound(999)
+    );
 }

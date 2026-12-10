@@ -422,11 +422,13 @@ impl TerminalApp {
                         .timer(Duration::from_millis(DETAIL_WAKE_INTERVAL_MS))
                         .await;
                     let pending = opener.take_pending();
-                    if pending.is_empty() {
+                    let pending_missive = opener.take_pending_missives();
+                    if pending.is_empty() && pending_missive.is_empty() {
                         continue;
                     }
                     let _ = this.update(cx, |app, cx| {
                         app.enqueue_detail_opens(pending, cx);
+                        app.enqueue_missive_opens(pending_missive, cx);
                     });
                 }
             })
@@ -1390,6 +1392,12 @@ impl TerminalApp {
         self.open_tab(kind, key, window, cx);
     }
 
+    /// 打开书信链签（add-missive-chain-detail D4：面板点击缝的 app 漏斗 ——
+    /// 只转达轻量锚 id；链读/开签/一链一签去重全在 detail 域内）。
+    pub fn open_missive_detail(&self, id: i64) {
+        self.domains.detail.open_missive(id);
+    }
+
     /// 开签口排水（detail_wake 泵调用）：队列项 → `open_tab`（唯一开签
     /// 实现不旁路；defer + with_window 取窗 —— close_tab 同款租约纪律）。
     fn enqueue_detail_opens(
@@ -1405,6 +1413,24 @@ impl TerminalApp {
                 app.with_window(entity_id, move |window, cx| {
                     let _ = app_entity.update(cx, |app, cx| {
                         app.open_tab(crate::vm::tabs::TabKind::File, key, window, cx);
+                    });
+                });
+            });
+        }
+    }
+
+    /// 链签开签口排水（同泵同拍；add-missive-chain-detail D6）：锚 id →
+    /// `open_tab(MissiveChain)`（唯一开签实现不旁路；defer + with_window
+    /// 取窗 —— 与文件臂同款租约纪律）。
+    fn enqueue_missive_opens(&mut self, pending: Vec<i64>, cx: &mut Context<Self>) {
+        for anchor in pending {
+            let key = anchor.to_string();
+            let app_entity = cx.entity();
+            let entity_id = cx.entity().entity_id();
+            cx.defer(move |app| {
+                app.with_window(entity_id, move |window, cx| {
+                    let _ = app_entity.update(cx, |app, cx| {
+                        app.open_tab(crate::vm::tabs::TabKind::MissiveChain, key, window, cx);
                     });
                 });
             });

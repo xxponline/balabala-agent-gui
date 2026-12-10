@@ -7,6 +7,10 @@ edition.workspace = true
 # change detail-content-file-service design D9: 依赖单向 detail-content →
 # file-service（contract 五动词 + FileService actor 句柄）。
 file-service = { path = "../file-service" }
+# add-missive-chain-detail design D7: 依赖单向 detail-content →
+# missive-service（GetChain 读面 + MissiveInfo 链回执；file-service 同款
+# 先例 —— 不复制 DTO、不下沉 contracts crate）。
+missive-service = { path = "../missive-service" }
 # vm 块: kameo 域 actor（asset 模板；features 与 workspace 统一 TypeId 纪律）
 kameo = "0.22.2"
 tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"] }

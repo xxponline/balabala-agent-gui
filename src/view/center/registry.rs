@@ -1,6 +1,6 @@
 //! 签族注册表 (task 3.1, design D8/D19; specs/center-tabs)。
 //!
-//! 取代旧打开系统的 `HANDLERS` 静态表 (目录已随 3.9 退役): **八族一条 `KindMeta`
+//! 取代旧打开系统的 `HANDLERS` 静态表 (目录已随 3.9 退役): **九族一条 `KindMeta`
 //! 行**, 槽位/钉死/认领/建面全在此 (3.9 后 pdm 目录整体退役, handler 结构
 //! 并入本模块)。**注册表是实体字段非 static** —— 测试可注入自己的表,
 //! 互不串扰 (静态表的前科: 进程级共享注册表让并发测试互相踩)。
@@ -55,13 +55,13 @@ pub struct KindMeta {
     pub build: Builder,
 }
 
-/// 实体字段版注册表 (构造期 `builtin` 装八族)。
+/// 实体字段版注册表 (构造期 `builtin` 装九族)。
 pub struct TabRegistry {
     metas: Vec<KindMeta>,
 }
 
 impl TabRegistry {
-    /// 八族全表。**认领顺序与退役前的 `HANDLERS` 一致** (rust → lua → md
+    /// 九族全表。**认领顺序与退役前的 `HANDLERS` 一致** (rust → lua → md
     /// 现并为一族 `File`, 族内按扩展名分支建面, 判定逐字同今); 其余族的
     /// 表内顺序只影响 `metas()` 枚举, 不影响行为 (各族互不认领)。
     pub fn builtin() -> Self {
@@ -116,6 +116,15 @@ impl TabRegistry {
                 pinned: false,
                 claims: |_| false,
                 build: build_missives,
+            },
+            KindMeta {
+                // add-missive-chain-detail D6: id 直开族 (DebugSection 同款
+                // —— 不经 OpenObject 认领), 中槽可关。
+                kind: TabKind::MissiveChain,
+                slot: Slot::Center,
+                pinned: false,
+                claims: |_| false,
+                build: build_missive_chain,
             },
         ];
         #[cfg(debug_assertions)]
@@ -263,6 +272,26 @@ fn build_debug_section(
     Some(built(panel))
 }
 
+/// MissiveChain: spec.key = 锚 id 十进制串; id 直开 (不经 OpenObject
+/// 认领)。构造期零取链 —— 链经 `DetailDomain` 快照落地 (task 3.1 同纪律)。
+fn build_missive_chain(
+    this: &mut TabSurface,
+    spec: &TabKey,
+    window: &mut Window,
+    cx: &mut gpui_kit::Context<TabSurface>,
+) -> Option<BuiltPanel> {
+    let anchor: i64 = spec.key.parse().ok()?;
+    let detail = this
+        .handles
+        .detail
+        .clone()
+        .expect("装配期注入 detail 句柄 (spec R2; 两态同注入)");
+    let panel = cx.new(|cx| {
+        detail_content::view::missive::MissiveChainView::new(anchor, detail, window, cx)
+    });
+    Some(built(panel))
+}
+
 // pinned/boot 三族: 建面 = 交回启动期实体 (surface 构造期存好的 boot
 // 句柄; 换底后的 console 由 rebind 重绑, build 不参与)。
 
@@ -316,10 +345,11 @@ mod tests {
         assert!(reg.claim(&obj("/a/b.rs", AssetKind::Dir)).is_none());
     }
 
-    /// 八族齐挂、槽位与 pinned 定案就位 (Console 唯一 pinned;
-    /// AssetTree/Missives 在右槽; DebugSection 随 cfg 存在)。
+    /// 九族齐挂、槽位与 pinned 定案就位 (Console 唯一 pinned;
+    /// AssetTree/Missives 在右槽; MissiveChain 中槽; DebugSection 随 cfg
+    /// 存在)。
     #[test]
-    fn builtin_registers_all_eight_families() {
+    fn builtin_registers_all_families() {
         let reg = TabRegistry::builtin();
         for kind in [
             TabKind::Console,
@@ -330,6 +360,7 @@ mod tests {
             TabKind::SolutionForm,
             TabKind::AssetTree,
             TabKind::Missives,
+            TabKind::MissiveChain,
         ] {
             let m = reg.meta(kind).unwrap_or_else(|| panic!("{kind:?} 已注册"));
             match kind {
@@ -340,5 +371,15 @@ mod tests {
             }
             assert_eq!(m.pinned, matches!(kind, TabKind::Console), "Console 唯一钉死");
         }
+    }
+
+    /// MissiveChain 是 id 直开族 (claims 恒 false —— 不经 OpenObject)。
+    #[test]
+    fn missive_chain_family_is_id_direct() {
+        let reg = TabRegistry::builtin();
+        let m = reg.meta(TabKind::MissiveChain).expect("已注册");
+        assert!(!(m.claims)(&obj("/a/42", AssetKind::File)), "不经认领管线");
+        assert_eq!(m.slot, Slot::Center, "中槽");
+        assert!(!m.pinned, "可关");
     }
 }

@@ -42,7 +42,8 @@ impl Slot {
 /// 与壳侧签族注册表 (`KindMeta`) 一对一; `Console` = pinned (三重含义
 /// 见 3.1 注册表注释)。变体即"今天开签链路的点名":File (editor 三 handler)
 /// / DebugSection / ConfigPanel (settings) / LogViewer / SolutionForm
-/// (配置签) / AssetTree / Missives / Console。
+/// (配置签) / AssetTree / Missives / MissiveChain (书信链详情签, id 直开)
+/// / Console。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum TabKind {
     File,
@@ -52,14 +53,16 @@ pub enum TabKind {
     SolutionForm,
     AssetTree,
     Missives,
+    MissiveChain,
     Console,
 }
 
 /// 成员键 (D8): `{ kind, key }` —— **不含槽位、不含句柄**。
 ///
 /// `key` = 族内身份字符串 (File = 绝对路径 lossy; DebugSection/
-/// ConfigPanel = 节 id; Console/AssetTree/Missives = 固定名)。族前缀
-/// 天然隔离: `File:"/a"` 与 `DebugSection:"/a"` 是两个成员。
+/// ConfigPanel = 节 id; MissiveChain = 锚 id 十进制串; Console/AssetTree/
+/// Missives = 固定名)。族前缀天然隔离: `File:"/a"` 与 `DebugSection:"/a"`
+/// 是两个成员, `MissiveChain:"42"` 与 `File:"42"` 亦然。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TabKey {
     pub kind: TabKind,
@@ -196,6 +199,24 @@ pub fn apply_to_site(present: &[TabKey], edits: &[TabEdit]) -> Vec<TabKey> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// add-missive-chain-detail spec: Chain identity is namespaced from
+    /// file paths —— 族前缀隔离: 同串不同族 = 两个成员 (MissiveChain:"42"
+    /// ≠ File:"42"); 同族同键仍去重。
+    #[test]
+    fn chain_key_is_namespaced_from_file_key() {
+        let mut vm = TabsVM::default();
+        assert!(vm.open(Slot::Center, TabKey::new(TabKind::File, "42")));
+        assert!(
+            vm.open(Slot::Center, TabKey::new(TabKind::MissiveChain, "42")),
+            "同串不同族必须是两个成员"
+        );
+        assert_eq!(vm.members(Slot::Center).len(), 2);
+        assert!(
+            !vm.open(Slot::Center, TabKey::new(TabKind::MissiveChain, "42")),
+            "同族同键仍去重"
+        );
+    }
 
     /// 3.3 验收面①: 现场已一致 → plan == [] (零 dock 调用的判据)。
     #[test]

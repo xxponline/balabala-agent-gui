@@ -21,6 +21,8 @@ struct FakeHost {
     open: AtomicBool,
     snapshot: Mutex<Option<MissiveSnapshot>>,
     closed: Mutex<usize>,
+    /// 点行记录（add-missive-chain-detail task 4.1：open 意图序）。
+    opens: Mutex<Vec<i64>>,
 }
 
 impl FakeHost {
@@ -29,6 +31,7 @@ impl FakeHost {
             open: AtomicBool::new(open),
             snapshot: Mutex::new(None),
             closed: Mutex::new(0),
+            opens: Mutex::new(Vec::new()),
         }
     }
 
@@ -50,6 +53,10 @@ impl MissiveHost for FakeHost {
 
     fn close_right_dock(&self, _window: &mut gpui_kit::Window, _cx: &mut App) {
         *lock(&self.closed) += 1;
+    }
+
+    fn open_missive(&self, id: i64, _cx: &mut App) {
+        lock(&self.opens).push(id);
     }
 }
 
@@ -302,5 +309,49 @@ fn finished_only_view_skips_the_empty_state(cx: &mut TestAppContext) {
     assert!(
         !texts.iter().any(|t| t == "no active missives"),
         "empty state not shown while history rows exist: {texts:?}"
+    );
+}
+
+/// 4.1（spec: Activating a row opens the missive chain detail / Activation
+/// performs no service operation）：点行 = 一个 open 意图（锚 = 行 id）；
+/// 激活不改面板显示；活跃行与已完成行同权。
+#[gpui_kit::test]
+fn row_click_opens_chain_detail_without_panel_changes(cx: &mut TestAppContext) {
+    let (handle, panel, host) = open_panel(cx, true);
+    host.set(MissiveSnapshot {
+        missives: vec![missive(1, "clickable", Status::New)],
+        finished: vec![missive(2, "old work", Status::Done)],
+        generation: 1,
+    });
+    let before = render_texts(handle, cx);
+    assert!(before.iter().any(|t| t == "clickable"), "{before:?}");
+
+    // 点活跃行 → 窄缝收到 open 意图
+    cx.update_window(handle, |_, window, cx| window.click("missive-row-1", cx))
+        .expect("click active row");
+    cx.run_until_parked();
+    assert_eq!(
+        *lock(&host.opens),
+        vec![1],
+        "点行 = 一个 open 意图（锚 = 行 id）"
+    );
+
+    // 激活不改面板显示（行列表/状态原样）
+    let after = render_texts(handle, cx);
+    assert_eq!(after, before, "行列表与状态零变化");
+
+    // 已完成行同权（开 toggle 后点历史行）
+    cx.update_window(handle, |_, _window, cx| {
+        panel.update(cx, |panel, cx| panel.toggle_finished(cx));
+    })
+    .expect("toggle on");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| window.click("missive-row-2", cx))
+        .expect("click finished row");
+    cx.run_until_parked();
+    assert_eq!(
+        *lock(&host.opens),
+        vec![1, 2],
+        "已完成行同权可点"
     );
 }

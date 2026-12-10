@@ -2,19 +2,20 @@
 
 ## Purpose
 
-Owns file detail content: which files the domain claims and opens, long-term
-content held in the domain model rather than in views or the file service,
-the load/dirty/failed lifecycle, the external-change chrome, and the two
-read-only viewers (text and markdown) with their mode toggle.
+Owns detail object content: which objects the domain claims and opens —
+files and missive chains —, long-term content held in the domain model rather
+than in views or the backing services, the load/dirty/failed lifecycle, the
+external-change chrome, and the three read-only viewers (text, markdown, and
+missive chain) with the text/markdown mode toggle.
 
 ## Requirements
 
 ### Requirement: Content data lives in the domain model
 
-The detail content domain SHALL hold each opened file's content long-term in
-its view-model after a successful read. Views SHALL render only from
-domain-held content and SHALL NOT read storage themselves. When a file's tab
-closes, the domain SHALL drop that file's content.
+The detail content domain SHALL hold each opened object's content long-term in
+its view-model after a successful fetch — a file's text or a missive chain.
+Views SHALL render only from domain-held content and SHALL NOT read storage
+themselves. When a tab closes, the domain SHALL drop that object's content.
 
 #### Scenario: Views render domain-held content
 
@@ -24,8 +25,8 @@ closes, the domain SHALL drop that file's content.
 
 #### Scenario: Content is dropped on close
 
-- **WHEN** a file's tab is closed and later reopened
-- **THEN** the content shown is a fresh read, not a retained copy
+- **WHEN** a tab is closed and later reopened
+- **THEN** the content shown is a fresh fetch, not a retained copy
 
 ### Requirement: The domain claims open intents and dispatches by file type
 
@@ -56,9 +57,10 @@ cause no visible change: no tab, no read, no state change.
 ### Requirement: The tab opens before content arrives
 
 On accepting an open intent the domain SHALL open the tab immediately,
-without waiting for the read. The view SHALL show a loading state with read
-progress until content arrives, then replace it with the content. An open
-intent for a path already loading or open SHALL NOT start a second read.
+without waiting for the content fetch (file read or chain request). The view
+SHALL show a loading state with fetch progress until content arrives, then
+replace it with the content. An open intent for a path already loading or
+open SHALL NOT start a second read.
 
 #### Scenario: Slow read shows progress then content
 
@@ -71,17 +73,31 @@ intent for a path already loading or open SHALL NOT start a second read.
 - **WHEN** an open intent is submitted for a path that is already loading
 - **THEN** no second read starts and the existing tab is selected
 
+#### Scenario: The chain tab opens before the chain arrives
+
+- **WHEN** a missive open intent is accepted and the chain request takes
+  noticeable time
+- **THEN** the chain tab is visible immediately showing a loading state, and
+  the chain replaces it when the reply arrives
+
 ### Requirement: Read failures are visible as an error state
 
-When a read fails or validation rejects the file (missing, unreadable, or
+When a fetch fails or validation rejects the object (missing, unreadable, or
 not text), the domain SHALL show an error state in the open tab naming the
-reason. A failed read SHALL NOT be presented as empty content.
+reason. A failed fetch SHALL NOT be presented as empty content.
 
 #### Scenario: Unreadable file shows the reason
 
 - **WHEN** an open intent is accepted for a file that cannot be read
   (for example, permission denied)
 - **THEN** the tab displays an error state naming the failure reason
+  instead of an empty viewer
+
+#### Scenario: A failed chain request shows the reason
+
+- **WHEN** a chain request fails (unknown missive id, no bound workspace, or
+  timeout)
+- **THEN** the chain tab displays an error state naming the failure reason
   instead of an empty viewer
 
 ### Requirement: External change shows a persistent reload chrome
@@ -127,9 +143,11 @@ bar clears; on failure the error state shows the reason.
 
 ### Requirement: Closing the tab ends watching and drops content
 
-When a file's tab closes, the domain SHALL promptly stop change watching
-for that file, cancel any in-flight read, and drop its held content. A
-later reopen SHALL start a fresh open with a fresh read and fresh watch.
+When a tab closes, the domain SHALL promptly stop change watching for that
+object where it applies, cancel any in-flight fetch, and drop its held
+content. A later reopen SHALL start a fresh open with a fresh fetch (and a
+fresh watch where it applies). A fetch reply arriving after its tab closed
+SHALL be discarded without reviving state.
 
 #### Scenario: Close stops the watch
 
@@ -141,6 +159,11 @@ later reopen SHALL start a fresh open with a fresh read and fresh watch.
 
 - **WHEN** the same file is reopened after its tab was closed
 - **THEN** a fresh read runs and external changes light the chrome again
+
+#### Scenario: A late chain reply is discarded
+
+- **WHEN** a chain reply arrives after its tab was closed
+- **THEN** no state is revived and no tab reopens
 
 ### Requirement: The markdown viewer toggles rendered and source in place
 
@@ -168,13 +191,84 @@ the buffer or saving.
 - **WHEN** the user looks at a `rs`/`lua` text viewer tab
 - **THEN** no markdown toggle control is shown
 
-### Requirement: Both viewers are read-only
+### Requirement: All viewers are read-only
 
-The text viewer and the markdown viewer SHALL display content read-only:
-typed characters SHALL NOT modify the displayed content, and there SHALL be
-no save affordance.
+The text viewer, the markdown viewer, and the missive chain viewer SHALL
+display content read-only: typed characters SHALL NOT modify the displayed
+content, and there SHALL be no save affordance.
 
 #### Scenario: Typing does not modify
 
 - **WHEN** the user types printable characters while a viewer tab is active
 - **THEN** the displayed content is unchanged
+
+#### Scenario: Typing in the chain viewer does not modify
+
+- **WHEN** the user types printable characters while a chain tab is active
+- **THEN** the held chain and its displayed content are unchanged
+
+### Requirement: Missive chain opens are claimed and dispatched to the chain viewer
+
+The domain SHALL accept open intents naming a missive id and SHALL dispatch
+them to the read-only missive chain viewer. The intent SHALL NOT start any
+file read or change watching, and SHALL NOT affect the file-type claim gate.
+
+#### Scenario: A missive intent opens the chain viewer
+
+- **WHEN** an open intent naming a missive id is accepted
+- **THEN** a chain tab opens with the missive chain viewer and no file read
+  or change watch starts
+
+#### Scenario: File claiming is unaffected
+
+- **WHEN** missive open intents and file open intents are interleaved
+- **THEN** each dispatches to its own viewer family and neither claims the
+  other's objects
+
+### Requirement: One chain is shown in one tab with a selection cursor
+
+A chain tab SHALL be identified by the anchor missive id of the intent that
+first opened it, and that identity SHALL NOT change when the chain loads.
+When an open intent names a missive whose chain is already loaded in an open
+chain tab, the domain SHALL NOT open a second tab: it SHALL activate that tab
+and move its selection cursor to the named missive.
+
+#### Scenario: Clicking another node of an open chain selects it
+
+- **WHEN** an open intent names a missive whose chain is already loaded in an
+  open chain tab
+- **THEN** that tab is activated, its selection cursor moves to the named
+  missive, and no second tab opens
+
+#### Scenario: Repeated intent for the same missive selects the tab
+
+- **WHEN** an open intent names a missive that is already loading or open as
+  a chain tab anchor
+- **THEN** no second chain request starts and the existing tab is selected
+
+#### Scenario: Intents racing an in-flight load open separate tabs
+
+- **WHEN** a chain load is in flight and an open intent names a different
+  missive whose membership in that chain is not yet known
+- **THEN** a separate chain tab opens for it and no merge of the two tabs is
+  attempted
+
+### Requirement: The chain is held as a doubly-navigable structure with a selection cursor
+
+The domain SHALL hold each loaded chain as its complete node sequence ordered
+from chain head to tail, with every node reachable in both directions from its
+neighbors (predecessor and successor positions), plus a selection cursor
+initialized to the named missive. All members SHALL be held regardless of
+their status or view side.
+
+#### Scenario: Chain lands in order with the cursor at the requested node
+
+- **WHEN** the chain for missive #5 arrives and its head is #3
+- **THEN** the held chain is the ordered sequence #3, #4, #5 and the
+  selection cursor is at #5
+
+#### Scenario: Neighbors are reachable in both directions
+
+- **WHEN** the selection cursor is at a middle node of a held chain
+- **THEN** its predecessor position and its successor position are both
+  derivable from the held chain

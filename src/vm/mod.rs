@@ -569,12 +569,16 @@ impl Domains {
         let asset = AssetDomain::spawn(Some(asset_actor.clone()));
         let lua = LuaDomain::spawn(Some(lua_actor));
         let cpp = CppDomain::spawn(Some(cpp_actor));
-        let missive = MissiveDomain::spawn(Some(missive_actor));
+        let missive = MissiveDomain::spawn(Some(missive_actor.clone()));
         // detail-content 域（D9）: 内容数据主权住 VM；开签口 = 排队
-        // （VM 线程无 window, app 的 detail_wake 泵出队）。
+        // （VM 线程无 window, app 的 detail_wake 泵出队）。missive 句柄
+        // 同注（add-missive-chain-detail D7：链读面）。
         let detail_opener = Arc::new(detail_content::QueueOpener::new());
-        let detail =
-            detail_content::DetailDomain::spawn(Some(file_actor), detail_opener.clone());
+        let detail = detail_content::DetailDomain::spawn(
+            Some(file_actor),
+            Some(missive_actor),
+            detail_opener.clone(),
+        );
         // ---- agent PushPort 双直订 (agent-sessions D5 原样: 注册即推,
         //     冷启动不等 Available —— kameo actor 装载即收信) ----
         let agent_watch_sent; // 块内必赋 (deferred init, 初值死读告警)

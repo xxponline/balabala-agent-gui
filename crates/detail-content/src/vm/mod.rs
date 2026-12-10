@@ -30,6 +30,8 @@ use std::time::Duration;
 use arc_swap::ArcSwapOption;
 use file_service::contract::{FileEvent, Open, OpenReply, ReadHandle, Unwatch, VmHandle, Watch};
 use file_service::FileService;
+use missive_service::contract::{GetChain, MissiveInfo, OpError};
+use missive_service::service::MissiveService;
 use kameo::actor::{Actor, ActorRef, Spawn};
 use kameo::error::Infallible;
 use kameo::mailbox;
@@ -66,6 +68,18 @@ pub fn claim_file(path: &Path) -> Option<FileViewKind> {
     }
 }
 
+// ---------- 对象键（spec: entries 键泛化；design D5） ----------
+
+/// 对象键：快照 entries 的身份（文件 = 路径、书信 = 链锚 id；两族互不
+/// 串键 —— center-tabs 签族命名空间同源）。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum ObjectKey {
+    /// 文件（绝对路径即身份）。
+    File(PathBuf),
+    /// 书信（链锚 id 即身份；一链一签的锚点）。
+    Missive(i64),
+}
+
 // ---------- Tabs 开签口（决议 #1：接口，壳实现） ----------
 
 /// 「Tabs 开签口」—— detail-content 对 center-tabs 的**唯一依赖面**。
@@ -75,6 +89,8 @@ pub fn claim_file(path: &Path) -> Option<FileViewKind> {
 /// refocus），去重语义由账本兑现。
 pub trait TabOpener: Send + Sync + 'static {
     fn open_detail_tab(&self, path: &Path, view: FileViewKind);
+    /// 书信链签（design D6：锚 id 即签身份；一链一签，链内再点 = 选签）。
+    fn open_missive_tab(&self, anchor: i64);
 }
 
 /// 排队开签口（决议 #1 的实现半边）：VM actor 线程**无 window** ——
@@ -86,6 +102,8 @@ pub trait TabOpener: Send + Sync + 'static {
 #[derive(Default)]
 pub struct QueueOpener {
     pending: std::sync::Mutex<Vec<(PathBuf, FileViewKind)>>,
+    /// 书信链签队（锚 id；task 4.2 泵排水 —— 与文件队同拍不同列）。
+    pending_missive: std::sync::Mutex<Vec<i64>>,
 }
 
 impl QueueOpener {
@@ -110,6 +128,24 @@ impl QueueOpener {
             .expect("detail queue opener poisoned")
             .len()
     }
+
+    /// 书信链签排水（task 4.2 泵调用；空队零成本）。
+    pub fn take_pending_missives(&self) -> Vec<i64> {
+        std::mem::take(
+            &mut *self
+                .pending_missive
+                .lock()
+                .expect("detail queue opener poisoned"),
+        )
+    }
+
+    /// 书信链签在队数（测试等链用）。
+    pub fn pending_missive_len(&self) -> usize {
+        self.pending_missive
+            .lock()
+            .expect("detail queue opener poisoned")
+            .len()
+    }
 }
 
 impl TabOpener for QueueOpener {
@@ -118,6 +154,13 @@ impl TabOpener for QueueOpener {
             .lock()
             .expect("detail queue opener poisoned")
             .push((path.to_path_buf(), view));
+    }
+
+    fn open_missive_tab(&self, anchor: i64) {
+        self.pending_missive
+            .lock()
+            .expect("detail queue opener poisoned")
+            .push(anchor);
     }
 }
 
@@ -136,13 +179,48 @@ pub enum EntryState {
     Failed { reason: String },
 }
 
+/// entry 载荷（design D5 分形态：各持所需字段 —— 文件持内容/查看种类，
+/// 书信持链/选中光标）。
+#[derive(Clone, Debug, PartialEq)]
+pub enum EntryBody {
+    /// 文件形态：域持有的内容（Loading/Failed 为 `None`；关签即丢）+
+    /// 查看种类（认领门分派结果）。
+    File {
+        content: Option<Arc<str>>,
+        view: FileViewKind,
+    },
+    /// 书信形态：head→tail 有序全链 + 选中光标（task 2.2 落地构造）。
+    Missive {
+        chain: Vec<MissiveInfo>,
+        selected: i64,
+    },
+}
+
 /// 快照中的 entry 视图（view 只读这个）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct EntryView {
+    /// 三态（两形态共用：Loading → Ready/Failed；Dirty 仅文件形态）。
     pub state: EntryState,
-    /// 域持有的内容（Loading/Failed 为 `None`；关签即丢）。
-    pub content: Option<Arc<str>>,
-    pub view: FileViewKind,
+    /// 形态载荷。
+    pub body: EntryBody,
+}
+
+impl EntryView {
+    /// 文件形态的内容（书信形态 = `None`；文件 viewer 兜底防御）。
+    pub fn file_content(&self) -> Option<Arc<str>> {
+        match &self.body {
+            EntryBody::File { content, .. } => content.clone(),
+            EntryBody::Missive { .. } => None,
+        }
+    }
+
+    /// 文件形态的查看种类（书信形态 = `None`）。
+    pub fn file_kind(&self) -> Option<FileViewKind> {
+        match &self.body {
+            EntryBody::File { view, .. } => Some(*view),
+            EntryBody::Missive { .. } => None,
+        }
+    }
 }
 
 /// 版本化快照（读面单元；不可变，整体替换）。
@@ -151,15 +229,21 @@ pub struct DetailSnapshot {
     /// 发布版本：每次落地 +1（单调）；watcher 以 `version > painted`
     /// 决定是否重绘（第一道门）。
     pub version: u64,
-    /// path → entry 视图。
-    pub entries: HashMap<PathBuf, EntryView>,
+    /// 对象键 → entry 视图。
+    pub entries: HashMap<ObjectKey, EntryView>,
+}
+
+impl DetailSnapshot {
+    /// 文件 entry 读口（书信 entry 不落此键；文件 viewer / 测试共用）。
+    pub fn file_entry(&self, path: &Path) -> Option<&EntryView> {
+        self.entries.get(&ObjectKey::File(path.to_path_buf()))
+    }
 }
 
 /// 域内 entry（actor 私有真值）。
 struct Entry {
     state: EntryState,
-    content: Option<Arc<str>>,
-    view: FileViewKind,
+    body: EntryBody,
 }
 
 // ---------- Shared（handle 读 + actor 写） ----------
@@ -170,9 +254,10 @@ struct Entry {
 #[derive(Default)]
 pub struct Shared {
     published: ArcSwapOption<DetailSnapshot>,
-    /// `VmOpen` 受理数（含重复 select）。
+    /// `VmOpen` 受理数（文件/书信；含重复 select）。
     c_opens: AtomicUsize,
-    /// 发往服务的 Open ask 数（去重判据：Loading 期间重复 open 不 +1）。
+    /// 发往服务的 ask 数（文件 Open / 书信 GetChain；去重判据：在途期间
+    /// 重复 open 不 +1）。
     c_open_asks: AtomicUsize,
     /// reload 受理数。
     c_reloads: AtomicUsize,
@@ -180,6 +265,9 @@ pub struct Shared {
     c_closes: AtomicUsize,
     /// try_send 即败数（fail-fast 留痕）。
     c_failed_sends: AtomicUsize,
+    /// 测试缝：链读 ask 截止覆写（并行测试互不串扰；missive Shared 同款）。
+    #[cfg(test)]
+    ask_timeout: std::sync::Mutex<Option<Duration>>,
 }
 
 /// 观测计数（测试与诊断读口）。
@@ -202,6 +290,29 @@ impl Shared {
             failed_sends: self.c_failed_sends.load(Ordering::Relaxed),
         }
     }
+
+    fn ask_timeout(&self) -> Duration {
+        #[cfg(test)]
+        if let Some(d) = *self
+            .ask_timeout
+            .lock()
+            .expect("detail ask timeout seam poisoned")
+        {
+            return d;
+        }
+        VM_ASK_TIMEOUT
+    }
+}
+
+// ---------- 链失败归因（书信服务错误 → 用户可见原因） ----------
+
+/// 链读错误 → entry 失败原因（点名原因，spec: fail explicitly）。
+fn chain_failure_reason(error: OpError) -> String {
+    match error {
+        OpError::NotFound(id) => format!("书信 #{id} 不存在"),
+        OpError::NoWorkspace => "工作区未绑定".to_string(),
+        other => format!("取链失败：{other}"),
+    }
 }
 
 // ---------- 域 actor ----------
@@ -210,12 +321,15 @@ impl Shared {
 pub struct DetailContentVM {
     /// `file-service` actor 句柄（装配期注入；`None` = 测试缺位/未装载）。
     svc: Option<ActorRef<FileService>>,
+    /// `MissiveService` actor 句柄（装配期注入；链读面，design D7 ——
+    /// 一个 VM 与多个服务交往，view-model 纪律允许）。
+    missive_svc: Option<ActorRef<MissiveService>>,
     /// 开签口（接口注入；实现在 `src/shell`）。
     opener: Arc<dyn TabOpener>,
     /// 出口载体。
     shared: Arc<Shared>,
-    /// path → entry（真值；内容长期住这里 = 数据主权）。
-    entries: HashMap<PathBuf, Entry>,
+    /// 对象键 → entry（真值；内容/链长期住这里 = 数据主权）。
+    entries: HashMap<ObjectKey, Entry>,
     /// 发布版本（单调，本执行流私有）。
     version: u64,
 }
@@ -227,21 +341,29 @@ pub(crate) struct VmOpen(pub PathBuf);
 pub(crate) struct VmReload(pub PathBuf);
 #[derive(Clone)]
 pub(crate) struct VmUnwatch(pub PathBuf);
+/// 打开书信链签（锚 id；design D3/D6 —— 一链一签）。
+#[derive(Clone)]
+pub(crate) struct VmOpenMissive(pub i64);
+/// 关闭书信链签（账本回边；spec: 关签即丢链）。
+#[derive(Clone)]
+pub(crate) struct VmCloseMissive(pub i64);
 
 impl Actor for DetailContentVM {
     type Args = (
         Option<ActorRef<FileService>>,
+        Option<ActorRef<MissiveService>>,
         Arc<dyn TabOpener>,
         Arc<Shared>,
     );
     type Error = Infallible;
 
     async fn on_start(
-        (svc, opener, shared): Self::Args,
+        (svc, missive_svc, opener, shared): Self::Args,
         me: ActorRef<Self>,
     ) -> Result<Self, Self::Error> {
         // 订阅握手（幂等；fail-fast 留痕 —— 缺位时服务重建也无从补，
-        // 本域无 VmSetService：file-service 装载期直起，见 design D9）
+        // 本域无 VmSetService：file-service 装载期直起，见 design D9）。
+        // 面向 missive_svc 无握手：链读是拉面（GetChain ask），零推送。
         if let Some(svc) = &svc {
             let req = Watch {
                 subscriber: VmHandle(Arc::new(me.clone())),
@@ -252,6 +374,7 @@ impl Actor for DetailContentVM {
         }
         Ok(Self {
             svc,
+            missive_svc,
             opener,
             shared,
             entries: HashMap::new(),
@@ -267,13 +390,12 @@ impl DetailContentVM {
         let entries = self
             .entries
             .iter()
-            .map(|(p, e)| {
+            .map(|(k, e)| {
                 (
-                    p.clone(),
+                    k.clone(),
                     EntryView {
                         state: e.state.clone(),
-                        content: e.content.clone(),
-                        view: e.view,
+                        body: e.body.clone(),
                     },
                 )
             })
@@ -294,7 +416,7 @@ impl DetailContentVM {
 
         // entry 已在（Loading 在途 / Ready / Dirty）→ 只 select，不起第二读
         // （Failed 例外：重开即重试）
-        if let Some(entry) = self.entries.get(&path) {
+        if let Some(entry) = self.entries.get(&ObjectKey::File(path.clone())) {
             let loading_or_live = !matches!(entry.state, EntryState::Failed { .. });
             self.opener.open_detail_tab(&path, view);
             if loading_or_live {
@@ -304,14 +426,16 @@ impl DetailContentVM {
         } else {
             // 先开签：受理即立 entry（Loading）并开签，不等内容
             self.entries.insert(
-                path.clone(),
+                ObjectKey::File(path.clone()),
                 Entry {
                     state: EntryState::Loading {
                         handle: None,
                         pct: 0,
                     },
-                    content: None,
-                    view,
+                    body: EntryBody::File {
+                        content: None,
+                        view,
+                    },
                 },
             );
             self.publish();
@@ -350,13 +474,16 @@ impl DetailContentVM {
 
     /// 三态落地（entry 仍在才落 —— ask 期间关签的晚到结果直接丢）。
     fn settle(&mut self, path: &Path, reply: OpenReply) {
-        let Some(entry) = self.entries.get_mut(path) else {
+        let Some(entry) = self.entries.get_mut(&ObjectKey::File(path.to_path_buf())) else {
             return;
         };
+        let EntryBody::File { content, .. } = &mut entry.body else {
+            return; // 形态不匹配（防御）：文件结算不落书信 entry
+        };
         match reply {
-            OpenReply::Ready { content, handle: _ } => {
+            OpenReply::Ready { content: ready, handle: _ } => {
                 // 内容就位即 Ready（spec: content replaces loading）
-                entry.content = Some(content);
+                *content = Some(ready);
                 entry.state = EntryState::Ready;
             }
             OpenReply::Pending { handle } => {
@@ -366,16 +493,142 @@ impl DetailContentVM {
                 };
             }
             OpenReply::Failed { reason } => {
-                entry.content = None;
+                *content = None;
                 entry.state = EntryState::Failed { reason };
             }
         }
         self.publish();
     }
 
+    // ---------- 书信链（change add-missive-chain-detail；design D2/D3/D6） ----------
+
+    /// VmOpenMissive（design D3/D6）：三臂分派 —— 臂0 同锚既有 entry
+    /// （在途/已落地 = 选签零二读，Failed = 重试）；臂1 目标已在某条落地
+    /// 链内（激活该签 + 光标翻转，不另开签不重取）；臂2 全新开签（受理
+    /// 即立 entry + 开签，不等链）。
+    async fn on_open_missive(&mut self, anchor: i64) {
+        self.shared.c_opens.fetch_add(1, Ordering::Relaxed);
+
+        // 臂0：同锚既有 entry（spec: Repeated intent … selects the tab）
+        if let Some(entry) = self.entries.get(&ObjectKey::Missive(anchor)) {
+            let loading_or_live = !matches!(entry.state, EntryState::Failed { .. });
+            self.opener.open_missive_tab(anchor);
+            if loading_or_live {
+                return; // Loading 在途 / Ready → 零二读
+            }
+            // Failed → 重试（下落 ask；state 待回执覆盖，镜像文件语义）
+            self.ask_chain(anchor).await;
+            return;
+        }
+
+        // 臂1（D3）：目标 id 已在某条落地链内 → 激活该签 + 光标翻转；
+        // 不另开签、不重取链（spec: One chain is shown in one tab）。
+        // 加载中的链链位空（成员关系未知）⇒ 天然落不到这臂（臂3 竞态
+        // 场景各开各签，见 task 2.3 测试）。
+        let host = self.entries.iter().find_map(|(k, e)| match k {
+            ObjectKey::Missive(key)
+                if matches!(&e.body, EntryBody::Missive { chain, .. }
+                    if chain.iter().any(|m| m.id == anchor)) =>
+            {
+                Some(*key)
+            }
+            _ => None,
+        });
+        if let Some(host) = host {
+            self.opener.open_missive_tab(host); // 激活既有签（键 = 首点锚）
+            let flipped = match self.entries.get_mut(&ObjectKey::Missive(host)) {
+                Some(entry) => match &mut entry.body {
+                    EntryBody::Missive { selected, .. } if *selected != anchor => {
+                        *selected = anchor;
+                        true
+                    }
+                    _ => false,
+                },
+                None => false,
+            };
+            if flipped {
+                self.publish();
+            }
+            return;
+        }
+
+        // 臂2：先开签 —— 受理即立 entry（Loading）并开签，不等链
+        self.entries.insert(
+            ObjectKey::Missive(anchor),
+            Entry {
+                state: EntryState::Loading {
+                    handle: None,
+                    pct: 0,
+                },
+                body: EntryBody::Missive {
+                    chain: Vec::new(),
+                    selected: anchor,
+                },
+            },
+        );
+        self.publish();
+        self.opener.open_missive_tab(anchor);
+        self.ask_chain(anchor).await;
+    }
+
+    /// ask `MissiveService` GetChain（自持 `VM_ASK_TIMEOUT` 截止，design
+    /// D7）并落地三态。`c_open_asks` 与文件 ask 共用（去重判据同源）。
+    async fn ask_chain(&mut self, anchor: i64) {
+        self.shared.c_open_asks.fetch_add(1, Ordering::Relaxed);
+        let outcome: Result<Vec<MissiveInfo>, String> = match self.missive_svc.clone() {
+            None => Err("书信服务未就绪".to_string()),
+            Some(svc) => {
+                match tokio::time::timeout(
+                    self.shared.ask_timeout(),
+                    svc.ask(GetChain { id: anchor }),
+                )
+                .await
+                {
+                    Ok(Ok(result)) => result.map_err(chain_failure_reason),
+                    Ok(Err(_)) => Err("书信服务不可达".to_string()),
+                    Err(_elapsed) => Err("书信服务超时".to_string()),
+                }
+            }
+        };
+        self.settle_chain(anchor, outcome);
+    }
+
+    /// 链回执落地（entry 仍在才落 —— 关签后晚到的回执静默弃，spec:
+    /// late chain reply is discarded）。
+    fn settle_chain(&mut self, anchor: i64, outcome: Result<Vec<MissiveInfo>, String>) {
+        let Some(entry) = self.entries.get_mut(&ObjectKey::Missive(anchor)) else {
+            return;
+        };
+        let EntryBody::Missive { chain, .. } = &mut entry.body else {
+            return; // 形态不匹配（防御）：链结算不落文件 entry
+        };
+        match outcome {
+            Ok(missives) => {
+                *chain = missives;
+                entry.state = EntryState::Ready;
+            }
+            Err(reason) => {
+                chain.clear(); // 失败绝不伪装内容（spec: not empty content）
+                entry.state = EntryState::Failed { reason };
+            }
+        }
+        self.publish();
+    }
+
+    /// VmCloseMissive（spec: Closing a chain tab drops the chain）：撤
+    /// entry（链与光标即丢）；链读是拉面 —— 无监听可停，在途回执落已关
+    /// 条目由 `settle_chain` 静默弃。
+    fn on_close_missive(&mut self, anchor: i64) {
+        if self.entries.remove(&ObjectKey::Missive(anchor)).is_none() {
+            return; // 幂等：重复 close 零变化
+        }
+        self.shared.c_closes.fetch_add(1, Ordering::Relaxed);
+        self.publish();
+    }
+
     /// VmReload（spec: Reload replaces content with a fresh read）。
     async fn on_reload(&mut self, path: PathBuf) {
-        let Some(entry) = self.entries.get_mut(&path) else {
+        let Some(entry) = self.entries.get_mut(&ObjectKey::File(path.clone())) else {
             return; // 无 entry 零变化
         };
         if matches!(entry.state, EntryState::Loading { .. }) {
@@ -386,7 +639,9 @@ impl DetailContentVM {
             handle: None,
             pct: 0,
         };
-        entry.content = None;
+        if let EntryBody::File { content, .. } = &mut entry.body {
+            *content = None;
+        }
         self.publish();
         self.ask_open(path).await;
     }
@@ -394,7 +649,7 @@ impl DetailContentVM {
     /// VmUnwatch（决议 #3：账本回边的落点）：撤 entry（丢内容）+
     /// Tell 服务停听/取消在途读。
     fn on_close(&mut self, path: &Path) {
-        if self.entries.remove(path).is_none() {
+        if self.entries.remove(&ObjectKey::File(path.to_path_buf())).is_none() {
             return; // 幂等：重复 close 零变化
         }
         self.shared.c_closes.fetch_add(1, Ordering::Relaxed);
@@ -434,7 +689,7 @@ impl DetailContentVM {
             }
             FileEvent::ReadComplete(done) => {
                 // 句柄/路径双重门卫：晚到/被关签的结果直接丢
-                let Some(entry) = self.entries.get_mut(&done.path) else {
+                let Some(entry) = self.entries.get_mut(&ObjectKey::File(done.path.clone())) else {
                     return;
                 };
                 let matches = matches!(
@@ -444,13 +699,16 @@ impl DetailContentVM {
                 if !matches {
                     return;
                 }
+                let EntryBody::File { content, .. } = &mut entry.body else {
+                    return; // 形态不匹配（防御）：读完成不落书信 entry
+                };
                 match done.result {
-                    Ok(content) => {
-                        entry.content = Some(content);
+                    Ok(ready) => {
+                        *content = Some(ready);
                         entry.state = EntryState::Ready;
                     }
                     Err(reason) => {
-                        entry.content = None;
+                        *content = None;
                         entry.state = EntryState::Failed { reason };
                     }
                 }
@@ -458,7 +716,7 @@ impl DetailContentVM {
             }
             FileEvent::FileChanged(changed) => {
                 // spec: Dirty 幂等 —— 已 Dirty/Loading/Failed 不重复发布
-                let Some(entry) = self.entries.get_mut(&changed.path) else {
+                let Some(entry) = self.entries.get_mut(&ObjectKey::File(changed.path.clone())) else {
                     return;
                 };
                 if !matches!(entry.state, EntryState::Ready) {
@@ -477,6 +735,28 @@ impl Message<VmOpen> for DetailContentVM {
     type Reply = ();
     async fn handle(&mut self, msg: VmOpen, _ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
         self.on_open(msg.0).await;
+    }
+}
+
+impl Message<VmOpenMissive> for DetailContentVM {
+    type Reply = ();
+    async fn handle(
+        &mut self,
+        msg: VmOpenMissive,
+        _ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.on_open_missive(msg.0).await;
+    }
+}
+
+impl Message<VmCloseMissive> for DetailContentVM {
+    type Reply = ();
+    async fn handle(
+        &mut self,
+        msg: VmCloseMissive,
+        _ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.on_close_missive(msg.0);
     }
 }
 
@@ -541,13 +821,14 @@ impl DetailDomain {
     /// 起域 actor（有界信箱 fail-fast；bootstrap 装载后调用）。
     pub fn spawn(
         service: Option<ActorRef<FileService>>,
+        missive: Option<ActorRef<MissiveService>>,
         opener: Arc<dyn TabOpener>,
     ) -> Self {
         let rt = vm_runtime();
         let _guard = rt.enter();
         let shared = Arc::new(Shared::default());
         let vm = DetailContentVM::spawn_with_mailbox(
-            (service, opener, shared.clone()),
+            (service, missive, opener, shared.clone()),
             mailbox::bounded::<DetailContentVM>(VM_MAILBOX_BOUND),
         );
         drop(_guard);
@@ -559,6 +840,17 @@ impl DetailDomain {
     /// 打开文件（认领门在 VM 内；未认领零变化）。
     pub fn open(&self, path: impl Into<PathBuf>) {
         let _ = self.vm.tell(VmOpen(path.into())).try_send();
+    }
+
+    /// 打开书信链签（design D4/D6：受理即开签、取链后落地；一链一签
+    /// 的去重在 VM 内）。
+    pub fn open_missive(&self, anchor: i64) {
+        let _ = self.vm.tell(VmOpenMissive(anchor)).try_send();
+    }
+
+    /// 关签联动（账本回边调用）：撤链 entry（关签即丢；无监听可停）。
+    pub fn close_missive(&self, anchor: i64) {
+        let _ = self.vm.tell(VmCloseMissive(anchor)).try_send();
     }
 
     /// 重载（Dirty/Failed → Loading → Ready/Failed）。

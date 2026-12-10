@@ -286,18 +286,34 @@ impl TabSurface {
             vm.reconcile(self.slot, &keys);
         });
         // 决议 #3（账本单一回边的落点, task 4.4）: File 族键离场 → Tell
-        // detail-content 撤内容/停听/取消在途读。拖拽换位不改成员集 ⇒
-        // 不触发; 只有真关签/整体置换缺席才走此臂（D20 语义原样）。
+        // detail-content 撤内容/停听/取消在途读; MissiveChain 族键离场 →
+        // 撤链 entry（关签即丢, add-missive-chain-detail）。拖拽换位不改
+        // 成员集 ⇒ 不触发; 只有真关签/整体置换缺席才走此臂（D20 语义原样）。
         let removed: Vec<TabKey> = self
             .site
             .keys()
-            .filter(|k| k.kind == crate::vm::tabs::TabKind::File && !keys.contains(k))
+            .filter(|k| {
+                matches!(
+                    k.kind,
+                    crate::vm::tabs::TabKind::File | crate::vm::tabs::TabKind::MissiveChain
+                ) && !keys.contains(k)
+            })
             .cloned()
             .collect();
         if !removed.is_empty() {
             if let Some(detail) = self.handles.detail.clone() {
                 for key in removed {
-                    detail.close(std::path::PathBuf::from(&key.key));
+                    match key.kind {
+                        crate::vm::tabs::TabKind::File => {
+                            detail.close(std::path::PathBuf::from(&key.key));
+                        }
+                        crate::vm::tabs::TabKind::MissiveChain => {
+                            if let Ok(anchor) = key.key.parse::<i64>() {
+                                detail.close_missive(anchor);
+                            }
+                        }
+                        _ => {}
+                    }
                 }
             }
         }

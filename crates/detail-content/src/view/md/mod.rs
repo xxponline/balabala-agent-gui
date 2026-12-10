@@ -107,10 +107,10 @@ impl MdView {
     /// 内容同步（render 首行；Source 态 replace_all 要 window —— render 有）。
     fn sync_content(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let snap = self.detail.snapshot();
-        let Some(entry) = snap.as_ref().and_then(|s| s.entries.get(&self.path)) else {
+        let Some(entry) = snap.as_ref().and_then(|s| s.file_entry(&self.path)) else {
             return;
         };
-        let Some(content) = entry.content.clone() else {
+        let Some(content) = entry.file_content() else {
             return; // Loading / Failed 不动双态
         };
         if self.applied.as_ref() == Some(&content) {
@@ -129,7 +129,7 @@ impl MdView {
     fn entry_state(&self) -> EntryState {
         self.detail
             .snapshot()
-            .and_then(|s| s.entries.get(&self.path).map(|e| e.state.clone()))
+            .and_then(|s| s.file_entry(&self.path).map(|e| e.state.clone()))
             .unwrap_or(EntryState::Loading {
                 handle: None,
                 pct: 0,

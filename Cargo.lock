@@ -1706,6 +1706,7 @@ dependencies = [
  "gpui-kit",
  "kameo",
  "log",
+ "missive-service",
  "tokio",
 ]
 

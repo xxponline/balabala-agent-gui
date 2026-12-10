@@ -8,11 +8,15 @@
 //!   自 center 面板迁入改名 — 决议 #5）
 //! - [`md`] — [`md::MdView`]（markdown 双模式 viewer，自 center 面板迁入
 //!   改名 — 决议 #5）与 `ToggleMdView` action
+//! - [`missive`] — [`missive::MissiveChainView`]（书信链只读 viewer，
+//!   add-missive-chain-detail task 3.1 —— 全量渲染链 + loading/错误态）
 
 /// 共用 chrome 与唤醒。
 pub mod common;
 /// markdown viewer（`MdView` + `ToggleMdView`）。
 pub mod md;
+/// 书信链 viewer（`MissiveChainView`）。
+pub mod missive;
 /// 只读文本 viewer（`PureTextView`）。
 pub mod text;
 

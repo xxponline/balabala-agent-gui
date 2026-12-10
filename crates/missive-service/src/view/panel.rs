@@ -34,6 +34,10 @@ pub trait MissiveHost: Send + Sync + 'static {
 
     /// 关闭右 dock。
     fn close_right_dock(&self, window: &mut Window, cx: &mut App);
+
+    /// 打开该书信的链详情签（add-missive-chain-detail D4：点击缝 ——
+    /// 面板只表达语义，经 app 漏斗转达 detail 域）。
+    fn open_missive(&self, id: i64, cx: &mut App);
 }
 
 /// 右槽书信面板实体。
@@ -164,11 +168,20 @@ impl Render for MissivesPanel {
                     .child("新建的书信会出现在这里")
                     .into_any_element()
             } else {
-                let mut rows: Vec<AnyElement> = snapshot
-                    .missives
-                    .iter()
-                    .map(|missive| missive_row(missive, muted, accent))
-                    .collect();
+                let mut rows: Vec<AnyElement> = {
+                    let host_rows = host_refocus.clone();
+                    snapshot
+                        .missives
+                        .iter()
+                        .map(|missive| {
+                            let host = host_rows.clone();
+                            let id = missive.id;
+                            missive_row(missive, muted, accent, move |_event, _window, cx| {
+                                host.open_missive(id, cx);
+                            })
+                        })
+                        .collect()
+                };
                 if show_finished && !snapshot.finished.is_empty() {
                     rows.push(
                         div()
@@ -183,12 +196,20 @@ impl Render for MissivesPanel {
                             .test_text(format!("已完成 ({finished_count})"))
                             .into_any_element(),
                     );
-                    rows.extend(
+                    rows.extend({
+                        let host_rows = host_refocus.clone();
                         snapshot
                             .finished
                             .iter()
-                            .map(|missive| missive_row(missive, muted, accent)),
-                    );
+                            .map(|missive| {
+                                let host = host_rows.clone();
+                                let id = missive.id;
+                                missive_row(missive, muted, accent, move |_event, _window, cx| {
+                                    host.open_missive(id, cx);
+                                })
+                            })
+                            .collect::<Vec<_>>()
+                    });
                 }
                 div()
                     .id("missives-list")
@@ -296,8 +317,15 @@ impl Render for MissivesPanel {
     }
 }
 
-/// 单行：标题 + `from → to` + 状态。
-fn missive_row(missive: &MissiveInfo, muted: gpui_kit::Hsla, accent: gpui_kit::Hsla) -> AnyElement {
+/// 单行：标题 + `from → to` + 状态；整行可点开链详情（spec: Activating a
+/// row opens the missive chain detail —— 活跃行与已完成行同权；激活不改
+/// 面板显示、不发服务操作）。
+fn missive_row(
+    missive: &MissiveInfo,
+    muted: gpui_kit::Hsla,
+    accent: gpui_kit::Hsla,
+    on_open: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
     let status_color = match missive.status {
         Status::New => accent,
         Status::Processing => accent,
@@ -307,6 +335,7 @@ fn missive_row(missive: &MissiveInfo, muted: gpui_kit::Hsla, accent: gpui_kit::H
     div()
         .id(format!("missive-row-{}", missive.id))
         .test_support()
+        .cursor_pointer() // 行是开链详情的 affordance
         .w_full()
         .px_3()
         .py_2()
@@ -314,6 +343,7 @@ fn missive_row(missive: &MissiveInfo, muted: gpui_kit::Hsla, accent: gpui_kit::H
         .flex_col()
         .gap_1()
         .border_b_1()
+        .on_click(on_open)
         .child(
             div()
                 .flex()

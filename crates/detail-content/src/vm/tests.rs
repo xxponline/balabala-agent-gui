@@ -10,24 +10,35 @@ use super::*;
 use crate::vm::{DetailCounters, EntryState};
 use file_service::contract::{FileChanged, Progress, ReadComplete, ReadHandle};
 use file_service::FileService;
+use crate::test_fixtures::{TempWorkspace, chain_of, complete_missive, create_missive};
 use std::sync::Mutex;
 use std::time::Instant;
 
 /// 捕获型开签口（调用序 + 载荷断言面）。
-struct ProbeOpener(Mutex<Vec<(PathBuf, FileViewKind)>>);
+struct ProbeOpener(
+    Mutex<Vec<(PathBuf, FileViewKind)>>,
+    Mutex<Vec<i64>>,
+);
 
 impl ProbeOpener {
     fn handle() -> Arc<Self> {
-        Arc::new(ProbeOpener(Mutex::new(Vec::new())))
+        Arc::new(ProbeOpener(Mutex::new(Vec::new()), Mutex::new(Vec::new())))
     }
     fn calls(&self) -> Vec<(PathBuf, FileViewKind)> {
         self.0.lock().expect("opener poisoned").clone()
+    }
+    /// 书信链签开签序（锚 id）。
+    fn missive_calls(&self) -> Vec<i64> {
+        self.1.lock().expect("opener poisoned").clone()
     }
 }
 
 impl TabOpener for ProbeOpener {
     fn open_detail_tab(&self, path: &Path, view: FileViewKind) {
         self.0.lock().expect("opener poisoned").push((path.to_path_buf(), view));
+    }
+    fn open_missive_tab(&self, anchor: i64) {
+        self.1.lock().expect("opener poisoned").push(anchor);
     }
 }
 
@@ -37,6 +48,7 @@ fn core_vm() -> (DetailContentVM, Arc<Shared>, Arc<ProbeOpener>) {
     let opener = ProbeOpener::handle();
     let vm = DetailContentVM {
         svc: None,
+        missive_svc: None,
         opener: opener.clone(),
         shared: shared.clone(),
         entries: HashMap::new(),
@@ -51,7 +63,7 @@ fn wired_real() -> (DetailDomain, Arc<ProbeOpener>) {
         file_service::spawn_service(&tokio::runtime::Handle::current(), || {})
             .expect("spawn file-service");
     let opener = ProbeOpener::handle();
-    let domain = DetailDomain::spawn(Some(svc), opener.clone());
+    let domain = DetailDomain::spawn(Some(svc), None, opener.clone());
     (domain, opener)
 }
 
@@ -92,7 +104,15 @@ async fn wait_for<F: FnMut() -> bool>(mut cond: F, within: Duration) -> bool {
 }
 
 fn entry_of(domain: &DetailDomain, path: &Path) -> Option<EntryView> {
-    domain.snapshot()?.entries.get(path).cloned()
+    domain.snapshot()?.file_entry(path).cloned()
+}
+
+/// 测试读口：文件形态的内容（`Entry` 是 vm 私有真值）。
+fn content_of(entry: &Entry) -> Option<Arc<str>> {
+    match &entry.body {
+        EntryBody::File { content, .. } => content.clone(),
+        EntryBody::Missive { .. } => None,
+    }
 }
 
 // ---------------- 2.1 快照 ----------------
@@ -117,8 +137,8 @@ async fn snapshot_lands_entry_and_version_monotonic() {
     let v1 = domain.version();
     assert!(v1 >= 1);
     let entry = entry_of(&domain, &f.0).expect("entry");
-    assert_eq!(entry.content.as_deref(), Some("snapshot content\n"));
-    assert_eq!(entry.view, FileViewKind::Text);
+    assert_eq!(entry.file_content().as_deref(), Some("snapshot content\n"));
+    assert_eq!(entry.file_kind(), Some(FileViewKind::Text));
     // 再开一个文件 → 版本继续 +1
     let f2 = TempFile::new("snap2", "second\n".as_bytes());
     domain.open(f2.0.clone());
@@ -134,7 +154,7 @@ async fn snapshot_lands_entry_and_version_monotonic() {
 async fn open_tab_before_service_result() {
     let (domain, opener) = {
         let opener = ProbeOpener::handle();
-        let d = DetailDomain::spawn(None, opener.clone());
+        let d = DetailDomain::spawn(None, None, opener.clone());
         (d, opener)
     };
     domain.open(PathBuf::from("/a/proj/README.md"));
@@ -165,21 +185,23 @@ async fn settle_drives_state_machine() {
     let path = PathBuf::from("/a/proj/main.rs");
     // 立 entry（先开签的 entry 面）
     vm.entries.insert(
-        path.clone(),
+        ObjectKey::File(path.clone()),
         Entry {
             state: EntryState::Loading {
                 handle: None,
                 pct: 0,
             },
-            content: None,
-            view: FileViewKind::Text,
+            body: EntryBody::File {
+                content: None,
+                view: FileViewKind::Text,
+            },
         },
     );
     // Pending → Loading{handle}
     vm.settle(&path, OpenReply::Pending {
         handle: ReadHandle(7),
     });
-    let e = vm.entries.get(&path).expect("entry");
+    let e = vm.entries.get(&ObjectKey::File(path.clone())).expect("entry");
     assert_eq!(
         e.state,
         EntryState::Loading {
@@ -187,22 +209,22 @@ async fn settle_drives_state_machine() {
             pct: 0
         }
     );
-    assert!(e.content.is_none());
+    assert!(content_of(e).is_none());
     // Ready → 内容就位
     vm.settle(&path, OpenReply::Ready {
         content: Arc::from("fn main() {}\n"),
         handle: ReadHandle(7),
     });
-    let e = vm.entries.get(&path).expect("entry");
+    let e = vm.entries.get(&ObjectKey::File(path.clone())).expect("entry");
     assert_eq!(e.state, EntryState::Ready);
-    assert_eq!(e.content.as_deref(), Some("fn main() {}\n"));
+    assert_eq!(content_of(e).as_deref(), Some("fn main() {}\n"));
     // Failed → 撤内容点名
     vm.settle(&path, OpenReply::Failed {
         reason: "file not found: x".to_string(),
     });
-    let e = vm.entries.get(&path).expect("entry");
+    let e = vm.entries.get(&ObjectKey::File(path.clone())).expect("entry");
     assert_eq!(e.state, EntryState::Failed { reason: "file not found: x".to_string() });
-    assert!(e.content.is_none(), "failed must drop content");
+    assert!(content_of(e).is_none(), "failed must drop content");
     // 晚到结果（entry 已被关签移除）→ 直接丢
     vm.entries.clear();
     vm.settle(&path, OpenReply::Ready {
@@ -246,14 +268,16 @@ async fn progress_updates_pct_with_guards() {
     let (mut vm, _shared, _opener) = core_vm();
     let path = PathBuf::from("/a/proj/big.rs");
     vm.entries.insert(
-        path.clone(),
+        ObjectKey::File(path.clone()),
         Entry {
             state: EntryState::Loading {
                 handle: Some(ReadHandle(3)),
                 pct: 10,
             },
-            content: None,
-            view: FileViewKind::Text,
+            body: EntryBody::File {
+                content: None,
+                view: FileViewKind::Text,
+            },
         },
     );
     let v0 = vm.version;
@@ -262,7 +286,7 @@ async fn progress_updates_pct_with_guards() {
         handle: ReadHandle(3),
         pct: 55,
     }));
-    let e = vm.entries.get(&path).expect("entry");
+    let e = vm.entries.get(&ObjectKey::File(path.clone())).expect("entry");
     assert_eq!(e.state, EntryState::Loading { handle: Some(ReadHandle(3)), pct: 55 });
     assert!(vm.version > v0, "bump on real progress");
     // 回退 → 不动（单调）
@@ -277,7 +301,7 @@ async fn progress_updates_pct_with_guards() {
         handle: ReadHandle(99),
         pct: 90,
     }));
-    let e = vm.entries.get(&path).expect("entry");
+    let e = vm.entries.get(&ObjectKey::File(path.clone())).expect("entry");
     assert_eq!(e.state, EntryState::Loading { handle: Some(ReadHandle(3)), pct: 55 });
 }
 
@@ -406,7 +430,7 @@ async fn reload_replaces_content_with_fresh_read() {
         || {
             entry_of(&domain, &f.0)
                 .map(|e| matches!(e.state, EntryState::Ready)
-                    && e.content.as_deref() == Some("version two\n"))
+                    && e.file_content().as_deref() == Some("version two\n"))
                 .unwrap_or(false)
         },
         Duration::from_secs(3),
@@ -446,7 +470,7 @@ async fn reload_failure_shows_reason() {
     .await;
     assert!(ok, "reload failure must name the reason; snap={:?}", domain.snapshot());
     let entry = entry_of(&domain, &f.0).expect("entry");
-    assert!(entry.content.is_none(), "failed reload drops content");
+    assert!(entry.file_content().is_none(), "failed reload drops content");
 }
 
 // ---------------- 2.5 关签 → 撤内容/停听 ----------------
@@ -467,7 +491,7 @@ async fn close_drops_content_and_stops_watch() {
     )
     .await;
     assert!(ok);
-    assert!(entry_of(&domain, &f.0).expect("entry").content.is_some());
+    assert!(entry_of(&domain, &f.0).expect("entry").file_content().is_some());
     // 关签（账本回边的转发面）
     domain.close(f.0.clone());
     let ok = wait_for(
@@ -497,14 +521,16 @@ async fn late_completion_after_close_is_ignored() {
     let (mut vm, _shared, _opener) = core_vm();
     let path = PathBuf::from("/a/proj/slow.rs");
     vm.entries.insert(
-        path.clone(),
+        ObjectKey::File(path.clone()),
         Entry {
             state: EntryState::Loading {
                 handle: Some(ReadHandle(5)),
                 pct: 40,
             },
-            content: None,
-            view: FileViewKind::Text,
+            body: EntryBody::File {
+                content: None,
+                view: FileViewKind::Text,
+            },
         },
     );
     vm.on_close(&path);
@@ -533,4 +559,335 @@ fn counters_default_zero() {
             failed_sends: 0,
         }
     );
+}
+
+// ---------------- 2.2 书信链：开签先于链、链落地 ----------------
+
+/// 书信形态 entry 读口（快照断言用）。
+fn missive_entry(domain: &DetailDomain, anchor: i64) -> Option<EntryView> {
+    domain
+        .snapshot()?
+        .entries
+        .get(&ObjectKey::Missive(anchor))
+        .cloned()
+}
+
+/// 服务缺位也先开签：受理即调开签口（锚 id），失败态随后落（spec:
+/// The chain tab opens before the chain arrives —— 开签不等链）。
+#[tokio::test]
+async fn missive_opens_tab_before_chain_arrives() {
+    let (domain, opener) = {
+        let opener = ProbeOpener::handle();
+        let d = DetailDomain::spawn(None, None, opener.clone());
+        (d, opener)
+    };
+    domain.open_missive(42);
+    let ok = wait_for(|| !opener.missive_calls().is_empty(), Duration::from_secs(2)).await;
+    assert!(ok, "开签必须先于链到达");
+    assert_eq!(opener.missive_calls(), vec![42], "开签载荷 = 锚 id");
+    // 服务缺位 → Failed 点名（不是空内容）
+    let ok = wait_for(
+        || {
+            missive_entry(&domain, 42)
+                .map(|e| matches!(e.state, EntryState::Failed { .. }))
+                .unwrap_or(false)
+        },
+        Duration::from_secs(2),
+    )
+    .await;
+    assert!(
+        ok,
+        "must land Failed with reason; snap={:?}",
+        domain.snapshot()
+    );
+    let entry = missive_entry(&domain, 42).expect("entry");
+    assert!(
+        matches!(&entry.state, EntryState::Failed { reason } if reason.contains("书信服务未就绪")),
+        "失败必须点名原因: {:?}",
+        entry.state
+    );
+}
+
+/// 真服务链落地：从中间成员开签 → 链 head→tail 有序、selected = 锚
+/// （spec: Chain reads reply the whole chain in order / selection cursor）。
+#[tokio::test]
+async fn missive_chain_lands_ordered_with_selection() {
+    let svc = missive_service::service::spawn_service(&tokio::runtime::Handle::current(), || {})
+        .expect("spawn missive-service");
+    // 绑定临时工作区，造三链：A(PhaseDone) → B(PhaseDone) → C(new)
+    let dir = std::env::temp_dir().join(format!(
+        "detail-chain-{}-{}",
+        std::process::id(),
+        missive_service::store::now_ms()
+    ));
+    std::fs::create_dir_all(&dir).expect("temp ws");
+    svc.tell(missive_service::contract::SetWorkspaceReq {
+        workspace_dir: dir.clone(),
+    })
+    .try_send()
+    .expect("bind tell 必达");
+    let a = create_missive(&svc, None, "head").await;
+    complete_missive(&svc, a).await;
+    let b = create_missive(&svc, Some(a), "mid").await;
+    complete_missive(&svc, b).await;
+    let c = create_missive(&svc, Some(b), "tail").await;
+
+    let opener = ProbeOpener::handle();
+    let domain = DetailDomain::spawn(None, Some(svc), opener.clone());
+    domain.open_missive(b); // 中间成员开签（链读不从链头起）
+    let ok = wait_for(
+        || {
+            missive_entry(&domain, b)
+                .map(|e| matches!(e.state, EntryState::Ready))
+                .unwrap_or(false)
+        },
+        Duration::from_secs(5),
+    )
+    .await;
+    assert!(ok, "链必须落地; snap={:?}", domain.snapshot());
+    assert_eq!(opener.missive_calls(), vec![b], "开签锚 = 首点 id");
+
+    let entry = missive_entry(&domain, b).expect("entry");
+    match &entry.body {
+        EntryBody::Missive { chain, selected } => {
+            assert_eq!(
+                chain.iter().map(|m| m.id).collect::<Vec<_>>(),
+                vec![a, b, c],
+                "head→tail 有序（从中间成员取回整链）"
+            );
+            assert_eq!(chain[0].title, "head", "全字段保留");
+            assert_eq!(chain[2].title, "tail", "全字段保留");
+            assert_eq!(*selected, b, "selected = 锚 id");
+        }
+        EntryBody::File { .. } => panic!("必须是书信形态"),
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---------------- 2.3 一链一签去重（design D3） ----------------
+
+/// 立一条已落地的书信 entry（纯核直驱的落地面）。
+fn insert_landed(vm: &mut DetailContentVM, anchor: i64, chain: Vec<MissiveInfo>) {
+    vm.entries.insert(
+        ObjectKey::Missive(anchor),
+        Entry {
+            state: EntryState::Ready,
+            body: EntryBody::Missive { chain, selected: anchor },
+        },
+    );
+}
+
+/// spec: Clicking another node of an open chain selects it —— 链含目标 id
+/// = 激活既有签 + 光标翻转；不另开签、不重取链。
+#[tokio::test]
+async fn chain_member_click_selects_existing_tab_without_refetch() {
+    let (mut vm, shared, opener) = core_vm();
+    insert_landed(&mut vm, 1, chain_of(&[1, 2, 3]));
+
+    vm.on_open_missive(3).await; // 点已落地链内的另一成员
+
+    assert_eq!(vm.entries.len(), 1, "不另开签");
+    assert!(
+        vm.entries.contains_key(&ObjectKey::Missive(1)),
+        "键 = 首点锚，终身不变"
+    );
+    let e = vm.entries.get(&ObjectKey::Missive(1)).expect("entry");
+    match &e.body {
+        EntryBody::Missive { selected, .. } => assert_eq!(*selected, 3, "光标翻到目标"),
+        EntryBody::File { .. } => panic!("书信形态"),
+    }
+    assert_eq!(opener.missive_calls(), vec![1], "激活的是既有签（锚 1）");
+    assert_eq!(shared.counters().open_asks, 0, "不重取链");
+    assert_eq!(shared.counters().opens, 1, "一次受理");
+}
+
+/// spec: Repeated intent for the same missive selects the tab —— 同锚重复
+/// （已落地）= 选签、零二读、零新签。
+#[tokio::test]
+async fn repeated_anchor_intent_selects_without_second_request() {
+    let (mut vm, shared, opener) = core_vm();
+    insert_landed(&mut vm, 1, chain_of(&[1, 2, 3]));
+
+    vm.on_open_missive(1).await;
+
+    assert_eq!(vm.entries.len(), 1, "零新签");
+    assert_eq!(opener.missive_calls(), vec![1], "选中既有签");
+    assert_eq!(shared.counters().open_asks, 0, "零二读");
+    let e = vm.entries.get(&ObjectKey::Missive(1)).expect("entry");
+    match &e.body {
+        EntryBody::Missive { selected, chain, .. } => {
+            assert_eq!(*selected, 1, "光标不动（本来就是锚）");
+            assert_eq!(chain.len(), 3, "链不动");
+        }
+        EntryBody::File { .. } => panic!("书信形态"),
+    }
+}
+
+/// spec: Intents racing an in-flight load open separate tabs —— 链在途
+/// （成员关系未知）点另一 id = 各开各签，不合并、不干扰在途签。
+#[tokio::test]
+async fn racing_intent_during_inflight_load_opens_separate_tab() {
+    let (mut vm, shared, opener) = core_vm();
+    // 签 1 的链在途：Loading、链位空（无从判 2 是否同链）
+    vm.entries.insert(
+        ObjectKey::Missive(1),
+        Entry {
+            state: EntryState::Loading {
+                handle: None,
+                pct: 0,
+            },
+            body: EntryBody::Missive {
+                chain: Vec::new(),
+                selected: 1,
+            },
+        },
+    );
+
+    vm.on_open_missive(2).await;
+
+    assert_eq!(vm.entries.len(), 2, "各开各签、不合并");
+    assert!(vm.entries.contains_key(&ObjectKey::Missive(1)), "在途签保留");
+    assert!(vm.entries.contains_key(&ObjectKey::Missive(2)), "新签独立");
+    let first = vm.entries.get(&ObjectKey::Missive(1)).expect("entry");
+    assert!(
+        matches!(first.state, EntryState::Loading { .. }),
+        "在途签不受干扰"
+    );
+    assert_eq!(opener.missive_calls(), vec![2], "只开新签");
+    assert_eq!(shared.counters().open_asks, 1, "只有新签取链");
+}
+
+// ---------------- 2.4 错误与关闭生命周期 ----------------
+
+/// spec: A failed chain request shows the reason —— 未知 id 点名原因、
+/// 不返回部分链。
+#[tokio::test]
+async fn unknown_missive_fails_with_named_reason() {
+    let ws = TempWorkspace::new(&tokio::runtime::Handle::current()).await;
+    let opener = ProbeOpener::handle();
+    let domain = DetailDomain::spawn(None, Some(ws.svc.clone()), opener);
+
+    domain.open_missive(999_999);
+
+    let ok = wait_for(
+        || {
+            missive_entry(&domain, 999_999)
+                .map(|e| matches!(&e.state, EntryState::Failed { reason }
+                    if reason.contains("不存在")))
+                .unwrap_or(false)
+        },
+        Duration::from_secs(3),
+    )
+    .await;
+    assert!(ok, "未知 id 必须点名原因; snap={:?}", domain.snapshot());
+}
+
+/// spec: A failed chain request shows the reason —— 未绑工作区点名原因
+/// （服务在、库未开 —— 与句柄缺席（task 2.2 用例）区分）。
+#[tokio::test]
+async fn unbound_workspace_fails_with_named_reason() {
+    let svc = missive_service::service::spawn_service(&tokio::runtime::Handle::current(), || {})
+        .expect("spawn missive-service"); // 不绑工作区
+    let opener = ProbeOpener::handle();
+    let domain = DetailDomain::spawn(None, Some(svc), opener);
+
+    domain.open_missive(7);
+
+    let ok = wait_for(
+        || {
+            missive_entry(&domain, 7)
+                .map(|e| matches!(&e.state, EntryState::Failed { reason }
+                    if reason.contains("工作区未绑定")))
+                .unwrap_or(false)
+        },
+        Duration::from_secs(3),
+    )
+    .await;
+    assert!(ok, "未绑工作区必须点名原因; snap={:?}", domain.snapshot());
+}
+
+/// spec: A failed chain request shows the reason —— 超时点名原因（seam 缩
+/// 截止 + 大链走链必超窗；走链在阻塞池，信箱不受累）。
+#[tokio::test]
+async fn chain_read_timeout_fails_with_named_reason() {
+    let ws = TempWorkspace::new(&tokio::runtime::Handle::current()).await;
+    // 第二连接直插 5000 节点线性链：walk ≈ 1.5 万条语句 ≫ 2ms 窗
+    {
+        use missive_service::store::MissiveStore;
+        let mut store = missive_service::store::sqlite::SqliteStore::open(
+            &missive_service::store::store_path(&ws.dir),
+        )
+        .expect("second connection");
+        let mut prev: Option<i64> = None;
+        for i in 0..5000 {
+            let node = store
+                .create(missive_service::store::NewMissive {
+                    title: format!("n{i}"),
+                    content: "c".into(),
+                    from: missive_service::contract::Actor {
+                        kind: missive_service::contract::ActorType::Agent,
+                        id: "agent-1".into(),
+                    },
+                    to: missive_service::contract::Actor {
+                        kind: missive_service::contract::ActorType::User,
+                        id: "user-1".into(),
+                    },
+                    solution: None,
+                    project: None,
+                    prev,
+                })
+                .expect("insert");
+            prev = Some(node.id);
+        }
+    }
+
+    let opener = ProbeOpener::handle();
+    let domain = DetailDomain::spawn(None, Some(ws.svc.clone()), opener);
+    *domain.shared.ask_timeout.lock().expect("seam") = Some(Duration::from_millis(2));
+
+    domain.open_missive(2500);
+
+    let ok = wait_for(
+        || {
+            missive_entry(&domain, 2500)
+                .map(|e| matches!(&e.state, EntryState::Failed { reason }
+                    if reason.contains("超时")))
+                .unwrap_or(false)
+        },
+        Duration::from_secs(5),
+    )
+    .await;
+    assert!(ok, "超时必须点名原因; snap={:?}", domain.snapshot());
+}
+
+/// spec: Closing a chain tab drops the chain / A late chain reply is
+/// discarded —— 关签即丢、晚到回执静默弃、重开重新取。
+#[tokio::test]
+async fn close_drops_chain_late_reply_discarded_and_reopen_refetches() {
+    let (mut vm, shared, opener) = core_vm();
+    insert_landed(&mut vm, 1, chain_of(&[1, 2]));
+
+    // 关签即丢（账本回边 → close_missive）
+    vm.on_close_missive(1);
+    assert!(vm.entries.is_empty(), "关签即丢链");
+    assert_eq!(shared.counters().closes, 1);
+    // 重复关签幂等
+    vm.on_close_missive(1);
+    assert_eq!(shared.counters().closes, 1, "close 幂等");
+
+    // 在途回执落已关条目 → 静默弃（零复活、零发布）
+    let v = vm.version;
+    vm.settle_chain(1, Ok(chain_of(&[1, 2])));
+    assert!(vm.entries.is_empty(), "晚到回执不复活状态");
+    assert_eq!(vm.version, v, "零发布");
+
+    // 重开 = 全新取链（新 entry、新 ask）
+    vm.on_open_missive(1).await;
+    assert!(
+        vm.entries.contains_key(&ObjectKey::Missive(1)),
+        "重开立新 entry"
+    );
+    assert_eq!(shared.counters().open_asks, 1, "重开重新取链");
+    assert_eq!(opener.missive_calls(), vec![1]);
 }
