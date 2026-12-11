@@ -30,12 +30,13 @@ use std::time::Duration;
 use arc_swap::ArcSwapOption;
 use file_service::contract::{FileEvent, Open, OpenReply, ReadHandle, Unwatch, VmHandle, Watch};
 use file_service::FileService;
-use missive_service::contract::{GetChain, MissiveInfo, OpError};
+use missive_service::contract::{GetChain, MissiveInfo, OpError, Status};
 use missive_service::service::MissiveService;
 use kameo::actor::{Actor, ActorRef, Spawn};
 use kameo::error::Infallible;
 use kameo::mailbox;
 use kameo::message::{Context, Message};
+use tokio::sync::oneshot;
 
 /// VM 信箱容量（design D4：容量即失败边界，对齐 asset `VM_MAILBOX_BOUND`）。
 pub const VM_MAILBOX_BOUND: usize = 64;
@@ -164,6 +165,32 @@ impl TabOpener for QueueOpener {
     }
 }
 
+/// 回答出口（change add-agent-ask-tool design D6）—— 域只表达语义
+/// （“回答这封问题”），送达/记录的编排在宿主实现（主 crate；
+/// `TabOpener` 同款依赖方向：trait 定义在本 crate）。
+///
+/// 回执：`Ok(())` = 已送达已记录（域随后刷新链）；`Err(原因)` = 未记录
+/// （域点名展示，框留文本由视图自理）。实现自行调度 —— 域只持有
+/// receiver，**不**把 await 挂在信箱上。
+pub trait AnswerPort: Send + Sync + 'static {
+    /// 提交一次回答（id = 被答的 `new` 书信）。
+    fn submit(&self, id: i64, text: String) -> oneshot::Receiver<Result<(), String>>;
+}
+
+/// 未接线的惰性回答口（宿主实现落地前的占位；测试缺省同用）：
+/// 恒 `Err` —— 不假装送达（spec: failure surfaces the reason）。
+pub fn inert_answer_port() -> Arc<dyn AnswerPort> {
+    struct Inert;
+    impl AnswerPort for Inert {
+        fn submit(&self, _id: i64, _text: String) -> oneshot::Receiver<Result<(), String>> {
+            let (tx, rx) = oneshot::channel();
+            let _ = tx.send(Err("回答通道未接线".to_string()));
+            rx
+        }
+    }
+    Arc::new(Inert)
+}
+
 // ---------- entry 状态机（spec: state machine） ----------
 
 /// entry 状态（spec 字面：Loading → Ready → Dirty / Failed）。
@@ -179,8 +206,21 @@ pub enum EntryState {
     Failed { reason: String },
 }
 
+/// 回答流状态（change add-agent-ask-tool；spec: Answer submission is
+/// single-flight / A failed submission keeps the answer for retry）。
+#[derive(Clone, Debug, PartialEq, Default)]
+pub enum AnswerFlow {
+    /// 无在途、无错误（默认）。
+    #[default]
+    Idle,
+    /// 提交在途 —— 域侧单飞闸（在途拒二次；成功后保持到链刷新落地）。
+    InFlight,
+    /// 上次提交失败（点名原因；框留文本由视图自理）。
+    Failed(String),
+}
+
 /// entry 载荷（design D5 分形态：各持所需字段 —— 文件持内容/查看种类，
-/// 书信持链/选中光标）。
+/// 书信持链/选中光标/回答流）。
 #[derive(Clone, Debug, PartialEq)]
 pub enum EntryBody {
     /// 文件形态：域持有的内容（Loading/Failed 为 `None`；关签即丢）+
@@ -189,10 +229,12 @@ pub enum EntryBody {
         content: Option<Arc<str>>,
         view: FileViewKind,
     },
-    /// 书信形态：head→tail 有序全链 + 选中光标（task 2.2 落地构造）。
+    /// 书信形态：head→tail 有序全链 + 选中光标（task 2.2 落地构造）
+    /// + 回答流（add-agent-ask-tool：单飞位/失败点名）。
     Missive {
         chain: Vec<MissiveInfo>,
         selected: i64,
+        answer: AnswerFlow,
     },
 }
 
@@ -326,6 +368,8 @@ pub struct DetailContentVM {
     missive_svc: Option<ActorRef<MissiveService>>,
     /// 开签口（接口注入；实现在 `src/shell`）。
     opener: Arc<dyn TabOpener>,
+    /// 回答口（接口注入；实现在主 crate —— 送达/记录编排，design D6）。
+    answer: Arc<dyn AnswerPort>,
     /// 出口载体。
     shared: Arc<Shared>,
     /// 对象键 → entry（真值；内容/链长期住这里 = 数据主权）。
@@ -347,18 +391,32 @@ pub(crate) struct VmOpenMissive(pub i64);
 /// 关闭书信链签（账本回边；spec: 关签即丢链）。
 #[derive(Clone)]
 pub(crate) struct VmCloseMissive(pub i64);
+/// 提交回答（view → 域；spec: viewer dispatches, SHALL NOT record）。
+#[derive(Clone)]
+pub(crate) struct VmAnswer {
+    pub id: i64,
+    pub text: String,
+}
+/// 回答回执（域内**二次消息**：回答口的送达可达 15s，若在 handler 里
+/// await 会连坐链读/文件读 —— design D6：信箱永不挂等待）。
+#[derive(Clone)]
+pub(crate) struct VmAnswerDone {
+    pub anchor: i64,
+    pub outcome: Result<(), String>,
+}
 
 impl Actor for DetailContentVM {
     type Args = (
         Option<ActorRef<FileService>>,
         Option<ActorRef<MissiveService>>,
         Arc<dyn TabOpener>,
+        Arc<dyn AnswerPort>,
         Arc<Shared>,
     );
     type Error = Infallible;
 
     async fn on_start(
-        (svc, missive_svc, opener, shared): Self::Args,
+        (svc, missive_svc, opener, answer, shared): Self::Args,
         me: ActorRef<Self>,
     ) -> Result<Self, Self::Error> {
         // 订阅握手（幂等；fail-fast 留痕 —— 缺位时服务重建也无从补，
@@ -376,6 +434,7 @@ impl Actor for DetailContentVM {
             svc,
             missive_svc,
             opener,
+            answer,
             shared,
             entries: HashMap::new(),
             version: 0,
@@ -563,6 +622,7 @@ impl DetailContentVM {
                 body: EntryBody::Missive {
                     chain: Vec::new(),
                     selected: anchor,
+                    answer: AnswerFlow::Idle,
                 },
             },
         );
@@ -599,12 +659,15 @@ impl DetailContentVM {
         let Some(entry) = self.entries.get_mut(&ObjectKey::Missive(anchor)) else {
             return;
         };
-        let EntryBody::Missive { chain, .. } = &mut entry.body else {
+        let EntryBody::Missive { chain, answer, .. } = &mut entry.body else {
             return; // 形态不匹配（防御）：链结算不落文件 entry
         };
         match outcome {
             Ok(missives) => {
                 *chain = missives;
+                // 刷新落地 = 回答闭环：单飞位翻 Idle（开签路径本就 Idle，
+                // 幂等）—— 框随问题离开 `new` 自行消失。
+                *answer = AnswerFlow::Idle;
                 entry.state = EntryState::Ready;
             }
             Err(reason) => {
@@ -624,6 +687,73 @@ impl DetailContentVM {
         }
         self.shared.c_closes.fetch_add(1, Ordering::Relaxed);
         self.publish();
+    }
+
+    /// VmAnswer（spec: The chain viewer offers an answer box… /
+    /// Answer submission is single-flight）：找链 → 目标仍是 `new` +
+    /// 域侧单飞闸 → 经回答口出域 → 挂回执续章（[`VmAnswerDone`]）。
+    /// **本 handler 不 await**：回答口的送达可达 15s，挂住信箱会连坐
+    /// 链读/文件读（design D6：信箱永不挂等待）。
+    fn on_answer(&mut self, id: i64, text: String, me: ActorRef<DetailContentVM>) {
+        // 找持有该问题的链签（entry 锚 ≠ 提交 id —— 链内任意成员可答）。
+        let Some(anchor) = self.entries.iter().find_map(|(k, e)| match k {
+            ObjectKey::Missive(a)
+                if matches!(&e.body, EntryBody::Missive { chain, .. }
+                    if chain.iter().any(|m| m.id == id)) =>
+            Some(*a),
+            _ => None,
+        }) else {
+            return; // 无此链（关签竞态，防御）
+        };
+        {
+            let Some(entry) = self.entries.get_mut(&ObjectKey::Missive(anchor)) else {
+                return;
+            };
+            let EntryBody::Missive { chain, answer, .. } = &mut entry.body else {
+                return;
+            };
+            // 目标必须仍是待答（视图状态可能滞后）+ 单飞：在途拒二次；
+            // Failed 放行（重试，spec: keeps the box for retry）。
+            let unanswered = chain.iter().any(|m| m.id == id && m.status == Status::New);
+            if !unanswered || *answer == AnswerFlow::InFlight {
+                return;
+            }
+            *answer = AnswerFlow::InFlight;
+        }
+        self.publish();
+
+        let rx = self.answer.submit(id, text);
+        // 回执续章：await 不进信箱 —— 完成后以 VmAnswerDone 回到本 actor。
+        tokio::spawn(async move {
+            let outcome = rx
+                .await
+                .unwrap_or_else(|_| Err("回答通道已关闭".to_string()));
+            let _ = me.tell(VmAnswerDone { anchor, outcome }).try_send();
+        });
+    }
+
+    /// VmAnswerDone：回执落地 —— `Ok` = 已送达已记录 → 链刷新（settle
+    /// 翻 Idle，单飞盖到框消失）；`Err` = 未记录 → 点名留错（框留文本
+    /// 由视图自理）。晚到遇关签：入口守卫丢弃。
+    async fn on_answer_done(&mut self, anchor: i64, outcome: Result<(), String>) {
+        match outcome {
+            Ok(()) => self.ask_chain(anchor).await,
+            Err(reason) => {
+                let updated = match self.entries.get_mut(&ObjectKey::Missive(anchor)) {
+                    Some(Entry {
+                        body: EntryBody::Missive { answer, .. },
+                        ..
+                    }) => {
+                        *answer = AnswerFlow::Failed(reason);
+                        true
+                    }
+                    _ => false, // 已关签：丢弃
+                };
+                if updated {
+                    self.publish();
+                }
+            }
+        }
     }
 
     /// VmReload（spec: Reload replaces content with a fresh read）。
@@ -760,6 +890,24 @@ impl Message<VmCloseMissive> for DetailContentVM {
     }
 }
 
+impl Message<VmAnswer> for DetailContentVM {
+    type Reply = ();
+    async fn handle(&mut self, msg: VmAnswer, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        self.on_answer(msg.id, msg.text, ctx.actor_ref().clone());
+    }
+}
+
+impl Message<VmAnswerDone> for DetailContentVM {
+    type Reply = ();
+    async fn handle(
+        &mut self,
+        msg: VmAnswerDone,
+        _ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.on_answer_done(msg.anchor, msg.outcome).await;
+    }
+}
+
 impl Message<VmReload> for DetailContentVM {
     type Reply = ();
     async fn handle(
@@ -823,12 +971,13 @@ impl DetailDomain {
         service: Option<ActorRef<FileService>>,
         missive: Option<ActorRef<MissiveService>>,
         opener: Arc<dyn TabOpener>,
+        answer: Arc<dyn AnswerPort>,
     ) -> Self {
         let rt = vm_runtime();
         let _guard = rt.enter();
         let shared = Arc::new(Shared::default());
         let vm = DetailContentVM::spawn_with_mailbox(
-            (service, missive, opener, shared.clone()),
+            (service, missive, opener, answer, shared.clone()),
             mailbox::bounded::<DetailContentVM>(VM_MAILBOX_BOUND),
         );
         drop(_guard);
@@ -851,6 +1000,19 @@ impl DetailDomain {
     /// 关签联动（账本回边调用）：撤链 entry（关签即丢；无监听可停）。
     pub fn close_missive(&self, anchor: i64) {
         let _ = self.vm.tell(VmCloseMissive(anchor)).try_send();
+    }
+
+    /// 提交回答（spec: viewer dispatches … SHALL NOT record/deliver）：
+    /// 受理即信箱顺序执行；送达与记录在回答口（宿主），成功由域刷新链、
+    /// 失败点名留错。
+    pub fn answer(&self, id: i64, text: impl Into<String>) {
+        let _ = self
+            .vm
+            .tell(VmAnswer {
+                id,
+                text: text.into(),
+            })
+            .try_send();
     }
 
     /// 重载（Dirty/Failed → Loading → Ready/Failed）。

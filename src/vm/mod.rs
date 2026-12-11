@@ -81,12 +81,41 @@ pub use agent_service::contract::CtrlOp;
 /// 服务侧持有 RpcSession 生死, attach 三件来源)。原 PiAgentShell/EmbeddedApp
 /// ansi 包装随 group4 删除。
 /// 测试构建不编译本函数 — 测试工厂由 task 3.3 接入 (cfg 选择见 bootstrap)。
+///
+/// change add-agent-ask-tool design D4/D5/D6：每会话注入 `ask_user`（入参
+/// 即身份与执行器依赖）并在 spawn 后**纯读**登记注入通道到 outbox
+/// （Attach 是挂载期一次性，活配对拒二次 —— 查询拿不到句柄）；
+/// 桥装配失败 = 建会话失败 (spec: every session has ask_user, 不降级)。
 #[cfg(not(test))]
 fn spawn_pi_session(
-    _name: String,
+    missive: kameo::actor::ActorRef<missive_service::service::MissiveService>,
+    runtime: tokio::runtime::Handle,
+    outbox: answer::AnswerOutbox,
+    name: String,
     root: std::path::PathBuf,
 ) -> Result<Box<dyn agent_service::session::SessionIo>, String> {
-    Ok(Box::new(agent_service::rpc_io::RpcSessionIo::spawn(root)?))
+    let composite = ask_tool::composite_id(&root, &name);
+    let ctx = ask_tool::AskContext {
+        root: root.clone(),
+        name,
+        missive,
+        ask_timeout: missive_service::vm::VM_ASK_TIMEOUT,
+        runtime,
+    };
+    let injection = pi_shell_rs::rpc::ToolInjection {
+        tools: vec![ask_tool::ask_user_spec()],
+        executor: ask_tool::ask_user_executor(ctx),
+    };
+    let io = agent_service::rpc_io::RpcSessionIo::spawn_with_bridge(root, injection)?;
+    // 纯读三件套拿 commander（SessionIo trait 方法；不动配对表）。
+    use agent_service::session::SessionIo as _;
+    if let Some(ok) = io.attach_handles() {
+        outbox.register(
+            composite,
+            Arc::new(answer::CommanderSink::new(ok.commander)),
+        );
+    }
+    Ok(Box::new(io))
 }
 
 use std::sync::Arc;
@@ -97,23 +126,42 @@ use std::path::PathBuf;
 // 登记件快照, 其类型 (RegistryState) 住主 crate, 跨 crate 无路可走 —— 故域住本 crate。
 pub mod metrics;
 pub mod notice;
+// ask_user 提问回路宿主侧 (change add-agent-ask-tool): 会话身份复合 (D8)
+// + 工具规格/执行器 (D2/D5) —— 回答路由与工厂共用本词汇。
+pub mod ask_tool;
+// 回答回路宿主侧 (change add-agent-ask-tool): 送达编排 (D6 修订: 工厂期
+// outbox) + [反馈] 载荷 —— 记录三连与红条随 task 3.3。
+pub mod answer;
 // 主题偏好纯状态半边 (change vm-view-restructure D7; IO/apply 半边在
 // `crate::host::theme_preference`)
 pub mod theme_pref;
 
 /// 生产会话工厂 (直起面): `RpcSession` 后端 —— cfg 选择留在调用方
 /// (change retire-router-vml 3.2: `SessionFactory` 直取签名)。
+/// 捕获 missive 句柄、运行时与回答 outbox (add-agent-ask-tool D3/D5/D6：
+/// 装配顺序见 bootstrap —— missive 先于 agent 起)。
 #[cfg(not(test))]
-fn agent_session_factory() -> agent_service::session::SessionFactory {
-    std::sync::Arc::new(spawn_pi_session)
+fn agent_session_factory(
+    missive: kameo::actor::ActorRef<missive_service::service::MissiveService>,
+    runtime: tokio::runtime::Handle,
+    outbox: answer::AnswerOutbox,
+) -> agent_service::session::SessionFactory {
+    std::sync::Arc::new(move |name, root| {
+        spawn_pi_session(missive.clone(), runtime.clone(), outbox.clone(), name, root)
+    })
 }
 
 #[cfg(test)]
 pub(crate) mod test_sessions;
 
 /// 测试会话工厂: 可检视测试会话 (登记表按 root 隔离; task 3.2/3.3)。
+/// 签名与生产同形 (入参占位 —— 测试工厂不建执行器/不装配桥/不登记)。
 #[cfg(test)]
-fn agent_session_factory() -> agent_service::session::SessionFactory {
+fn agent_session_factory(
+    _missive: kameo::actor::ActorRef<missive_service::service::MissiveService>,
+    _runtime: tokio::runtime::Handle,
+    _outbox: answer::AnswerOutbox,
+) -> agent_service::session::SessionFactory {
     test_sessions::factory()
 }
 
@@ -199,6 +247,9 @@ pub struct Domains {
     pub notice: Entity<NoticeVM>,
     #[cfg(test)]
     pub notice: NoticeVM,
+    /// 未送达红条入站队列（change add-agent-ask-tool D9：answer port
+    /// 后台入队，`dispatch` 出队回灌 notice 域 —— Entity 只能主线程改）。
+    pub answer_notices: answer::AnswerNotices,
     /// metrics 域（debug/console 采样快照 + 脏门，design D14/D6）。
     #[cfg(not(test))]
     pub metrics: Entity<MetricsVM>,
@@ -518,13 +569,28 @@ impl Domains {
         let runtime = ActorRuntime::new();
         let registry = Arc::new(ServiceRegistry::new());
         let handle = runtime.handle().clone();
-        // ---- 直起六服务 (D2): 工厂签名换代, 装配纪律原样 ----
+        // ---- 直起服务 (D2): 工厂签名换代, 装配纪律原样 ----
+        // ---- change add-agent-ask-tool D3/D6: 回答回路两件 ----
+        // outbox = 工厂登记的注入通道（D6 修订：Attach 是挂载期一次性，
+        // 活配对拒二次，查询拿不到句柄）；未送达队列 = port 后台入队、
+        // dispatch 出队回灌 notice 域。
+        let answer_outbox = answer::AnswerOutbox::new();
+        let answer_notices = answer::AnswerNotices::default();
+        // change add-agent-ask-tool D3: missive **先于** agent —— 会话工厂
+        // 要捕获 missive 句柄（ask_user 执行器, task 2.3 接线）；两服务在
+        // 装配期互不依赖，纯移动。
+        let missive_actor = missive_service::service::spawn_service(
+            &handle,
+            on_crash_hook(registry.clone(), "missive"),
+        )
+        .map_err(|e| format!("直起 missives: {e}"))?;
+        registry.mark_available("missive");
         // agent 会话工厂按编译目标选择 (cfg 留在调用方才看得见测试配置,
         // 原 gui_agent_factory/gui_test_agent_factory 同位保留)。
         let agent_actor = agent_service::service::spawn_service_with(
             &handle,
             on_crash_hook(registry.clone(), "agent"),
-            agent_session_factory(),
+            agent_session_factory(missive_actor.clone(), handle.clone(), answer_outbox.clone()),
         )
         .map_err(|e| format!("直起 agent: {e}"))?;
         registry.mark_available("agent");
@@ -546,12 +612,6 @@ impl Domains {
             cpp_language_service::service::spawn_service(&handle, on_crash_hook(registry.clone(), "cpp"))
                 .map_err(|e| format!("直起 cpp: {e}"))?;
         registry.mark_available("cpp");
-        let missive_actor = missive_service::service::spawn_service(
-            &handle,
-            on_crash_hook(registry.clone(), "missive"),
-        )
-        .map_err(|e| format!("直起 missives: {e}"))?;
-        registry.mark_available("missive");
         // change detail-content-file-service D9: 文件读路直起（七服务;
         // crash 只上报不拉起，六服务同款纪律）。
         let file_actor = file_service::spawn_service(
@@ -574,10 +634,19 @@ impl Domains {
         // （VM 线程无 window, app 的 detail_wake 泵出队）。missive 句柄
         // 同注（add-missive-chain-detail D7：链读面）。
         let detail_opener = Arc::new(detail_content::QueueOpener::new());
+        // add-agent-ask-tool D6: 宿主回答口（送达 → 记录 → 死路红条）。
+        let answer_port = Arc::new(answer::HostAnswerPort::new(
+            answer_outbox,
+            sessions.clone(),
+            missive_actor.clone(),
+            answer_notices.clone(),
+            handle.clone(),
+        ));
         let detail = detail_content::DetailDomain::spawn(
             Some(file_actor),
             Some(missive_actor),
             detail_opener.clone(),
+            answer_port,
         );
         // ---- agent PushPort 双直订 (agent-sessions D5 原样: 注册即推,
         //     冷启动不等 Available —— kameo actor 装载即收信) ----
@@ -633,6 +702,7 @@ impl Domains {
             notice: cx.new(|_| NoticeVM::default()),
             #[cfg(test)]
             notice: NoticeVM::default(),
+            answer_notices: answer_notices.clone(),
             #[cfg(not(test))]
             metrics: cx.new(|_| MetricsVM::default()),
             #[cfg(test)]
@@ -659,6 +729,8 @@ impl Domains {
             let agent_service::vm::VmEffect::Notice(action, text) = eff;
             notices.push((action, text));
         }
+        // 回答未送达红条 (add-agent-ask-tool D9: port 后台入队) → 同拍回灌。
+        notices.extend(self.answer_notices.take());
         // notice 回灌 notice 域 (入站队列, 逐条必醒)。
         for (action, text) in notices.drain(..) {
             self.with_notice_mut(cx.as_deref_mut(), |vm| {

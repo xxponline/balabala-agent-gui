@@ -74,6 +74,16 @@ fn rpc_main() {
         .and_then(|s| s.trim().parse().ok())
         .unwrap_or(0);
     let slow = cwd.join("rpc-slow").exists();
+    // 工具桥装配取证 (change add-agent-ask-tool task 2.2): 标记存在 = 先把
+    // argv 与桥 env 落盘 (argv.txt / bridge-env.txt) 再进应答循环 ——
+    // spawn 的探活要等应答, 故探活返回时取证必已落盘 (时序确定)。
+    if cwd.join("rpc-bridge-dump").exists() {
+        let argv = std::env::args().collect::<Vec<_>>().join("\n");
+        let _ = std::fs::write(cwd.join("argv.txt"), argv);
+        let addr = std::env::var("PI_SHELL_TOOL_BRIDGE_ADDR").unwrap_or_default();
+        let token = std::env::var("PI_SHELL_TOOL_BRIDGE_TOKEN").unwrap_or_default();
+        let _ = std::fs::write(cwd.join("bridge-env.txt"), format!("{addr}|{token}"));
+    }
     if mode == "restore" || mode == "selection" {
         // 原 `echo $$ > pi.pid`（进程未重启判据：会话内稳定、重启变值）
         let _ = std::fs::write(cwd.join("pi.pid"), std::process::id().to_string());

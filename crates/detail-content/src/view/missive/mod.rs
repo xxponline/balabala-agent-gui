@@ -1,31 +1,33 @@
-//! 书信链只读 viewer —— change add-missive-chain-detail task 3.1：第三个
-//! 只读 viewer（[`super::text::PureTextView`] / [`super::md::MdView`] 并列），
-//! v1 全量渲染链（标题 / from→to / 状态 / 时间戳 / 正文）+ loading /
-//! 错误态。
+//! 书信链 viewer —— change add-missive-chain-detail task 3.1：第三个 viewer
+//! （[`super::text::PureTextView`] / [`super::md::MdView`] 并列），v1 全量
+//! 渲染链（标题 / from→to / 状态 / 时间戳 / 正文）+ loading / 错误态。
+//! change add-agent-ask-tool：链尾携带**回答框**（内容仍只读 —— 输入是
+//! 动作面不是编辑器，spec: All viewers are read-only 已修订）。
 //!
 //! **构造期零读取**（与文件 viewer 同纪律）：链数据经 `DetailDomain`
 //! 快照落地 —— 视图只渲染域持有的链（spec: Views render only from
-//! domain-held content）。只读 = 无输入面（无 editor、无保存口，spec:
-//! All viewers are read-only）。签标题 = 链头标题（邮件线程 subject
-//! 语义，design D6），链未达时占位 `书信 #<id>`。
+//! domain-held content）。签标题 = 链头标题（邮件线程 subject 语义，
+//! design D6），链未达时占位 `书信 #<id>`。
 //!
 //! 显示样式细化（选中行高亮、时间格式化、排版）留下一期 —— v1 只钉
 //! 字段在场与状态换页。
 
-use missive_service::contract::MissiveInfo;
+use missive_service::contract::{MissiveInfo, Status};
 
 use gpui_kit::base::TestTextExt;
 use gpui_kit::base::dock::PanelEvent;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::dock::BasePanel;
 use gpui_kit::component::dock::Panel as ComponentPanel;
+use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::{
-    AnyElement, App, Context, EventEmitter, Focusable, FocusHandle, InteractiveElement,
-    IntoElement, ParentElement, Render, SharedString, Styled, TestSupportExt, Window, div,
+    AnyElement, App, AppContext, Context, Entity, EventEmitter, Focusable, FocusHandle,
+    InteractiveElement, IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement,
+    Styled, Subscription, TestSupportExt, Window, div,
 };
 
 use crate::view::common;
-use crate::vm::{DetailDomain, EntryBody, EntryState, ObjectKey};
+use crate::vm::{AnswerFlow, DetailDomain, EntryBody, EntryState, ObjectKey};
 
 /// 书信链只读 viewer 实体（spec: missive chain viewer）。
 pub struct MissiveChainView {
@@ -38,6 +40,13 @@ pub struct MissiveChainView {
     detail: DetailDomain,
     /// 焦点 handle（面板自身 —— 无 editor，键盘路由到面板即可）。
     focus: FocusHandle,
+    /// 回答输入框（首帧惰性建；文本住视图 —— spec: failure keeps the
+    /// box with its text）。
+    answer_input: Option<Entity<TextareaState>>,
+    /// 输入变化订阅（drop 即退订）。
+    _answer_sub: Option<Subscription>,
+    /// 当前回答目标（链内 `new` 书信 id）；变化即清空输入 —— 防跨问残留。
+    last_target: Option<i64>,
     /// 唤醒任务（实体 drop 即取消）。
     _wake: gpui_kit::Task<()>,
 }
@@ -57,18 +66,29 @@ impl MissiveChainView {
             anchor,
             detail,
             focus,
+            answer_input: None,
+            _answer_sub: None,
+            last_target: None,
             _wake: wake,
         }
     }
 
     /// 链 entry（域快照读口；无 entry / 形态不符 = `None`，防御渲染）。
-    fn entry(&self) -> Option<(EntryState, Vec<MissiveInfo>, i64)> {
+    fn entry(&self) -> Option<(EntryState, Vec<MissiveInfo>, i64, AnswerFlow)> {
         let snap = self.detail.snapshot()?;
         let entry = snap.entries.get(&ObjectKey::Missive(self.anchor))?;
         match &entry.body {
-            EntryBody::Missive { chain, selected } => {
-                Some((entry.state.clone(), chain.clone(), *selected))
-            }
+            EntryBody::Missive {
+                chain,
+                selected,
+                answer,
+                ..
+            } => Some((
+                entry.state.clone(),
+                chain.clone(),
+                *selected,
+                answer.clone(),
+            )),
             EntryBody::File { .. } => None,
         }
     }
@@ -77,13 +97,125 @@ impl MissiveChainView {
     fn refresh_title(&mut self) {
         let head = self
             .entry()
-            .and_then(|(_, chain, _)| chain.first().map(|m| m.title.clone()));
+            .and_then(|(_, chain, _, _)| chain.first().map(|m| m.title.clone()));
         let title = head
             .map(SharedString::from)
             .unwrap_or_else(|| SharedString::from(format!("书信 #{}", self.anchor)));
         if self.title != title {
             self.title = title;
         }
+    }
+
+    /// 测试缝：直写回答框文本（与用户编辑同源：`set_value`）。
+    pub fn set_answer_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(input) = self.answer_input.clone() {
+            input.update(cx, |state, cx| state.set_value(text, window, cx));
+        }
+    }
+
+    /// 测试缝：读回答框文本（失败保文断言用）。
+    pub fn answer_text(&self, cx: &App) -> String {
+        self.answer_input
+            .as_ref()
+            .map(|input| input.read(cx).value().to_string())
+            .unwrap_or_default()
+    }
+
+    /// 回答框（spec: The chain viewer offers an answer box / single-flight）：
+    /// 目标 = 链内 `new` 书信；`InFlight` 无提交 handler（单飞）；
+    /// `Failed` 点名原因且**不清文本**（spec: keeps the answer for retry）。
+    fn answer_box(
+        &mut self,
+        target: i64,
+        flow: &AnswerFlow,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if self.answer_input.is_none() {
+            let input = cx.new(|cx| {
+                let mut state = TextareaState::new(window, cx);
+                state.set_auto_grow(2, 8, cx);
+                state
+            });
+            self._answer_sub = Some(cx.observe(&input, |_, _, cx| cx.notify()));
+            self.answer_input = Some(input);
+        }
+        let input = self.answer_input.clone().expect("answer input 已建");
+        let inflight = *flow == AnswerFlow::InFlight;
+        let failed = match flow {
+            AnswerFlow::Failed(reason) => Some(reason.clone()),
+            _ => None,
+        };
+        let detail = self.detail.clone();
+        let button = div()
+            .id("answer-submit")
+            .test_support()
+            .px_3()
+            .py_1()
+            .text_sm()
+            .border_1()
+            .border_color(cx.theme().border)
+            .text_color(if inflight {
+                cx.theme().muted_foreground
+            } else {
+                cx.theme().foreground
+            })
+            .child(if inflight {
+                "回答 (发送中)"
+            } else {
+                "回答"
+            })
+            .test_text(if inflight {
+                "回答 (发送中)"
+            } else {
+                "回答"
+            })
+            // 单飞双保险（spec: a further activation SHALL dispatch
+            // nothing）：在途时 handler 自检拒发；空文不发。
+            .on_click(cx.listener(move |this, _: &gpui_kit::ClickEvent, _window, cx| {
+                let current = this.entry().map(|(_, _, _, f)| f);
+                if current != Some(AnswerFlow::Idle) {
+                    return; // 在途 / 无 entry：拒发
+                }
+                let Some(input) = this.answer_input.clone() else {
+                    return;
+                };
+                let text = input.read(cx).value().to_string();
+                if text.trim().is_empty() {
+                    return;
+                }
+                // 只分发，不清文本（失败保留由 Failed 态兑现）。
+                detail.answer(target, text);
+                cx.notify();
+            }));
+        div()
+            .id("answer-box")
+            .test_support()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .px_3()
+            .py_2()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("回答此问")
+                    .test_text("回答此问"),
+            )
+            .child(div().w_full().child(Textarea::new(&input).w_full()))
+            .children(failed.map(|reason| {
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().danger)
+                    .child(format!("回答失败: {reason}"))
+                    .test_text(format!("回答失败: {reason}"))
+            }))
+            .child(button)
+            .into_any_element()
     }
 }
 
@@ -186,12 +318,12 @@ impl Focusable for MissiveChainView {
 }
 
 impl Render for MissiveChainView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.refresh_title();
         let loaded = self.entry();
         let state = loaded
             .as_ref()
-            .map(|(s, _, _)| s.clone())
+            .map(|(s, _, _, _)| s.clone())
             // 无 entry = 开签先于发布的防御渲染（镜像文件 viewer）
             .unwrap_or(EntryState::Loading {
                 handle: None,
@@ -200,9 +332,22 @@ impl Render for MissiveChainView {
         let body = match &state {
             EntryState::Loading { pct, .. } => common::loading_bar(*pct, cx),
             EntryState::Failed { reason } => error_page(reason, cx),
-            // Ready：链体全量渲染（Dirty 不可能落书信形态）
+            // Ready：链体全量渲染（Dirty 不可能落书信形态）+ 回答框
             _ => {
-                let (_, chain, _selected) = loaded.as_ref().expect("Ready 必有链 entry");
+                let (_, chain, _selected, answer) =
+                    loaded.as_ref().expect("Ready 必有链 entry");
+                // 目标 = 链内待答（`new`）书信；换问/清链即清空输入
+                // （防跨问残留；成功后框自行消失）。
+                let target = chain
+                    .iter()
+                    .find(|m| m.status == Status::New)
+                    .map(|m| m.id);
+                if target != self.last_target {
+                    self.last_target = target;
+                    if let Some(input) = self.answer_input.clone() {
+                        input.update(cx, |state, cx| state.set_value("", window, cx));
+                    }
+                }
                 div()
                     .id("missive-chain-body")
                     .test_support()
@@ -211,6 +356,10 @@ impl Render for MissiveChainView {
                     .flex_1()
                     .flex_col()
                     .children(chain.iter().map(|m| node(m, cx)))
+                    .children(
+                        target
+                            .map(|id| self.answer_box(id, answer, window, cx)),
+                    )
                     .into_any_element()
             }
         };

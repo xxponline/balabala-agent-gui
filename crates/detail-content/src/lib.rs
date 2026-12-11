@@ -36,6 +36,7 @@ pub mod view;
 mod test_fixtures;
 
 pub use vm::{
-    claim_file, DetailDomain, DetailSnapshot, EntryBody, EntryState, EntryView, FileViewKind,
-    ObjectKey, QueueOpener, TabOpener, VM_MAILBOX_BOUND,
+    claim_file, AnswerFlow, AnswerPort, DetailDomain, DetailSnapshot, EntryBody, EntryState,
+    EntryView, FileViewKind, ObjectKey, QueueOpener, TabOpener, VM_MAILBOX_BOUND,
+    inert_answer_port,
 };

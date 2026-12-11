@@ -27,6 +27,11 @@ use std::time::Duration;
 /// 值回收 → pi 子进程回收语义不变。
 pub struct RpcSessionIo {
     session: Mutex<RpcSession>,
+    /// 工具桥存活把手 (change add-agent-ask-tool design D4): **持有即语义**
+    /// —— `BridgeServer::Drop` 置停止位、接纳线程随退, 与会话同生共死;
+    /// `None` = 无桥形态 (既有 `spawn` 路径, 行为逐字节不变)。
+    #[allow(dead_code)]
+    bridge: Option<pi_shell_rs::rpc::bridge::LaunchBridge>,
 }
 
 impl RpcSessionIo {
@@ -47,6 +52,39 @@ impl RpcSessionIo {
         session.discard_events();
         Ok(Self {
             session: Mutex::new(session),
+            bridge: None,
+        })
+    }
+
+    /// 工具桥装配形态 (change add-agent-ask-tool design D4)：
+    /// `prepare_launch` → `spawn_with_env`（`-e <bridge.ts>` + 桥 env）→
+    /// `LaunchBridge` 随会话持有。**桥准备失败 → `Err`**（工厂走既有建会话
+    /// 失败路径；spec: every session has ask_user —— 不降级为无工具会话）。
+    /// 以 `PI_BIN`/PATH 解析的 pi 起会话（生产工厂路径）。
+    pub fn spawn_with_bridge(
+        cwd: PathBuf,
+        injection: pi_shell_rs::rpc::ToolInjection,
+    ) -> Result<Self, String> {
+        Self::spawn_with_bridge_and_bin(&pi_shell_rs::rpc::resolve_binary(), &cwd, injection)
+    }
+
+    /// 指定二进制的桥装配形态（测试：桩 pi 路径；形态同上）。
+    pub fn spawn_with_bridge_and_bin(
+        bin: &str,
+        cwd: &Path,
+        injection: pi_shell_rs::rpc::ToolInjection,
+    ) -> Result<Self, String> {
+        let bridge = pi_shell_rs::rpc::bridge::prepare_launch(
+            injection,
+            pi_shell_rs::rpc::bridge::BridgeConfig::default(),
+        )
+        .map_err(|e| format!("工具桥装配失败: {e}"))?;
+        let mut session = RpcSession::spawn_with_env(bin, &bridge.args, Some(cwd), &bridge.env)
+            .map_err(|e| format!("无法启动 pi ({bin}): {e}"))?;
+        session.discard_events();
+        Ok(Self {
+            session: Mutex::new(session),
+            bridge: Some(bridge),
         })
     }
 

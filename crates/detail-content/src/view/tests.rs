@@ -57,7 +57,7 @@ fn test_detail() -> DetailDomain {
             .expect("detail view test runtime")
     });
     let svc = file_service::spawn_service(rt.handle(), || {}).expect("spawn file-service");
-    DetailDomain::spawn(Some(svc), None, Arc::new(QueueOpener::new()))
+    DetailDomain::spawn(Some(svc), None, Arc::new(QueueOpener::new()), crate::vm::inert_answer_port())
 }
 
 /// 三链成员 id（head → mid → tail；mid = 中间开签点）。
@@ -67,19 +67,31 @@ struct ChainIds {
     mid: i64,
 }
 
-/// 真域 + 已绑书信服务 + 三链（A(PhaseDone) → B(PhaseDone) → C(new)）。
-/// 返回 `TempWorkspace` 由调用方保活（服务句柄与库目录随它）；同步测试
-/// 经 `block_on` 建链（测试线程不在 tokio 内）。
-fn test_detail_chain() -> (DetailDomain, TempWorkspace, ChainIds) {
+/// 链测试静态 runtime（fixture 与真记录口共用）。
+fn chain_rt() -> &'static tokio::runtime::Runtime {
     static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
-    let rt = RT.get_or_init(|| {
+    RT.get_or_init(|| {
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()
             .thread_name("detail-chain-view-test")
             .build()
             .expect("detail chain view test runtime")
-    });
+    })
+}
+
+/// 真域 + 已绑书信服务 + 三链（A(PhaseDone) → B(PhaseDone) → C(new)）。
+/// 返回 `TempWorkspace` 由调用方保活（服务句柄与库目录随它）；同步测试
+/// 经 `block_on` 建链（测试线程不在 tokio 内）。
+fn test_detail_chain() -> (DetailDomain, TempWorkspace, ChainIds) {
+    test_detail_chain_with_port(crate::vm::inert_answer_port())
+}
+
+/// 同三链，回答口由调用方给（add-agent-ask-tool 4.x 分发/单飞/成败断言）。
+fn test_detail_chain_with_port(
+    port: Arc<dyn crate::vm::AnswerPort>,
+) -> (DetailDomain, TempWorkspace, ChainIds) {
+    let rt = chain_rt();
     let (ws, ids) = rt.block_on(async {
         let ws = TempWorkspace::new(rt.handle()).await;
         let head = create_missive(&ws.svc, None, "链头标题").await;
@@ -96,8 +108,32 @@ fn test_detail_chain() -> (DetailDomain, TempWorkspace, ChainIds) {
             },
         )
     });
-    let detail = DetailDomain::spawn(None, Some(ws.svc.clone()), Arc::new(QueueOpener::new()));
+    let detail = DetailDomain::spawn(
+        None,
+        Some(ws.svc.clone()),
+        Arc::new(QueueOpener::new()),
+        port,
+    );
     (detail, ws, ids)
+}
+
+/// 只有 PhaseDone 成员的链（无 `new` → 无回答框，spec: answered chain
+/// has no answer box）。
+fn test_detail_answered() -> (DetailDomain, TempWorkspace, i64) {
+    let rt = chain_rt();
+    let (ws, id) = rt.block_on(async {
+        let ws = TempWorkspace::new(rt.handle()).await;
+        let head = create_missive(&ws.svc, None, "已答问题").await;
+        complete_missive(&ws.svc, head).await;
+        (ws, head)
+    });
+    let detail = DetailDomain::spawn(
+        None,
+        Some(ws.svc.clone()),
+        Arc::new(QueueOpener::new()),
+        crate::vm::inert_answer_port(),
+    );
+    (detail, ws, id)
 }
 
 /// 跨线程等待（VM/服务在真实线程 —— run_until_parked + 真睡轮询，
@@ -774,3 +810,422 @@ fn chain_title_lands_head_title_after_chain(cx: &mut TestAppContext) {
     assert_eq!(landed.as_ref(), "链头标题", "标题 = 链头标题");
 }
 
+
+// ================= add-agent-ask-tool 4.x: 回答框 =================
+
+/// 扣住回执的记录口（InFlight 持续 —— 单飞断言）。
+struct HoldingPort {
+    calls: std::sync::Mutex<Vec<(i64, String)>>,
+    _held: std::sync::Mutex<Vec<tokio::sync::oneshot::Sender<Result<(), String>>>>,
+}
+
+impl HoldingPort {
+    fn handle() -> Arc<Self> {
+        Arc::new(HoldingPort {
+            calls: std::sync::Mutex::new(Vec::new()),
+            _held: std::sync::Mutex::new(Vec::new()),
+        })
+    }
+    fn calls(&self) -> Vec<(i64, String)> {
+        self.calls.lock().expect("holding port").clone()
+    }
+}
+
+impl crate::vm::AnswerPort for HoldingPort {
+    fn submit(
+        &self,
+        id: i64,
+        text: String,
+    ) -> tokio::sync::oneshot::Receiver<Result<(), String>> {
+        self.calls.lock().expect("holding port").push((id, text));
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self._held.lock().expect("holding port").push(tx); // 扣住 → InFlight 持续
+        rx
+    }
+}
+
+/// 恒失败口（Err 回执 → Failed 态点名 + 保文）。
+struct FailingPort(std::sync::Mutex<Vec<(i64, String)>>);
+
+impl FailingPort {
+    fn handle() -> Arc<Self> {
+        Arc::new(FailingPort(std::sync::Mutex::new(Vec::new())))
+    }
+    fn calls(&self) -> Vec<(i64, String)> {
+        self.0.lock().expect("failing port").clone()
+    }
+}
+
+impl crate::vm::AnswerPort for FailingPort {
+    fn submit(
+        &self,
+        id: i64,
+        text: String,
+    ) -> tokio::sync::oneshot::Receiver<Result<(), String>> {
+        self.0.lock().expect("failing port").push((id, text));
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let _ = tx.send(Err("boom".to_string()));
+        rx
+    }
+}
+
+/// 真记录口（三连后回 Ok —— 刷新出 A、框消失与真录等价；宿主
+/// `record_answer` 的测试侧同构，detail-content 不依赖主 crate）。
+struct RecordingAnswerPort {
+    svc: std::sync::OnceLock<kameo::actor::ActorRef<missive_service::service::MissiveService>>,
+    calls: std::sync::Mutex<Vec<(i64, String)>>,
+    handle: tokio::runtime::Handle,
+}
+
+impl RecordingAnswerPort {
+    fn handle() -> Arc<Self> {
+        Arc::new(RecordingAnswerPort {
+            svc: std::sync::OnceLock::new(),
+            calls: std::sync::Mutex::new(Vec::new()),
+            handle: chain_rt().handle().clone(),
+        })
+    }
+    fn set_svc(&self, svc: kameo::actor::ActorRef<missive_service::service::MissiveService>) {
+        let _ = self.svc.set(svc);
+    }
+    fn calls(&self) -> Vec<(i64, String)> {
+        self.calls.lock().expect("recording port").clone()
+    }
+}
+
+/// 单次结构化操作（tell + oneshot + 截止）。
+async fn op_call(
+    svc: &kameo::actor::ActorRef<missive_service::service::MissiveService>,
+    op: missive_service::ops::ParsedRequest,
+) -> Result<missive_service::contract::MissiveSnapshot, missive_service::contract::OpError> {
+    use missive_service::contract::OpCall;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    svc.tell(OpCall { op, reply: tx })
+        .try_send()
+        .map_err(|_| missive_service::contract::OpError::Store("unreachable".into()))?;
+    match tokio::time::timeout(missive_service::vm::VM_ASK_TIMEOUT, rx).await {
+        Ok(Ok(result)) => result,
+        Ok(Err(_)) => Err(missive_service::contract::OpError::Store("stopped".into())),
+        Err(_) => Err(missive_service::contract::OpError::Store("timed out".into())),
+    }
+}
+
+/// 三连（Complete Q → Create A(prev=Q) → Complete A）；载荷字段视图测试
+/// 不敏感（标题/身份断言在 vm 级 record 测试）。
+async fn record_triple(
+    svc: &kameo::actor::ActorRef<missive_service::service::MissiveService>,
+    question: i64,
+    text: &str,
+) -> Result<(), String> {
+    use missive_service::contract::{Actor, ActorType, CompleteReq, CreateReq};
+    use missive_service::ops::ParsedRequest;
+    op_call(svc, ParsedRequest::Complete(CompleteReq { id: question }))
+        .await
+        .map_err(|e| format!("complete q: {e}"))?;
+    let snap = op_call(
+        svc,
+        ParsedRequest::Create(CreateReq {
+            title: "Re: 回答".into(),
+            content: text.to_string(),
+            from: Actor {
+                kind: ActorType::User,
+                id: "operator".into(),
+            },
+            to: Actor {
+                kind: ActorType::Agent,
+                id: "agent-stub".into(),
+            },
+            solution: None,
+            project: None,
+            prev: Some(question),
+        }),
+    )
+    .await
+    .map_err(|e| format!("create a: {e}"))?;
+    let answer = snap
+        .missives
+        .iter()
+        .chain(snap.finished.iter())
+        .map(|m| m.id)
+        .max()
+        .ok_or_else(|| "空快照".to_string())?;
+    op_call(svc, ParsedRequest::Complete(CompleteReq { id: answer }))
+        .await
+        .map_err(|e| format!("complete a: {e}"))?;
+    Ok(())
+}
+
+impl crate::vm::AnswerPort for RecordingAnswerPort {
+    fn submit(
+        &self,
+        id: i64,
+        text: String,
+    ) -> tokio::sync::oneshot::Receiver<Result<(), String>> {
+        self.calls.lock().expect("recording port").push((id, text.clone()));
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let Some(svc) = self.svc.get().cloned() else {
+            let _ = tx.send(Err("svc 未注入".into()));
+            return rx;
+        };
+        self.handle.spawn(async move {
+            let outcome = record_triple(&svc, id, &text).await;
+            let _ = tx.send(outcome);
+        });
+        rx
+    }
+}
+
+/// 4.1 (spec: An unanswered question gets an answer box)：待答链渲染回答框。
+#[gpui_kit::test]
+fn answer_box_appears_for_unanswered_question(cx: &mut TestAppContext) {
+    let (detail, _ws, ids) = test_detail_chain();
+    let (handle, view) = open_chain_panel(cx, ids.mid, detail.clone());
+    detail.open_missive(ids.mid);
+    assert!(
+        wait_chain_state(cx, &detail, ids.mid, |s| matches!(
+            s,
+            EntryState::Ready
+        )),
+        "链落地"
+    );
+    let texts = render_texts(handle, &view, cx);
+    assert!(
+        texts.iter().any(|t| t.contains("回答此问")),
+        "回答框标签在场: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "回答"),
+        "提交钮在场: {texts:?}"
+    );
+}
+
+/// 4.1 (spec: An answered chain has no answer box)：全 PhaseDone 无框。
+#[gpui_kit::test]
+fn answered_chain_shows_no_answer_box(cx: &mut TestAppContext) {
+    let (detail, _ws, id) = test_detail_answered();
+    let (handle, view) = open_chain_panel(cx, id, detail.clone());
+    detail.open_missive(id);
+    assert!(
+        wait_chain_state(cx, &detail, id, |s| matches!(s, EntryState::Ready)),
+        "链落地"
+    );
+    let texts = render_texts(handle, &view, cx);
+    assert!(
+        !texts.iter().any(|t| t.contains("回答此问")),
+        "已答链不得有回答框: {texts:?}"
+    );
+}
+
+/// 4.1 (spec: Answer submission is single-flight)：在途渲染"发送中"、
+/// 二次点击零分发。
+#[gpui_kit::test]
+fn answer_submit_is_single_flight(cx: &mut TestAppContext) {
+    let port = HoldingPort::handle();
+    let (detail, _ws, ids) = test_detail_chain_with_port(port.clone());
+    let (handle, view) = open_chain_panel(cx, ids.mid, detail.clone());
+    detail.open_missive(ids.mid);
+    assert!(
+        wait_chain_state(cx, &detail, ids.mid, |s| matches!(
+            s,
+            EntryState::Ready
+        )),
+        "链落地"
+    );
+    let _ = render_texts(handle, &view, cx); // 首帧建输入框
+    cx.update_window(handle, |_, window, cx| {
+        view.update(cx, |v, cx| v.set_answer_text("答：好", window, cx))
+    })
+    .expect("set text");
+    cx.update_window(handle, |_, window, cx| window.click("answer-submit", cx))
+        .expect("click submit");
+    assert!(
+        wait_for(cx, |_| port.calls().len() == 1),
+        "首次提交必须分发一次: {:?}",
+        port.calls()
+    );
+    let texts = render_texts(handle, &view, cx);
+    assert!(
+        texts.iter().any(|t| t.contains("回答 (发送中)")),
+        "单飞态渲染: {texts:?}"
+    );
+    // 在途再点：零新分发（无 handler + 域侧 InFlight 双保险）
+    let _ = cx.update_window(handle, |_, window, cx| window.click("answer-submit", cx));
+    cx.run_until_parked();
+    std::thread::sleep(Duration::from_millis(50));
+    cx.run_until_parked();
+    assert_eq!(
+        port.calls().len(),
+        1,
+        "在途不得二次分发: {:?}",
+        port.calls()
+    );
+}
+
+/// 4.2 (spec: A successful answer refreshes the chain)：真录三连 → 刷新
+/// 出 A 成员、回答框消失、无失败行。
+#[gpui_kit::test]
+fn answer_submit_refreshes_chain_and_clears_box(cx: &mut TestAppContext) {
+    let port = RecordingAnswerPort::handle();
+    let (detail, ws, ids) = test_detail_chain_with_port(port.clone());
+    port.set_svc(ws.svc.clone());
+    let (handle, view) = open_chain_panel(cx, ids.mid, detail.clone());
+    detail.open_missive(ids.mid);
+    assert!(
+        wait_chain_state(cx, &detail, ids.mid, |s| matches!(
+            s,
+            EntryState::Ready
+        )),
+        "链落地"
+    );
+    let _ = render_texts(handle, &view, cx);
+    cx.update_window(handle, |_, window, cx| {
+        view.update(cx, |v, cx| v.set_answer_text("答：好", window, cx))
+    })
+    .expect("set text");
+    cx.update_window(handle, |_, window, cx| window.click("answer-submit", cx))
+        .expect("click submit");
+
+    // 真录完成 → 域刷新 → 链长出 A（全 PhaseDone）
+    let grew = wait_for(cx, |_| {
+        detail.snapshot().is_some_and(|snap| {
+            snap.entries
+                .get(&ObjectKey::Missive(ids.mid))
+                .map(|e| match &e.body {
+                    crate::vm::EntryBody::Missive { chain, answer, .. } => {
+                        chain.len() == 4
+                            && chain.iter().all(|m| m.status
+                                == missive_service::contract::Status::PhaseDone)
+                            && *answer == crate::vm::AnswerFlow::Idle
+                    }
+                    _ => false,
+                })
+                .unwrap_or(false)
+        })
+    });
+    assert!(grew, "刷新后链必须长出已答 A: {:?}", port.calls());
+
+    let texts = render_texts(handle, &view, cx);
+    assert!(
+        texts.iter().any(|t| t.contains("Re: 回答")),
+        "A 成员渲染: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t.contains("回答此问")),
+        "框必须消失: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t.contains("回答失败")),
+        "无失败行: {texts:?}"
+    );
+}
+
+/// 4.2 (spec: A failed submission keeps the answer for retry)：失败点名、
+/// 框在、文本保留。
+#[gpui_kit::test]
+fn answer_failure_names_reason_and_keeps_text(cx: &mut TestAppContext) {
+    let port = FailingPort::handle();
+    let (detail, _ws, ids) = test_detail_chain_with_port(port.clone());
+    let (handle, view) = open_chain_panel(cx, ids.mid, detail.clone());
+    detail.open_missive(ids.mid);
+    assert!(
+        wait_chain_state(cx, &detail, ids.mid, |s| matches!(
+            s,
+            EntryState::Ready
+        )),
+        "链落地"
+    );
+    let _ = render_texts(handle, &view, cx);
+    cx.update_window(handle, |_, window, cx| {
+        view.update(cx, |v, cx| v.set_answer_text("答：好", window, cx))
+    })
+    .expect("set text");
+    cx.update_window(handle, |_, window, cx| window.click("answer-submit", cx))
+        .expect("click submit");
+
+    let failed = wait_for(cx, |_| {
+        detail
+            .snapshot()
+            .and_then(|s| {
+                s.entries
+                    .get(&ObjectKey::Missive(ids.mid))
+                    .map(|e| e.body.clone())
+            })
+            .is_some_and(|body| match body {
+                crate::vm::EntryBody::Missive { answer, .. } => {
+                    matches!(answer, crate::vm::AnswerFlow::Failed(r) if r.contains("boom"))
+                }
+                _ => false,
+            })
+    });
+    assert!(failed, "失败必须点名原因");
+    let texts = render_texts(handle, &view, cx);
+    assert!(
+        texts.iter().any(|t| t.contains("回答失败: boom")),
+        "失败行渲染: {texts:?}"
+    );
+    assert_eq!(port.calls().len(), 1, "分发一次");
+    assert!(
+        texts.iter().any(|t| t.contains("回答此问")),
+        "框必须还在: {texts:?}"
+    );
+    let text = cx.update(|cx| view.read(cx).answer_text(cx));
+    assert_eq!(text, "答：好", "失败保留答案文本（可重试）");
+}
+
+/// 4.3 (MODIFIED: All viewers are read-only)：回答框是动作面 ——
+/// 编辑它绝不改动持链内容与显示。
+#[gpui_kit::test]
+fn typing_in_answer_box_never_modifies_chain(cx: &mut TestAppContext) {
+    let (detail, _ws, ids) = test_detail_chain();
+    let (handle, view) = open_chain_panel(cx, ids.mid, detail.clone());
+    detail.open_missive(ids.mid);
+    assert!(
+        wait_chain_state(cx, &detail, ids.mid, |s| matches!(
+            s,
+            EntryState::Ready
+        )),
+        "链落地"
+    );
+    let _ = render_texts(handle, &view, cx);
+    let chain_fields = |detail: &DetailDomain| -> Vec<(i64, String, String)> {
+        detail
+            .snapshot()
+            .and_then(|s| s.entries.get(&ObjectKey::Missive(ids.mid)).map(|e| e.body.clone()))
+            .map(|body| match body {
+                crate::vm::EntryBody::Missive { chain, .. } => chain
+                    .iter()
+                    .map(|m| (m.id, m.title.clone(), m.status.to_string()))
+                    .collect(),
+                _ => Vec::new(),
+            })
+            .unwrap_or_default()
+    };
+    let before = chain_fields(&detail);
+    let before_texts = render_texts(handle, &view, cx);
+
+    cx.update_window(handle, |_, window, cx| {
+        view.update(cx, |v, cx| v.set_answer_text("HACKED", window, cx))
+    })
+    .expect("set text");
+    cx.run_until_parked();
+
+    assert_eq!(
+        chain_fields(&detail),
+        before,
+        "编辑回答框不得改动持链内容"
+    );
+    let after_texts = render_texts(handle, &view, cx);
+    // 链节点显示不变（回答框自身的值除外 —— 它不是链内容）
+    let strip_box = |texts: &[String]| -> Vec<String> {
+        texts
+            .iter()
+            .filter(|t| !t.contains("HACKED"))
+            .cloned()
+            .collect()
+    };
+    assert_eq!(
+        strip_box(&after_texts),
+        strip_box(&before_texts),
+        "链显示不变"
+    );
+}

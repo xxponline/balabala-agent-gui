@@ -125,8 +125,17 @@ pattern); the main crate implements it:
 1. **Resolve the sender**: rebuild the composite identity (D8) from every
    `SessionInfo { project_root, name }` and compare with the question's
    `from.id` — equality on host-built candidates, never parsing the opaque
-   id. No match → dead path (step 4).
-2. **Liveness**: `status == Exited` or no attachable handles → dead path.
+   id. No match → dead path (step 5).
+2. **Liveness + channel**: `status == Exited` (or no projection at all) →
+   dead path; otherwise look `from.id` up in the **factory-registered
+   outbox** (`composite → FeedbackSink`). The outbox is registered at
+   session creation — the factory's `RpcSessionIo::attach_handles()` is a
+   pure read of the session's command handle — because `Attach` is a
+   mount-time one-shot: the pairing table rejects any second attach while
+   the console's pairing is alive, so an attach-based query can never
+   succeed for a mounted session (implementation-time discovery, this
+   step supersedes the original "ask for Attach handles"). A registry miss
+   on a live session → delivery-failed (abort, retryable).
 3. **Deliver**: `commander.send_command({ type: "prompt", message:
    feedback_message(question_id, text), streamingBehavior: "followUp" },
    15s, RequireSuccess)`. Failure → abort with an error to the viewer;
@@ -195,6 +204,10 @@ this change and tracked in `Docs/pending-decisions.md`.
 - [`Handle::block_on` misuse panics the bridge call thread] → executor
   threads are plain sync threads by construction; the recv-timeout helper
   is the designated fallback, both covered by executor unit tests.
+- [Stale outbox entry after a session closes] → the projection gates
+  first (unknown/exited → dead path before the outbox is touched); a race
+  in between degrades to delivery-failed, and the retry converges to the
+  dead path once the projection catches up — never a wrong-session send.
 
 ## Migration Plan
 

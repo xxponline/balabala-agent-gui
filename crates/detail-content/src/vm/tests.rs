@@ -50,6 +50,7 @@ fn core_vm() -> (DetailContentVM, Arc<Shared>, Arc<ProbeOpener>) {
         svc: None,
         missive_svc: None,
         opener: opener.clone(),
+        answer: inert_answer_port(),
         shared: shared.clone(),
         entries: HashMap::new(),
         version: 0,
@@ -63,7 +64,7 @@ fn wired_real() -> (DetailDomain, Arc<ProbeOpener>) {
         file_service::spawn_service(&tokio::runtime::Handle::current(), || {})
             .expect("spawn file-service");
     let opener = ProbeOpener::handle();
-    let domain = DetailDomain::spawn(Some(svc), None, opener.clone());
+    let domain = DetailDomain::spawn(Some(svc), None, opener.clone(), inert_answer_port());
     (domain, opener)
 }
 
@@ -154,7 +155,7 @@ async fn snapshot_lands_entry_and_version_monotonic() {
 async fn open_tab_before_service_result() {
     let (domain, opener) = {
         let opener = ProbeOpener::handle();
-        let d = DetailDomain::spawn(None, None, opener.clone());
+        let d = DetailDomain::spawn(None, None, opener.clone(), inert_answer_port());
         (d, opener)
     };
     domain.open(PathBuf::from("/a/proj/README.md"));
@@ -578,7 +579,7 @@ fn missive_entry(domain: &DetailDomain, anchor: i64) -> Option<EntryView> {
 async fn missive_opens_tab_before_chain_arrives() {
     let (domain, opener) = {
         let opener = ProbeOpener::handle();
-        let d = DetailDomain::spawn(None, None, opener.clone());
+        let d = DetailDomain::spawn(None, None, opener.clone(), inert_answer_port());
         (d, opener)
     };
     domain.open_missive(42);
@@ -633,7 +634,7 @@ async fn missive_chain_lands_ordered_with_selection() {
     let c = create_missive(&svc, Some(b), "tail").await;
 
     let opener = ProbeOpener::handle();
-    let domain = DetailDomain::spawn(None, Some(svc), opener.clone());
+    let domain = DetailDomain::spawn(None, Some(svc), opener.clone(), inert_answer_port());
     domain.open_missive(b); // 中间成员开签（链读不从链头起）
     let ok = wait_for(
         || {
@@ -649,7 +650,11 @@ async fn missive_chain_lands_ordered_with_selection() {
 
     let entry = missive_entry(&domain, b).expect("entry");
     match &entry.body {
-        EntryBody::Missive { chain, selected } => {
+        EntryBody::Missive {
+            chain,
+            selected,
+            ..
+        } => {
             assert_eq!(
                 chain.iter().map(|m| m.id).collect::<Vec<_>>(),
                 vec![a, b, c],
@@ -665,6 +670,109 @@ async fn missive_chain_lands_ordered_with_selection() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// ---------------- add-agent-ask-tool 3.1: 回答口缝 ----------------
+
+/// 记录型回答口：捕获 `(id, text)`，回执恒 `Ok`（送达/记录编排另测）。
+struct RecordingPort(Mutex<Vec<(i64, String)>>);
+
+impl RecordingPort {
+    fn handle() -> Arc<Self> {
+        Arc::new(RecordingPort(Mutex::new(Vec::new())))
+    }
+    fn calls(&self) -> Vec<(i64, String)> {
+        self.0.lock().expect("recording port").clone()
+    }
+}
+
+impl AnswerPort for RecordingPort {
+    fn submit(&self, id: i64, text: String) -> oneshot::Receiver<Result<(), String>> {
+        self.0.lock().expect("recording port").push((id, text));
+        let (tx, rx) = oneshot::channel();
+        let _ = tx.send(Ok(()));
+        rx
+    }
+}
+
+/// task 3.1 (spec: submit dispatches … viewer SHALL NOT record/deliver)：
+/// 回答经 `AnswerPort` 出域（原样携带 id + 文本），持链内容零改动 ——
+/// InFlight 只动回答位；整轮往返（提交 → 回执 → 刷新）后链成员逐字段不变。
+#[tokio::test]
+async fn answer_submit_dispatches_through_port_without_touching_content() {
+    let svc = missive_service::service::spawn_service(&tokio::runtime::Handle::current(), || {})
+        .expect("spawn missive-service");
+    let dir = std::env::temp_dir().join(format!(
+        "detail-answer-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).expect("temp ws");
+    svc.tell(missive_service::contract::SetWorkspaceReq {
+        workspace_dir: dir.clone(),
+    })
+    .try_send()
+    .expect("bind tell 必达");
+    let q = create_missive(&svc, None, "question").await; // `new` 待答
+
+    let recording = RecordingPort::handle();
+    let opener = ProbeOpener::handle();
+    let domain = DetailDomain::spawn(None, Some(svc), opener.clone(), recording.clone());
+    domain.open_missive(q);
+    let ok = wait_for(
+        || {
+            missive_entry(&domain, q)
+                .map(|e| matches!(e.state, EntryState::Ready))
+                .unwrap_or(false)
+        },
+        Duration::from_secs(5),
+    )
+    .await;
+    assert!(ok, "链必须落地; snap={:?}", domain.snapshot());
+
+    let chain_fields = |domain: &DetailDomain| -> Vec<(i64, String, missive_service::contract::Status)> {
+        match &missive_entry(domain, q).expect("entry").body {
+            EntryBody::Missive { chain, .. } => chain
+                .iter()
+                .map(|m| (m.id, m.title.clone(), m.status))
+                .collect(),
+            EntryBody::File { .. } => panic!("书信形态"),
+        }
+    };
+    let before = chain_fields(&domain);
+
+    domain.answer(q, "答：用 A");
+
+    // 出域：原样携带 id + 文本
+    let dispatched = wait_for(
+        || recording.calls() == vec![(q, "答：用 A".to_string())],
+        Duration::from_secs(5),
+    )
+    .await;
+    assert!(dispatched, "回答必须经口出域: {:?}", recording.calls());
+
+    // 回执闭环：单飞位回到 Idle（settle 翻位 = 刷新已跑）
+    let settled = wait_for(
+        || {
+            missive_entry(&domain, q)
+                .map(|e| matches!(&e.body, EntryBody::Missive { answer, .. } if *answer == AnswerFlow::Idle))
+                .unwrap_or(false)
+        },
+        Duration::from_secs(5),
+    )
+    .await;
+    assert!(settled, "回执必须闭环; snap={:?}", domain.snapshot());
+
+    // 持链内容零改动（stub 不记录 → 刷新拉回同一条链）
+    assert_eq!(
+        chain_fields(&domain),
+        before,
+        "提交与刷新都不得改动持链内容"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // ---------------- 2.3 一链一签去重（design D3） ----------------
 
 /// 立一条已落地的书信 entry（纯核直驱的落地面）。
@@ -673,7 +781,11 @@ fn insert_landed(vm: &mut DetailContentVM, anchor: i64, chain: Vec<MissiveInfo>)
         ObjectKey::Missive(anchor),
         Entry {
             state: EntryState::Ready,
-            body: EntryBody::Missive { chain, selected: anchor },
+            body: EntryBody::Missive {
+                chain,
+                selected: anchor,
+                answer: AnswerFlow::Idle,
+            },
         },
     );
 }
@@ -740,6 +852,7 @@ async fn racing_intent_during_inflight_load_opens_separate_tab() {
             body: EntryBody::Missive {
                 chain: Vec::new(),
                 selected: 1,
+                answer: AnswerFlow::Idle,
             },
         },
     );
@@ -766,7 +879,7 @@ async fn racing_intent_during_inflight_load_opens_separate_tab() {
 async fn unknown_missive_fails_with_named_reason() {
     let ws = TempWorkspace::new(&tokio::runtime::Handle::current()).await;
     let opener = ProbeOpener::handle();
-    let domain = DetailDomain::spawn(None, Some(ws.svc.clone()), opener);
+    let domain = DetailDomain::spawn(None, Some(ws.svc.clone()), opener, inert_answer_port());
 
     domain.open_missive(999_999);
 
@@ -790,7 +903,7 @@ async fn unbound_workspace_fails_with_named_reason() {
     let svc = missive_service::service::spawn_service(&tokio::runtime::Handle::current(), || {})
         .expect("spawn missive-service"); // 不绑工作区
     let opener = ProbeOpener::handle();
-    let domain = DetailDomain::spawn(None, Some(svc), opener);
+    let domain = DetailDomain::spawn(None, Some(svc), opener, inert_answer_port());
 
     domain.open_missive(7);
 
@@ -843,7 +956,7 @@ async fn chain_read_timeout_fails_with_named_reason() {
     }
 
     let opener = ProbeOpener::handle();
-    let domain = DetailDomain::spawn(None, Some(ws.svc.clone()), opener);
+    let domain = DetailDomain::spawn(None, Some(ws.svc.clone()), opener, inert_answer_port());
     *domain.shared.ask_timeout.lock().expect("seam") = Some(Duration::from_millis(2));
 
     domain.open_missive(2500);
