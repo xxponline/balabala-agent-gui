@@ -107,10 +107,12 @@ impl LauncherView {
     /// 删除归入 Launcher (launcher-startup 4.2)。
     fn pick_and_choose(&mut self, launcher: AnyWindowHandle, cx: &mut Context<Self>) {
         let task = cx.spawn(async move |this, cx: &mut AsyncApp| {
-            let Some(handle) = rfd::AsyncFileDialog::new().pick_folder().await else {
+            // 门控外壳 (change no-native-dialogs-in-tests): 测试构建回
+            // None (= 取消), 不弹原生 picker。
+            let Some(path) = crate::host::dialogs::pick_folder().await else {
                 return; // 取消 picker: 不变
             };
-            let path = model::normalize_pick(handle.path().to_path_buf());
+            let path = model::normalize_pick(path);
             let _ = this.update(cx, |this, cx| this.choose(path, launcher, cx));
         });
         self._dialog_task = Some(task);
@@ -126,17 +128,17 @@ impl LauncherView {
             return;
         };
         let task = cx.spawn(async move |this, cx: &mut AsyncApp| {
-            let confirm = rfd::AsyncMessageDialog::new()
-                .set_title("Not a workspace")
-                .set_description(format!(
-                    "{} has no workspace marker. Create a new workspace here?",
-                    path.display()
-                ))
-                .set_level(rfd::MessageLevel::Info)
-                .set_buttons(rfd::MessageButtons::YesNo)
-                .show()
-                .await;
-            let yes = matches!(confirm, rfd::MessageDialogResult::Yes);
+            let desc = format!(
+                "{} has no workspace marker. Create a new workspace here?",
+                path.display()
+            );
+            // 门控外壳: 测试构建 no-op 立即回"取消" (= 拒绝创建, 零副作用)。
+            let yes = crate::host::dialogs::ask_confirm(
+                "Not a workspace",
+                &desc,
+                crate::host::dialogs::ConfirmLevel::Info,
+            )
+            .await;
             let _ = this.update(cx, |this, cx| {
                 this.on_create_decision(yes, path, &launcher, cx)
             });
@@ -268,12 +270,10 @@ fn open_main_window(cx: &mut App, path: PathBuf) {
             let mut app = match TerminalApp::new(window, cx, Some(path)) {
                 Ok(app) => app,
                 Err(e) => {
-                    rfd::MessageDialog::new()
-                        .set_title("Failed to load workspaces")
-                        .set_description(&e)
-                        .set_level(rfd::MessageLevel::Error)
-                        .show();
                     log::warn!("failed to load workspaces: {e}");
+                    crate::host::dialogs::fatal_and_exit("Failed to load workspaces", &e);
+                    // 生产: 门控内 process::exit(1) 不返回; 此行仅为
+                    // 测试构建的类型兑底 (该 arm 仅 main 路径可达)。
                     std::process::exit(1);
                 }
             };

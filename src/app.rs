@@ -811,14 +811,14 @@ impl TerminalApp {
             ),
         };
         let task = cx.spawn(async move |this, cx: &mut AsyncApp| {
-            let answer = rfd::AsyncMessageDialog::new()
-                .set_title(title)
-                .set_description(desc)
-                .set_level(rfd::MessageLevel::Warning)
-                .set_buttons(rfd::MessageButtons::YesNo)
-                .show()
-                .await;
-            let yes = matches!(answer, rfd::MessageDialogResult::Yes);
+            // 门控外壳 (change no-native-dialogs-in-tests): 测试构建 no-op
+            // 立即回"取消", 不弹原生框; 判决副作用仍在 on_close_decision。
+            let yes = crate::host::dialogs::ask_confirm(
+                title,
+                desc,
+                crate::host::dialogs::ConfirmLevel::Warning,
+            )
+            .await;
             let _ = this.update(cx, |this, cx| this.on_close_decision(yes, id, cx));
         });
         self._dialog_task = Some(task);
@@ -2019,19 +2019,10 @@ impl TerminalApp {
 /// 致命打开失败: 错误框 + 退出 (spec: … error dialog … and exit)。
 /// **只能在无 update lease 时调用** (design D8: 阻塞对话框不得位于
 /// gpui 事件监听器/update 内 — 50ms drain 的 `weak.update` 会重入 panic)。
-/// 测试构建: no-op (headless 弹框会挂死测试), 观测面走 `open_failure`。
-#[cfg(not(test))]
+/// 弹框外壳经门控 `host::dialogs` (测试构建 no-op, 观测面走 `open_failure`)。
 fn surface_fatal(msg: &str) {
-    rfd::MessageDialog::new()
-        .set_title("Failed to open workspace")
-        .set_description(msg)
-        .set_level(rfd::MessageLevel::Error)
-        .show();
-    std::process::exit(1);
+    crate::host::dialogs::fatal_and_exit("Failed to open workspace", msg);
 }
-
-#[cfg(test)]
-fn surface_fatal(_msg: &str) {}
 
 impl Render for TerminalApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -6389,7 +6380,8 @@ pub(crate) mod tests {
 
     /// task 4.2：忙 / 不可答 → 确认分支（判决复用 `needs_interrupt_confirm`），
     /// 动词落 `dialog_op` 供决策取用；取消 → 槽取走、会话逐字不变。
-    /// （弹框外壳 rfd 按 design D2 不测——任务未轮询即取消，rfd 不会被调用。）
+    /// （弹框外壳已门控为 no-op——change no-native-dialogs-in-tests，
+    /// 测试构建不弹原生框，任务可自由轮询。）
     #[gpui_kit::test]
     fn quit_busy_routes_to_confirm_slot_and_cancel_keeps_session(cx: &mut TestAppContext) {
         use super::IdleOp;
@@ -6408,7 +6400,6 @@ pub(crate) mod tests {
             app.on_close_idle(id, Some(false), cx);
             assert_eq!(app.dialog_op, Some(IdleOp::Quit), "忙 → 确认分支落 Quit 槽");
             assert!(app._dialog_task.is_some(), "弹框在途");
-            app._dialog_task = None; // 未轮询即取消 —— rfd 不被调用
         });
         // 取消 → 取走槽、零变化
         app.update(cx, |app, cx| {
@@ -6431,8 +6422,6 @@ pub(crate) mod tests {
             app.pending_idle_op = Some((id, IdleOp::Quit));
             app.on_close_idle(id, None, cx);
             assert_eq!(app.dialog_op, Some(IdleOp::Quit), "不可答 → 确认分支");
-            app._dialog_task = None;
-            app.dialog_op = None;
         });
     }
 
@@ -6456,9 +6445,8 @@ pub(crate) mod tests {
             );
         });
         // 泵回执 → 按最后问的 Quit 分派（selection 桩 idle 不可答 → 确认分支）。
-        // 不用 run_until_parked：弹框任务一旦被轮询就会拉起 rfd 原生框
-        // （design D2：外壳不测）——sleep 给 vm_runtime 完成 ask，手动 pump
-        // 取件，见槽即刻在下一拍前取消任务。
+        // sleep 给 vm_runtime 完成 ask，手动 pump 取件——弹框外壳已门控为
+        // no-op（change no-native-dialogs-in-tests），轮询不再有弹框之忧。
         let deadline = Instant::now() + Duration::from_secs(3);
         loop {
             std::thread::sleep(Duration::from_millis(10));
@@ -6474,8 +6462,6 @@ pub(crate) mod tests {
         }
         app.update(cx, |app, cx| {
             assert!(app._dialog_task.is_some(), "确认分支在途");
-            app._dialog_task = None; // 未轮询即取消，rfd 不被调用
-            app.dialog_op = None;
             let _ = cx;
         });
 
@@ -6504,6 +6490,29 @@ pub(crate) mod tests {
             );
         };
         let _ = notice;
+    }
+
+    /// change `no-native-dialogs-in-tests` (spec `test-hermeticity` req1)：
+    /// 测试构建走到 Quit 确认分支 → 门控外壳 no-op 立即完成——
+    /// `run_until_parked` 即返（不阻塞、不弹原生框）、探针恰记 1 次、
+    /// `dialog_op` 照常落槽并由任务按"取消"语义消费。
+    #[gpui_kit::test]
+    fn confirm_branch_is_silent_in_test_build(cx: &mut TestAppContext) {
+        use super::IdleOp;
+
+        let (_handle, app, id) = setup_close_session(cx, "confirm-silent");
+        app.update(cx, |app, cx| {
+            app.pending_idle_op = Some((id, IdleOp::Quit));
+            app.on_close_idle(id, Some(false), cx); // 忙 → 确认分支（同 quit_busy）
+            assert_eq!(app.dialog_op, Some(IdleOp::Quit), "动词槽照常落槽");
+            assert!(app._dialog_task.is_some(), "门控任务在途");
+        });
+        // 门控外壳 no-op：立即完成，泵不阻塞、无原生框（目击确认见任务 4.2）
+        cx.run_until_parked();
+        let hits = crate::host::dialogs::probe::take();
+        assert_eq!(hits, 1, "确认分支恰经过门控外壳一次");
+        let op = app.update(cx, |app, _| app.dialog_op.take());
+        assert!(op.is_none(), "任务已按取消语义消费 dialog_op");
     }
 
     /// task 4.3 失败面：quit 未知 id → 回执 Err → notice 点名（与关闭

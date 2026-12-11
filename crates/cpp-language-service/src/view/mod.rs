@@ -10,3 +10,17 @@ pub mod debug;
 pub use panel::{ClangdConfigHost, ClangdConfigView};
 #[cfg(debug_assertions)]
 pub use debug::{CppHost, CppIndexView};
+
+/// 门控胶水 (change `no-native-dialogs-in-tests`, spec `test-hermeticity`)：
+/// 本 crate 的 rfd 只住这里（panel 与 debug 两处 browse 共用）——生产 =
+/// 原生 picker；测试构建回 `None` (= 用户取消, 不弹原生框)。
+#[cfg(not(test))]
+pub(crate) async fn native_pick_folder() -> Option<std::path::PathBuf> {
+    let handle = rfd::AsyncFileDialog::new().pick_folder().await?;
+    Some(handle.path().to_path_buf())
+}
+
+#[cfg(test)]
+pub(crate) async fn native_pick_folder() -> Option<std::path::PathBuf> {
+    None
+}

@@ -28,6 +28,20 @@ use gpui_kit::{
 use crate::contract::IndexSnapshot;
 use crate::types::{IndexPhase, IndexStatus, LuaDiagnostic, SymbolHit};
 
+/// 门控胶水 (change `no-native-dialogs-in-tests`, spec `test-hermeticity`)：
+/// 本 crate 的 rfd 只住这里——生产 = 原生 picker；测试构建回 `None`
+/// (= 用户取消, 不弹原生框)。
+#[cfg(not(test))]
+async fn native_pick_folder() -> Option<PathBuf> {
+    let handle = rfd::AsyncFileDialog::new().pick_folder().await?;
+    Some(handle.path().to_path_buf())
+}
+
+#[cfg(test)]
+async fn native_pick_folder() -> Option<PathBuf> {
+    None
+}
+
 /// 面向 GUI 宿主的**窄缝**（change lua-language-service-bus design D2；
 /// 形态对齐 asset `AssetHost` / agent `TerminalBus`——view 只表达语义,
 /// 不触 `TerminalApp` 类型, 宿主实现由 binary 侧提供）。
@@ -101,10 +115,11 @@ impl LuaIndexView {
     /// 取消 picker → 早退, 输入与 workspace 均不变 (同款取消语义)。
     fn browse(&mut self, cx: &mut Context<Self>) {
         let task = cx.spawn(async move |view, cx: &mut AsyncApp| {
-            let Some(handle) = rfd::AsyncFileDialog::new().pick_folder().await else {
+            // 门控外壳 (change no-native-dialogs-in-tests): 测试构建回
+            // None = 取消, 不弹原生 picker。
+            let Some(picked) = native_pick_folder().await else {
                 return; // 取消: 不改输入不注入
             };
-            let picked = handle.path().to_path_buf();
             let path = std::fs::canonicalize(&picked).unwrap_or(picked);
             let text = path.to_string_lossy().into_owned();
             view.update(cx, |view, cx| {

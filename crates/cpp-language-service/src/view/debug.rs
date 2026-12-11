@@ -96,10 +96,11 @@ impl CppIndexView {
     /// (debug-console spec: browse entry point; 取消 → 早退零改动)。
     fn browse(&mut self, cx: &mut Context<Self>) {
         let task = cx.spawn(async move |view, cx: &mut AsyncApp| {
-            let Some(handle) = rfd::AsyncFileDialog::new().pick_folder().await else {
+            // 门控外壳 (change no-native-dialogs-in-tests): 测试构建回
+            // None = 取消, 不弹原生 picker。
+            let Some(picked) = super::native_pick_folder().await else {
                 return; // 取消: 不改输入不注入
             };
-            let picked = handle.path().to_path_buf();
             let path = std::fs::canonicalize(&picked).unwrap_or(picked);
             let text = path.to_string_lossy().into_owned();
             view.update(cx, |view, cx| {

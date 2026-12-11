@@ -11,6 +11,8 @@
 //! - `project_model::files` —— marker / solutions 两文件契约的 re-export 缝
 //!   (实现已迁 `workspace-service::lifecycle`, merge-workspace-domain 1.2)
 //! - `theme_preference::{load_at, save_at}` —— 偏好文件镜像 IO (D16 修正)
+//! - `dialogs` —— 原生对话框门控 (change no-native-dialogs-in-tests D1:
+//!   rfd 胶水唯一住处, 测试构建 no-op)
 //! - 本模块 —— 路径规范化的通用件
 //!
 //! 门:VM 侧零 IO (D27);IO 的正经住处就是这里。
@@ -18,6 +20,9 @@
 // 主题偏好的宿主半边 (change vm-view-restructure D7 拆半: 镜像 IO +
 // gpui apply; 纯状态住 `crate::vm::theme_pref`)
 pub mod theme_preference;
+
+// 原生对话框门控 (rfd 胶水唯一住处; 测试构建 no-op — spec test-hermeticity)
+pub mod dialogs;
 
 use std::path::{Path, PathBuf};
 

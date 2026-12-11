@@ -23,6 +23,20 @@
 
 mod tooltip;
 
+/// 门控胶水 (change `no-native-dialogs-in-tests`, spec `test-hermeticity`)：
+/// 本 crate 的 rfd 只住这里——生产 = 原生 picker；测试构建回 `None`
+/// (= 用户取消, 复用"取消 = 什么都不发生"语义, 不弹原生框)。
+#[cfg(not(test))]
+pub(crate) async fn native_pick_folder() -> Option<PathBuf> {
+    let handle = rfd::AsyncFileDialog::new().pick_folder().await?;
+    Some(handle.path().to_path_buf())
+}
+
+#[cfg(test)]
+pub(crate) async fn native_pick_folder() -> Option<PathBuf> {
+    None
+}
+
 pub mod solution_config;
 
 use gpui_kit::base::TestTextExt;

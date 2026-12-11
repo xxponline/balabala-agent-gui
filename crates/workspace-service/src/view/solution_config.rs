@@ -238,10 +238,11 @@ impl Render for SolutionConfigPanel {
         // Cancelled picker writes nothing — headed 冒烟覆盖, task 4.2）。
         let on_browse: ClickListener = Box::new(cx.listener(move |this, _ev, _window, cx| {
             let task = cx.spawn(async move |this, cx: &mut AsyncApp| {
-                let Some(handle) = rfd::AsyncFileDialog::new().pick_folder().await else {
+                // 门控外壳 (change no-native-dialogs-in-tests): 测试构建
+                // 回 None = 取消, 不弹原生 picker。
+                let Some(picked) = super::native_pick_folder().await else {
                     return; // 取消: 不改输入
                 };
-                let picked = handle.path().to_path_buf();
                 let path = std::fs::canonicalize(&picked).unwrap_or(picked);
                 let text = path.to_string_lossy().into_owned();
                 this.update(cx, |this, cx| {
