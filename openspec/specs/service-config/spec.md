@@ -4,8 +4,9 @@
 
 Owns workspace-scoped per-service configuration: where each service's
 settings file lives and who may write it, the release-level registry of
-configuration panels, the View > Settings… entry that opens them, and the
-bus-mediated path a panel uses to change its service's settings.
+configuration panels (registered by any provider — a workspace service or
+the application itself), the View > Settings… entry that opens them, and
+the bus-mediated path a panel uses to change its service's settings.
 
 ## Requirements
 
