@@ -96,7 +96,7 @@ pub fn ask_user_spec() -> ToolSpec {
             "additionalProperties": false
         }),
         prompt_snippet: Some(
-            "ask_user(title, questions): 向操作者提问并等待回答（会话将暂停）".to_string(),
+            "use ask_user to ask user for any questions ".to_string(),
         ),
         prompt_guidelines: Some(vec![
             "需要操作者的决定、澄清或授权时才调用 ask_user；能自行合理推进的不要问"
