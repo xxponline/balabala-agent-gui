@@ -152,8 +152,24 @@ agent-service 3 · logging 1+1 · asset 2 · service-plugin 3+2。
 分别在 `init` 之后 14s / 31s / 70s / 2m05s / 3m38s / 20m12s, 每文件恰好
 1 条。即它**不是**
 change `launcher-startup` "交棒延迟一拍摘窗" 修的那一类 (11-30 记 4.2 冒烟
-通过), 而是运行中窗口失焦/关闭时再来一发。若立项排查, 先看这条时间线;
-本项只记录不归类。
+通过)。
+
+**根因查明 (2026-12-14 复盘, 两次复现均为关主窗/退出时刻)**: 关窗时
+AppKit 派发 `windowDidResignKey:` → gpui-pre-macos
+`window_did_change_key_status` 把 `activate_callback` 经
+`foreground_executor.spawn(...).detach()` **延后一拍**执行; 回调落地前关窗
+流程已把主窗从 `App::windows` (slotmap) 摘除 → `update_window_id` 查无 →
+`gpui-pre window.rs:2202 .log_err()` 打出本 ERROR, 紧随其后
+`LastWindowClosed` 退出 (复现: 开窗后 5.6s / 51s, 均为进程退出前最后一行
+日志)。ID 恒为 `2v1` 的原因: slotmap idx0 是哨兵槽 → Launcher=`1v1`、
+主窗=`2v1` —— 报错者是**主窗**; Launcher 的同款竞态已由 `handoff()` 的
+32ms 延后摘窗修复 (故不再见 1v1)。更正上段旧推测: 窗仍在表内时 update
+成功不报错, **只有摘窗才触发**, 单纯失焦不会。
+
+**判决: 接受现状** —— 被跳过的 active/bounds/refresh 更新全部作用于已销毁
+的窗, 零功能影响, 代价仅每次退出一行误导性 ERROR。备选 (均未采用):
+上游 gpui-pre 回调先查句柄存活 (fork+patch, 受 gpui-kit pin 链约束)、
+logging 按 file 过滤 (脆, 可能误伤 gpui 其它 ERROR)。
 
 ## 多 agent 的 IO 调度
 
