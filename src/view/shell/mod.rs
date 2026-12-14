@@ -18,9 +18,6 @@ pub mod notices;
 use gpui_kit::base::dock::PanelId;
 use gpui_kit::component::dock::{DockArea, DockLayout, DockPlacement, DockSkin, panel_handle};
 use gpui_kit::*;
-// 消费方 (AppMissivesDebugHost::dispatch) 是 debug-only —— release 无用点。
-#[cfg(debug_assertions)]
-
 use crate::app::TerminalApp;
 use crate::view::center::OpenObject;
 use workspace_service::view::{

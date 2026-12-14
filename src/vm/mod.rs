@@ -67,7 +67,11 @@ use agent_service::contract::Watch;
 use workspace_service::contract::ClosePort;
 // change retire-router-vml 3.2 (design D3/D4): 直起运行时 + 登记件。
 use crate::vm::runtime::ActorRuntime;
-use crate::vm::registry::{RegistryState, ServiceRegistry, on_crash_hook};
+use crate::vm::registry::{ServiceRegistry, on_crash_hook};
+// 消费方全在 debug 门内 (状态拍 / metrics 域整体) —— release 无用点。
+#[cfg(debug_assertions)]
+use crate::vm::registry::RegistryState;
+#[cfg(debug_assertions)]
 use metrics::MetricsVM;
 use notice::NoticeVM;
 use gpui_kit::App;
@@ -124,6 +128,7 @@ use std::path::PathBuf;
 // notice 域 (change vm-view-restructure D3): 失败点名回显 (queue + 红条);
 // metrics 域 (原 bus_health 换名, change retire-router-vml D6): 采样源 =
 // 登记件快照, 其类型 (RegistryState) 住主 crate, 跨 crate 无路可走 —— 故域住本 crate。
+#[cfg(debug_assertions)] // 域整体 debug: 采样快照只喂 debug section (threads-pipeline 等)
 pub mod metrics;
 pub mod notice;
 // ask_user 提问回路宿主侧 (change add-agent-ask-tool): 会话身份复合 (D8)
@@ -176,7 +181,9 @@ pub struct Domains {
     #[allow(dead_code)] // 持有即语义: Drop 关窗 (retire-router-vml D3)
     pub runtime: ActorRuntime,
     /// 服务登记件 (D4): 直起 available/error 两态 + crash 回调写入;
-    /// debug 状态拍采样源 (D6)。
+    /// debug 状态拍采样源 (D6)。读方 = threads-pipeline (debug 模块) 与
+    /// 测试 —— release 无读点, 同 `78afc73` 门控口径。
+    #[cfg(debug_assertions)]
     pub registry: Arc<ServiceRegistry>,
     /// 六域 watch 握手一次性守卫 (D25 分区; change retire-router-vml
     /// D5: 双直订在 bootstrap, 属装配事实)。
@@ -251,7 +258,7 @@ pub struct Domains {
     /// 后台入队，`dispatch` 出队回灌 notice 域 —— Entity 只能主线程改）。
     pub answer_notices: answer::AnswerNotices,
     /// metrics 域（debug/console 采样快照 + 脏门，design D14/D6）。
-    #[cfg(not(test))]
+    #[cfg(all(not(test), debug_assertions))]
     pub metrics: Entity<MetricsVM>,
     #[cfg(test)]
     pub metrics: MetricsVM,
@@ -469,6 +476,8 @@ impl Domains {
     /// MetricsVM。
     /// 脏门在 VM 内 —— 逐项同值返回 `false`，本方法据此**不 notify**
     /// （R4 "翻转才唤醒" 在采样路径上的落点）。
+    /// 消费方 = threads-pipeline（debug 模块）与测试 —— release 无调用点。
+    #[cfg(debug_assertions)]
     pub fn sample_states(
         &mut self,
         cx: Option<&mut App>,
@@ -525,7 +534,8 @@ impl Domains {
 
     /// actor 路计数采样（按域；change clean-batch task 5.1）：域 VM/服务
     /// 面失败计数 → MetricsVM（debug 签读数语义等价、来源
-    /// 换位; 同脏门口径）。
+    /// 换位; 同脏门口径）。消费方 = threads-pipeline/debug 测试, release 无调用点。
+    #[cfg(debug_assertions)]
     pub fn sample_actor(
         &mut self,
         cx: Option<&mut App>,
@@ -678,6 +688,7 @@ impl Domains {
         }
         Ok(Domains {
             runtime,
+            #[cfg(debug_assertions)]
             registry,
             watch: WatchLedger {
                 agent_watch_sent,
@@ -703,7 +714,7 @@ impl Domains {
             #[cfg(test)]
             notice: NoticeVM::default(),
             answer_notices: answer_notices.clone(),
-            #[cfg(not(test))]
+            #[cfg(all(not(test), debug_assertions))]
             metrics: cx.new(|_| MetricsVM::default()),
             #[cfg(test)]
             metrics: MetricsVM::default(),
@@ -902,6 +913,8 @@ impl Domains {
 
     /// cpp root 注入命令出口（clean-batch：VM actor ask 服务，失败点名
     /// 经效果消息）。workspace 随命令携带（服务据此读配置）。
+    /// 消费方 = AppCppHost / TerminalApp::submit_cpp_* 包装（均 debug 门）+ 测试。
+    #[cfg(debug_assertions)]
     pub fn submit_cpp_set_roots(
         &mut self,
         cx: Option<&mut App>,
@@ -913,6 +926,8 @@ impl Domains {
     }
 
     /// cpp 符号搜索命令出口（实时搜索；失败静默 — spec: no error is shown）。
+    /// 消费方 = AppCppHost / TerminalApp::submit_cpp_search 包装（均 debug 门）+ 测试。
+    #[cfg(debug_assertions)]
     pub fn submit_cpp_search(&mut self, cx: Option<&mut App>, query: String) -> bool {
         let _ = cx;
         self.cpp.search(query)
