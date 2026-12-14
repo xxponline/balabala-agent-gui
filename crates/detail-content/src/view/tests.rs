@@ -17,10 +17,13 @@ use gpui_kit::{
 use super::md::{MdView, ToggleMdView, ViewMode};
 use super::missive::MissiveChainView;
 use super::text::PureTextView;
-use crate::test_fixtures::{TempWorkspace, complete_missive, create_missive};
+use crate::test_fixtures::{
+    TempWorkspace, complete_missive, create_missive, create_typed_missive, insert_raw_missive,
+};
 use crate::vm::{DetailDomain, EntryState, ObjectKey, QueueOpener};
 use file_service::contract::FileChanged;
 use file_service::contract::FileEvent;
+use missive_service::contract::MissiveType;
 
 /// 唯一临时文件（Drop 清理）。
 struct TempFile(PathBuf);
@@ -757,6 +760,482 @@ fn chain_viewer_renders_whole_chain_fields_readonly(cx: &mut TestAppContext) {
     assert_eq!(after, before, "只读：键入后快照不变");
 }
 
+/// 造按序成链的体裁成员（prev 逐级相连；非末位成员落 PhaseDone 当
+/// 后继前驱，末位保持 new）。返回 (域, 工作区保活, 成员 id 按序)。
+fn typed_chain(
+    members: &[(&str, MissiveType, &str)],
+) -> (DetailDomain, TempWorkspace, Vec<i64>) {
+    typed_chain_with_port(members, crate::vm::inert_answer_port())
+}
+
+/// 同上，回答口由调用方给（3.3 表单单飞/成败断言）。
+fn typed_chain_with_port(
+    members: &[(&str, MissiveType, &str)],
+    port: Arc<dyn crate::vm::AnswerPort>,
+) -> (DetailDomain, TempWorkspace, Vec<i64>) {
+    let rt = chain_rt();
+    let (ws, ids) = rt.block_on(async {
+        let ws = TempWorkspace::new(rt.handle()).await;
+        let mut ids = Vec::new();
+        let mut prev = None;
+        let total = members.len();
+        for (ix, (title, missive_type, content)) in members.iter().enumerate() {
+            let id = create_typed_missive(&ws.svc, prev, title, *missive_type, content).await;
+            ids.push(id);
+            if ix + 1 < total {
+                complete_missive(&ws.svc, id).await;
+            }
+            prev = Some(id);
+        }
+        (ws, ids)
+    });
+    let detail = DetailDomain::spawn(None, Some(ws.svc.clone()), Arc::new(QueueOpener::new()), port);
+    (detail, ws, ids)
+}
+
+/// add-structured-ask-questions 3.1: 按体裁分派渲染分支 —— default 成员
+/// 落 default 分支、合法 ask 成员落 ask 分支并渲染结构（spec: Chain
+/// members render by a per-type branch）。
+#[gpui_kit::test]
+fn chain_members_render_by_type_branch(cx: &mut TestAppContext) {
+    let ask_content = r#"{"context":"共享背景","questions":[{"index":"1","title":"选哪个方案？","content":"正文 A"}]}"#;
+    let (detail, _ws, ids) = typed_chain(&[
+        ("老问题", MissiveType::Default, "老问题 content"),
+        ("新问题", MissiveType::AskQuestions, ask_content),
+    ]);
+    let anchor = ids[1];
+    let (handle, view) = open_chain_panel(cx, anchor, detail.clone());
+    detail.open_missive(anchor);
+    assert!(
+        wait_chain_state(cx, &detail, anchor, |s| matches!(s, EntryState::Ready)),
+        "链落地"
+    );
+
+    let texts = render_texts(handle, &view, cx);
+    let found = |cx: &mut TestAppContext, id: String| {
+        cx.update_window(handle, move |_, window, _| window.try_find(id).is_some())
+            .expect("read window")
+    };
+    assert!(
+        found(cx, format!("missive-default-{}", ids[0])),
+        "default 成员落 default 分支"
+    );
+    assert!(
+        found(cx, format!("missive-ask-{}", ids[1])),
+        "ask 成员落 ask 分支"
+    );
+    for t in ["共享背景", "[1] 选哪个方案？", "正文 A"] {
+        assert!(
+            texts.iter().any(|x| x.contains(t)),
+            "ask 结构文本 {t} 在场: {texts:?}"
+        );
+    }
+    assert!(
+        texts.iter().any(|x| x.contains("老问题 content")),
+        "default 正文按 md 在场: {texts:?}"
+    );
+}
+
+/// add-structured-ask-questions 3.1: 解析失败的 ask 成员落 default 兜底
+/// （spec: Unparsable typed content falls back to the default branch）。
+#[gpui_kit::test]
+fn unparsable_ask_content_falls_back_to_default_branch(cx: &mut TestAppContext) {
+    // 服务创建面已按体裁校验（1.4）—— 坏载荷直插模拟存量/外部写入行。
+    let (detail, ws, _ids) = typed_chain(&[]);
+    let anchor = insert_raw_missive(
+        &ws.dir,
+        "坏问",
+        MissiveType::AskQuestions,
+        r#"{"questions":"不是数组"}"#,
+    );
+    let (handle, view) = open_chain_panel(cx, anchor, detail.clone());
+    detail.open_missive(anchor);
+    assert!(
+        wait_chain_state(cx, &detail, anchor, |s| matches!(s, EntryState::Ready)),
+        "链落地"
+    );
+
+    let texts = render_texts(handle, &view, cx);
+    let (in_ask, in_default) = cx
+        .update_window(handle, |_, window, _| {
+            (
+                window
+                    .try_find(format!("missive-ask-{}", anchor))
+                    .is_some(),
+                window
+                    .try_find(format!("missive-default-{}", anchor))
+                    .is_some(),
+            )
+        })
+        .expect("read window");
+    assert!(!in_ask, "不合 schema 不落 ask 分支");
+    assert!(in_default, "落 default 兜底");
+    assert!(
+        texts.iter().any(|x| x.contains("不是数组")),
+        "兜底面渲染原始 content: {texts:?}"
+    );
+}
+
+/// add-structured-ask-questions 3.1: 成员间分割线 —— 首个成员前无、
+/// 其余成员前各一条（spec: Chain members are visually separated）。
+#[gpui_kit::test]
+fn chain_members_are_visually_divided(cx: &mut TestAppContext) {
+    let (detail, _ws, ids) = typed_chain(&[
+        ("甲", MissiveType::Default, "甲 content"),
+        ("乙", MissiveType::Default, "乙 content"),
+        ("丙", MissiveType::Default, "丙 content"),
+    ]);
+    let anchor = ids[0];
+    let (handle, view) = open_chain_panel(cx, anchor, detail.clone());
+    detail.open_missive(anchor);
+    assert!(
+        wait_chain_state(cx, &detail, anchor, |s| matches!(s, EntryState::Ready)),
+        "链落地"
+    );
+
+    let _ = render_texts(handle, &view, cx);
+    let divider = |cx: &mut TestAppContext, id: i64| {
+        cx.update_window(handle, |_, window, _| {
+            window.try_find(format!("missive-divider-{id}")).is_some()
+        })
+        .expect("read window")
+    };
+    assert!(!divider(cx, ids[0]), "首个成员前无分割线");
+    assert!(divider(cx, ids[1]), "成员间分割线 1");
+    assert!(divider(cx, ids[2]), "成员间分割线 2");
+}
+
+/// add-structured-ask-questions 3.2: 表单渲染 —— 点预设覆盖自答框、
+/// 再编辑以框内文本为准（单一真值 —— spec: activating a preset SHALL
+/// replace the field's text ... editing afterwards SHALL stand），且 ask
+/// 目标不渲染底部答案框（spec: no bottom answer box is rendered）。
+#[gpui_kit::test]
+fn ask_form_preset_overwrites_field_and_edit_stands(cx: &mut TestAppContext) {
+    let ask_content = r#"{"questions":[
+        {"index":"1","title":"选哪个方案？","content":"正文 A","suggestions":["方案 A","方案 B"]},
+        {"index":"2","title":"何时合并？","content":"正文 B"}
+    ]}"#;
+    let (detail, _ws, ids) = typed_chain(&[("待答问题", MissiveType::AskQuestions, ask_content)]);
+    let anchor = ids[0];
+    let (handle, view) = open_chain_panel(cx, anchor, detail.clone());
+    detail.open_missive(anchor);
+    assert!(
+        wait_chain_state(cx, &detail, anchor, |s| matches!(s, EntryState::Ready)),
+        "链落地"
+    );
+
+    let texts = render_texts(handle, &view, cx);
+    for t in ["选哪个方案？", "何时合并？", "方案 A", "方案 B"] {
+        assert!(
+            texts.iter().any(|x| x.contains(t)),
+            "表单文本 {t} 在场: {texts:?}"
+        );
+    }
+    assert!(
+        !texts.iter().any(|x| x.contains("回答此问")),
+        "ask 目标不渲染底部答案框: {texts:?}"
+    );
+
+    // 点预设 → 覆盖第 1 题自答框（单一真值）。
+    cx.update_window(handle, |_, window, cx| {
+        window.click(format!("missive-preset-{anchor}-0-0"), cx)
+    })
+    .expect("click preset A");
+    let first = cx.update(|cx| view.read(cx).form_answer_text(anchor, 0, cx));
+    assert_eq!(first, "方案 A", "点预设即覆盖自答框");
+
+    cx.update_window(handle, |_, window, cx| {
+        window.click(format!("missive-preset-{anchor}-0-1"), cx)
+    })
+    .expect("click preset B");
+    let first = cx.update(|cx| view.read(cx).form_answer_text(anchor, 0, cx));
+    assert_eq!(first, "方案 B", "再点另一预设再覆盖");
+
+    // 再编辑 → 以框内文本为准（没有独立选中态可赢）。
+    cx.update_window(handle, |_, window, cx| {
+        view.update(cx, |v, cx| v.set_form_answer_text(anchor, 0, "手打的答案", window, cx))
+    })
+    .expect("edit field");
+    let edited = cx.update(|cx| view.read(cx).form_answer_text(anchor, 0, cx));
+    assert_eq!(edited, "手打的答案", "编辑后以框内文本为准");
+
+    // 第 2 题无预设：自答框仍在（逐题一框）且初始为空。
+    let second = cx.update(|cx| view.read(cx).form_answer_text(anchor, 1, cx));
+    assert_eq!(second, "", "第 2 题自答框在场且初始为空");
+}
+
+/// 表单链载荷：两题（题1 带预设、题2 手打）+ 共享 context。
+const FORM_ASK: &str = r#"{"context":"共享背景","questions":[
+    {"index":"1","title":"选哪个方案？","content":"正文 A","suggestions":["方案 A","方案 B"]},
+    {"index":"2","title":"何时合并？","content":"正文 B"}
+]}"#;
+
+/// 开单成员 ask 表单链窗并等 Ready + 首帧（建表单实体）。
+fn open_ask_form_with_port(
+    cx: &mut TestAppContext,
+    port: Arc<dyn crate::vm::AnswerPort>,
+) -> (AnyWindowHandle, Entity<MissiveChainView>, DetailDomain, TempWorkspace, i64) {
+    let (detail, ws, ids) =
+        typed_chain_with_port(&[("待答问题", MissiveType::AskQuestions, FORM_ASK)], port);
+    let anchor = ids[0];
+    let (handle, view) = open_chain_panel(cx, anchor, detail.clone());
+    detail.open_missive(anchor);
+    assert!(
+        wait_chain_state(cx, &detail, anchor, |s| matches!(s, EntryState::Ready)),
+        "链落地"
+    );
+    let _ = render_texts(handle, &view, cx); // 首帧建表单实体
+    (handle, view, detail, ws, anchor)
+}
+
+/// add-structured-ask-questions 3.3: 提交 → vm 组包平铺对账（逐题
+/// index+title+答案、context 不进）经既有 submit 端口派发。
+#[gpui_kit::test]
+fn ask_form_submit_dispatches_composed_flat_text(cx: &mut TestAppContext) {
+    let port = RecordingAnswerPort::handle();
+    let (handle, view, _detail, ws, anchor) = open_ask_form_with_port(cx, port.clone());
+    port.set_svc(ws.svc.clone());
+
+    cx.update_window(handle, |_, window, cx| {
+        view.update(cx, |v, cx| {
+            v.set_form_answer_text(anchor, 0, "方案 A", window, cx);
+            v.set_form_answer_text(anchor, 1, "明天", window, cx);
+        })
+    })
+    .expect("fill answers");
+    cx.update_window(handle, |_, window, cx| {
+        window.click(format!("missive-ask-submit-{anchor}"), cx)
+    })
+    .expect("click submit");
+
+    assert!(
+        wait_for(cx, |_| port.calls().len() == 1),
+        "必须派发一次: {:?}",
+        port.calls()
+    );
+    let (target, text) = &port.calls()[0];
+    assert_eq!(*target, anchor, "派发目标 = 表单成员");
+    assert!(text.contains("[1] 选哪个方案？\n方案 A"), "题1平铺: {text}");
+    assert!(
+        text.contains("[2] 何时合并？\n明天"),
+        "题2 平铺（缺省 index 补号）: {text}"
+    );
+    assert!(!text.contains("共享背景"), "context 不进对账: {text}");
+}
+
+/// add-structured-ask-questions 3.3: 空题 → 不派发且点名缺答题（spec:
+/// nothing SHALL be dispatched and the form SHALL name the questions
+/// lacking an answer）。
+#[gpui_kit::test]
+fn ask_form_empty_answer_blocks_dispatch_and_names_question(cx: &mut TestAppContext) {
+    let port = RecordingAnswerPort::handle();
+    let (handle, view, _detail, _ws, anchor) = open_ask_form_with_port(cx, port.clone());
+
+    cx.update_window(handle, |_, window, cx| {
+        view.update(cx, |v, cx| v.set_form_answer_text(anchor, 0, "方案 A", window, cx))
+    })
+    .expect("fill first answer");
+    cx.update_window(handle, |_, window, cx| {
+        window.click(format!("missive-ask-submit-{anchor}"), cx)
+    })
+    .expect("click submit");
+    cx.run_until_parked();
+
+    assert!(
+        port.calls().is_empty(),
+        "空题不得派发: {:?}",
+        port.calls()
+    );
+    let texts = render_texts(handle, &view, cx);
+    let named = texts
+        .iter()
+        .find(|t| t.contains("无法提交"))
+        .cloned()
+        .unwrap_or_else(|| panic!("组包错误必须渲染: {texts:?}"));
+    assert!(
+        named.contains("第 2 题") && named.contains("何时合并？"),
+        "点名缺答题: {named}"
+    );
+    let first = cx.update(|cx| view.read(cx).form_answer_text(anchor, 0, cx));
+    assert_eq!(first, "方案 A", "已填文本保留");
+}
+
+/// add-structured-ask-questions 3.3: 单飞 —— 在途再点零新分发（spec:
+/// Answer submission is single-flight）。
+#[gpui_kit::test]
+fn ask_form_submit_is_single_flight(cx: &mut TestAppContext) {
+    let port = HoldingPort::handle();
+    let (handle, view, _detail, _ws, anchor) = open_ask_form_with_port(cx, port.clone());
+
+    cx.update_window(handle, |_, window, cx| {
+        view.update(cx, |v, cx| {
+            v.set_form_answer_text(anchor, 0, "方案 A", window, cx);
+            v.set_form_answer_text(anchor, 1, "明天", window, cx);
+        })
+    })
+    .expect("fill answers");
+    cx.update_window(handle, |_, window, cx| {
+        window.click(format!("missive-ask-submit-{anchor}"), cx)
+    })
+    .expect("click submit");
+    assert!(
+        wait_for(cx, |_| port.calls().len() == 1),
+        "首次提交必须分发一次: {:?}",
+        port.calls()
+    );
+    let texts = render_texts(handle, &view, cx);
+    assert!(
+        texts.iter().any(|t| t.contains("提交 (发送中)")),
+        "单飞态渲染: {texts:?}"
+    );
+    // 在途再点：零新分发（无 handler + 域侧 InFlight 双保险）
+    let _ = cx.update_window(handle, |_, window, cx| {
+        window.click(format!("missive-ask-submit-{anchor}"), cx)
+    });
+    cx.run_until_parked();
+    std::thread::sleep(Duration::from_millis(50));
+    cx.run_until_parked();
+    assert_eq!(port.calls().len(), 1, "在途不得二次分发: {:?}", port.calls());
+}
+
+/// add-structured-ask-questions 3.3: 失败 —— 点名原因、已填文本保留、
+/// Failed 放行重试（spec: keeps its entered text so the answer can be
+/// retried）。
+#[gpui_kit::test]
+fn ask_form_failure_keeps_text_and_allows_retry(cx: &mut TestAppContext) {
+    let port = FailingPort::handle();
+    let (handle, view, detail, _ws, anchor) = open_ask_form_with_port(cx, port.clone());
+
+    cx.update_window(handle, |_, window, cx| {
+        view.update(cx, |v, cx| {
+            v.set_form_answer_text(anchor, 0, "方案 A", window, cx);
+            v.set_form_answer_text(anchor, 1, "明天", window, cx);
+        })
+    })
+    .expect("fill answers");
+    cx.update_window(handle, |_, window, cx| {
+        window.click(format!("missive-ask-submit-{anchor}"), cx)
+    })
+    .expect("click submit");
+
+    let failed = wait_for(cx, |_| {
+        detail
+            .snapshot()
+            .and_then(|s| s.entries.get(&ObjectKey::Missive(anchor)).map(|e| e.body.clone()))
+            .is_some_and(|body| match body {
+                crate::vm::EntryBody::Missive { answer, .. } => {
+                    matches!(answer, crate::vm::AnswerFlow::Failed(r) if r.contains("boom"))
+                }
+                _ => false,
+            })
+    });
+    assert!(failed, "失败必须点名原因");
+
+    let texts = render_texts(handle, &view, cx);
+    assert!(
+        texts.iter().any(|t| t.contains("回答失败: boom")),
+        "失败行渲染: {texts:?}"
+    );
+    let first = cx.update(|cx| view.read(cx).form_answer_text(anchor, 0, cx));
+    let second = cx.update(|cx| view.read(cx).form_answer_text(anchor, 1, cx));
+    assert_eq!(first, "方案 A", "失败保留题1文本");
+    assert_eq!(second, "明天", "失败保留题2文本");
+
+    // Failed 放行重试（域侧同口径）。
+    cx.update_window(handle, |_, window, cx| {
+        window.click(format!("missive-ask-submit-{anchor}"), cx)
+    })
+    .expect("retry submit");
+    assert!(
+        wait_for(cx, |_| port.calls().len() == 2),
+        "重试必须再派发: {:?}",
+        port.calls()
+    );
+}
+
+/// add-structured-ask-questions 4.1 端到端（详情半程）：造
+/// ask_questions 书信 → 链详情表单作答 → Complete→Create→Complete 落
+/// ack_questions、链刷新现对账文本、表单随问题离开 `new` 消失。
+/// （root 侧 answer.rs e2e 钉 exec→送达→记录半程；旧 default 问题的
+/// 答案框路径由既有 answer_box 测试组钉。）
+#[gpui_kit::test]
+fn ask_form_end_to_end_lands_ack_in_refreshed_chain(cx: &mut TestAppContext) {
+    let port = RecordingAnswerPort::handle();
+    let (handle, view, detail, ws, anchor) = open_ask_form_with_port(cx, port.clone());
+    port.set_svc(ws.svc.clone());
+
+    // 表单作答（题1 预设、题2 手打）→ 提交
+    cx.update_window(handle, |_, window, cx| {
+        view.update(cx, |v, cx| {
+            v.set_form_answer_text(anchor, 0, "方案 A", window, cx);
+            v.set_form_answer_text(anchor, 1, "明天", window, cx);
+        })
+    })
+    .expect("fill answers");
+    cx.update_window(handle, |_, window, cx| {
+        window.click(format!("missive-ask-submit-{anchor}"), cx)
+    })
+    .expect("click submit");
+
+    // 记录三连落地 → 链刷新：Q+A 双 PhaseDone、单飞位回 Idle
+    let grew = wait_for(cx, |_| {
+        detail.snapshot().is_some_and(|snap| {
+            snap.entries
+                .get(&ObjectKey::Missive(anchor))
+                .map(|e| match &e.body {
+                    crate::vm::EntryBody::Missive { chain, answer, .. } => {
+                        chain.len() == 2
+                            && chain.iter().all(|m| {
+                                m.status == missive_service::contract::Status::PhaseDone
+                            })
+                            && *answer == crate::vm::AnswerFlow::Idle
+                    }
+                    _ => false,
+                })
+                .unwrap_or(false)
+        })
+    });
+    assert!(grew, "刷新后链必须 Q+A: {:?}", port.calls());
+    assert_eq!(port.calls().len(), 1, "恰好一次派发");
+
+    // 对账文本现于链上（逐题 index+title+答案）
+    let texts = render_texts(handle, &view, cx);
+    for t in ["[1] 选哪个方案？", "方案 A", "[2] 何时合并？", "明天"] {
+        assert!(
+            texts.iter().any(|x| x.contains(t)),
+            "对账文本 {t} 在场: {texts:?}"
+        );
+    }
+    // A 成员体裁 = ack_questions（直读域快照钉体裁）
+    let chain = detail
+        .snapshot()
+        .and_then(|snap| {
+            snap.entries.get(&ObjectKey::Missive(anchor)).map(|e| match &e.body {
+                crate::vm::EntryBody::Missive { chain, .. } => chain.clone(),
+                _ => vec![],
+            })
+        })
+        .unwrap_or_default();
+    let a = chain
+        .iter()
+        .find(|m| m.prev == Some(anchor))
+        .expect("A 必须在");
+    assert_eq!(
+        a.missive_type,
+        missive_service::contract::MissiveType::AckQuestions,
+        "答案体裁派生"
+    );
+    // 表单随问题离开 new 消失（无提交行、无底部答案框）
+    assert!(
+        !texts.iter().any(|t| t.contains("提交")),
+        "表单必须消失: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t.contains("回答此问")),
+        "无底部答案框: {texts:?}"
+    );
+}
+
 /// 取链失败 → 错误页点名原因（spec: A failed chain request shows the
 /// reason —— 绝不伪装空内容）。
 #[gpui_kit::test]
@@ -910,15 +1389,31 @@ async fn op_call(
     }
 }
 
-/// 三连（Complete Q → Create A(prev=Q) → Complete A）；载荷字段视图测试
-/// 不敏感（标题/身份断言在 vm 级 record 测试）。
+/// 三连（Complete Q → Create A(prev=Q) → Complete A）；答案体裁派生与
+/// 根侧 `record_answer` 同规则（ask → ack、其余照存），会话对接收方同
+/// 口径（标题/身份断言在 vm 级 record 测试）。
 async fn record_triple(
     svc: &kameo::actor::ActorRef<missive_service::service::MissiveService>,
     question: i64,
     text: &str,
 ) -> Result<(), String> {
-    use missive_service::contract::{Actor, ActorType, CompleteReq, CreateReq};
+    use missive_service::contract::{
+        Actor, ActorType, CompleteReq, CreateReq, GetChain, MissiveType,
+    };
     use missive_service::ops::ParsedRequest;
+    let chain = svc
+        .ask(GetChain { id: question })
+        .await
+        .map_err(|_| "书信服务不可达".to_string())?
+        .map_err(|e| format!("取链: {e}"))?;
+    let q = chain
+        .into_iter()
+        .find(|m| m.id == question)
+        .ok_or_else(|| "问题不存在".to_string())?;
+    let answer_type = match q.missive_type {
+        MissiveType::AskQuestions => MissiveType::AckQuestions,
+        other => other,
+    };
     op_call(svc, ParsedRequest::Complete(CompleteReq { id: question }))
         .await
         .map_err(|e| format!("complete q: {e}"))?;
@@ -927,6 +1422,9 @@ async fn record_triple(
         ParsedRequest::Create(CreateReq {
             title: "Re: 回答".into(),
             content: text.to_string(),
+            missive_type: answer_type,
+            from_session: None,
+            to_session: (q.from.kind == ActorType::Agent).then(|| q.from.id.clone()),
             from: Actor {
                 kind: ActorType::User,
                 id: "operator".into(),

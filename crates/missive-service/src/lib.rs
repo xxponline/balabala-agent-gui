@@ -20,6 +20,8 @@
 //!   DTO、状态机、`MissiveSnapshot` / `MissivesChanged`、typed 消息
 //!   （`OpCall` / `GetState` / `WatchReq`）与 `VmHandle` 推口
 //! - [`ops`] — 结构化操作规格（schema + 模板 + 校验分发；共享词汇）
+//! - [`content`] — content 载荷校验（type 与 content 同构；schema 与校验
+//!   同源，detail-content 渲染端复用）
 //! - [`store`] — `MissiveStore` 抽象 + SQLite 实现（服务侧专属）
 //! - [`service`] — `MissiveService` actor（不变量、阻塞池执行、发布视图）
 //!   + 生命周期适配壳/工厂 + 测试组
@@ -31,6 +33,7 @@
 //! `service → contract (+ store/ops)`，service 不认识 vm。
 
 pub mod contract;
+pub mod content;
 pub mod ops;
 pub mod service;
 pub mod store;

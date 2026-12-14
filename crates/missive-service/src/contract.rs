@@ -118,6 +118,37 @@ impl fmt::Display for ActorType {
     }
 }
 
+/// 书信体裁（列值即枚举串；旧数据无体裁 → `default`）。
+///
+/// change add-structured-ask-questions design D2：`type` 与 `content` 同构
+/// —— `ask_questions` 的 content 是结构化 JSON、`ack_questions` 是平铺对账
+/// 文本、`default` 永远裸文本不解析。
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema,
+)]
+pub enum MissiveType {
+    /// 自由文本正文（v1 旧书信与无体裁记录的兜底）。
+    #[default]
+    #[serde(rename = "default")]
+    Default,
+    /// 结构化问题（content = `{context?, questions[]}` JSON 对象）。
+    #[serde(rename = "ask_questions")]
+    AskQuestions,
+    /// 平铺对账正文（回答记录，content 不含 context）。
+    #[serde(rename = "ack_questions")]
+    AckQuestions,
+}
+
+impl fmt::Display for MissiveType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            MissiveType::Default => "default",
+            MissiveType::AskQuestions => "ask_questions",
+            MissiveType::AckQuestions => "ack_questions",
+        })
+    }
+}
+
 /// 参与者：类型 + **不透明** id 字符串（服务不解析 id 内容）。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Actor {
@@ -144,10 +175,19 @@ pub struct CreateReq {
     pub title: String,
     /// 正文。
     pub content: String,
+    /// 体裁（wire 名 `type`；缺省 = `default`，兼容旧调用方）。
+    #[serde(rename = "type", default)]
+    pub missive_type: MissiveType,
     /// 发起方。
     pub from: Actor,
     /// 接收方。
     pub to: Actor,
+    /// 来源会话标识（仅记录，不参与校验/路由）。
+    #[serde(default)]
+    pub from_session: Option<String>,
+    /// 目标会话标识（仅记录）。
+    #[serde(default)]
+    pub to_session: Option<String>,
     /// 所属 solution 节点 id（`solution://<path>`），仅记录。
     #[serde(default)]
     pub solution: Option<String>,
@@ -270,10 +310,16 @@ pub struct MissiveInfo {
     pub title: String,
     /// 正文。
     pub content: String,
+    /// 体裁（旧数据 = `default`）。
+    pub missive_type: MissiveType,
     /// 发起方。
     pub from: Actor,
     /// 接收方。
     pub to: Actor,
+    /// 来源会话标识（仅记录）。
+    pub from_session: Option<String>,
+    /// 目标会话标识（仅记录）。
+    pub to_session: Option<String>,
     /// 当前状态。
     pub status: Status,
     /// 所属 solution 节点 id（仅记录）。
@@ -330,6 +376,8 @@ pub enum OpError {
     NotDone(i64),
     /// 存储层失败（I/O / SQL）。
     Store(String),
+    /// content 不符合体裁 schema（点名违规处；不落库 / 不改记录）。
+    InvalidContent(String),
 }
 
 impl fmt::Display for OpError {
@@ -350,6 +398,7 @@ impl fmt::Display for OpError {
             OpError::NotTail(id) => write!(f, "missive {id} is not the tail of its chain"),
             OpError::NotDone(id) => write!(f, "missive {id} is not Done"),
             OpError::Store(message) => write!(f, "store failure: {message}"),
+            OpError::InvalidContent(message) => write!(f, "invalid content: {message}"),
         }
     }
 }
@@ -395,6 +444,7 @@ mod tests {
             id: 1,
             title: "head".into(),
             content: "c1".into(),
+            missive_type: MissiveType::AskQuestions,
             from: Actor {
                 kind: ActorType::Agent,
                 id: "a".into(),
@@ -403,6 +453,8 @@ mod tests {
                 kind: ActorType::User,
                 id: "u".into(),
             },
+            from_session: Some("project:///p\x1fmain".into()),
+            to_session: Some("project:///p\x1fmain".into()),
             status: Status::PhaseDone,
             solution: None,
             project: None,
@@ -424,6 +476,64 @@ mod tests {
         assert_eq!(chain[1].id, 2, "tail last");
         assert_eq!(chain[0].title, "head", "成员保留全字段");
         assert_eq!(chain[1].prev, Some(1), "成员保留全字段");
+        assert_eq!(
+            chain[0].missive_type,
+            MissiveType::AskQuestions,
+            "体裁随回执保留"
+        );
+        assert_eq!(
+            chain[0].from_session.as_deref(),
+            Some("project:///p\x1fmain"),
+            "会话对随回执保留"
+        );
+    }
+
+    /// CreateReq 的体裁 wire 名 = `type`（serde rename），且旧调用方载荷
+    /// （无 type / 会话对）仍可解析为缺省值。
+    #[test]
+    fn create_req_type_wire_name_and_legacy_default() {
+        let req = CreateReq {
+            title: "t".into(),
+            content: "c".into(),
+            missive_type: MissiveType::AskQuestions,
+            from: Actor {
+                kind: ActorType::Agent,
+                id: "a".into(),
+            },
+            to: Actor {
+                kind: ActorType::User,
+                id: "u".into(),
+            },
+            from_session: Some("s".into()),
+            to_session: None,
+            solution: None,
+            project: None,
+            prev: None,
+        };
+        let value = serde_json::to_value(&req).expect("serialize");
+        assert_eq!(
+            value.get("type").and_then(|v| v.as_str()),
+            Some("ask_questions"),
+            "wire 名是 type"
+        );
+        // schemars 规格沿用同一 rename（debug 视图/工具共享这份规格）。
+        let schema = serde_json::to_value(schemars::schema_for!(CreateReq)).expect("schema json");
+        assert!(
+            schema
+                .get("properties")
+                .is_some_and(|p| p.get("type").is_some()),
+            "schema 属性含 type"
+        );
+        // 旧调用方载荷：无 type / 会话对 → 缺省 default + None。
+        let legacy_value = serde_json::json!({
+            "title": "t", "content": "c",
+            "from": {"type": "agent", "id": "a"},
+            "to": {"type": "user", "id": "u"}
+        });
+        let legacy: CreateReq = serde_json::from_value(legacy_value).expect("legacy parses");
+        assert_eq!(legacy.missive_type, MissiveType::Default);
+        assert_eq!(legacy.from_session, None);
+        assert_eq!(legacy.to_session, None);
     }
 
     /// 链读错误族归因文案（spec: fail explicitly —— 点名原因）。

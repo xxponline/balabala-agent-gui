@@ -1049,5 +1049,7 @@ impl DetailDomain {
     }
 }
 
+pub mod ask_form;
+
 #[cfg(test)]
 mod tests;

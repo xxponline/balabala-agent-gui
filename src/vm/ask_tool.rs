@@ -12,6 +12,7 @@
 use agent_service::contract::SessionInfo;
 use kameo::actor::ActorRef;
 use missive_service::contract::{KIND_CREATE, MissiveSnapshot, OpCall};
+use missive_service::content::parse_ask;
 use missive_service::ops::{self, ParsedRequest};
 use missive_service::service::MissiveService;
 use pi_shell_rs::rpc::bridge::ToolSpec;
@@ -58,9 +59,10 @@ pub fn display_name(from_id: &str) -> &str {
 /// `ask_user` 工具名（design D2）：不撞 pi 内置、不带 `mcp__` 前缀。
 pub const ASK_USER: &str = "ask_user";
 
-/// `ask_user` 的模型可见面（change add-agent-ask-tool design D2）：
-/// 参数 = `CreateReq` 的无身份子集 `{title, content}`（形状校验同源复用）；
-/// content 装编号问题清单 —— 批量纪律进 prompt 面（spec: ask_user available）。
+/// `ask_user` 的模型可见面（change add-structured-ask-questions design D5）：
+/// 参数 = 结构化载荷 `{title, context?, questions[{index?, title, content,
+/// suggestions?}]}` —— questions 收进 missive content JSON（与服务侧同一份
+/// D4 校验器）；批量纪律进 prompt 面（spec: ask_user available）。
 ///
 /// 输入: 无
 /// 输出: 名字/描述/参数 schema/prompt 片段齐全的 [`ToolSpec`]
@@ -68,25 +70,41 @@ pub fn ask_user_spec() -> ToolSpec {
     ToolSpec {
         name: ASK_USER.to_string(),
         label: Some("向操作者提问".to_string()),
-        description: "需要操作者拍板时用它提问：创建一封书信进入操作者的书信面板，会话随即空闲等待回答。title 是一句话标题；content 是正文 —— 相互耦合的多个问题请编号列在 content 里一次问完，相互独立的问题分多次调用。".to_string(),
+        description: "需要操作者拍板时用它提问：创建一封书信进入操作者的书信面板，会话随即空闲等待回答。title 是一句话标题；context 是可选的共享背景；questions 是问题数组 —— 相互耦合的多个问题放进同一次调用一次问完，相互独立的问题分多次调用。".to_string(),
         parameters: json!({
             "type": "object",
             "properties": {
                 "title": {"type": "string", "description": "问题标题（一句话）"},
-                "content": {"type": "string", "description": "问题正文；可含多个编号问题"}
+                "context": {"type": "string", "description": "共享背景（可选，所有问题通用）"},
+                "questions": {
+                    "type": "array",
+                    "description": "问题数组（至少一题）；相互耦合的问题合并于此",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "index": {"type": "string", "description": "展示标签（可选；省略时按位补 \"1\",\"2\",…）"},
+                            "title": {"type": "string", "description": "问题标题（一行）"},
+                            "content": {"type": "string", "description": "问题正文（markdown）"},
+                            "suggestions": {"type": "array", "items": {"type": "string"}, "description": "单选预设答案（可选）"}
+                        },
+                        "required": ["title", "content"],
+                        "additionalProperties": false
+                    }
+                }
             },
-            "required": ["title", "content"],
+            "required": ["title", "questions"],
             "additionalProperties": false
         }),
         prompt_snippet: Some(
-            "ask_user(title, content): 向操作者提问并等待回答（会话将暂停）".to_string(),
+            "ask_user(title, questions): 向操作者提问并等待回答（会话将暂停）".to_string(),
         ),
         prompt_guidelines: Some(vec![
             "需要操作者的决定、澄清或授权时才调用 ask_user；能自行合理推进的不要问"
                 .to_string(),
-            "相互耦合的多个问题合并成一次调用（content 里编号列出）；相互独立的问题分别调用"
+            "相互耦合的多个问题合并成一次调用（questions 数组逐题给 title/content，可附 suggestions 预设）；相互独立的问题分别调用"
                 .to_string(),
-            "回答会以 [反馈 <书信id>] 前缀的消息送达，前缀即哪一问的答案".to_string(),
+            "回答会以 [反馈 <书信id>] 前缀的消息送达，对账逐题列出每问的答案"
+                .to_string(),
         ]),
     }
 }
@@ -124,6 +142,60 @@ pub fn ask_user_executor(ctx: AskContext) -> ToolExecutor {
     })
 }
 
+/// 组装 ask content JSON（design D5/D4）：`{context?, questions[]}`。
+///
+/// 结构错误当场点名（`context` / `questions`）；条目语义（每题
+/// title/content）走 missive content 校验器 —— 与服务侧同一份（D4）。
+/// questions 条目的 `index` 缺省时按位补 `"1"`、`"2"`…（仅展示标签）。
+fn build_ask_content(raw: &Value) -> Result<String, String> {
+    let mut errors: Vec<String> = Vec::new();
+
+    let context = match raw.get("context") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(text)) => Some(text.clone()),
+        Some(_) => {
+            errors.push("context: expected string".to_string());
+            None
+        }
+    };
+
+    let mut questions = match raw.get("questions") {
+        Some(Value::Array(items)) => items.clone(),
+        Some(_) => {
+            errors.push("questions: expected array".to_string());
+            Vec::new()
+        }
+        None => {
+            errors.push("questions: missing required field".to_string());
+            Vec::new()
+        }
+    };
+    if !errors.is_empty() {
+        return Err(errors.join("; "));
+    }
+
+    // index 按位补号（非对象条目留给校验器点名）。
+    for (ix, item) in questions.iter_mut().enumerate() {
+        if let Some(map) = item.as_object_mut()
+            && !map.contains_key("index")
+        {
+            map.insert("index".to_string(), json!((ix + 1).to_string()));
+        }
+    }
+
+    let mut payload = serde_json::Map::new();
+    if let Some(context) = context {
+        payload.insert("context".to_string(), Value::String(context));
+    }
+    payload.insert("questions".to_string(), Value::Array(questions));
+    let text = Value::Object(payload).to_string();
+
+    // D4 同源校验器：条目语义点名到 questions[i].title 等路径。
+    parse_ask(&text)
+        .map_err(|fields| fields.iter().map(ToString::to_string).collect::<Vec<_>>().join("; "))?;
+    Ok(text)
+}
+
 /// 单次 `ask_user` 执行（spec: one asking event / asking ends the turn）。
 ///
 /// 形状校验复用 missive 侧同一校验器（`ops::parse`，design D2）——
@@ -135,6 +207,16 @@ fn execute_ask(ctx: &AskContext, args: Value) -> ToolExecResult {
     if !raw.is_object() {
         return ToolExecResult::error("arguments must be a JSON object");
     }
+    // 结构化载荷 → content JSON（design D5）：结构点名 + index 按位补号，
+    // 条目语义走 D4 校验器；体裁 / 会话对由宿主填（D3 仅记录）。
+    let content_text = match build_ask_content(&raw) {
+        Ok(text) => text,
+        Err(message) => return ToolExecResult::error(message),
+    };
+    raw["content"] = Value::String(content_text);
+    raw["type"] = json!("ask_questions");
+    raw["from_session"] = json!(composite_id(&ctx.root, &ctx.name));
+    raw["to_session"] = Value::Null;
     raw["from"] = json!({
         "type": "agent",
         "id": composite_id(&ctx.root, &ctx.name),
@@ -269,8 +351,9 @@ mod tests {
         assert_eq!(display_name(&weird), "x/pi-1", "取最后而非第一段");
     }
 
-    /// task 1.2 (spec: ask_user available / reserved names): 名字过保留名
-    /// 检查、schema 必含 title+content、prompt 面携带耦合/独立批量指引。
+    /// task 2.1 (spec: ask_user available / reserved names): 名字过保留名
+    /// 检查、schema 必含结构化 questions（items 含 index/title/content/
+    /// suggestions）、prompt 面携带耦合/独立批量指引。
     #[test]
     fn ask_user_spec_is_model_visible_and_reserved_safe() {
         let spec = ask_user_spec();
@@ -280,9 +363,18 @@ mod tests {
             "ask_user 不得撞内置名/mcp__ 前缀"
         );
         assert!(!spec.description.is_empty());
-        assert_eq!(spec.parameters["required"], json!(["title", "content"]));
-        assert!(spec.parameters["properties"].get("title").is_some());
-        assert!(spec.parameters["properties"].get("content").is_some());
+        assert_eq!(spec.parameters["required"], json!(["title", "questions"]));
+        let props = &spec.parameters["properties"];
+        assert!(props.get("title").is_some());
+        assert!(props.get("context").is_some());
+        let items = &props["questions"]["items"];
+        assert_eq!(items["required"], json!(["title", "content"]));
+        for field in ["index", "title", "content", "suggestions"] {
+            assert!(
+                items["properties"].get(field).is_some(),
+                "questions.items 缺 {field}"
+            );
+        }
         assert_eq!(spec.parameters["additionalProperties"], json!(false));
         assert!(spec.prompt_snippet.is_some(), "Available tools 段要有摘要");
         let guidance = spec.prompt_guidelines.as_ref().expect("guidelines");
@@ -361,7 +453,15 @@ mod tests {
         let result = loop {
             let r = exec(
                 ASK_USER,
-                json!({"title": "用 A 还是 B?", "content": "1. 选哪个"}),
+                json!({
+                    "title": "用 A 还是 B?",
+                    "context": "当前分支有两个实现方案",
+                    "questions": [
+                        {"title": "选哪个方案？", "content": "正文 A",
+                         "suggestions": ["方案 A", "方案 B"]},
+                        {"title": "何时合并？", "content": "正文 B"}
+                    ]
+                }),
             );
             if r.is_error && r.text.contains("no workspace bound") && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(20));
@@ -388,13 +488,68 @@ mod tests {
         assert_eq!(m.to.kind, ActorType::User);
         assert_eq!(m.to.id, OPERATOR_ID);
         assert_eq!(m.title, "用 A 还是 B?");
-        assert_eq!(m.content, "1. 选哪个");
+        assert_eq!(
+            m.missive_type,
+            missive_service::contract::MissiveType::AskQuestions,
+            "体裁 = ask_questions"
+        );
+        assert_eq!(
+            m.from_session.as_deref(),
+            Some(composite_id(Path::new("/repos/a/foo"), "foo/pi-1").as_str()),
+            "来源会话对记录"
+        );
+        assert_eq!(m.to_session, None, "操作者不是会话");
+        let payload = missive_service::content::parse_ask(&m.content)
+            .expect("content 是合法 ask payload");
+        assert_eq!(payload.context.as_deref(), Some("当前分支有两个实现方案"));
+        assert_eq!(payload.questions.len(), 2);
+        assert_eq!(
+            payload.questions[0].index.as_deref(),
+            Some("1"),
+            "缺省 index 按位补号"
+        );
+        assert_eq!(payload.questions[1].index.as_deref(), Some("2"));
+        assert_eq!(
+            payload.questions[0].suggestions.as_deref(),
+            Some(&["方案 A".to_string(), "方案 B".to_string()][..])
+        );
         assert!(
             result.text.contains(&format!("#{}", m.id)),
             "结果必须点名 id: {}",
             result.text
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// task 2.1 (spec: ask_user available): 坏载荷点名 —— 条目缺 title 指到
+    /// `questions[0].title`；非数组 questions 指到 `questions`（发送前即拒）。
+    #[test]
+    fn executor_rejects_malformed_payload_naming_fields() {
+        let rt = ActorRuntime::new();
+        let svc = spawn_missive(&rt); // 不绑工作区：结构错在发送前即被拒
+        let exec = ask_user_executor(ctx_for(&rt, &svc));
+
+        let bad_item = exec(
+            ASK_USER,
+            json!({"title": "q", "questions": [{"content": "缺标题"}]}),
+        );
+        assert!(bad_item.is_error, "条目缺 title 必须错误");
+        assert!(
+            bad_item.text.contains("questions[0].title"),
+            "点名条目: {}",
+            bad_item.text
+        );
+
+        let bad_shape = exec(
+            ASK_USER,
+            json!({"title": "q", "questions": "不是数组"}),
+        );
+        assert!(bad_shape.is_error, "questions 非数组必须错误");
+        assert!(
+            bad_shape.text.contains("questions"),
+            "点名字段: {}",
+            bad_shape.text
+        );
     }
 
     /// 失败路径 (spec: failed creation stores nothing / failure does not
@@ -406,7 +561,10 @@ mod tests {
         let svc = spawn_missive(&rt); // 不绑
         let exec = ask_user_executor(ctx_for(&rt, &svc));
 
-        let result = exec(ASK_USER, json!({"title": "q", "content": "c"}));
+        let result = exec(
+            ASK_USER,
+            json!({"title": "q", "questions": [{"title": "t", "content": "c"}]}),
+        );
         assert!(result.is_error, "无工作区必须错误结果");
         assert!(
             result.text.contains("no workspace bound"),
@@ -416,8 +574,8 @@ mod tests {
         assert!(!result.terminate, "失败不收束（spec: turn stays with model）");
 
         let bad = exec(ASK_USER, json!({"title": "q"}));
-        assert!(bad.is_error, "缺 content 必须字段错误");
-        assert!(bad.text.contains("content"), "点名字段: {}", bad.text);
+        assert!(bad.is_error, "缺 questions 必须字段错误");
+        assert!(bad.text.contains("questions"), "点名字段: {}", bad.text);
 
         // 事后绑定：快照仍空 → 失败创建零记录。
         let dir = temp_dir("unbound");
@@ -439,7 +597,10 @@ mod tests {
         let exec = ask_user_executor(ctx_for(&rt, &svc));
 
         let started = Instant::now();
-        let result = exec(ASK_USER, json!({"title": "q", "content": "c"}));
+        let result = exec(
+            ASK_USER,
+            json!({"title": "q", "questions": [{"title": "t", "content": "c"}]}),
+        );
         let elapsed = started.elapsed();
         assert!(result.is_error, "停服必须错误结果: {}", result.text);
         assert!(!result.terminate);

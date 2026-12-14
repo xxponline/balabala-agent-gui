@@ -65,6 +65,9 @@ fn missive(id: i64, title: &str, status: Status) -> MissiveInfo {
         id,
         title: title.into(),
         content: "body".into(),
+        missive_type: Default::default(),
+        from_session: None,
+        to_session: None,
         from: Actor {
             kind: ActorType::Agent,
             id: "agent-1".into(),

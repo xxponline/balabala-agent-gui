@@ -54,6 +54,9 @@ fn create_req(title: &str) -> CreateReq {
     CreateReq {
         title: title.into(),
         content: "c".into(),
+        missive_type: Default::default(),
+        from_session: None,
+        to_session: None,
         from: Actor {
             kind: ActorType::Agent,
             id: "agent-1".into(),

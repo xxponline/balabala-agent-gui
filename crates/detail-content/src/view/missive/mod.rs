@@ -3,6 +3,9 @@
 //! 渲染链（标题 / from→to / 状态 / 时间戳 / 正文）+ loading / 错误态。
 //! change add-agent-ask-tool：链尾携带**回答框**（内容仍只读 —— 输入是
 //! 动作面不是编辑器，spec: All viewers are read-only 已修订）。
+//! change add-structured-ask-questions：成员按体裁分派渲染分支
+//! （`default` / `ask_questions` / `ack_questions`；解析失败落 default
+//! 兜底），成员间画分割线（spec: Chain members are visually separated）。
 //!
 //! **构造期零读取**（与文件 viewer 同纪律）：链数据经 `DetailDomain`
 //! 快照落地 —— 视图只渲染域持有的链（spec: Views render only from
@@ -12,7 +15,14 @@
 //! 显示样式细化（选中行高亮、时间格式化、排版）留下一期 —— v1 只钉
 //! 字段在场与状态换页。
 
-use missive_service::contract::{MissiveInfo, Status};
+use std::collections::HashMap;
+
+use missive_service::content::parse_ask;
+use missive_service::contract::{MissiveInfo, MissiveType, Status};
+
+mod ack_questions;
+mod ask_questions;
+mod default;
 
 use gpui_kit::base::TestTextExt;
 use gpui_kit::base::dock::PanelEvent;
@@ -23,7 +33,7 @@ use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, Focusable, FocusHandle,
     InteractiveElement, IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement,
-    Styled, Subscription, TestSupportExt, Window, div,
+    Styled, Subscription, TestSupportExt, Window, div, px,
 };
 
 use crate::view::common;
@@ -47,6 +57,14 @@ pub struct MissiveChainView {
     _answer_sub: Option<Subscription>,
     /// 当前回答目标（链内 `new` 书信 id）；变化即清空输入 —— 防跨问残留。
     last_target: Option<i64>,
+    /// 表单自答框（3.2）：目标 ask 成员逐题一个 TextareaState（键 =
+    /// (成员 id, 题号)；换目标即重建 —— 防跨问残留；文本住视图，spec:
+    /// failure keeps the answering surface with its entered text）。
+    form_inputs: HashMap<(i64, usize), Entity<TextareaState>>,
+    /// 上帧表单目标（变化即重建 `form_inputs`）。
+    last_form_target: Option<i64>,
+    /// 表单组包错误（空题点名等；换目标即清，成功提交即清）。
+    ask_form_error: Option<String>,
     /// 唤醒任务（实体 drop 即取消）。
     _wake: gpui_kit::Task<()>,
 }
@@ -69,6 +87,9 @@ impl MissiveChainView {
             answer_input: None,
             _answer_sub: None,
             last_target: None,
+            form_inputs: HashMap::new(),
+            last_form_target: None,
+            ask_form_error: None,
             _wake: wake,
         }
     }
@@ -117,6 +138,28 @@ impl MissiveChainView {
     pub fn answer_text(&self, cx: &App) -> String {
         self.answer_input
             .as_ref()
+            .map(|input| input.read(cx).value().to_string())
+            .unwrap_or_default()
+    }
+
+    /// 测试缝：直写某题自答框文本（与用户编辑同源：`set_value`）。
+    pub fn set_form_answer_text(
+        &mut self,
+        target: i64,
+        ix: usize,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(input) = self.form_inputs.get(&(target, ix)) {
+            input.update(cx, |state, cx| state.set_value(text, window, cx));
+        }
+    }
+
+    /// 测试缝：读某题自答框文本（单一真值断言用）。
+    pub fn form_answer_text(&self, target: i64, ix: usize, cx: &App) -> String {
+        self.form_inputs
+            .get(&(target, ix))
             .map(|input| input.read(cx).value().to_string())
             .unwrap_or_default()
     }
@@ -241,8 +284,26 @@ fn error_page(reason: &str, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// 单个链节点（v1 全字段；选中高亮留下一期）。
-fn node(m: &MissiveInfo, cx: &App) -> AnyElement {
+/// 表单渲染上下文（3.2/3.3）：目标 ask 成员 id + 逐题自答框实体 +
+/// 提交所需的流程态 / 域句柄 / 组包错误（渲染期只读 —— 实体在 render
+/// 常备，分支不克隆状态）。
+pub(crate) struct AskFormRender {
+    /// 表单目标（链内 `new` 的 ask 成员）。
+    pub target: i64,
+    /// 逐题自答框（键 = (成员 id, 题号)）。
+    pub inputs: HashMap<(i64, usize), Entity<TextareaState>>,
+    /// 回答流程态（单飞门 + 失败行；与底部答案框同源）。
+    pub flow: AnswerFlow,
+    /// 域句柄（提交派发经既有 submit 端口）。
+    pub detail: DetailDomain,
+    /// 组包错误（空题点名；None = 无错）。
+    pub error: Option<String>,
+}
+
+/// 单个链节点：共享 chrome（标题 / from→to / 状态时间戳）+ 按体裁分派的
+/// 正文（spec: Chain members render by a per-type branch；成员间分割线
+/// 在链体层画，见 render）。
+fn node(m: &MissiveInfo, cx: &Context<'_, MissiveChainView>, form: Option<&AskFormRender>) -> AnyElement {
     div()
         .id(format!("missive-node-{}", m.id))
         .test_support()
@@ -252,8 +313,6 @@ fn node(m: &MissiveInfo, cx: &App) -> AnyElement {
         .gap_1()
         .px_3()
         .py_2()
-        .border_b_1()
-        .border_color(cx.theme().border)
         .child(
             div()
                 .text_sm()
@@ -278,13 +337,21 @@ fn node(m: &MissiveInfo, cx: &App) -> AnyElement {
                     m.status, m.created_at, m.updated_at
                 )),
         )
-        .child(
-            div()
-                .text_sm()
-                .child(m.content.clone())
-                .test_text(m.content.clone()),
-        )
+        .child(node_body(m, cx, form))
         .into_any_element()
+}
+
+/// 正文分派（design D8：每体裁一个分支文件，default 兜底）。
+fn node_body(
+    m: &MissiveInfo,
+    cx: &Context<'_, MissiveChainView>,
+    form: Option<&AskFormRender>,
+) -> AnyElement {
+    match m.missive_type {
+        MissiveType::AskQuestions => ask_questions::body(m, cx, form),
+        MissiveType::AckQuestions => ack_questions::body(m, cx),
+        MissiveType::Default => default::body(m, cx),
+    }
 }
 
 impl BasePanel for MissiveChainView {
@@ -348,6 +415,46 @@ impl Render for MissiveChainView {
                         input.update(cx, |state, cx| state.set_value("", window, cx));
                     }
                 }
+                // ask 目标 → 表单进成员分支，底部答案框不再渲染
+                // （spec: An unanswered ask_questions missive gets the
+                // question form ... no bottom answer box is rendered）。
+                let form_target = target.and_then(|id| {
+                    chain
+                        .iter()
+                        .find(|m| m.id == id && m.missive_type == MissiveType::AskQuestions)
+                        .map(|_| id)
+                });
+                if form_target != self.last_form_target {
+                    self.last_form_target = form_target;
+                    self.form_inputs.clear(); // 换目标即重建（防跨问残留）
+                    self.ask_form_error = None;
+                }
+                if let Some(id) = form_target {
+                    // 按题数常备自答框（文本住视图；解析失败 = body 落
+                    // default 兜底，不建表单）。
+                    let payload = chain
+                        .iter()
+                        .find(|m| m.id == id)
+                        .and_then(|m| parse_ask(&m.content).ok());
+                    for ix in 0..payload.map(|p| p.questions.len()).unwrap_or(0) {
+                        self.form_inputs
+                            .entry((id, ix))
+                            .or_insert_with(|| {
+                                cx.new(|cx| {
+                                    let mut state = TextareaState::new(window, cx);
+                                    state.set_auto_grow(2, 8, cx);
+                                    state
+                                })
+                            });
+                    }
+                }
+                let form = form_target.map(|id| AskFormRender {
+                    target: id,
+                    inputs: self.form_inputs.clone(),
+                    flow: answer.clone(),
+                    detail: self.detail.clone(),
+                    error: self.ask_form_error.clone(),
+                });
                 div()
                     .id("missive-chain-body")
                     .test_support()
@@ -355,9 +462,25 @@ impl Render for MissiveChainView {
                     .flex()
                     .flex_1()
                     .flex_col()
-                    .children(chain.iter().map(|m| node(m, cx)))
+                    .children(chain.iter().enumerate().flat_map(|(ix, m)| {
+                        // 成员间分割线（spec: Chain members are visually
+                        // separated；首个成员前不画）。
+                        (ix > 0)
+                            .then(|| {
+                                div()
+                                    .id(format!("missive-divider-{}", m.id))
+                                    .test_support()
+                                    .w_full()
+                                    .h(px(1.))
+                                    .bg(cx.theme().border)
+                                    .into_any_element()
+                            })
+                            .into_iter()
+                            .chain(std::iter::once(node(m, cx, form.as_ref())))
+                    }))
                     .children(
                         target
+                            .filter(|id| form_target != Some(*id))
                             .map(|id| self.answer_box(id, answer, window, cx)),
                     )
                     .into_any_element()

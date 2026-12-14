@@ -143,6 +143,9 @@ fn missive_panel_renders_a_missive_from_the_service_mirror(cx: &mut TestAppConte
                     ParsedRequest::Create(CreateReq {
                         title: "mirror visible".into(),
                         content: "c".into(),
+                        missive_type: Default::default(),
+                        from_session: None,
+                        to_session: None,
                         from: Actor {
                             kind: ActorType::Agent,
                             id: "agent-1".into(),
@@ -376,6 +379,9 @@ fn row_click_full_flow_opens_selects_and_refetches_chain(cx: &mut TestAppContext
     let create = |title: &str, prev: Option<i64>| ParsedRequest::Create(CreateReq {
         title: title.into(),
         content: format!("{title} 正文"),
+        missive_type: Default::default(),
+        from_session: None,
+        to_session: None,
         from: actor(ActorType::Agent, "agent-1"),
         to: actor(ActorType::User, "operator"),
         solution: None,

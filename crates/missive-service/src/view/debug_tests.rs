@@ -227,6 +227,9 @@ fn success_clears_errors_and_shows_published_view(cx: &mut TestAppContext) {
             id: 9,
             title: "created".into(),
             content: "c".into(),
+            missive_type: Default::default(),
+            from_session: None,
+            to_session: None,
             from: crate::contract::Actor {
                 kind: crate::contract::ActorType::Agent,
                 id: "a".into(),

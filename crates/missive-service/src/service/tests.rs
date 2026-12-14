@@ -10,7 +10,8 @@ use std::sync::{Arc, Mutex};
 
 use crate::contract::{
     Actor, ActorType, ClaimReq, CompleteReq, CreateReq, DeleteReq, FinalizeReq, MissiveSnapshot,
-    MissivesChanged, OpError, OpResult, PushPort, SetWorkspaceReq, Status, UpdateReq, VmHandle,
+    MissiveType, MissivesChanged, OpError, OpResult, PushPort, SetWorkspaceReq, Status, UpdateReq,
+    VmHandle,
 };
 use crate::ops::ParsedRequest;
 use crate::service::MissiveService;
@@ -67,6 +68,9 @@ fn create_req(prev: Option<i64>) -> CreateReq {
     CreateReq {
         title: "a missive".into(),
         content: "please review".into(),
+        missive_type: Default::default(),
+        from_session: None,
+        to_session: None,
         from: actor(ActorType::Agent, "agent-1"),
         to: actor(ActorType::User, "opaque user#1"),
         solution: Some("solution:///tmp/s".into()),
@@ -102,6 +106,74 @@ fn completed_chain(svc: &mut MissiveService) -> (i64, i64, i64) {
     let c = create_id(svc, Some(b));
     complete(svc, c).expect("c phase done");
     (a, b, c)
+}
+
+// ---------- add-structured-ask-questions 1.4: content 按体裁校验收口 ----------
+
+/// 1.4: 合法 ask payload 创建被收下（体裁 + 会话对落地，spec 场景
+/// "A well-formed questions payload is accepted"）。
+#[test]
+fn create_accepts_well_formed_ask_payload() {
+    let (mut svc, _cap) = service();
+    let mut req = create_req(None);
+    req.missive_type = MissiveType::AskQuestions;
+    req.content = r#"{"questions":[{"title":"用哪个方案？","content":"正文"}]}"#.into();
+    req.from_session = Some("project:///p\x1fmain".into());
+    let snapshot = op(&mut svc, ParsedRequest::Create(req)).expect("well-formed ask accepted");
+    let created = snapshot.missives.last().expect("visible");
+    assert_eq!(created.missive_type, MissiveType::AskQuestions);
+    assert_eq!(created.from_session.as_deref(), Some("project:///p\x1fmain"));
+    assert!(created.content.contains("用哪个方案？"), "payload 落地");
+}
+
+/// 1.4: 非法 ask content → 点名拒绝且不落库（spec 场景
+/// "Typed content failing its schema is rejected"）。
+#[test]
+fn create_rejects_malformed_ask_content_without_storing() {
+    let (mut svc, _cap) = service();
+    let mut req = create_req(None);
+    req.missive_type = MissiveType::AskQuestions;
+    req.content = r#"{"questions":[{"content":"缺标题"}]}"#.into();
+    let err = op(&mut svc, ParsedRequest::Create(req)).expect_err("rejected");
+    assert!(matches!(err, OpError::InvalidContent(_)), "{err:?}");
+    assert!(
+        err.to_string().contains("questions[0].title"),
+        "点名违规处: {err}"
+    );
+    let snapshot = get_state(&svc);
+    assert!(snapshot.missives.is_empty(), "nothing stored");
+    assert!(snapshot.finished.is_empty(), "nothing stored");
+}
+
+/// 1.4: 内容 update 按现记录体裁校验 —— ack 记录的坏 content 被拒且
+/// 记录不变（spec 场景 "A typed content update is rejected on the same rule"）。
+#[test]
+fn content_update_rejects_invalid_ack_and_keeps_record() {
+    let (mut svc, _cap) = service();
+    let mut req = create_req(None);
+    req.missive_type = MissiveType::AckQuestions;
+    req.content = "[1] 用哪个方案？\n方案 A".into();
+    let original = req.content.clone();
+    let snapshot = op(&mut svc, ParsedRequest::Create(req)).expect("valid ack accepted");
+    let id = snapshot.missives.last().expect("visible").id;
+
+    let update = UpdateReq {
+        id,
+        title: None,
+        content: Some("没有题头的裸文本".into()),
+        from: None,
+        to: None,
+        solution: None,
+        project: None,
+    };
+    let err = op(&mut svc, ParsedRequest::Update(update)).expect_err("rejected");
+    assert!(matches!(err, OpError::InvalidContent(_)), "{err:?}");
+    assert!(err.to_string().contains("question header"), "点名: {err}");
+
+    let snapshot = get_state(&svc);
+    let kept = snapshot.missives.first().expect("record still there");
+    assert_eq!(kept.id, id);
+    assert_eq!(kept.content, original, "content unchanged");
 }
 
 // ---------- 3.1 create 的前驱位置 ----------

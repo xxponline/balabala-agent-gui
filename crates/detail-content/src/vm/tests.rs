@@ -938,6 +938,9 @@ async fn chain_read_timeout_fails_with_named_reason() {
                 .create(missive_service::store::NewMissive {
                     title: format!("n{i}"),
                     content: "c".into(),
+                    missive_type: Default::default(),
+                    from_session: None,
+                    to_session: None,
                     from: missive_service::contract::Actor {
                         kind: missive_service::contract::ActorType::Agent,
                         id: "agent-1".into(),

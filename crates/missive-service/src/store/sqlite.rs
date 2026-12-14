@@ -10,10 +10,10 @@ use std::time::Duration;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{Missive, MissivePatch, MissiveStore, NewMissive, StoreError, now_ms};
-use crate::contract::{Actor, ActorType, Status};
+use crate::contract::{Actor, ActorType, MissiveType, Status};
 
 /// 当前 schema 版本（`PRAGMA user_version`）。
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 /// v1 表结构：书信全字段 + `prev` 索引（后继查询 / 级联删除的行走面）。
 const SCHEMA_V1: &str = r#"
@@ -33,6 +33,14 @@ CREATE TABLE IF NOT EXISTS missives (
     updated_at  INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_missives_prev ON missives(prev);
+"#;
+
+/// v2 迁移：体裁 + 会话对（change add-structured-ask-questions 1.1）。
+/// `type` 带非空默认 `default` → 老行零迁移落兜底体裁；会话对可空 = 未记录。
+const SCHEMA_V2: &str = r#"
+ALTER TABLE missives ADD COLUMN type TEXT NOT NULL DEFAULT 'default';
+ALTER TABLE missives ADD COLUMN from_session TEXT;
+ALTER TABLE missives ADD COLUMN to_session TEXT;
 "#;
 
 /// SQLite 后端的存储句柄（同步；由服务在阻塞池内驱动）。
@@ -65,6 +73,8 @@ impl SqliteStore {
     }
 
     fn migrate(&mut self) -> Result<(), StoreError> {
+        // 逐版推进：每步只跑当前版本的迁移并 +1 —— 新库从 0 走 v1 建表 →
+        // v2 补列，老库从 1 只走 v2；重复打开在版本到顶处直接返回（幂等）。
         loop {
             let version: i64 = self
                 .conn
@@ -73,13 +83,23 @@ impl SqliteStore {
             if version >= SCHEMA_VERSION {
                 return Ok(());
             }
-            if version < 1 {
-                self.conn
+            match version {
+                0 => self
+                    .conn
                     .execute_batch(SCHEMA_V1)
-                    .map_err(StoreError::from)?;
+                    .map_err(StoreError::from)?,
+                1 => self
+                    .conn
+                    .execute_batch(SCHEMA_V2)
+                    .map_err(StoreError::from)?,
+                other => {
+                    return Err(StoreError(format!(
+                        "missive schema version {other} exceeds supported {SCHEMA_VERSION}"
+                    )));
+                }
             }
             self.conn
-                .pragma_update(None, "user_version", SCHEMA_VERSION)
+                .pragma_update(None, "user_version", version + 1)
                 .map_err(StoreError::from)?;
         }
     }
@@ -90,10 +110,12 @@ impl SqliteStore {
         let to_kind: String = row.get(5)?;
         let to_id: String = row.get(6)?;
         let status: String = row.get(7)?;
+        let missive_type: String = row.get(13)?;
         Ok(Missive {
             id: row.get(0)?,
             title: row.get(1)?,
             content: row.get(2)?,
+            missive_type: type_from_db(&missive_type)?,
             from: Actor {
                 kind: actor_kind_from_db(&from_kind)?,
                 id: from_id,
@@ -102,6 +124,8 @@ impl SqliteStore {
                 kind: actor_kind_from_db(&to_kind)?,
                 id: to_id,
             },
+            from_session: row.get(14)?,
+            to_session: row.get(15)?,
             // 未知状态文本属于库损坏：交给错误而不是静默降级。
             status: status_from_db(&status)?,
             solution: row.get(8)?,
@@ -135,11 +159,11 @@ impl SqliteStore {
 }
 
 const SELECT_COLUMNS: &str = "id, title, content, from_kind, from_id, to_kind, to_id, \
-     status, solution, project, prev, created_at, updated_at";
+     status, solution, project, prev, created_at, updated_at, type, from_session, to_session";
 
 const SELECT_ALL_BY_ID: &str = "SELECT id, title, content, from_kind, from_id, to_kind, \
-     to_id, status, solution, project, prev, created_at, updated_at \
-     FROM missives WHERE id = ?1";
+     to_id, status, solution, project, prev, created_at, updated_at, type, from_session, \
+     to_session FROM missives WHERE id = ?1";
 
 impl MissiveStore for SqliteStore {
     fn create(&mut self, missive: NewMissive) -> Result<Missive, StoreError> {
@@ -148,8 +172,9 @@ impl MissiveStore for SqliteStore {
             .execute(
                 "INSERT INTO missives
                  (title, content, from_kind, from_id, to_kind, to_id, status,
-                  solution, project, prev, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11)",
+                  solution, project, prev, type, from_session, to_session,
+                  created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?14)",
                 params![
                     missive.title,
                     missive.content,
@@ -161,6 +186,9 @@ impl MissiveStore for SqliteStore {
                     missive.solution,
                     missive.project,
                     missive.prev,
+                    type_to_db(missive.missive_type),
+                    missive.from_session,
+                    missive.to_session,
                     now,
                 ],
             )
@@ -310,6 +338,25 @@ fn actor_kind_from_db(text: &str) -> rusqlite::Result<ActorType> {
     }
 }
 
+fn type_to_db(missive_type: MissiveType) -> &'static str {
+    match missive_type {
+        MissiveType::Default => "default",
+        MissiveType::AskQuestions => "ask_questions",
+        MissiveType::AckQuestions => "ack_questions",
+    }
+}
+
+fn type_from_db(text: &str) -> rusqlite::Result<MissiveType> {
+    match text {
+        "default" => Ok(MissiveType::Default),
+        "ask_questions" => Ok(MissiveType::AskQuestions),
+        "ack_questions" => Ok(MissiveType::AckQuestions),
+        other => Err(rusqlite::Error::InvalidParameterName(format!(
+            "unknown missive type: {other}"
+        ))),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -334,8 +381,11 @@ mod tests {
         NewMissive {
             title: title.to_string(),
             content: format!("content of {title}"),
+            missive_type: MissiveType::Default,
             from: actor(ActorType::Agent, "agent-7"),
             to: actor(ActorType::User, "opaque / id"),
+            from_session: Some("project:///tmp/p\x1fsession".into()),
+            to_session: None,
             solution: Some("solution:///tmp/s".into()),
             project: Some("project:///tmp/p".into()),
             prev,
@@ -460,5 +510,63 @@ mod tests {
         let b = store.create(new_missive("b", Some(a))).expect("b").id;
         assert_eq!(store.successor_of(a).expect("some"), Some(b));
         assert_eq!(store.successor_of(b).expect("none"), None);
+    }
+
+    /// add-structured-ask-questions 1.1: 体裁 + 会话对 round-trip。
+    #[test]
+    fn type_and_sessions_round_trip() {
+        let mut store = SqliteStore::open_in_memory().expect("open");
+        let mut req = new_missive("typed", None);
+        req.missive_type = MissiveType::AskQuestions;
+        req.from_session = Some("project:///tmp/p\x1fmain".into());
+        req.to_session = Some("project:///tmp/p\x1fmain".into());
+        let created = store.create(req).expect("create");
+        assert_eq!(created.missive_type, MissiveType::AskQuestions);
+        assert_eq!(
+            created.from_session.as_deref(),
+            Some("project:///tmp/p\x1fmain")
+        );
+        assert_eq!(
+            created.to_session.as_deref(),
+            Some("project:///tmp/p\x1fmain")
+        );
+        let read = store.get(created.id).expect("get").expect("present");
+        assert_eq!(read, created, "type and session pair survive");
+    }
+
+    /// add-structured-ask-questions 1.1: v1 老库补列 —— 老行读作
+    /// `default`、会话对为 None，且重开迁移幂等。
+    #[test]
+    fn v1_database_gains_columns_and_reads_default_type() {
+        let path = temp_db("migrate");
+        {
+            let conn = Connection::open(&path).expect("create v1 db");
+            conn.execute_batch(SCHEMA_V1).expect("v1 ddl");
+            conn.execute(
+                "INSERT INTO missives (title, content, from_kind, from_id, to_kind, to_id, \
+                 status, solution, project, prev, created_at, updated_at) \
+                 VALUES ('legacy', 'body', 'agent', 'a', 'user', 'u', 'new', NULL, NULL, NULL, 1, 1)",
+                [],
+            )
+            .expect("seed legacy row");
+            conn.pragma_update(None, "user_version", 1i64)
+                .expect("mark v1");
+        }
+        let mut store = SqliteStore::open(&path).expect("migrate");
+        let rows = store.list_active().expect("list");
+        assert_eq!(rows.len(), 1);
+        let legacy = &rows[0];
+        assert_eq!(
+            legacy.missive_type,
+            MissiveType::Default,
+            "old rows fall back to default"
+        );
+        assert_eq!(legacy.from_session, None);
+        assert_eq!(legacy.to_session, None);
+        drop(store);
+        // 幂等：版本已到顶，重开不再跑迁移。
+        let mut reopened = SqliteStore::open(&path).expect("reopen");
+        assert_eq!(reopened.list_active().expect("list").len(), 1);
+        let _ = std::fs::remove_file(&path);
     }
 }

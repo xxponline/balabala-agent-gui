@@ -44,6 +44,9 @@ fn create_op(title: &str) -> ParsedRequest {
     ParsedRequest::Create(crate::contract::CreateReq {
         title: title.into(),
         content: "c".into(),
+        missive_type: Default::default(),
+        from_session: None,
+        to_session: None,
         from: crate::contract::Actor {
             kind: crate::contract::ActorType::Agent,
             id: "agent-1".into(),

@@ -2,12 +2,12 @@
 //! 测试同源 —— 真 `MissiveService` + 临时工作区 + 链构造）。`cfg(test)`
 //! 编译，生产零表面。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use kameo::actor::ActorRef;
 use missive_service::contract::{
-    Actor, ActorType, CompleteReq, CreateReq, MissiveInfo, OpCall, OpError, SetWorkspaceReq,
-    Status,
+    Actor, ActorType, CompleteReq, CreateReq, MissiveInfo, MissiveType, OpCall, OpError,
+    SetWorkspaceReq, Status,
 };
 use missive_service::ops::ParsedRequest;
 use missive_service::service::MissiveService;
@@ -56,12 +56,28 @@ pub(crate) async fn create_missive(
     prev: Option<i64>,
     title: &str,
 ) -> i64 {
+    create_typed_missive(svc, prev, title, MissiveType::Default, &format!("{title} content"))
+        .await
+}
+
+/// 同上，指定体裁与 content（分支渲染用例；体裁与 content 的同构由服务
+/// 侧校验器把关 —— 非法载荷会被拒绝，调用方只给合法值）。
+pub(crate) async fn create_typed_missive(
+    svc: &ActorRef<MissiveService>,
+    prev: Option<i64>,
+    title: &str,
+    missive_type: MissiveType,
+    content: &str,
+) -> i64 {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         let (tx, rx) = tokio::sync::oneshot::channel();
         let req = CreateReq {
             title: title.into(),
-            content: format!("{title} content"),
+            content: content.to_string(),
+            missive_type,
+            from_session: None,
+            to_session: None,
             from: Actor {
                 kind: ActorType::Agent,
                 id: "agent-1".into(),
@@ -94,6 +110,43 @@ pub(crate) async fn create_missive(
     }
 }
 
+/// 直插一条不经服务校验的书信（服务创建面按体裁校验同构 —— 只有合法
+/// 载荷能过；此口模拟"库内已有不合 schema 的行"（存量 / 外部写入），
+/// 渲染兜底用例专用）。
+pub(crate) fn insert_raw_missive(
+    ws_dir: &Path,
+    title: &str,
+    missive_type: MissiveType,
+    content: &str,
+) -> i64 {
+    use missive_service::store::MissiveStore;
+    let mut store = missive_service::store::sqlite::SqliteStore::open(
+        &missive_service::store::store_path(ws_dir),
+    )
+    .expect("open store directly");
+    let created = store
+        .create(missive_service::store::NewMissive {
+            title: title.into(),
+            content: content.to_string(),
+            missive_type,
+            from: Actor {
+                kind: ActorType::Agent,
+                id: "agent-1".into(),
+            },
+            to: Actor {
+                kind: ActorType::User,
+                id: "user-1".into(),
+            },
+            from_session: None,
+            to_session: None,
+            solution: None,
+            project: None,
+            prev: None,
+        })
+        .expect("raw insert");
+    created.id
+}
+
 /// 完成阶段（new|processing → PhaseDone；前驱位置前置条件）。
 pub(crate) async fn complete_missive(svc: &ActorRef<MissiveService>, id: i64) {
     let (tx, rx) = tokio::sync::oneshot::channel();
@@ -117,6 +170,9 @@ pub(crate) fn chain_of(ids: &[i64]) -> Vec<MissiveInfo> {
             id,
             title: format!("m{id}"),
             content: format!("body {id}"),
+            missive_type: Default::default(),
+            from_session: None,
+            to_session: None,
             from: Actor {
                 kind: ActorType::Agent,
                 id: "agent-1".into(),

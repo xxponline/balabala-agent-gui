@@ -11,7 +11,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::contract::{Actor, Status};
+use crate::contract::{Actor, MissiveType, Status};
 
 /// SQLite 实现（本 crate 唯一后端）。
 pub mod sqlite;
@@ -45,8 +45,14 @@ impl From<rusqlite::Error> for StoreError {
 pub struct NewMissive {
     pub title: String,
     pub content: String,
+    /// 体裁（创建时定死，不可改；见 [`MissiveType`]）。
+    pub missive_type: MissiveType,
     pub from: Actor,
     pub to: Actor,
+    /// 来源会话标识（仅记录，不参与校验/路由）。
+    pub from_session: Option<String>,
+    /// 目标会话标识（仅记录）。
+    pub to_session: Option<String>,
     pub solution: Option<String>,
     pub project: Option<String>,
     pub prev: Option<i64>,
@@ -81,8 +87,14 @@ pub struct Missive {
     pub id: i64,
     pub title: String,
     pub content: String,
+    /// 体裁（`type` 列；老行读作 [`MissiveType::Default`]）。
+    pub missive_type: MissiveType,
     pub from: Actor,
     pub to: Actor,
+    /// 来源会话标识（仅记录）。
+    pub from_session: Option<String>,
+    /// 目标会话标识（仅记录）。
+    pub to_session: Option<String>,
     pub status: Status,
     pub solution: Option<String>,
     pub project: Option<String>,

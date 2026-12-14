@@ -48,6 +48,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::content;
 use crate::contract::{
     ChainResult, ClaimReq, CompleteReq, CreateReq, DeleteReq, FinalizeReq, GetChain, GetState,
     MissiveInfo, MissiveSnapshot, MissivesChanged, OpCall, OpError, OpResult, SetWorkspaceReq,
@@ -282,6 +283,8 @@ impl MissiveService {
     fn on_create(&mut self, req: CreateReq, reply: Reply) {
         self.spawn_op(
             move |store| {
+                // type 与 content 同构（1.4 收口）：先校验，失败不触库。
+                content::validate(req.missive_type, &req.content).map_err(content_errors)?;
                 if let Some(prev) = req.prev {
                     let Some(predecessor) = store.get(prev).map_err(store_error)? else {
                         return Err(OpError::PredecessorMissing(prev));
@@ -300,8 +303,11 @@ impl MissiveService {
                     .create(NewMissive {
                         title: req.title,
                         content: req.content,
+                        missive_type: req.missive_type,
                         from: req.from,
                         to: req.to,
+                        from_session: req.from_session,
+                        to_session: req.to_session,
                         solution: req.solution,
                         project: req.project,
                         prev: req.prev,
@@ -316,6 +322,13 @@ impl MissiveService {
     fn on_update(&mut self, req: UpdateReq, reply: Reply) {
         self.spawn_op(
             move |store| {
+                // content 改写按**现记录体裁**校验同构（1.4）：先取记录再落
+                // 补丁，失败时记录不变。
+                if let Some(new_content) = req.content.as_deref() {
+                    let current = require(store, req.id)?;
+                    content::validate(current.missive_type, new_content)
+                        .map_err(content_errors)?;
+                }
                 let patch = MissivePatch {
                     title: req.title,
                     content: req.content,
@@ -768,6 +781,17 @@ fn store_error(error: crate::store::StoreError) -> OpError {
     OpError::Store(error.0)
 }
 
+/// content 校验失败 → 点名错误（全部字段错误拼一条，不丢后续违规处）。
+fn content_errors(errors: Vec<op_schema::FieldError>) -> OpError {
+    OpError::InvalidContent(
+        errors
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("; "),
+    )
+}
+
 fn require(store: &mut dyn MissiveStore, id: i64) -> Result<Missive, OpError> {
     store
         .get(id)
@@ -842,8 +866,11 @@ impl From<Missive> for MissiveInfo {
             id: missive.id,
             title: missive.title,
             content: missive.content,
+            missive_type: missive.missive_type,
             from: missive.from,
             to: missive.to,
+            from_session: missive.from_session,
+            to_session: missive.to_session,
             status: missive.status,
             solution: missive.solution,
             project: missive.project,

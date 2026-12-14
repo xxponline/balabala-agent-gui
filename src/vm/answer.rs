@@ -12,7 +12,7 @@ use agent_service::contract::SessionStatus;
 use agent_service::vm::SessionsDomain;
 use kameo::actor::ActorRef;
 use missive_service::contract::{
-    ActorType, CompleteReq, CreateReq, GetChain, MissiveInfo, OpCall, OpError, Status,
+    ActorType, CompleteReq, CreateReq, GetChain, MissiveInfo, MissiveType, OpCall, OpError, Status,
 };
 use missive_service::ops::ParsedRequest;
 use missive_service::service::MissiveService;
@@ -247,6 +247,15 @@ pub async fn record_answer(
     let create = CreateReq {
         title: format!("Re: {}", q.title),
         content: text.to_string(),
+        // 答案体裁由问题派生（spec: type mirroring）：ask_questions → 对账
+        // 平铺文本；default → 原文照存。会话对：操作者不是会话，接收方 =
+        // 提问会话（复合身份，仅记录）。
+        missive_type: match q.missive_type {
+            MissiveType::AskQuestions => MissiveType::AckQuestions,
+            other => other,
+        },
+        from_session: None,
+        to_session: (q.from.kind == ActorType::Agent).then(|| q.from.id.clone()),
         from: missive_service::contract::Actor {
             kind: ActorType::User,
             id: OPERATOR_ID.to_string(),
@@ -432,12 +441,14 @@ mod tests {
 
     /// 造一封指定发送方的问题（绑定 offload 在途 → NoWorkspace 短暂重试）。
     async fn create_question(svc: &ActorRef<MissiveService>, from_id: &str) -> i64 {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            let (tx, rx) = tokio::sync::oneshot::channel();
-            let req = CreateReq {
+        send_create(
+            svc,
+            CreateReq {
                 title: "用 A 还是 B?".into(),
                 content: "1. 选哪个".into(),
+                missive_type: Default::default(),
+                from_session: None,
+                to_session: None,
                 from: Actor {
                     kind: ActorType::Agent,
                     id: from_id.to_string(),
@@ -449,9 +460,44 @@ mod tests {
                 solution: None,
                 project: None,
                 prev: None,
-            };
+            },
+        )
+        .await
+    }
+
+    /// 造一封 ask_questions 问题（结构化载荷；2.2 派生测试与 e2e 用）。
+    async fn create_ask_question(svc: &ActorRef<MissiveService>, from_id: &str) -> i64 {
+        send_create(
+            svc,
+            CreateReq {
+                title: "用哪个方案？".into(),
+                content: r#"{"context":"背景说明","questions":[{"index":"1","title":"选哪个方案？","content":"正文","suggestions":["方案 A","方案 B"]}]}"#.into(),
+                missive_type: MissiveType::AskQuestions,
+                from_session: Some(from_id.to_string()),
+                to_session: None,
+                from: Actor {
+                    kind: ActorType::Agent,
+                    id: from_id.to_string(),
+                },
+                to: Actor {
+                    kind: ActorType::User,
+                    id: "operator".into(),
+                },
+                solution: None,
+                project: None,
+                prev: None,
+            },
+        )
+        .await
+    }
+
+    /// 发 create 并取新 id（NoWorkspace = 绑定在途，短暂重试）。
+    async fn send_create(svc: &ActorRef<MissiveService>, req: CreateReq) -> i64 {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let (tx, rx) = tokio::sync::oneshot::channel();
             svc.tell(OpCall {
-                op: ParsedRequest::Create(req),
+                op: ParsedRequest::Create(req.clone()),
                 reply: tx,
             })
             .try_send()
@@ -660,6 +706,11 @@ mod tests {
         assert_eq!(a_rec.status, Status::PhaseDone, "A 建成即完成");
         assert_eq!(a_rec.title, format!("Re: {}", q_rec.title));
         assert_eq!(a_rec.content, "答：用 A");
+        assert_eq!(
+            a_rec.missive_type,
+            MissiveType::Default,
+            "default 问题 → default 答案（原文照存）"
+        );
         assert_eq!(a_rec.from.kind, ActorType::User);
         assert_eq!(a_rec.from.id, OPERATOR_ID);
         assert_eq!(a_rec.to.kind, ActorType::Agent);
@@ -667,6 +718,63 @@ mod tests {
         assert!(
             a_rec.solution.is_none() && a_rec.project.is_none(),
             "随 Q 的归属（本例 Q 无）"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// add-structured-ask-questions 2.2：ask_questions 问题 → 答案体裁派生
+    /// 为 ack_questions，平铺对账原文落地（逐题 index+title、不含 context），
+    /// 送达文 = 答案内容（spec: type mirroring / flat reconciliation）。
+    #[tokio::test]
+    async fn ask_question_answer_records_flat_ack() {
+        let (svc, dir) = bound_missive().await;
+        let q = create_ask_question(&svc, &composite()).await;
+
+        // 送达先行（真实全序），载荷携带同一平铺文本。
+        let sessions = SessionsDomain::spawn(None);
+        project(&sessions, projection(SessionStatus::Running)).await;
+        let recording = RecordingSink::handle();
+        let outbox = AnswerOutbox::new();
+        outbox.register(composite(), recording.clone());
+
+        let flat = missive_service::content::compose_ack(&[
+            missive_service::content::AckItem {
+                index: "1".into(),
+                title: "选哪个方案？".into(),
+                answer: "方案 A".into(),
+            },
+        ]);
+        let outcome = deliver(&outbox, &sessions, &svc, q, &flat).await;
+        assert_eq!(outcome, Delivery::Delivered, "{outcome:?}");
+        assert_eq!(
+            recording.payloads()[0],
+            feedback_payload(q, &flat),
+            "送达文即答案内容（平铺对账）"
+        );
+
+        record_answer(&svc, q, &flat).await.expect("记录成功");
+
+        let all = all_missives(&svc).await;
+        assert_eq!(all.len(), 2, "Q + A: {all:?}");
+        let q_rec = all.iter().find(|m| m.id == q).expect("Q 必须在");
+        let a_rec = all.iter().find(|m| m.prev == Some(q)).expect("A 必须在");
+        assert_eq!(q_rec.status, Status::PhaseDone, "Q 离开活跃面");
+        assert_eq!(a_rec.status, Status::PhaseDone, "A 建成即完成");
+        assert_eq!(
+            a_rec.missive_type,
+            MissiveType::AckQuestions,
+            "体裁由问题派生"
+        );
+        assert_eq!(a_rec.content, flat, "平铺对账原文落地");
+        assert!(
+            a_rec.content.contains("[1] 选哪个方案？"),
+            "逐题 index+title: {}",
+            a_rec.content
+        );
+        assert!(
+            !a_rec.content.contains("背景说明"),
+            "共享 context 不进对账: {}",
+            a_rec.content
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -791,7 +899,13 @@ mod tests {
             loop {
                 let r = exec(
                     crate::vm::ask_tool::ASK_USER,
-                    json!({"title": "用 A 还是 B?", "content": "1. 选哪个"}),
+                    json!({
+                        "title": "用 A 还是 B?",
+                        "questions": [
+                            {"title": "选哪个方案？", "content": "正文",
+                             "suggestions": ["方案 A", "方案 B"]}
+                        ]
+                    }),
                 );
                 if r.is_error
                     && r.text.contains("no workspace bound")
@@ -823,7 +937,14 @@ mod tests {
         };
         assert!(result.text.contains(&format!("#{q}")), "结果点名 id: {}", result.text);
 
-        // 2) 回答：宿主口全程
+        // 2) 回答：宿主口全程（平铺对账文 = 表单组包产物）
+        let flat = missive_service::content::compose_ack(&[
+            missive_service::content::AckItem {
+                index: "1".into(),
+                title: "选哪个方案？".into(),
+                answer: "答：用 A".into(),
+            },
+        ]);
         let sessions = SessionsDomain::spawn(None);
         project(&sessions, projection(SessionStatus::Running)).await;
         let recording = RecordingSink::handle();
@@ -838,7 +959,7 @@ mod tests {
             tokio::runtime::Handle::current(),
         );
         let outcome = port
-            .submit(q, "答：用 A".to_string())
+            .submit(q, flat.clone())
             .await
             .expect("回执通道");
         assert_eq!(outcome, Ok(()), "{outcome:?}");
@@ -865,7 +986,7 @@ mod tests {
         // 4) 送达恰一次、载荷精确、零红条
         let payloads = recording.payloads();
         assert_eq!(payloads.len(), 1, "送达恰一次: {payloads:?}");
-        assert_eq!(payloads[0], feedback_payload(q, "答：用 A"), "载荷精确");
+        assert_eq!(payloads[0], feedback_payload(q, &flat), "载荷精确");
         assert!(notices.take().is_empty(), "送达不产红条");
 
         // 5) 链读含答案成员（head→tail: Q → A）
@@ -873,7 +994,12 @@ mod tests {
         assert_eq!(chain.len(), 2, "Q + A: {chain:?}");
         assert_eq!(chain[0].id, q);
         assert_eq!(chain[1].prev, Some(q));
-        assert_eq!(chain[1].content, "答：用 A");
+        assert_eq!(chain[1].content, flat, "送达文 = 答案内容 = 平铺对账");
+        assert_eq!(
+            chain[1].missive_type,
+            MissiveType::AckQuestions,
+            "答案体裁派生"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
