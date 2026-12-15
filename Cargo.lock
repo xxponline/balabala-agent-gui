@@ -5130,6 +5130,7 @@ name = "missive-service"
 version = "0.1.0"
 dependencies = [
  "arc-swap",
+ "contracts",
  "futures",
  "gpui-kit",
  "kameo",

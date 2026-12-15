@@ -16,6 +16,7 @@ use std::sync::Arc;
 use gpui_kit::base::TestTextExt;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::dock::{BasePanel, Panel, PanelEvent};
+use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::*;
 
 use crate::contract::{MissiveInfo, MissiveSnapshot, Status};
@@ -175,10 +176,7 @@ impl Render for MissivesPanel {
                         .iter()
                         .map(|missive| {
                             let host = host_rows.clone();
-                            let id = missive.id;
-                            missive_row(missive, muted, accent, move |_event, _window, cx| {
-                                host.open_missive(id, cx);
-                            })
+                            missive_row(missive, muted, accent, host, missive.id)
                         })
                         .collect()
                 };
@@ -203,10 +201,7 @@ impl Render for MissivesPanel {
                             .iter()
                             .map(|missive| {
                                 let host = host_rows.clone();
-                                let id = missive.id;
-                                missive_row(missive, muted, accent, move |_event, _window, cx| {
-                                    host.open_missive(id, cx);
-                                })
+                                missive_row(missive, muted, accent, host, missive.id)
                             })
                             .collect::<Vec<_>>()
                     });
@@ -320,11 +315,16 @@ impl Render for MissivesPanel {
 /// 单行：标题 + `from → to` + 状态；整行可点开链详情（spec: Activating a
 /// row opens the missive chain detail —— 活跃行与已完成行同权；激活不改
 /// 面板显示、不发服务操作）。
+///
+/// **左键与右键菜单共用同一条 `MissiveHost::open_missive` 缝**（D5）：
+/// 行内同时构建左键 listener 与菜单项 on_click（各捕获自己的 host clone
+/// + id）。
 fn missive_row(
     missive: &MissiveInfo,
     muted: gpui_kit::Hsla,
     accent: gpui_kit::Hsla,
-    on_open: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    host: Arc<dyn MissiveHost>,
+    id: i64,
 ) -> AnyElement {
     let status_color = match missive.status {
         Status::New => accent,
@@ -332,6 +332,17 @@ fn missive_row(
         // 面板只显示活跃书信；PhaseDone/Done 不会到达（防御性同色）。
         Status::PhaseDone | Status::Done => muted,
     };
+    // 左键（既有行为不变）：与菜单项同一 host/id 对，共用 open_missive。
+    let on_open = {
+        let host = host.clone();
+        move |_event: &ClickEvent, _window: &mut Window, cx: &mut App| {
+            host.open_missive(id, cx);
+        }
+    };
+    // 右键菜单：从行携带的描述符同步构建 —— 零往返，label 归服务（D6）。
+    // 描述符随快照下传 ⇒ 闭包只持有自己的 clone；当前唯一一项 `打开`
+    // 是 view-executed（D3），点击不发任何服务操作。
+    let actions = missive.actions.clone();
     div()
         .id(format!("missive-row-{}", missive.id))
         .test_support()
@@ -344,6 +355,21 @@ fn missive_row(
         .gap_1()
         .border_b_1()
         .on_click(on_open)
+        .context_menu(move |menu, _window, _cx| {
+            let mut menu = menu;
+            for desc in actions.iter() {
+                // 点击闭包拿自己的 clone（同 workspace 行形态）。
+                let host = host.clone();
+                let open_id = id;
+                let label = desc.label.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(label).on_click(move |_event, _window, cx| {
+                        host.open_missive(open_id, cx);
+                    }),
+                );
+            }
+            menu
+        })
         .child(
             div()
                 .flex()

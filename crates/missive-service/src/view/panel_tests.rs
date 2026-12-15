@@ -11,7 +11,7 @@ use gpui_kit::{
 };
 
 use super::{MissiveHost, MissivesPanel};
-use crate::contract::{Actor, ActorType, MissiveInfo, MissiveSnapshot, Status};
+use crate::contract::{Actor, ActorType, MissiveInfo, MissiveSnapshot, Status, missive_actions};
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
@@ -82,6 +82,7 @@ fn missive(id: i64, title: &str, status: Status) -> MissiveInfo {
         prev: None,
         created_at: 1,
         updated_at: 1,
+        actions: missive_actions(),
     }
 }
 
@@ -356,5 +357,100 @@ fn row_click_opens_chain_detail_without_panel_changes(cx: &mut TestAppContext) {
         *lock(&host.opens),
         vec![1, 2],
         "已完成行同权可点"
+    );
+}
+
+/// change missive-row-context-menu 2.2（spec: Row offers a right-click
+/// context menu / Menu open entry behaves exactly like row activation）：
+/// 右键行 → 菜单恰一项 `打开`（label 归服务，从快照描述符同步构建）；
+/// 右键本身不开签；点击 = 与左键同一条 open 意图（恰一条该 id），行列表
+/// 与 `show_finished` 不变；活跃行与已完成行同权。
+#[gpui_kit::test]
+fn right_click_offers_a_single_open_entry_equal_to_left_click(cx: &mut TestAppContext) {
+    use gpui_kit::Role;
+    use gpui_kit::test::{TestQueryExt, TestWindowExt};
+
+    let (handle, panel, host) = open_panel(cx, true);
+    host.set(MissiveSnapshot {
+        missives: vec![missive(1, "clickable", Status::New)],
+        finished: vec![missive(2, "old work", Status::Done)],
+        generation: 1,
+    });
+    let before = render_texts(handle, cx);
+    assert!(before.iter().any(|t| t == "clickable"), "{before:?}");
+
+    // 右键活跃行 → 菜单恰一项 `打开`
+    cx.update_window(handle, |_, window, cx| {
+        window.right_click("missive-row-1", cx)
+    })
+    .expect("right click active row");
+    cx.run_until_parked();
+    let item_id = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let items = window.find_all_by_role(Role::MenuItem);
+            assert_eq!(items.len(), 1, "唯一声明项: {items:?}");
+            assert_eq!(items[0].label(), Some("打开"), "label 归服务");
+            items[0].path().last().expect("菜单项路径").clone()
+        })
+        .expect("menu items");
+    // design Risks 第一条：右键本身不额外触发开签。
+    assert!(
+        lock(&host.opens).is_empty(),
+        "右键不产生 open 意图: {:?}",
+        lock(&host.opens)
+    );
+
+    // 菜单项激活 → 与左键同一条 open 意图（恰好一条该 id）
+    cx.update_window(handle, |_, window, cx| {
+        let mut menu = window.within("popup-menu");
+        menu.click(item_id, cx);
+    })
+    .expect("click 打开");
+    cx.run_until_parked();
+    assert_eq!(
+        *lock(&host.opens),
+        vec![1],
+        "菜单激活 = 恰好一条 open 意图（锚 = 行 id）"
+    );
+
+    // 激活不改面板显示（行列表原样）与“显示已完成”开关
+    let after = render_texts(handle, cx);
+    assert_eq!(after, before, "行列表与状态零变化");
+    assert!(
+        !cx.update(|cx| panel.read(cx).show_finished),
+        "显示开关不变"
+    );
+
+    // 已完成行同权（spec: Right-click opens the menu on a finished row）
+    cx.update_window(handle, |_, _window, cx| {
+        panel.update(cx, |panel, cx| panel.toggle_finished(cx));
+    })
+    .expect("toggle on");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.right_click("missive-row-2", cx)
+    })
+    .expect("right click finished row");
+    cx.run_until_parked();
+    let item_id = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let items = window.find_all_by_role(Role::MenuItem);
+            assert_eq!(items.len(), 1, "已完成行菜单同形: {items:?}");
+            assert_eq!(items[0].label(), Some("打开"), "label 归服务");
+            items[0].path().last().expect("菜单项路径").clone()
+        })
+        .expect("finished menu items");
+    cx.update_window(handle, |_, window, cx| {
+        let mut menu = window.within("popup-menu");
+        menu.click(item_id, cx);
+    })
+    .expect("click 打开 (finished)");
+    cx.run_until_parked();
+    assert_eq!(*lock(&host.opens), vec![1, 2], "已完成行菜单激活同权");
+    assert!(
+        cx.update(|cx| panel.read(cx).show_finished),
+        "菜单激活不改显示开关"
     );
 }

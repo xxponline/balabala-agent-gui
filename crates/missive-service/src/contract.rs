@@ -16,10 +16,12 @@
 //! 推口；绑定 = `SetWorkspaceReq` tell。六个**操作 id** 是结构化调用面
 //! 的下拉键（非总线 kind）。
 
+use contracts::shared::{ActionDesc, ExecutedBy};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
 
 // ---------- 契约类标记 ----------
 
@@ -41,6 +43,36 @@ pub const KIND_COMPLETE: &str = "missive.complete";
 pub const KIND_FINALIZE: &str = "missive.finalize";
 /// 删除整条已收口链条（Done 起点）—— `DeleteReq`。
 pub const KIND_DELETE: &str = "missive.delete";
+
+// ---------- 行动作描述符（change missive-row-context-menu D4） ----------
+
+/// 书信行右键菜单的唯一动作 id（`打开`）—— 节点动作 id 词汇与
+/// `configure.open` 同族；回执/路由按 id 不按文案。
+pub const ACTION_OPEN: &str = "open";
+
+/// 服务为书信行声明的右键菜单动作（spec: Published missive rows declare
+/// an open action）。
+///
+/// 共享一份 `OnceLock`（asset `view_row_actions` 同款）：所有行同一条
+/// 动作，`Arc` 克隆只 bump 引用计数 ⇒ `From<Missive>` 每行零分配。
+///
+/// 唯一一项 `打开` 标 [`ExecutedBy::View`]（D3）：开签是视图能力（经
+/// `MissiveHost` 窄缝），服务无状态参与 —— 视图执行 ⇒ 不发 invoke。
+/// label 归服务：视图不需认识 id 就能显示。
+pub fn missive_actions() -> Arc<[ActionDesc]> {
+    static ACTIONS: OnceLock<Arc<[ActionDesc]>> = OnceLock::new();
+    ACTIONS
+        .get_or_init(|| {
+            Arc::from(vec![ActionDesc {
+                id: ACTION_OPEN.to_string(),
+                label: "打开".to_string(),
+                checked: None,
+                execution: ExecutedBy::View,
+                children: Arc::from([]),
+            }])
+        })
+        .clone()
+}
 
 // ---------- 状态机 ----------
 
@@ -332,6 +364,11 @@ pub struct MissiveInfo {
     pub created_at: i64,
     /// 最近更新时间（epoch ms）。
     pub updated_at: i64,
+    /// 行右键菜单动作描述符（spec: menu items come from the descriptors
+    /// the service attached to that row in the published view）——
+    /// 随快照下传，菜单构建零往返；当前恒为 [`missive_actions`] 的
+    /// 单条 `打开`。
+    pub actions: Arc<[ActionDesc]>,
 }
 
 /// 发布快照：活跃书信 + 已完成书信 + 视图代数。
@@ -461,6 +498,7 @@ mod tests {
             prev: None,
             created_at: 0,
             updated_at: 0,
+            actions: missive_actions(),
         };
         let tail = MissiveInfo {
             id: 2,

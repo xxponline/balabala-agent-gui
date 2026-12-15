@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use kameo::actor::ActorRef;
 use missive_service::contract::{
     Actor, ActorType, CompleteReq, CreateReq, MissiveInfo, MissiveType, OpCall, OpError,
-    SetWorkspaceReq, Status,
+    SetWorkspaceReq, Status, missive_actions,
 };
 use missive_service::ops::ParsedRequest;
 use missive_service::service::MissiveService;
@@ -187,6 +187,7 @@ pub(crate) fn chain_of(ids: &[i64]) -> Vec<MissiveInfo> {
             prev: None,
             created_at: 0,
             updated_at: 0,
+            actions: missive_actions(),
         })
         .collect()
 }

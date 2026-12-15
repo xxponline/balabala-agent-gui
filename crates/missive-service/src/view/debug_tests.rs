@@ -17,8 +17,8 @@ use gpui_kit::{
 
 use super::{MissivesDebugHost, MissivesDebugView};
 use crate::contract::{
-    KIND_COMPLETE, KIND_CREATE, KIND_DELETE, KIND_FINALIZE,
-    MissiveInfo, MissiveSnapshot, OpError, OpResult, Status,
+    KIND_COMPLETE, KIND_CREATE, KIND_DELETE, KIND_FINALIZE, MissiveInfo, MissiveSnapshot, OpError,
+    OpResult, Status, missive_actions,
 };
 use crate::ops::ParsedRequest;
 
@@ -244,6 +244,7 @@ fn success_clears_errors_and_shows_published_view(cx: &mut TestAppContext) {
             prev: None,
             created_at: 1,
             updated_at: 1,
+            actions: missive_actions(),
         }],
         finished: Vec::new(),
         generation: 1,

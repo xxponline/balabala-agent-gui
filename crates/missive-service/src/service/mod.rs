@@ -52,7 +52,7 @@ use crate::content;
 use crate::contract::{
     ChainResult, ClaimReq, CompleteReq, CreateReq, DeleteReq, FinalizeReq, GetChain, GetState,
     MissiveInfo, MissiveSnapshot, MissivesChanged, OpCall, OpError, OpResult, SetWorkspaceReq,
-    Status, UpdateReq, VmHandle, WatchReq,
+    Status, UpdateReq, VmHandle, WatchReq, missive_actions,
 };
 use crate::ops::ParsedRequest;
 use crate::store::{
@@ -877,6 +877,8 @@ impl From<Missive> for MissiveInfo {
             prev: missive.prev,
             created_at: missive.created_at,
             updated_at: missive.updated_at,
+            // 发布快照与链读回执的单一收口（D2）：两面同源携带描述符。
+            actions: missive_actions(),
         }
     }
 }

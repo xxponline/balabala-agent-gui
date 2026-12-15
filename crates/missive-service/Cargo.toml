@@ -33,6 +33,9 @@ log = "0.4"
 # design D10: 书信面板住本 crate (asset-overview 形态) —— 仅 panel 用,
 # 服务核心不碰 GPUI。
 gpui-kit = "0.9.0"
+# change missive-row-context-menu D4: `ActionDesc`/`ExecutedBy` 的中立来源
+# (asset / workspace 同款) —— 零依赖, 不引入外部面。
+contracts = { path = "../contracts" }
 
 [dev-dependencies]
 # 实例态测试驱动 Service::handle 返回的 future (executor-agnostic)。

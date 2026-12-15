@@ -8,10 +8,12 @@
 
 use std::sync::{Arc, Mutex};
 
+use contracts::shared::ExecutedBy;
+
 use crate::contract::{
-    Actor, ActorType, ClaimReq, CompleteReq, CreateReq, DeleteReq, FinalizeReq, MissiveSnapshot,
-    MissiveType, MissivesChanged, OpError, OpResult, PushPort, SetWorkspaceReq, Status, UpdateReq,
-    VmHandle,
+    ACTION_OPEN, Actor, ActorType, ClaimReq, CompleteReq, CreateReq, DeleteReq, FinalizeReq,
+    MissiveSnapshot, MissiveType, MissivesChanged, OpError, OpResult, PushPort, SetWorkspaceReq,
+    Status, UpdateReq, VmHandle,
 };
 use crate::ops::ParsedRequest;
 use crate::service::MissiveService;
@@ -437,6 +439,60 @@ fn finished_side_carries_completed_missives() {
         ],
         "history side ordered by id with final statuses"
     );
+}
+
+/// change missive-row-context-menu 1.3（spec: Published missive rows declare
+/// an open action / Chain reads carry the descriptor from the same source）：
+/// 发布快照的活跃侧与已完成侧每行**恰带一条**描述符 —— id `open`、label
+/// `打开`、`ExecutedBy::View`；链读回执经同一收口（D2 `From<Missive>`）
+/// 同源携带（两面混态成员齐）。
+#[test]
+fn published_rows_carry_exactly_one_open_descriptor() {
+    fn assert_open_descriptor(row: &crate::contract::MissiveInfo, side: &str) {
+        assert_eq!(row.actions.len(), 1, "{side} 行 {} 恰带一条描述符", row.id);
+        let desc = &row.actions[0];
+        assert_eq!(desc.id, ACTION_OPEN, "动作 id = open（按 id 路由）");
+        assert_eq!(desc.label, "打开", "label 归服务");
+        assert_eq!(
+            desc.execution,
+            ExecutedBy::View,
+            "view-executed ⇒ 零 invoke"
+        );
+        assert!(desc.checked.is_none(), "非开关项");
+        assert!(desc.children.is_empty(), "平铺单项，无子菜单");
+    }
+
+    let (mut svc, _cap) = service();
+    // A(PhaseDone) → B(new)：活跃侧与已完成侧同帧非空。
+    let a = create_id(&mut svc, None);
+    complete(&mut svc, a).expect("a phase done");
+    let b = create_id(&mut svc, Some(a));
+
+    let state = get_state(&svc);
+    assert_eq!(state.missives.len(), 1, "活跃侧一行");
+    assert_eq!(state.finished.len(), 1, "已完成侧一行");
+    assert_eq!(state.missives[0].id, b, "活跃侧 = 尾节点");
+    assert_eq!(state.finished[0].id, a, "已完成侧 = 前驱");
+    for row in &state.missives {
+        assert_open_descriptor(row, "活跃侧");
+    }
+    for row in &state.finished {
+        assert_open_descriptor(row, "已完成侧");
+    }
+
+    // 链读回执同源（D2 单一收口）：head→tail 两面混态成员各自携带。
+    let store = svc.store.as_ref().expect("store installed").clone();
+    let mut guard = store.lock().expect("store lock");
+    let chain = super::walk_chain(guard.as_mut(), b).expect("chain read");
+    drop(guard);
+    assert_eq!(
+        chain.iter().map(|m| m.id).collect::<Vec<_>>(),
+        vec![a, b],
+        "链读 head→tail 有序"
+    );
+    for row in &chain {
+        assert_open_descriptor(row, "链读回执");
+    }
 }
 
 /// 3.5: 切换工作区 → 视图切换存储；切回 → 原工作区书信仍在。
