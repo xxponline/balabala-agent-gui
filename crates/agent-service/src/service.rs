@@ -17,10 +17,10 @@
 //! 在 driver 任务内重放 panic → 既有 monitor JoinErr 上报 supervisor。
 
 use crate::contract::{
-    Attach, AttachOk, Close, CloseOk, ControlErr, ControlResult, Create, CreateOk, IsIdle, Quit,
+    Attach, AttachOk, Close, CloseOk, ControlErr, ControlResult, Create, CreateOk, IsIdle, LaunchTrust, Quit,
     QuitOk, Select, SelectOk, SessionId, SessionInfo, SessionStatus, SessionView, StatusTick, Watch,
 };
-use crate::session::{SessionFactory, QUIT_TIMEOUT, SessionHandle, SessionIo};
+use crate::session::{LaunchOpts, SessionFactory, QUIT_TIMEOUT, SessionHandle, SessionIo};
 use arc_swap::ArcSwap;
 use kameo::actor::{Actor, ActorRef, PreparedActor};
 use kameo::error::{ActorStopReason, Infallible, SendError};
@@ -247,8 +247,9 @@ impl AgentService {
     }
 
     /// `create`：名额计数 → 工厂产会话 → 登记 + 置 active；工厂 Err →
-    /// 无新行、无投影、Err 回执（spec delta 场景 3）。
-    fn core_create(&mut self, root: PathBuf) -> ControlResult<CreateOk> {
+    /// 无新行、无投影、Err 回执（spec delta 场景 3）。`trust` 只下行到工厂
+    /// （change `agent-launch-trust-menu` D5：不记入会话行）。
+    fn core_create(&mut self, root: PathBuf, trust: LaunchTrust) -> ControlResult<CreateOk> {
         let n = self.counters.entry(root.clone()).or_insert(0);
         *n += 1;
         // 显示名 = `<project>/pi-N` (project name = root 末段 — spec:
@@ -259,7 +260,13 @@ impl AgentService {
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "/".to_string());
         let name = format!("{proj}/pi-{n}");
-        match (self.factory)(name.clone(), root.clone()) {
+        match (self.factory)(
+            name.clone(),
+            LaunchOpts {
+                root: root.clone(),
+                trust,
+            },
+        ) {
             Ok(io) => {
                 let id = self.insert_session(name, root, io);
                 self.active = Some(id); // spec: 新建即 active
@@ -421,7 +428,7 @@ impl Message<Create> for AgentService {
         msg: Create,
         _ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
-        self.core_create(msg.root)
+        self.core_create(msg.root, msg.trust)
     }
 }
 
@@ -617,6 +624,7 @@ mod tests {
         let created = actor
             .ask(Create {
                 root: PathBuf::from("/p0"),
+                trust: LaunchTrust::Default,
             })
             .await
             .expect("create ask");
@@ -698,7 +706,7 @@ mod tests {
 
         // create 成功 → 新 id + 置 active + 入清单
         let created = svc
-            .core_create(PathBuf::from("/p3"))
+            .core_create(PathBuf::from("/p3"), LaunchTrust::Default)
             .expect("create ok")
             .0;
         assert_eq!(svc.active(), Some(created), "新建即 active");
@@ -731,7 +739,7 @@ mod tests {
 
         // 全部关完再建同 root → p3/pi-2: 名额计数不随关闭回退
         // (N 每项目起 1, 同项目内不复用 — spec)
-        svc.core_create(PathBuf::from("/p3")).expect("second create ok");
+        svc.core_create(PathBuf::from("/p3"), LaunchTrust::Default).expect("second create ok");
         let view = svc.session_view();
         assert_eq!(view.sessions.len(), 1, "只剩新会话");
         assert_eq!(view.sessions[0].name, "p3/pi-2", "名额递增不复用 (spec)");
@@ -745,7 +753,7 @@ mod tests {
         let mut svc = AgentService::with_session_factory(failing);
 
         let err = svc
-            .core_create(PathBuf::from("/p"))
+            .core_create(PathBuf::from("/p"), LaunchTrust::Default)
             .expect_err("工厂失败必须 Err");
         assert!(err.0.contains("pi missing"), "点名工厂错误: {}", err.0);
         assert!(svc.session_view().sessions.is_empty(), "失败无新行");
@@ -785,7 +793,7 @@ mod tests {
 
         // create → 注册表 + active 变化
         let created = svc
-            .core_create(PathBuf::from("/p2"))
+            .core_create(PathBuf::from("/p2"), LaunchTrust::Default)
             .expect("create ok")
             .0;
         let vs = views(&got);
@@ -838,6 +846,7 @@ mod tests {
         let created = actor
             .ask(Create {
                 root: PathBuf::from("/p"),
+                trust: LaunchTrust::Default,
             })
             .await
             .expect("create ask")

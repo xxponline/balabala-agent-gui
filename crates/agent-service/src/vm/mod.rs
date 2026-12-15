@@ -100,10 +100,12 @@ pub struct VmProjection(pub SessionView);
 /// 切换 active（VM 内 ask 服务）。
 #[derive(Clone)]
 pub struct VmSelect(pub SessionId);
-/// 创建会话。
+/// 创建会话。`trust` = 启动口径（change `agent-launch-trust-menu` D4：
+/// 入口选定，经本 VM 原样下行到服务）。
 #[derive(Clone)]
 pub struct VmCreate {
     pub root: PathBuf,
+    pub trust: crate::contract::LaunchTrust,
 }
 /// 关闭会话。`silent` = B2 清场语义（失败只落日志 —— 旧 fire-and-forget
 /// 直发的等价, 不得新增 notice）。
@@ -358,10 +360,11 @@ impl Message<VmCreate> for SessionsVM {
         };
         let me = self.me.clone();
         let root = msg.root;
+        let trust = msg.trust;
         let fut = async move {
             let result = tokio::time::timeout(
                 OP_TIMEOUT,
-                agent.ask(Create { root }),
+                agent.ask(Create { root, trust }),
             )
             .await;
             let outcome = match result {
@@ -762,9 +765,10 @@ impl SessionsDomain {
     }
 
     /// 创建会话（`false` = 投递即败 —— 调用方点名回显, 旧 submit fail-fast 同位）。
-    pub fn create(&self, root: PathBuf) -> bool {
+    /// `trust` 随入口选定（change `agent-launch-trust-menu` D4）。
+    pub fn create(&self, root: PathBuf, trust: crate::contract::LaunchTrust) -> bool {
         self.shared.c_op.fetch_add(1, Ordering::Relaxed);
-        self.send(VmCreate { root })
+        self.send(VmCreate { root, trust })
     }
 
     /// 关闭会话（GUI 用户操作: 失败进 notice）。
@@ -1101,7 +1105,7 @@ mod tests {
         );
 
         // create 成功 → successes + 提交集; select 成功 → pending_select 可取
-        assert!(dom.create(PathBuf::from("/p-flow")));
+        assert!(dom.create(PathBuf::from("/p-flow"), crate::contract::LaunchTrust::Default));
         poll(
             &|| dom.snapshot().successes.contains(&CtrlOp::Create),
             "create 成功落账",
@@ -1145,7 +1149,7 @@ mod tests {
         };
 
         // 建会话（create 成功会落 `CtrlOp::Create`，先清干净再断言零噪音）
-        assert!(dom.create(PathBuf::from("/p-idle")));
+        assert!(dom.create(PathBuf::from("/p-idle"), crate::contract::LaunchTrust::Default));
         poll(
             &|| !dom.snapshot().pending_attach_submit.is_empty(),
             "create 落账",
@@ -1267,7 +1271,7 @@ mod tests {
         };
 
         // 建会话并等投影在场
-        assert!(dom.create(PathBuf::from("/p-e2e")));
+        assert!(dom.create(PathBuf::from("/p-e2e"), crate::contract::LaunchTrust::Default));
         poll(
             &|| !dom.snapshot().pending_attach_submit.is_empty(),
             "create 落账",
@@ -1308,6 +1312,59 @@ mod tests {
                 "quit(force = false, QUIT_TIMEOUT)"
             );
         }
+        agent.kill();
+    }
+
+    /// change `agent-launch-trust-menu` task 1.2（design D4）：入口选定的
+    /// `LaunchTrust` 经 VM → `Create` → 工厂**原样抵达**（VM 不折算、不
+    /// 丢弃、不自定默认）；两口径共用同一命名/登记路径（spec: only the
+    /// override differs between the two entries）。
+    #[test]
+    fn create_forwards_launch_trust_to_factory() {
+        let script = Arc::new(Mutex::new(crate::testkit::StubScript::default()));
+        let _guard = vm_runtime().enter();
+        let agent =
+            crate::service::spawn_bridged(crate::testkit::stub_factory(Arc::clone(&script)));
+        let dom = SessionsDomain::spawn(Some(agent.clone()));
+        drop(_guard);
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let recorded = |n: usize| {
+            loop {
+                let got = script.lock().expect("script").launches.clone();
+                if got.len() >= n {
+                    break got;
+                }
+                assert!(std::time::Instant::now() < deadline, "工厂未收到 create (n = {n})");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+
+        let root = PathBuf::from("/p-trust");
+        assert!(
+            dom.create(root.clone(), crate::contract::LaunchTrust::Approve),
+            "Approve create 应受理"
+        );
+        assert_eq!(
+            recorded(1),
+            vec![crate::contract::LaunchTrust::Approve],
+            "口径原样下行"
+        );
+        assert!(
+            dom.create(root, crate::contract::LaunchTrust::Default),
+            "Default create 应受理"
+        );
+        let got = recorded(2);
+        assert_eq!(
+            got,
+            vec![
+                crate::contract::LaunchTrust::Approve,
+                crate::contract::LaunchTrust::Default
+            ],
+            "同 root 两口径互不干扰（不泄漏）"
+        );
+        // 口径与命名/计数正交（spec: only the override differs）——两次 create
+        // 同 root 顺序入账即见证分叉不存在；命名序列由既有计数用例守护。
         agent.kill();
     }
 
@@ -1355,7 +1412,7 @@ mod tests {
         };
 
         // 建会话 → 行在场
-        assert!(dom.create(PathBuf::from("/p-quit")));
+        assert!(dom.create(PathBuf::from("/p-quit"), crate::contract::LaunchTrust::Default));
         poll(
             &|| !dom.snapshot().pending_attach_submit.is_empty(),
             "create 落账",

@@ -96,8 +96,9 @@ fn spawn_pi_session(
     runtime: tokio::runtime::Handle,
     outbox: answer::AnswerOutbox,
     name: String,
-    root: std::path::PathBuf,
+    opts: agent_service::session::LaunchOpts,
 ) -> Result<Box<dyn agent_service::session::SessionIo>, String> {
+    let root = opts.root;
     let composite = ask_tool::composite_id(&root, &name);
     let ctx = ask_tool::AskContext {
         root: root.clone(),
@@ -110,7 +111,8 @@ fn spawn_pi_session(
         tools: vec![ask_tool::ask_user_spec()],
         executor: ask_tool::ask_user_executor(ctx),
     };
-    let io = agent_service::rpc_io::RpcSessionIo::spawn_with_bridge(root, injection)?;
+    let io =
+        agent_service::rpc_io::RpcSessionIo::spawn_with_bridge(root, opts.trust, injection)?;
     // 纯读三件套拿 commander（SessionIo trait 方法；不动配对表）。
     use agent_service::session::SessionIo as _;
     if let Some(ok) = io.attach_handles() {
@@ -151,8 +153,8 @@ fn agent_session_factory(
     runtime: tokio::runtime::Handle,
     outbox: answer::AnswerOutbox,
 ) -> agent_service::session::SessionFactory {
-    std::sync::Arc::new(move |name, root| {
-        spawn_pi_session(missive.clone(), runtime.clone(), outbox.clone(), name, root)
+    std::sync::Arc::new(move |name, opts| {
+        spawn_pi_session(missive.clone(), runtime.clone(), outbox.clone(), name, opts)
     })
 }
 

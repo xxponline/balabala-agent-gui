@@ -465,7 +465,8 @@ pub fn build(
             cx,
         );
         area.select_panel(asset_panel_id, window, cx);
-        // D5: 左 dock 是 spec 固定家具（+ new workspace / [+ agent] 必须可达）
+        // D5: 左 dock 是 spec 固定家具（+ new workspace / 节点右键的会话入口
+        // 必须常可达, dock-layout: Left dock is not closable）
         area.set_dock_collapsible(DockPlacement::Left, false, window, cx);
         // R5: 中心主面板 = DockLayout 单 pane（未来分屏用 h_split()）
         area.set_center(

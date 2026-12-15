@@ -5,8 +5,8 @@
 
     use super::*;
     use crate::contract::{
-        ACTION_CREATE_WORKTREE, ACTION_PULL, ACTION_PUSH, GetTreeReq, LoadError, LoadReq,
-        PushPort, solution_node_id,
+        ACTION_AGENT_CREATE, ACTION_AGENT_CREATE_TRUSTED, ACTION_CREATE_WORKTREE, ACTION_PULL,
+        ACTION_PUSH, GetTreeReq, LoadError, LoadReq, PushPort, solution_node_id,
     };
     use crate::testkit::block_on;
     use contracts::payload::Payload;
@@ -390,8 +390,14 @@
                 .iter()
                 .map(|a| a.id.as_str())
                 .collect::<Vec<_>>(),
-            vec![ACTION_PULL, ACTION_PUSH, ACTION_CREATE_WORKTREE],
-            "project 节点恒声明三个 git 动作 (change solution-git-worktree 2.1)"
+            vec![
+                ACTION_PULL,
+                ACTION_PUSH,
+                ACTION_CREATE_WORKTREE,
+                ACTION_AGENT_CREATE,
+                ACTION_AGENT_CREATE_TRUSTED,
+            ],
+            "project 节点恒声明三个 git 动作 + 会话两入口 (change agent-launch-trust-menu 2.1)"
         );
     }
 
@@ -629,6 +635,53 @@
             last_reply(&msg).unwrap().tree().projects.len(),
             1,
             "三层错误都不改状态"
+        );
+    }
+
+    /// change `agent-launch-trust-menu` 2.3 验证：会话启动两入口虽由本
+    /// 服务**声明**，但 `on_op` 无对应分派臂 —— invoke 即 `UnknownAction`
+    /// 并点名 id，状态与落盘文件均不变（spec: invoking a session entry
+    /// changes nothing）。
+    #[test]
+    fn session_entry_invocations_are_rejected_without_effect() {
+        let ws = temp_ws("agent-entry-reject");
+        let foo = make_project(&ws, "foo");
+        std::fs::write(
+            loader::solutions_path(&ws),
+            serde_json::json!([{"type": "simple", "path": foo}]).to_string(),
+        )
+        .unwrap();
+        let (msg, mut svc) = new_rig();
+        drive(&mut svc, ask_env(KIND_LOAD, LoadReq { workspace_dir: ws.clone() }));
+        assert!(last_reply(&msg).is_ok(), "load 应成功");
+        let file_before = std::fs::read_to_string(loader::solutions_path(&ws)).unwrap();
+
+        for id in [ACTION_AGENT_CREATE, ACTION_AGENT_CREATE_TRUSTED] {
+            drive(&mut svc, ask_env(
+                KIND_ACTION,
+                ActionInvoke {
+                    node: Some(solution_node_id(&foo)),
+                    action_id: id.to_string(),
+                    args: None,
+                },
+            ));
+            assert!(
+                matches!(last_reply(&msg), Err(OpError::UnknownAction(a)) if a == id),
+                "{id} 未被本服务受理并点名 id, 实际: {:?}",
+                last_reply(&msg)
+            );
+        }
+
+        drive(&mut svc, ask_env(KIND_GET_TREE, GetTreeReq));
+        assert_eq!(
+            last_reply(&msg).unwrap().tree().projects.len(),
+            1,
+            "两次拒绝不改状态"
+        );
+        assert_eq!(
+            std::fs::read_to_string(loader::solutions_path(&ws)).unwrap(),
+            file_before,
+            "两次拒绝不写盘"
         );
     }
 

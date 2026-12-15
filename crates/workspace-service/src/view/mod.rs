@@ -7,13 +7,17 @@
 //! 弱引用 + `DomainHandles`）。
 //!
 //! 原 change workspace-overview (design D2) 三段式骨架不变:
-//! `[solution 行 (▾ + 右键配置)] → [project 行 (▾ + [+ agent])] →
+//! `[solution 行 (▾ + 右键)] → [project 行 (▾ + 右键 git/会话入口)] →
 //! [零 solution 动作]`。事件仍经 **WorkspaceOverviewEvent 漏斗**进
 //! `TerminalApp::on_workspace_overview_event` 单一入口 (design D3); 载荷只带
 //! 稳定身份 (solution = `solution://` 节点 id、project = root PathBuf、
 //! session = SessionId — 服务分配, change agent-service 3.2)。行数据每帧
 //! 快照成拥有值, listener 在调用点预构建后以值传入 (design D7 — RPIT
 //! 生命周期纪律不变)。
+//!
+//! change `agent-launch-trust-menu` 5.1: 行内会话创建按钮已删 —— 创建入口
+//! 改由 project / worktree 节点右键的两项声明承载 (`+ agent` /
+//! `+ agent (trust)`, 均为视图执行)。
 //!
 //! **改名自 `sidebar`** (change solution-overview 5.1): 模块/类型/锚点
 //! 全量跟进, spec 层同步 (design D8)。
@@ -44,10 +48,13 @@ use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::dock::{BasePanel, Panel, PanelEvent};
 use gpui_kit::component::menu::{ContextMenu, ContextMenuExt, PopupMenuItem};
 use gpui_kit::{InteractiveElement, *};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::contract::{RepoState, badge_key, project_node_id};
+use crate::contract::{
+    ACTION_AGENT_CREATE, ACTION_AGENT_CREATE_TRUSTED, ExecutedBy, RepoState, badge_key,
+    project_node_id,
+};
 use crate::vm::{AgentRow, ProjectRow, SolutionRow, WsView, WorktreeRow};
 use contracts::shared::{SessionId, SessionStatus};
 
@@ -104,8 +111,11 @@ pub enum WorkspaceOverviewEvent {
     ToggleSolutionCollapse(String),
     /// 点 project 行: 只切该行折叠 (spec: Project row collapse toggle)。
     ToggleProjectCollapse(PathBuf),
-    /// 点某 project 行下的 "[+ agent]" (载荷 = project root = cwd)。
-    NewAgent(PathBuf),
+    /// 激活容器行的会话入口 (载荷 = 容器 root
+    /// = cwd)。`trusted` = 启动口径（change `agent-launch-trust-menu` D4：
+    /// 此处用 bool 而非 `LaunchTrust` —— workspace 域不依赖 agent-service，
+    /// 口径在 app 缝翻译）。
+    NewAgent(PathBuf, bool),
     SelectAgent(SessionId),
     CloseAgent(SessionId),
 }
@@ -142,6 +152,31 @@ impl WorkspaceOverviewPanel {
     ) {
         self.host
             .invoke_solution_action(&node, &action_id, &label, checked, cx);
+    }
+
+    /// **视图执行**的菜单项：不经窄缝, 面板把动作折成事件 —— `node-actions`
+    /// "View-executed actions produce no message" 在本行的落点（与资产树
+    /// 复制路径 / 在 Finder 显示 同形）。
+    ///
+    /// 路由键 = action_id（非 label）—— 改文案不改行为。未知 id 静默
+    /// 不响应：声明与实现之间的缝隙不留隐式默认。
+    pub(crate) fn activate_view_action(
+        &mut self,
+        action_id: &str,
+        root: &Path,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let trusted = match action_id {
+            ACTION_AGENT_CREATE => false,
+            ACTION_AGENT_CREATE_TRUSTED => true,
+            other => {
+                log::debug!("视图执行动作未实现: {other}");
+                return;
+            }
+        };
+        self.host
+            .dispatch(WorkspaceOverviewEvent::NewAgent(root.to_path_buf(), trusted), window, cx);
     }
 }
 
@@ -226,26 +261,20 @@ impl Render for WorkspaceOverviewPanel {
                 for project in &sol.projects {
                     rows.push(build_project_row(project, cx).into_any_element());
                     if !project.collapsed {
-                        // project 级 (其 agent 行 + 按钮) 紧随 project 行,
-                        // 整段先于 worktree 块 —— 冒烟定序: "Project 的 Agent
-                        // 和 + Agent 放在 Worktree 前面"
+                        // project 级 agent 行紧随 project 行, 整段先于 worktree
+                        // 块 —— 冒烟定序: "Project 的 Agent 放在 Worktree 前面"
                         for agent in &project.agents {
                             rows.push(build_agent_row(agent, cx).into_any_element());
                         }
-                        rows.push(
-                            build_new_agent_button(project.root.clone(), cx).into_any_element(),
-                        );
                         // hierarchy 第三层 (change solution-git-worktree 5.3):
-                        // change agent-worktree-sessions: wt 行成父行 ——
-                        // 其 agent 行与自己的 [+ agent] 紧随其后
+                        // change agent-worktree-sessions: wt 行成父行, 其 agent
+                        // 行紧随其后 —— change `agent-launch-trust-menu` 5.1:
+                        // 行内创建按钮已删, 入口移入节点右键菜单
                         for wt in &project.worktrees {
                             rows.push(build_worktree_row(wt, cx).into_any_element());
                             for agent in &wt.agents {
                                 rows.push(build_agent_row(agent, cx).into_any_element());
                             }
-                            rows.push(
-                                build_new_agent_button(wt.path.clone(), cx).into_any_element(),
-                            );
                         }
                     }
                 }
@@ -480,17 +509,28 @@ fn build_project_row(
                         let act_id = desc.id.clone();
                         let act_label = desc.label.clone();
                         let act_checked = desc.checked;
+                        // change `agent-launch-trust-menu` 3.1: 按声明的执行层
+                        // 分流 —— View 项折成事件, Service 项走既有窄缝。
+                        let act_exec = desc.execution;
                         let weak = weak.clone();
                         let node = node.clone();
-                        item = item.on_click(move |_, _window, cx| {
+                        // 视图执行项的载荷 = 行自身 root (裸路径 = cwd)；
+                        // `node` 是 `project://` 命名空间的 invoke 键, 不外泄
+                        // 到会话创建 (change `agent-launch-trust-menu` 3.1)。
+                        let launch_root = root.clone();
+                        item = item.on_click(move |_, window, cx| {
                             weak.update(cx, |panel, cx| {
-                                panel.invoke_action(
-                                    node.clone(),
-                                    act_id.clone(),
-                                    act_label.clone(),
-                                    act_checked,
-                                    cx,
-                                )
+                                match act_exec {
+                                    ExecutedBy::View => panel
+                                        .activate_view_action(&act_id, &launch_root, window, cx),
+                                    ExecutedBy::Service => panel.invoke_action(
+                                        node.clone(),
+                                        act_id.clone(),
+                                        act_label.clone(),
+                                        act_checked,
+                                        cx,
+                                    ),
+                                }
                             })
                             .ok();
                         });
@@ -597,18 +637,25 @@ fn build_worktree_row(
                     let act_id = desc.id.clone();
                     let act_label = desc.label.clone();
                     let act_checked = desc.checked;
+                    // change `agent-launch-trust-menu` 3.1: 同 project 行分流。
+                    let act_exec = desc.execution;
                     let weak = weak.clone();
                     let node = node.clone();
-                    item = item.on_click(move |_, _window, cx| {
+                    let launch_root = PathBuf::from(&node);
+                    item = item.on_click(move |_, window, cx| {
                         weak
                             .update(cx, |panel, cx| {
-                                panel.invoke_action(
-                                    node.clone(),
-                                    act_id.clone(),
-                                    act_label.clone(),
-                                    act_checked,
-                                    cx,
-                                )
+                                match act_exec {
+                                    ExecutedBy::View => panel
+                                        .activate_view_action(&act_id, &launch_root, window, cx),
+                                    ExecutedBy::Service => panel.invoke_action(
+                                        node.clone(),
+                                        act_id.clone(),
+                                        act_label.clone(),
+                                        act_checked,
+                                        cx,
+                                    ),
+                                }
                             })
                             .ok();
                     });
@@ -708,44 +755,6 @@ fn build_agent_row(agent: &AgentRow, cx: &mut Context<WorkspaceOverviewPanel>) -
                 .child(name),
         )
         .child(close)
-}
-
-/// 展开的 project 底部的 "[+ agent]" 按钮 (spec: at the bottom of each
-/// project row's agent list; 无 project 则整体不渲染该行)。
-fn build_new_agent_button(
-    root: String,
-    cx: &mut Context<WorkspaceOverviewPanel>,
-) -> Stateful<Div> {
-    // 语义 token 快照 (Hsla: Copy) — 闭包捕获值 (design D3)
-    let theme_hover = cx.theme().list_hover;
-    let theme_muted = cx.theme().muted_foreground;
-    let path = PathBuf::from(&root);
-    let on_new: ClickListener = Box::new(cx.listener(
-        move |this, _event: &ClickEvent, _window, cx| {
-            let host = this.host.clone();
-            host.dispatch(WorkspaceOverviewEvent::NewAgent(path.clone()), _window, cx);
-        },
-    ));
-
-    div()
-        .id(format!("new-agent-{root}"))
-        .ml(px(16.))
-        .px_2()
-        .py_1()
-        .rounded_md()
-        .cursor_pointer()
-        .hover(|style| style.bg(theme_hover))
-        .text_xs()
-        .text_color(theme_muted)
-        .on_click(on_new)
-        .child(
-            div()
-                // 存在性检查锚点 (no-op): 内层子元素, 不跨函数边界
-                .id(format!("new-agent-label-{root}"))
-                .test_support()
-                .child("+ agent")
-                .test_text("+ agent"),
-        )
 }
 
 /// 零 project 工作区的 "+ add solution" 动作 (spec: Solution creation

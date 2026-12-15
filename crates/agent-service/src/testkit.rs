@@ -35,6 +35,9 @@ pub(crate) struct StubScript {
     /// `graceful-session-close` design D4）—— 与 [`StubScript::shutdowns`]
     /// 互斥见证：换底后前者有值、后者为 0。
     pub quits: Vec<(bool, u128)>,
+    /// 工厂收到的启动口径序列（change `agent-launch-trust-menu` D4）：
+    /// 按创建序记录，测试据此断言入口选定值**原样抵达**工厂。
+    pub launches: Vec<crate::contract::LaunchTrust>,
     /// 关闭链**顺序**见证（design D4：`publish` 先于 `quit`）：桩 `quit`
     /// 追加 `"quit"`，测试侧投影 recorder 追加 `"publish"`，同一 Arc 见先后。
     pub log: Arc<Mutex<Vec<&'static str>>>,
@@ -57,6 +60,7 @@ impl Default for StubScript {
             idle: None,
             busy: false,
             quits: Vec::new(),
+            launches: Vec::new(),
             log: Arc::new(Mutex::new(Vec::new())),
         }
     }
@@ -115,7 +119,13 @@ impl SessionIo for StubSession {
 
 /// 共享同一剧本的桩工厂（`create` 产出的桩与测试互见）。
 pub(crate) fn stub_factory(script: Arc<Mutex<StubScript>>) -> SessionFactory {
-    Arc::new(move |_name, _root| {
+    let record = Arc::clone(&script);
+    Arc::new(move |_name, opts| {
+        record
+            .lock()
+            .expect("stub script")
+            .launches
+            .push(opts.trust);
         Ok(Box::new(StubSession::new(Arc::clone(&script))) as Box<dyn SessionIo>)
     })
 }
