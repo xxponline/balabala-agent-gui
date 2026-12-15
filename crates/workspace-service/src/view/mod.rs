@@ -7,7 +7,7 @@
 //! 弱引用 + `DomainHandles`）。
 //!
 //! 原 change workspace-overview (design D2) 三段式骨架不变:
-//! `[solution 行 (▾ + 右键配置)] → [project 行 (▾ + [+ agent])] →
+//! `[solution 行 (▾ + 右键配置…)] → [project 行 (▾ + [+ agent])] →
 //! [零 solution 动作]`。事件仍经 **WorkspaceOverviewEvent 漏斗**进
 //! `TerminalApp::on_workspace_overview_event` 单一入口 (design D3); 载荷只带
 //! 稳定身份 (solution = `solution://` 节点 id、project = root PathBuf、
@@ -47,7 +47,7 @@ use gpui_kit::{InteractiveElement, *};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::contract::{RepoState, badge_key, project_node_id};
+use crate::contract::{ExecutedBy, RepoState, badge_key, project_node_id};
 use crate::vm::{AgentRow, ProjectRow, SolutionRow, WsView, WorktreeRow};
 use contracts::shared::{SessionId, SessionStatus};
 
@@ -96,10 +96,17 @@ pub trait WorkspaceOverviewHost: Send + Sync + 'static {
 /// 删除 — 工作区选择只剩启动期的 Launcher。
 ///
 /// +1 = `ToggleSolutionCollapse` (change solution-overview 4.2) → 6 变体。
+/// +1 = `ConfigureSolution` (change solution-config-panel 3.1) → 7 变体：
+/// solution 行「配置…」是 `ExecutedBy::View` 的菜单项 — 点击开 tab、
+/// **零 invoke**（不走 `invoke_solution_action`）。
 #[derive(Debug)]
 pub enum WorkspaceOverviewEvent {
     /// 空工作区的 add-solution (spec: Solution creation via path picker)。
     AddSolution,
+    /// solution 行「配置…」(change solution-config-panel D3)：载荷 = 节点
+    /// id（取自 `SolutionRow.id` 逐字, 不再 canonicalize）→ 开该 solution
+    /// 的 SolutionConfig edit 签。
+    ConfigureSolution(String),
     /// 点 Solution 行: 只切该行折叠 (change solution-overview D2)。
     ToggleSolutionCollapse(String),
     /// 点 project 行: 只切该行折叠 (spec: Project row collapse toggle)。
@@ -143,6 +150,18 @@ impl WorkspaceOverviewPanel {
         self.host
             .invoke_solution_action(&node, &action_id, &label, checked, cx);
     }
+
+    /// view-executed 菜单项 (change solution-config-panel 3.1)：经事件
+    /// 漏斗转发, **零 invoke** — 开 tab 是视图能力, 服务无事可执行
+    /// (design D3)。载荷 = 节点 id 逐字（`SolutionRow.id`）。
+    pub(crate) fn dispatch_event(
+        &mut self,
+        ev: WorkspaceOverviewEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.host.dispatch(ev, window, cx);
+    }
 }
 
 impl BasePanel for WorkspaceOverviewPanel {
@@ -174,7 +193,9 @@ impl Focusable for WorkspaceOverviewPanel {
     }
 }
 
-/// 每帧快照 (拥有值, 拆开借用后再建 listener)。
+/// 每帧快照 (拥有值, 拆开借用后再建 listener)。`Clone` — 测试桩可
+/// 多帧重放 (change solution-config-panel 3.1: 菜单跨帧存活)。
+#[derive(Clone)]
 pub struct SidebarSnapshot {
     pub save_error: Option<String>,
     pub notice: Option<String>,
@@ -360,6 +381,10 @@ fn build_solution_row(
         )
         // 右键菜单 (4.3): **从节点携带的 actions 构建** — 同步读快照,
         // 零往返 (design D3)。label/勾选态都来自服务声明。
+        //
+        // change solution-config-panel 3.1: `ExecutedBy::View` 的项
+        // （「配置…」）点击走**事件漏斗**（零 invoke）; 服务执行项仍走
+        // `invoke_action`（project/worktree 行不受影响）。
         .context_menu({
             let weak = cx.entity().downgrade();
             let actions = sol.actions.clone();
@@ -376,11 +401,23 @@ fn build_solution_row(
                     let act_id = desc.id.clone();
                     let act_label = desc.label.clone();
                     let act_checked = desc.checked;
+                    let execution = desc.execution;
                     let weak = weak.clone();
                     let node = node.clone();
-                    item = item.on_click(move |_, _window, cx| {
-                        weak
-                            .update(cx, |panel, cx| {
+                    item = item.on_click(move |_, window, cx| {
+                        if execution == ExecutedBy::View {
+                            // view-executed (D3): 零 invoke, 只发事件 —
+                            // 节点 id 逐字取自 SolutionRow.id。
+                            weak.update(cx, |panel, cx| {
+                                panel.dispatch_event(
+                                    WorkspaceOverviewEvent::ConfigureSolution(node.clone()),
+                                    window,
+                                    cx,
+                                )
+                            })
+                            .ok();
+                        } else {
+                            weak.update(cx, |panel, cx| {
                                 panel.invoke_action(
                                     node.clone(),
                                     act_id.clone(),
@@ -390,6 +427,7 @@ fn build_solution_row(
                                 )
                             })
                             .ok();
+                        }
                     });
                     menu = menu.item(item);
                 }

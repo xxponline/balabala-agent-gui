@@ -309,18 +309,14 @@
 
     /// configure 动作信封：目标在 `node`（design D4 目标单源），值在 `args`。
     ///
-    /// `action_id` 选改哪个 flag — 与 UI 的单个菜单项一一对应, 一次 invoke
-    /// 只动一个 flag。
-    fn configure_env(
-        target: &std::path::Path,
-        action_id: &str,
-        cfg: ConfigureReq,
-    ) -> Ask {
+    /// 一次 invoke 携带两面值（change solution-config-panel D4）—
+    /// `None` 字段 = 未指定 → 该 flag 不改。
+    fn configure_env(target: &std::path::Path, cfg: ConfigureReq) -> Ask {
         ask_env(
             KIND_ACTION,
             ActionInvoke {
                 node: Some(solution_node_id(target)),
-                action_id: action_id.to_string(),
+                action_id: ACTION_CONFIGURE.to_string(),
                 args: Some(Payload::new(cfg)),
             },
         )
@@ -354,7 +350,7 @@
     /// 的数据源（design D3; 走真实构造路径, 不是契约侧的 helper）。
     #[test]
     fn snapshot_carries_action_descriptors_on_solution_nodes() {
-        use crate::contract::{ACTION_CONFIGURE_GIT, ACTION_CONFIGURE_REGISTER};
+        use crate::contract::ACTION_CONFIGURE_OPEN;
 
         let ws = temp_ws("actions");
         let foo = make_project(&ws, "foo");
@@ -375,14 +371,14 @@
         let ids: Vec<&str> = root.actions.iter().map(|a| a.id.as_str()).collect();
         assert_eq!(
             ids,
-            vec![ACTION_CONFIGURE_REGISTER, ACTION_CONFIGURE_GIT],
-            "solution 节点声明两个动作"
+            vec![ACTION_CONFIGURE_OPEN],
+            "solution 节点声明唯一一条配置入口"
         );
-        assert_eq!(root.actions[0].label, "注册到资产树", "描述符携带 label");
+        assert_eq!(root.actions[0].label, "配置…", "描述符携带 label");
         assert_eq!(
             root.actions[0].checked,
-            Some(true),
-            "缺省 flag = enabled → checked 为 true"
+            None,
+            "不再是开关: 当前值住在 tab (change solution-config-panel D3)"
         );
         assert_eq!(
             root.projects[0]
@@ -593,7 +589,7 @@
             KIND_ACTION,
             ActionInvoke {
                 node: Some("project://not-a-solution".to_string()),
-                action_id: ACTION_CONFIGURE_REGISTER.to_string(),
+                action_id: ACTION_CONFIGURE.to_string(),
                 args: None,
             },
         ));
@@ -613,7 +609,7 @@
             KIND_ACTION,
             ActionInvoke {
                 node: Some(solution_node_id(std::path::Path::new("/a/gone"))),
-                action_id: ACTION_CONFIGURE_REGISTER.to_string(),
+                action_id: ACTION_CONFIGURE.to_string(),
                 args: None,
             },
         ));
@@ -741,12 +737,13 @@
         ));
 
         // 真实变更: 关注册 → 发树变更
-        // 一次 invoke 只动一个 flag (X 定案): action_id 选 flag, 另一字段留 None
+        // 一次 invoke 携带两面值 (change solution-config-panel D4):
+        // 显式值原样写入, `None` 字段不改
         let cfg = ConfigureReq {
             register_to_asset_manager: Some(false),
             git_enabled: None,
         };
-        drive(&mut svc, configure_env(&foo.clone(), ACTION_CONFIGURE_REGISTER, cfg));
+        drive(&mut svc, configure_env(&foo.clone(), cfg));
         let after_change = last_reply(&msg).unwrap();
         assert!(after_change.handoff().projects.is_empty(), "关注册后交树收缩");
         let tells_after_change = msg
@@ -760,7 +757,7 @@
             register_to_asset_manager: Some(false),
             git_enabled: None,
         };
-        drive(&mut svc, configure_env(&foo.clone(), ACTION_CONFIGURE_REGISTER, cfg2));
+        drive(&mut svc, configure_env(&foo.clone(), cfg2));
         let after_replay = last_reply(&msg).unwrap();
         assert_eq!(after_replay, after_change, "状态无变化");
         let tells_after_replay = msg
@@ -771,6 +768,62 @@
         assert_eq!(
             tells_after_replay, tells_after_change,
             "同值重放不发树变更 (不 re-trigger handoff, spec)"
+        );
+    }
+
+    /// change solution-config-panel 1.4: 一次 invoke 携带两面值 — 两个
+    /// flag 一次到位（spec: One request sets both flags）。
+    #[test]
+    fn configure_one_request_moves_both_flags() {
+        use crate::contract::ConfigureReq;
+
+        let ws = temp_ws("config-both");
+        let foo = make_project(&ws, "foo");
+        let (msg, mut svc) = new_rig();
+        drive(&mut svc, ask_env(KIND_LOAD, LoadReq { workspace_dir: ws.clone() }));
+        // 双 enabled 创建 → 基线 (true, true)
+        drive(&mut svc, create_env(foo.clone()));
+        assert!(last_reply(&msg).is_ok(), "create 成功");
+
+        // 一次请求把两个 flag 都翻成 false
+        drive(&mut svc, configure_env(
+            &foo.clone(),
+            ConfigureReq {
+                register_to_asset_manager: Some(false),
+                git_enabled: Some(false),
+            },
+        ));
+        let snap = last_reply(&msg).expect("configure 成功");
+        let item = &snap.solutions[0];
+        assert_eq!(
+            (item.register_to_asset_manager(), item.git_enabled()),
+            (false, false),
+            "一次请求两个 flag 都落地"
+        );
+        let on_disk = loader::load_items(&ws).expect("落盘可读");
+        assert_eq!(
+            (
+                on_disk[0].register_to_asset_manager(),
+                on_disk[0].git_enabled()
+            ),
+            (false, false),
+            "持久化项同样携带两个新值"
+        );
+
+        // 省略字段 = 不改: 只给 register, git 保持上一步的 false
+        drive(&mut svc, configure_env(
+            &foo.clone(),
+            ConfigureReq {
+                register_to_asset_manager: Some(true),
+                git_enabled: None,
+            },
+        ));
+        let snap = last_reply(&msg).expect("configure 成功");
+        let item = &snap.solutions[0];
+        assert_eq!(
+            (item.register_to_asset_manager(), item.git_enabled()),
+            (true, false),
+            "省略的 flag 保持原值 (spec: Unspecified flag stays untouched)"
         );
     }
 
@@ -803,7 +856,6 @@
         // scenario 2: Enabling mid-session registers on next handoff (不重启)
         drive(&mut svc, configure_env(
             &foo.clone(),
-            ACTION_CONFIGURE_REGISTER,
             ConfigureReq {
                 register_to_asset_manager: Some(true),
                 git_enabled: None,

@@ -18,7 +18,8 @@ use agent_service::contract::{
 // solution-overview 2.5/3.x: create 经 `solution.action` 单点 (design D6),
 // 回执按 action_id 路由 (design D7)
 use workspace_service::contract::{
-    ACTION_CREATE as SOL_ACTION_CREATE, CreateReq as SolCreateReq, ProjectTree,
+    ACTION_CONFIGURE as SOL_ACTION_CONFIGURE, ACTION_CREATE as SOL_ACTION_CREATE,
+    ConfigureReq as SolConfigureReq, CreateReq as SolCreateReq, ProjectTree,
 };
 
 use crate::project_model::{self};
@@ -1110,6 +1111,46 @@ impl TerminalApp {
         }
     }
 
+    /// configure ask 发送点（edit 签提交与测试共用缝; change
+    /// solution-config-panel 4.1, design D4）：一次 invoke 携带
+    /// `ConfigureReq` 两面值, 目标 = `node`（服务端从 node 解, 无单独
+    /// target 字段）。**不置 `sol_config_inflight`** — edit 签不自关
+    /// （specs/project-model: SHALL stay open after submitting）, 回执成败
+    /// 由既有 notice 链路按 action_id 路由（design D8）。
+    pub(crate) fn request_configure_solution(
+        &mut self,
+        node: String,
+        register_to_asset_manager: bool,
+        git_enabled: bool,
+        cx: &mut Context<Self>,
+    ) {
+        // 落盘目标由服务持有的绑定给出 (design D5) — 这里只需确认有工作区。
+        if self.domains.workspace_of(Some(cx)).workspace.is_none() {
+            return;
+        }
+        let ok = self.domains.workspace.op(
+            workspace_service::ActionInvoke {
+                node: Some(node),
+                action_id: SOL_ACTION_CONFIGURE.to_string(),
+                args: Some(contracts::payload::Payload::new(SolConfigureReq {
+                    register_to_asset_manager: Some(register_to_asset_manager),
+                    git_enabled: Some(git_enabled),
+                })),
+            },
+            "配置 solution".to_string(),
+        );
+        if !ok {
+            // 投递即败 (信箱满/actor 停): 点名 (fail-fast 口, 同 create)
+            let msg = "配置 solution 失败: workspace vm 不可达".to_string();
+            log::info!("[notice] {msg}");
+            self.domains.with_notice_mut(Some(&mut *cx), |vm| {
+                vm.notice = Some(msg);
+            });
+        }
+        cx.notify();
+        self.notify_panels(cx);
+    }
+
     /// 树镜像变更 → 资产注册 (handoff 交树 = 注册唯一来源, 全量替换语义;
     /// change solution-service 5.1/5.2/5.4 装配单点)。**交树投影**未变 →
     /// 零动作 (O(1) 比对) — 层级里的描述符变化不进这个比对。
@@ -1552,7 +1593,13 @@ impl TerminalApp {
             WorkspaceOverviewEvent::AddSolution => {
                 // 入口动作 = 开应用内表单签 (specs/center-tabs delta; 旧 rfd
                 // 直连链已退役, task 2.2)
-                self.open_solution_config_tab(window, cx);
+                self.open_solution_config_tab(None, window, cx);
+                return;
+            }
+            WorkspaceOverviewEvent::ConfigureSolution(node) => {
+                // change solution-config-panel 4.2: view-executed 「配置…」
+                // → 该 solution 的 edit 签 (dedup key = 节点 id, D2)。
+                self.open_solution_config_tab(Some(node), window, cx);
                 return;
             }
             WorkspaceOverviewEvent::ToggleSolutionCollapse(id) => self.toggle_solution_collapse(&id, cx),
@@ -2212,10 +2259,12 @@ pub(crate) mod tests {
         // A. 只改描述符 — 交树投影不变 ⇒ 不得重枚举
         mutate_and_sync(cx, &app_entity, |n| {
             n.actions = std::sync::Arc::from(vec![workspace_service::ActionDesc {
-                id: "configure.git_enabled".into(),
-                label: "git 管理".into(),
-                checked: Some(true),
-                execution: workspace_service::ExecutedBy::Service,
+                // change solution-config-panel 5.1: 退役 id → 新的 view-
+                // executed 配置入口 (只钉"描述符变化"这一面, id 随声明面走)
+                id: workspace_service::ACTION_CONFIGURE_OPEN.into(),
+                label: "配置…".into(),
+                checked: None,
+                execution: workspace_service::ExecutedBy::View,
                 children: std::sync::Arc::from([]),
             }]);
         });
@@ -4657,6 +4706,91 @@ pub(crate) mod tests {
         });
     }
 
+    /// change solution-config-panel 4.1: configure 缝 — 一次 invoke 携带
+    /// 两面值, 持久化项两个新值都落地且无 OpError 回执; 拒绝 → notice
+    /// 点名「配置 solution」(design D8: 走既有 notice 链路)。
+    #[gpui_kit::test]
+    fn configure_seam_saves_both_flags_and_names_rejection(cx: &mut TestAppContext) {
+        let history = fresh_history_path();
+        let (_handle, app_entity) = open_app(cx, history, None);
+        let ws = temp_dir("sol-cfg");
+        fs::create_dir_all(&ws).unwrap();
+        project_model::create_workspace_files(&ws).unwrap();
+        let p1 = ws.join("proj");
+        fs::create_dir_all(&p1).unwrap();
+        app_entity.update(cx, |app, cx| app.begin_open(ws.clone(), cx));
+        wait_sol_settled(cx, &app_entity, |app| app.domains.workspace_of(None).workspace.is_some(), "打开落定");
+
+        // 双 true 创建 → 基线
+        app_entity.update(cx, |app, cx| app.request_create_solution(p1.clone(), true, true, cx));
+        wait_sol_settled(
+            cx,
+            &app_entity,
+            |app| app.domains.tree_view(None, ).is_some_and(|t| !t.solutions.is_empty()),
+            "create 落定",
+        );
+
+        // 两面值一次落地 (spec: One request sets both flags) — 无 notice =
+        // 无 OpError 回执
+        let node = workspace_service::contract::solution_node_id(&p1);
+        app_entity.update(cx, |app, cx| {
+            app.request_configure_solution(node.clone(), false, false, cx)
+        });
+        wait_sol_settled(
+            cx,
+            &app_entity,
+            |app| {
+                app.domains.tree_view(None, ).is_some_and(|t| {
+                    t.solutions.iter().any(|i| {
+                        !i.register_to_asset_manager() && !i.git_enabled()
+                    })
+                })
+            },
+            "configure 双 flag 落定",
+        );
+        cx.update(|cx| {
+            let app = app_entity.read(cx);
+            assert!(
+                app.domains.notice.notice.is_none(),
+                "成功无 OpError 回执"
+            );
+            let on_disk = project_model::files::solutions_path(&ws);
+            let text = fs::read_to_string(on_disk).unwrap();
+            let items: serde_json::Value = serde_json::from_str(&text).unwrap();
+            let first = &items[0];
+            assert_eq!(
+                first["register_to_asset_manager"],
+                false,
+                "持久化项 register=false: {text}"
+            );
+            assert_eq!(first["git_enabled"], false, "持久化项 git=false: {text}");
+        });
+
+        // 拒绝支: 不存在的节点 → notice 点名「配置 solution」(design D8)
+        app_entity.update(cx, |app, cx| {
+            app.request_configure_solution(
+                workspace_service::contract::solution_node_id(&ws.join("gone")),
+                true,
+                true,
+                cx,
+            )
+        });
+        wait_sol_settled(
+            cx,
+            &app_entity,
+            |app| app.domains.notice.notice.is_some(),
+            "拒绝 notice",
+        );
+        cx.update(|cx| {
+            let app = app_entity.read(cx);
+            let n = app.domains.notice.notice.clone().unwrap();
+            assert!(
+                n.contains("配置 solution"),
+                "notice 点名配置操作: {n}"
+            );
+        });
+    }
+
     /// 3.2: 路由键 = action_id — **改 label 文案不影响行内错误落签**。
     /// (design D7: 之前靠对 notice 文案做子串匹配来路由 — 文案一改错误
     ///  就静默漏掉; 现按 action_id)
@@ -4668,7 +4802,7 @@ pub(crate) mod tests {
 
         // 开表单签 (走真实入口)
         cx.update_window(handle, |_, window, cx| {
-            app_entity.update(cx, |app, cx| app.open_solution_config_tab(window, cx));
+            app_entity.update(cx, |app, cx| app.open_solution_config_tab(None, window, cx));
         })
         .expect("open solution config tab");
         cx.run_until_parked();
@@ -4727,7 +4861,7 @@ pub(crate) mod tests {
         wait_sol_settled(cx, &app_entity, |a| a.domains.workspace_of(None).workspace.is_some(), "工作区打开");
 
         cx.update_window(handle, |_, window, cx| {
-            app_entity.update(cx, |app, cx| app.open_solution_config_tab(window, cx));
+            app_entity.update(cx, |app, cx| app.open_solution_config_tab(None, window, cx));
         })
         .expect("open solution config tab");
         cx.run_until_parked();
@@ -5207,7 +5341,10 @@ pub(crate) mod tests {
             "菜单项与服务声明的 label 一致 (label 归服务, design D3)"
         );
 
-        // 点第一项 (注册到资产树, 当前 true → 翻 false) → 交树收缩
+        // 点唯一项「配置…」(view-executed, change solution-config-panel 5.1)
+        // → 开该 solution 的 edit 签 (dedup key = 节点 id), **零 invoke**
+        // (交树不变 = 服务未收到任何写消息)。
+        let sol_node = format!("solution://{}", proj.display());
         let item_id = cx
             .update_window(handle, |_, window, _| {
                 window.find_all_by_role(Role::MenuItem)[0]
@@ -5222,15 +5359,33 @@ pub(crate) mod tests {
             menu.click(item_id, cx);
         })
         .expect("click menu item");
-        wait_sol_settled(
-            cx,
-            &app_entity,
-            |a| {
-                a.domains
+        cx.run_until_parked();
+        // edit 签在场 (key = 节点 id 逐字, D2 两个命名空间)
+        assert!(
+            cx.update(|cx| {
+                app_entity.read(cx).tab_open(
+                    crate::vm::tabs::TabKind::SolutionForm,
+                    &sol_node,
+                    cx,
+                )
+            }),
+            "配置… → 该 solution 的 edit 签开"
+        );
+        // 零 invoke: 交树不变 (register 仍 true → project 仍在交树)
+        cx.run_until_parked();
+        assert!(
+            cx.update(|cx| {
+                app_entity
+                    .read(cx)
+                    .domains
                     .tree_view(None, )
-                    .is_some_and(|t| t.handoff().projects.is_empty())
-            },
-            "点击后交树收缩 (ActionInvoke 已被服务处理)",
+                    .expect("镜像在场")
+                    .handoff()
+                    .projects
+                    .len()
+                    == 1
+            }),
+            "view-executed 点击零 invoke (交树不变)"
         );
         // project 行右键 → 菜单来自服务声明 (node-actions: Menu is built
         // from the snapshot; 恒声明 拉取/推送/创建 worktree, design D5)。

@@ -68,6 +68,11 @@ a solution is outside this capability.
 - **THEN** the path is unchanged after any interaction with the tab, the
   solution keeps its identity, and no configuration write has occurred
 
+> Renaming or moving a solution is deferred and logged in
+> `Docs/pending-decisions.md` (§ solution 重命名/移动) — the path is an
+> identity because a rename would also need a service action, tab-key
+> migration, and collapse-set follow-up.
+
 #### Scenario: Creation form still accepts a typed path
 
 - **WHEN** the user opens the add-solution form

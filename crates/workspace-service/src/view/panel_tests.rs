@@ -34,7 +34,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// 测试用宿主：内存快照 + 记录 dispatch/invoke 转发。
 #[derive(Default)]
 struct StubOverviewHost {
-    /// 每帧前 set（`SidebarSnapshot` 无 Clone — 无帧消费后即空）。
+    /// set 一次, 多帧重放（`SidebarSnapshot: Clone` — 菜单跨帧存活）。
     snapshot: Mutex<Option<SidebarSnapshot>>,
     dispatched: Mutex<Vec<String>>,
     invoked: Mutex<Vec<(String, String, Option<bool>)>>,
@@ -48,7 +48,8 @@ impl StubOverviewHost {
 
 impl WorkspaceOverviewHost for StubOverviewHost {
     fn sidebar_snapshot(&self, _cx: &App) -> Option<SidebarSnapshot> {
-        lock(&self.snapshot).take()
+        // Clone 而非 take: 菜单/行跨帧存活 (change solution-config-panel 3.1)
+        lock(&self.snapshot).clone()
     }
 
     fn dispatch(&self, ev: WorkspaceOverviewEvent, _window: &mut Window, _cx: &mut App) {
@@ -256,6 +257,7 @@ struct StubSolutionHost {
     tree: Mutex<Option<TreeSnapshot>>,
     error: Mutex<Option<String>>,
     submitted: Mutex<Vec<(PathBuf, bool, bool)>>,
+    configured: Mutex<Vec<(String, bool, bool)>>,
 }
 
 impl StubSolutionHost {
@@ -283,6 +285,11 @@ impl SolutionConfigHost for StubSolutionHost {
 
     fn create_solution(&self, path: PathBuf, register: bool, git: bool, _cx: &mut App) {
         lock(&self.submitted).push((path, register, git));
+    }
+
+    fn configure_solution(&self, node: &str, register: bool, git: bool, _cx: &mut App) {
+        lock(&self.configured)
+            .push((node.to_string(), register, git));
     }
 }
 
@@ -385,4 +392,336 @@ fn solution_config_panel_opens_without_terminal_app(cx: &mut TestAppContext) {
     );
 
     std::fs::remove_dir_all(&dir).ok();
+}
+
+// ---------- edit 模式 (change solution-config-panel 2.1–2.5) ----------
+
+/// 以 **edit 模式** 面板为根开窗（design D1: `new_for_solution`）。
+fn open_solution_edit(
+    cx: &mut TestAppContext,
+    node: &str,
+) -> (AnyWindowHandle, Entity<SolutionConfigPanel>, Arc<StubSolutionHost>) {
+    cx.update(gpui_kit::init);
+    let host = Arc::new(StubSolutionHost::default());
+    let for_view: Arc<dyn SolutionConfigHost> = host.clone();
+    let node = node.to_string();
+    let (handle, view) = cx.update(|cx| {
+        gpui_kit::open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds {
+                    origin: Point::default(),
+                    size: size(px(800.), px(500.)),
+                })),
+                ..Default::default()
+            },
+            cx,
+            |window, cx| {
+                cx.new(|cx| {
+                    SolutionConfigPanel::new_for_solution(
+                        node.clone(),
+                        Arc::clone(&for_view),
+                        window,
+                        cx,
+                    )
+                })
+            },
+        )
+        .expect("open solution-config (edit) window")
+    });
+    cx.run_until_parked();
+    (handle, view, host)
+}
+
+/// 单 solution 快照（mixed 值: 注册开 / git 关 — 2.2 断言源）。
+fn sol_tree(path: &std::path::Path, register: bool, git: bool) -> TreeSnapshot {
+    TreeSnapshot {
+        solutions: Arc::from([SolutionItem::Simple {
+            path: path.to_path_buf(),
+            register_to_asset_manager: register,
+            git_enabled: git,
+        }]),
+        ..Default::default()
+    }
+}
+
+/// 2.1：edit 面板从快照解自己的 solution；节点缺席 → `None`（2.5 门关的判据）。
+#[gpui_kit::test]
+fn edit_panel_resolves_solution_from_snapshot(cx: &mut TestAppContext) {
+    let dir = std::env::temp_dir().join(format!("sc-edit-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("mk temp dir");
+    let node = crate::contract::solution_node_id(&dir);
+    let missing = crate::contract::solution_node_id(
+        &std::env::temp_dir().join("never-existed-solution"),
+    );
+
+    // 快照在场 → 解出该 solution 的镜像对
+    let (_handle, view, host) = open_solution_edit(cx, &node);
+    host.set_tree(sol_tree(&dir, true, false));
+    let pair = cx.update(|cx| view.read(cx).mirror_pair(cx));
+    assert_eq!(pair, Some((true, false)), "从快照解出镜像对");
+
+    // 节点缺席 → None（不可用态, Save 门关）
+    let (_h2, view2, _host2) = open_solution_edit(cx, &missing);
+    let absent = cx.update(|cx| view2.read(cx).mirror_pair(cx));
+    assert_eq!(absent, None, "节点不在快照 → None");
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// 2.2：edit 渲染 — 只读 path 行 + 两 flag 镜像预填 + 三预检行隐藏。
+#[gpui_kit::test]
+fn edit_mode_renders_prefilled_flags_without_prechecks(cx: &mut TestAppContext) {
+    let dir = std::env::temp_dir().join(format!("sc-edit-r-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("mk temp dir");
+    let node = crate::contract::solution_node_id(&dir);
+
+    let (handle, view, host) = open_solution_edit(cx, &node);
+    host.set_tree(sol_tree(&dir, true, false));
+    view.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    let texts = render_texts(handle, cx);
+
+    // 两 flag 按镜像预填 (mixed 值), label/test id 与 create 同词
+    for expect in ["[x] 注册到资产树", "[ ] git 管理"] {
+        assert!(
+            texts.iter().any(|t| t.contains(expect)),
+            "缺 {expect:?}: {texts:?}"
+        );
+    }
+    // 只读 path 行 (无 Input/browse), 三预检行隐藏 (design D5 后果)
+    assert!(
+        texts.iter().any(|t| t.contains(dir.to_str().unwrap())),
+        "只读 path 行展示 solution path: {texts:?}"
+    );
+    for absent in [
+        "browse…",
+        "path not empty",
+        "unique solution",
+        "existing directory",
+    ] {
+        assert!(
+            !texts.iter().any(|t| t.contains(absent)),
+            "edit 模式不得出现 {absent:?}: {texts:?}"
+        );
+    }
+    // 提交钮 = save (design D1 表)
+    assert!(
+        texts.iter().any(|t| t.contains("save")),
+        "edit 提交钮文案: {texts:?}"
+    );
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// 2.3：脏门 — 开净 Save 关 / 翻一格 Save 开 / 提交后镜像追平 → Save 关
+/// 且签不自关 / 未提交关闭零发出。
+#[gpui_kit::test]
+fn edit_mode_dirty_gate_and_no_self_close(cx: &mut TestAppContext) {
+    let dir = std::env::temp_dir().join(format!("sc-edit-g-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("mk temp dir");
+    let node = crate::contract::solution_node_id(&dir);
+
+    let (handle, view, host) = open_solution_edit(cx, &node);
+    host.set_tree(sol_tree(&dir, true, false));
+    // 渲染一帧 → follow_mirror 按镜像预填 (面板构造时快照未设)
+    render_texts(handle, cx);
+
+    // 开净 → Save 关
+    let clean = cx.update(|cx| view.read(cx).can_submit(cx));
+    assert!(!clean, "开净 (面板 == 镜像) → Save 关");
+
+    // 翻一格 (git 关 → 开) → Save 开
+    view.update(cx, |panel, cx| {
+        panel.git_enabled = !panel.git_enabled;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let dirty = cx.update(|cx| view.read(cx).can_submit(cx));
+    assert!(dirty, "翻一格 → 面板 != 镜像 → Save 开");
+
+    // 提交 → 窄缝恰一条 (node + 两面值), 不自关 (spec: stay open)
+    view.update(cx, |panel, cx| panel.submit(cx));
+    cx.run_until_parked();
+    let cfgs = lock(&host.configured).clone();
+    assert_eq!(cfgs.len(), 1, "脏提交 → configure 恰一条");
+    assert_eq!(cfgs[0].0, node, "目标 = 节点 id");
+    assert!(cfgs[0].1, "register 面值透传");
+    assert!(cfgs[0].2, "git 面值透传");
+    let texts = render_texts(handle, cx);
+    assert!(
+        texts.iter().any(|t| t.contains("save")),
+        "提交后签仍在 (不自关): {texts:?}"
+    );
+
+    // 镜像追平提交值 → Save 关 (dirty 自关, design D5)
+    host.set_tree(sol_tree(&dir, true, true));
+    view.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    let settled = cx.update(|cx| view.read(cx).can_submit(cx));
+    assert!(!settled, "镜像追平 → Save 关");
+
+    // 未提交关闭零发出: 拆窗 (面板亡) → configured 不再增长
+    cx.update_window(handle, |_, window, _| window.remove_window())
+        .expect("remove window");
+    cx.run_until_parked();
+    assert_eq!(
+        lock(&host.configured).len(),
+        1,
+        "关闭 (无提交) 不发 configure"
+    );
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// 2.4：镜像跟随的 1s tick — 镜像在面板背后变化, 一拍后 Save 关,
+/// 且用户未提交的编辑不被镜像踩掉 (design D6/D7)。
+#[gpui_kit::test]
+fn edit_mode_tick_follows_mirror_and_preserves_user_edit(cx: &mut TestAppContext) {
+    let dir = std::env::temp_dir().join(format!("sc-edit-t-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("mk temp dir");
+    let node = crate::contract::solution_node_id(&dir);
+
+    let (handle, view, host) = open_solution_edit(cx, &node);
+    host.set_tree(sol_tree(&dir, true, false));
+    render_texts(handle, cx); // follow_mirror 按镜像预填
+    assert!(
+        !cx.update(|cx| view.read(cx).can_submit(cx)),
+        "开净 → Save 关"
+    );
+
+    // 用户改了 git (未提交) → 面板 (true, true), Save 开
+    view.update(cx, |panel, cx| {
+        panel.git_enabled = !panel.git_enabled; // false → true
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.update(|cx| view.read(cx).can_submit(cx)), "编辑后 Save 开");
+
+    // 镜像在面板背后改成与用户编辑不同的值 → 一拍后重估, 用户编辑
+    // 不被镜像踩掉 (design D6: 只在面板值 == last_prefill 时跟随), Save 仍开。
+    host.set_tree(sol_tree(&dir, false, false));
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    let texts = render_texts(handle, cx);
+    assert!(
+        texts.iter().any(|t| t.contains("[x] 注册到资产树"))
+            && texts.iter().any(|t| t.contains("[x] git 管理")),
+        "用户编辑不被镜像踩掉: {texts:?}"
+    );
+    assert!(
+        cx.update(|cx| view.read(cx).can_submit(cx)),
+        "镜像与面板不同 → Save 仍开"
+    );
+
+    // 镜像追平用户编辑值 → 一拍后 Save 关 (脏门自关, design D5),
+    // 用户的编辑值原样保留。
+    host.set_tree(sol_tree(&dir, true, true));
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    assert!(
+        !cx.update(|cx| view.read(cx).can_submit(cx)),
+        "一拍后镜像追平 → Save 关"
+    );
+    let texts = render_texts(handle, cx);
+    assert!(
+        texts.iter().any(|t| t.contains("[x] git 管理")),
+        "用户编辑值保留: {texts:?}"
+    );
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// 2.5：节点从快照消失 → Save 关 + 点名行 (spec: Unconfigured solution
+/// disappears from the snapshot)。
+#[gpui_kit::test]
+fn edit_mode_unavailable_solution_disables_save(cx: &mut TestAppContext) {
+    let dir = std::env::temp_dir().join(format!("sc-edit-u-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("mk temp dir");
+    let node = crate::contract::solution_node_id(&dir);
+
+    let (handle, view, host) = open_solution_edit(cx, &node);
+    // 快照里没有该 solution
+    host.set_tree(TreeSnapshot::default());
+    view.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+
+    let closed = cx.update(|cx| view.read(cx).can_submit(cx));
+    assert!(!closed, "节点缺席 → Save 关 (不提交陈旧目标)");
+
+    let texts = render_texts(handle, cx);
+    let expect = format!("solution unavailable: {node}");
+    assert!(
+        texts.iter().any(|t| t.contains(&expect)),
+        "缺不可用点名行 {expect:?}: {texts:?}"
+    );
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// 3.1：solution 行「配置…」是 view-executed — 右键激活 →
+/// `ConfigureSolution` 事件经窄缝到达, **零 invoke** (design D3)。
+#[gpui_kit::test]
+fn solution_row_config_entry_dispatches_event_without_invoke(cx: &mut TestAppContext) {
+    use gpui_kit::Role;
+    use gpui_kit::test::{TestQueryExt, TestWindowExt};
+
+    let (handle, _view, host) = open_overview(cx);
+    let sol_id = "solution://ws/proj".to_string();
+    // 服务声明的唯一一条: view-executed 「配置…」(1.2 同源)
+    let desc = crate::contract::ActionDesc {
+        id: crate::contract::ACTION_CONFIGURE_OPEN.to_string(),
+        label: "配置…".into(),
+        checked: None,
+        execution: crate::contract::ExecutedBy::View,
+        children: std::sync::Arc::from([]),
+    };
+    host.set_snapshot(SidebarSnapshot {
+        save_error: None,
+        notice: None,
+        ws: Some(WsView {
+            solutions: vec![SolutionRow {
+                id: sol_id.clone(),
+                label: "proj · simple".into(),
+                tooltip: "/ws/proj".into(),
+                collapsed: false,
+                actions: vec![desc],
+                projects: vec![],
+            }],
+            show_add_solution: false,
+        }),
+    });
+
+    // 右键行内名字元素 (bin 侧 solution_row_context_menu 同款锚点)
+    let row_id = format!("solution-name-{sol_id}");
+    cx.update_window(handle, |_, window, cx| window.right_click(row_id, cx))
+        .expect("right click solution row");
+    cx.run_until_parked();
+    let item_id = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let items = window.find_all_by_role(Role::MenuItem);
+            assert_eq!(items.len(), 1, "唯一声明项");
+            assert_eq!(items[0].label(), Some("配置…"), "label 归服务");
+            items[0].path().last().expect("菜单项路径").clone()
+        })
+        .expect("menu items");
+    cx.update_window(handle, |_, window, cx| {
+        let mut menu = window.within("popup-menu");
+        menu.click(item_id, cx);
+    })
+    .expect("click 配置…");
+    cx.run_until_parked();
+
+    // 事件到达 (载荷 = 节点 id 逐字) + 零 invoke
+    let dispatched = lock(&host.dispatched).clone();
+    assert_eq!(
+        dispatched,
+        vec![format!("ConfigureSolution({sol_id:?})")],
+        "ConfigureSolution 事件到达且只此一条: {dispatched:?}"
+    );
+    assert!(
+        lock(&host.invoked).is_empty(),
+        "view-executed 项零 invoke: {:?}",
+        lock(&host.invoked)
+    );
 }

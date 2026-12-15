@@ -117,40 +117,18 @@ pub struct ProjectTree {
     pub projects: Arc<[ProjectDesc]>,
 }
 
-/// 按 action_id + 当前值构造 invoke 的 `args`（change solution-overview
-/// design D4 修订 — 甲）。
-///
-/// 视图在**点击时**由描述符的 `checked` 取反得到目标值：不预构建
-/// `Payload`（D3：预构建会把快照期的值冻结），也不让视图逐字段拼
-/// `ConfigureReq`（形状知识留在契约）。
-///
-/// 返回 `None` = 非开关动作或当前值未知 → invoke 不带 `args`。
-pub fn configure_action_args(action_id: &str, checked: Option<bool>) -> Option<ConfigureReq> {
-    let current = checked?;
-    match action_id {
-        ACTION_CONFIGURE_REGISTER => Some(ConfigureReq {
-            register_to_asset_manager: Some(!current),
-            git_enabled: None,
-        }),
-        ACTION_CONFIGURE_GIT => Some(ConfigureReq {
-            register_to_asset_manager: None,
-            git_enabled: Some(!current),
-        }),
-        _ => None,
-    }
-}
-
 /// 视图点击时按 `action_id` 构造 invoke 的 typed args（change
 /// solution-git-worktree design D6: 形状知识留在契约, 视图只管一行调用）：
 /// - 创建 worktree → 默认名 `<project>-<epoch毫秒>`（change
 ///   solution-git-worktree OQ2: 表单未就绪的过渡, 见
 ///   [`default_create_worktree_args`]）；
-/// - configure 两开关 → 目标态反值（[`configure_action_args`]）；
-/// - 其余（拉取/推送/删除 worktree）无 args。
-pub fn action_args(action_id: &str, node: &str, checked: Option<bool>) -> Option<Payload> {
+/// - 其余（configure / 拉取/推送/删除 worktree）无 args —— configure 的
+///   `ConfigureReq` 由 SolutionConfig 面板自带两值拼装（change
+///   solution-config-panel design D4: 一次 invoke 携带两面值）。
+pub fn action_args(action_id: &str, node: &str, _checked: Option<bool>) -> Option<Payload> {
     match action_id {
         ACTION_CREATE_WORKTREE => default_create_worktree_args(node).map(Payload::new),
-        _ => configure_action_args(action_id, checked).map(Payload::new),
+        _ => None,
     }
 }
 
@@ -226,8 +204,12 @@ fn branch_safe_segment(raw: &str) -> String {
 /// 动作 id 常量 — 描述符声明与服务端 `match` 分派共用同一词汇
 /// （change solution-overview design D6）。
 pub const ACTION_CREATE: &str = "create";
-pub const ACTION_CONFIGURE_REGISTER: &str = "configure.register_to_asset_manager";
-pub const ACTION_CONFIGURE_GIT: &str = "configure.git_enabled";
+/// 配置 solution 的服务执行动作 id（change solution-config-panel D4）：
+/// 一次 invoke 携带 `ConfigureReq` 两面值, 服务端不再按 id 挑字段。
+pub const ACTION_CONFIGURE: &str = "configure";
+/// solution 行「配置…」菜单项的视图执行动作 id（同 change D3）：
+/// 点击开 tab、零 invoke —— 不进服务端 `match` 分派。
+pub const ACTION_CONFIGURE_OPEN: &str = "configure.open";
 /// git 操作四个动作 id（change solution-git-worktree, design D5）：
 /// 描述符声明与服务端 `match` 分派共用同一词汇。
 pub const ACTION_PULL: &str = "git.pull";
@@ -240,27 +222,17 @@ pub const ACTION_DELETE_WORKTREE: &str = "worktree.delete";
 pub const ACTION_SYNC_WORKTREE_FROM_PROJECT: &str = "worktree.sync_from_project";
 pub const ACTION_SYNC_PROJECT_FROM_WORKTREE: &str = "project.sync_from_worktree";
 
-/// solution 节点声明的可用操作（design D3: 描述符随快照下传）。
-///
-/// 两个开关的 `checked` 取自该 item 的当前配置值 — **当前值只有服务
-/// 知道**, 视图只负责渲染勾选态。
-pub fn solution_actions(item: &SolutionItem) -> Arc<[ActionDesc]> {
-    Arc::from(vec![
-        ActionDesc {
-            id: ACTION_CONFIGURE_REGISTER.to_string(),
-            label: "注册到资产树".to_string(),
-            checked: Some(item.register_to_asset_manager()),
-            execution: ExecutedBy::Service,
-            children: Arc::from([]),
-        },
-        ActionDesc {
-            id: ACTION_CONFIGURE_GIT.to_string(),
-            label: "git 管理".to_string(),
-            checked: Some(item.git_enabled()),
-            execution: ExecutedBy::Service,
-            children: Arc::from([]),
-        },
-    ])
+/// solution 节点声明的可用操作（change solution-config-panel D3）：
+/// 唯一一条「配置…」, `ExecutedBy::View` —— 点击开 SolutionConfig tab、
+/// 零 invoke; 两个开关的当前值住在 tab 里（镜像预填）, 不再是菜单勾选态。
+pub fn solution_actions(_item: &SolutionItem) -> Arc<[ActionDesc]> {
+    Arc::from(vec![ActionDesc {
+        id: ACTION_CONFIGURE_OPEN.to_string(),
+        label: "配置…".to_string(),
+        checked: None,
+        execution: ExecutedBy::View,
+        children: Arc::from([]),
+    }])
 }
 
 /// project 节点声明的可用操作（恒声明, design D5 方案 b）：
@@ -349,8 +321,7 @@ pub fn badge_key(path: &str) -> String {
 pub fn action_label(action_id: &str) -> Option<&'static str> {
     match action_id {
         ACTION_CREATE => Some("添加 solution"), // 文案源头在视图提交处
-        ACTION_CONFIGURE_REGISTER => Some("注册到资产树"),
-        ACTION_CONFIGURE_GIT => Some("git 管理"),
+        ACTION_CONFIGURE => Some("配置 solution"),
         ACTION_PULL => Some("拉取"),
         ACTION_PUSH => Some("推送"),
         ACTION_CREATE_WORKTREE => Some("创建 worktree"),
@@ -863,8 +834,8 @@ mod tests {
         );
     }
 
-    /// 2.2: `solution_actions()` 为 solution 节点声明两个开关，
-    /// `checked` 取 item 当前值（design D3: 当前值只有服务知道）。
+    /// change solution-config-panel 1.2: `solution_actions()` 只声明一条
+    /// 「配置…」— `ExecutedBy::View`, 无 `checked`（当前值住在 tab 里）。
     #[test]
     fn solution_actions_describe_the_two_config_toggles() {
         let on = SolutionItem::Simple {
@@ -873,17 +844,14 @@ mod tests {
             git_enabled: false,
         };
         let acts = solution_actions(&on);
-        assert_eq!(acts.len(), 2, "两个配置开关");
-        assert_eq!(acts[0].id, ACTION_CONFIGURE_REGISTER);
-        assert_eq!(acts[0].label, "注册到资产树", "label 归服务所有");
-        assert_eq!(acts[0].checked, Some(true), "checked 取当前值");
-        assert_eq!(acts[1].id, ACTION_CONFIGURE_GIT);
-        assert_eq!(acts[1].label, "git 管理", "label 归服务所有");
-        assert_eq!(acts[1].checked, Some(false), "checked 取当前值");
+        assert_eq!(acts.len(), 1, "唯一一条配置入口");
+        assert_eq!(acts[0].id, ACTION_CONFIGURE_OPEN);
+        assert_eq!(acts[0].label, "配置…", "label 归服务所有");
+        assert_eq!(acts[0].checked, None, "不再是开关: 当前值在 tab");
     }
 
-    /// change asset-service 1.3: solution 动作必须显式标 `Service`（
-    /// design D6 —— 配置写入口在服务, 服务执行 ⇒ 视图发 invoke）。
+    /// change asset-service 1.3 / solution-config-panel D3: solution 动作
+    /// 标 `ExecutedBy::View` —— 开 tab 是视图能力, 服务无事可执行。
     /// 缺省值不存在, 漏标是编译错（见 `contracts::shared::ActionDesc`
     /// 的 `compile_fail` doctest）。
     #[test]
@@ -894,16 +862,16 @@ mod tests {
             git_enabled: true,
         };
         let acts = solution_actions(&item);
-        assert_eq!(acts.len(), 2);
+        assert_eq!(acts.len(), 1);
         for a in acts.iter() {
             assert_eq!(
                 a.execution,
-                ExecutedBy::Service,
-                "{} 必须标为服务执行 (无缺省值)",
+                ExecutedBy::View,
+                "{} 必须标为视图执行 (无缺省值)",
                 a.id
             );
         }
-        assert_ne!(acts[0].execution, ExecutedBy::View, "反例自检");
+        assert_ne!(acts[0].execution, ExecutedBy::Service, "反例自检");
     }
 
     /// 2.2: 快照节点携带描述符（含 label）— 右键菜单零往返的来源。
@@ -918,11 +886,11 @@ mod tests {
         let ids: Vec<&str> = root.actions.iter().map(|a| a.id.as_str()).collect();
         assert_eq!(
             ids,
-            vec![ACTION_CONFIGURE_REGISTER, ACTION_CONFIGURE_GIT],
-            "solution 节点声明两个动作"
+            vec![ACTION_CONFIGURE_OPEN],
+            "solution 节点声明唯一一条配置入口"
         );
         let labels: Vec<&str> = root.actions.iter().map(|a| a.label.as_str()).collect();
-        assert_eq!(labels, vec!["注册到资产树", "git 管理"], "描述符携带 label");
+        assert_eq!(labels, vec!["配置…"], "描述符携带 label");
         // change solution-git-worktree 2.1: project 节点从空 → 恒声明三个 git 动作
         let pids: Vec<&str> = root.projects[0]
             .actions
@@ -946,10 +914,9 @@ mod tests {
     /// 返回 None（调用方回退裸 id）。
     #[test]
     fn action_label_covers_declared_ids() {
-        let expected: [(&str, &str); 9] = [
+        let expected: [(&str, &str); 8] = [
             (ACTION_CREATE, "添加 solution"), // 文案源头在视图提交处
-            (ACTION_CONFIGURE_REGISTER, "注册到资产树"),
-            (ACTION_CONFIGURE_GIT, "git 管理"),
+            (ACTION_CONFIGURE, "配置 solution"),
             (ACTION_PULL, "拉取"),
             (ACTION_PUSH, "推送"),
             (ACTION_CREATE_WORKTREE, "创建 worktree"),
@@ -1176,10 +1143,11 @@ mod tests {
             .expect("CreateWorktreeReq");
         assert!(req.name.starts_with("proj-"), "{}", req.name);
 
-        let a =
-            action_args(ACTION_CONFIGURE_REGISTER, node, Some(false)).expect("configure 有 args");
-        let cfg = a.downcast::<ConfigureReq>().expect("ConfigureReq");
-        assert_eq!(cfg.register_to_asset_manager, Some(true), "checked 取反");
+        let a = action_args(ACTION_CONFIGURE, node, Some(false));
+        assert!(
+            a.is_none(),
+            "configure 无 args: ConfigureReq 由面板自带两值拼装 (D4)"
+        );
 
         assert!(
             action_args(ACTION_PULL, node, None).is_none(),

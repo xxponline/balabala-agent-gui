@@ -168,7 +168,7 @@ fn seed_and_open(cx: &mut TestAppContext, app: &Entity<TerminalApp>, tag: &str) 
 /// 走真实入口开签。
 fn open_entry_in(cx: &mut TestAppContext, handle: AnyWindowHandle, app: &Entity<TerminalApp>) {
     cx.update_window(handle, |_, window, cx| {
-        app.update(cx, |app, cx| app.open_solution_config_tab(window, cx));
+        app.update(cx, |app, cx| app.open_solution_config_tab(None, window, cx));
     })
     .expect("update window");
     cx.run_until_parked();
@@ -867,4 +867,162 @@ fn unrelated_align_keeps_form_input_focus(cx: &mut TestAppContext) {
         Some(input_focus),
         "D22: 无关对齐/他槽操作不得抢走表单输入焦点"
     );
+}
+
+// ---------- change solution-config-panel 4.2/4.3: edit 签 ----------
+
+/// 4.2: 两个 solution → 两个 `TabKind::SolutionForm` 成员 (key = 节点 id
+/// 逐字, D2 两个命名空间); 同一 solution 再入 → 选中既有签, 不开第二张。
+#[gpui_kit::test]
+fn two_solutions_yield_two_form_tabs_and_reentry_selects(cx: &mut TestAppContext) {
+    let (handle, app) = open_app(cx);
+    cx.run_until_parked();
+    let ws = seed_and_open(cx, &app, "edit-two");
+
+    // 两个真实 solution (create 落快照 → 镜像在场)
+    let a = ws.join("alpha");
+    let b = ws.join("beta");
+    fs::create_dir_all(&a).unwrap();
+    fs::create_dir_all(&b).unwrap();
+    app.update(cx, |app, cx| {
+        app.request_create_solution(a.clone(), true, true, cx);
+    });
+    wait_for(
+        cx,
+        &app,
+        |a, _| a.domains.tree_view(None, ).is_some_and(|t| t.solutions.len() == 1),
+        "create alpha",
+    );
+    app.update(cx, |app, cx| {
+        app.request_create_solution(b.clone(), true, true, cx);
+    });
+    wait_for(
+        cx,
+        &app,
+        |a, _| a.domains.tree_view(None, ).is_some_and(|t| t.solutions.len() == 2),
+        "create beta",
+    );
+
+    let node_a = workspace_service::contract::solution_node_id(&a);
+    let node_b = workspace_service::contract::solution_node_id(&b);
+
+    // 经账本开 A 的 edit 签 (真实入口, 非菜单)
+    let open_edit = |cx: &mut TestAppContext, node: String| {
+        cx.update_window(handle, |_, window, cx| {
+            app.update(cx, |app, cx| app.open_solution_config_tab(Some(node), window, cx));
+        })
+        .expect("open edit tab");
+        cx.run_until_parked();
+    };
+    open_edit(cx, node_a.clone());
+    assert_eq!(
+        cx.update(|cx| app.read(cx).tab_count(TabKind::SolutionForm, cx)),
+        1,
+        "A 的 edit 签恰一张"
+    );
+
+    // 再开 B → 第二张共存 (spec: entries for different solutions SHALL coexist)
+    open_edit(cx, node_b.clone());
+    assert_eq!(
+        cx.update(|cx| app.read(cx).tab_count(TabKind::SolutionForm, cx)),
+        2,
+        "两个 solution 两张签, 互不替代"
+    );
+    assert!(
+        cx.update(|cx| app.read(cx).tab_open(TabKind::SolutionForm, &node_a, cx))
+            && cx.update(|cx| app.read(cx).tab_open(TabKind::SolutionForm, &node_b, cx)),
+        "两把 key 都在账本"
+    );
+
+    // 切回 console 后再入 A → 选中既有签, 不开第三张
+    let console = console_id(cx, &app);
+    cx.update_window(handle, |_, window, cx| {
+        app.update(cx, |app, cx| {
+            app.dock_area
+                .update(cx, |area, cx| area.select_panel(console, window, cx));
+        })
+    })
+    .expect("select console");
+    open_edit(cx, node_a.clone());
+    let (panels, active) = center_tabs(cx, &app);
+    assert_eq!(
+        cx.update(|cx| app.read(cx).tab_count(TabKind::SolutionForm, cx)),
+        2,
+        "再入不开第三张 (spec: re-entry selects its tab)"
+    );
+    let active_key = cx.update(|cx| {
+        let app_ref = app.read(cx);
+        app_ref
+            .tab_entity::<SolutionConfigPanel>(TabKind::SolutionForm, &node_a, cx)
+            .map(|p| p.read(cx).mode.clone())
+    });
+    assert_eq!(
+        active_key,
+        Some(crate::view::solution_config::FormMode::Edit {
+            node: node_a.clone()
+        }),
+        "选中的是 A 的 edit 签"
+    );
+    assert_eq!(panels.len(), 3, "console + 两张 edit 签");
+    assert_ne!(panels[active], console_id(cx, &app), "A 签即 active");
+
+    std::fs::remove_dir_all(&ws).ok();
+}
+
+/// 4.3: **建面器而非调用方解模式** — 只经账本开签 (零菜单), 观察到
+/// 镜像预填的 flag 文案 → `build_solution_form` 按 key 前缀分派成功。
+#[gpui_kit::test]
+fn builder_resolves_edit_mode_from_key_alone(cx: &mut TestAppContext) {
+    let (handle, app) = open_app(cx);
+    cx.run_until_parked();
+    let ws = seed_and_open(cx, &app, "edit-build");
+
+    // git=false 创建 → 预填可观察 (register=true / git=false)
+    let p = ws.join("mixed");
+    fs::create_dir_all(&p).unwrap();
+    app.update(cx, |app, cx| {
+        app.request_create_solution(p.clone(), true, false, cx);
+    });
+    wait_for(
+        cx,
+        &app,
+        |a, _| a.domains.tree_view(None, ).is_some_and(|t| !t.solutions.is_empty()),
+        "create mixed",
+    );
+
+    let node = workspace_service::contract::solution_node_id(&p);
+    cx.update_window(handle, |_, window, cx| {
+        app.update(cx, |app, cx| app.open_solution_config_tab(Some(node.clone()), window, cx));
+    })
+    .expect("open edit tab via ledger");
+    cx.run_until_parked();
+
+    // 面板模式由建面器从 key 解出 (edit), 非调用方注入
+    let mode = cx.update(|cx| {
+        app.read(cx)
+            .tab_entity::<SolutionConfigPanel>(TabKind::SolutionForm, &node, cx)
+            .map(|p| p.read(cx).mode.clone())
+    });
+    assert_eq!(
+        mode,
+        Some(crate::view::solution_config::FormMode::Edit { node }),
+        "建面器按 SOLUTION_NODE_PREFIX 前缀解出 edit 模式"
+    );
+
+    // 渲染: 镜像预填文案 (只读 path 行 + 两 flag), 无 create 的预检行
+    let texts = render_texts(handle, cx);
+    for expect in ["[x] 注册到资产树", "[ ] git 管理", "save"] {
+        assert!(
+            texts.iter().any(|t| t.contains(expect)),
+            "缺 {expect:?}: {texts:?}"
+        );
+    }
+    for absent in ["path not empty", "unique solution", "add solution"] {
+        assert!(
+            !texts.iter().any(|t| t.contains(absent)),
+            "edit 签不得出现 {absent:?}: {texts:?}"
+        );
+    }
+
+    std::fs::remove_dir_all(&ws).ok();
 }

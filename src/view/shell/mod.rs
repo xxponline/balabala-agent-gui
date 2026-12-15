@@ -199,6 +199,15 @@ impl SolutionConfigHost for AppWorkspaceHost {
             .update(cx, |app, cx| app.request_create_solution(path, register, git, cx))
             .ok();
     }
+
+    fn configure_solution(&self, node: &str, register: bool, git: bool, cx: &mut App) {
+        let node = node.to_string();
+        self.app
+            .update(cx, |app, cx| {
+                app.request_configure_solution(node, register, git, cx)
+            })
+            .ok();
+    }
 }
 
 /// change add-missive-service 6.2: `missives` debug section 的宿主窄缝。

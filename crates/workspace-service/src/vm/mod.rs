@@ -62,6 +62,7 @@ impl Workspace {
 }
 
 /// 当前工作区视图（None = 未打开 → 无行）。
+#[derive(Clone)]
 pub struct WsView {
     /// solution 行 — 每个 solution 一个，其下挂自己的 project 行。
     pub solutions: Vec<SolutionRow>,
@@ -70,6 +71,7 @@ pub struct WsView {
 }
 
 /// 一个 Solution 行的渲染数据（拥有值）。
+#[derive(Clone)]
 pub struct SolutionRow {
     /// `solution://<path>` — 命名空间化身份。
     pub id: String,
@@ -86,6 +88,7 @@ pub struct SolutionRow {
 }
 
 /// 一个 project 行的渲染数据（拥有值）。
+#[derive(Clone)]
 pub struct ProjectRow {
     /// project root 绝对路径（事件载荷 / 锚点 id）。
     pub root: String,
@@ -104,6 +107,7 @@ pub struct ProjectRow {
 }
 
 /// 一个 worktree 行的渲染数据（拥有值）。
+#[derive(Clone)]
 pub struct WorktreeRow {
     /// worktree 绝对路径（身份 / 锚点 id；worktree 行用裸路径）。
     pub path: String,
@@ -118,6 +122,7 @@ pub struct WorktreeRow {
 }
 
 /// 一个 agent 行的渲染数据（拥有值）。
+#[derive(Clone)]
 pub struct AgentRow {
     /// 稳定身份（服务分配 SessionId）。
     pub id: SessionId,
@@ -1396,7 +1401,7 @@ mod tests {
         assert!(dom.op(
             ActionInvoke {
                 node: Some(solution_node_id(std::path::Path::new("/gone/proj"))),
-                action_id: crate::contract::ACTION_CONFIGURE_REGISTER.into(),
+                action_id: crate::contract::ACTION_CONFIGURE.into(),
                 args: None,
             },
             "添加 solution".into(),
@@ -1405,7 +1410,7 @@ mod tests {
         let VmEffect::Notice(id, text) = e else { unreachable!() };
         assert_eq!(
             id.as_deref(),
-            Some(crate::contract::ACTION_CONFIGURE_REGISTER),
+            Some(crate::contract::ACTION_CONFIGURE),
             "路由按 id"
         );
         assert!(

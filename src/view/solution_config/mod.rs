@@ -27,26 +27,35 @@ use crate::app::TerminalApp;
 pub use workspace_service::view::solution_config::{
     SOLUTION_CONFIG_TAB_KEY, SolutionConfigPanel,
 };
+/// edit/create 模式枚举 — 仅测试断言面消费 (panel_tests); 生产路径由
+/// 建面器按 key 前缀分派, 不碰该类型。
+#[cfg(test)]
+pub use workspace_service::view::solution_config::FormMode;
 
 impl TerminalApp {
-    /// 左槽 add-solution 入口的目标动作（specs/center-tabs delta: 打开应用内
-    /// 表单签, 不再弹系统 picker）。dedup 命中 → select 既有签 + 焦点回交
-    /// （单实例）；未命中 → 建签尾插（console 恒 index 0）。
-    pub fn open_solution_config_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // task 3.5 (D8): 账本单入口; "打开即清陈错" 保留在**新开**臂
-        // (同今 create-only 语义: 已开再点 = select, 不清错)。
-        let fresh = !self.tab_open(
-            crate::vm::tabs::TabKind::SolutionForm,
-            SOLUTION_CONFIG_TAB_KEY,
-            cx,
-        );
-        self.open_tab(
-            crate::vm::tabs::TabKind::SolutionForm,
-            SOLUTION_CONFIG_TAB_KEY.to_string(),
-            window,
-            cx,
-        );
-        if fresh {
+    /// 左槽 add-solution 入口 / solution 行「配置…」的目标动作
+    /// （specs/center-tabs delta: 打开应用内表单签, 不再弹系统 picker）。
+    ///
+    /// `node = None` → create 表单（固定 key `SOLUTION_CONFIG_TAB_KEY`）;
+    /// `node = Some(id)` → 该 solution 的 edit 签（key = 节点 id 逐字,
+    /// change solution-config-panel D2 两个 key 命名空间）。dedup 命中 →
+    /// select 既有签 + 焦点回交（单实例）；未命中 → 建签尾插（console
+    /// 恒 index 0）。
+    pub fn open_solution_config_tab(
+        &mut self,
+        node: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = node
+            .clone()
+            .unwrap_or_else(|| SOLUTION_CONFIG_TAB_KEY.to_string());
+        // task 3.5 (D8): 账本单入口; "打开即清陈错" 保留在**新开**臂的
+        // create 签 (同今 create-only 语义: 已开再点 = select, 不清错;
+        // edit 签不写 form_error, design D8 — 不清)。
+        let fresh = !self.tab_open(crate::vm::tabs::TabKind::SolutionForm, &key, cx);
+        self.open_tab(crate::vm::tabs::TabKind::SolutionForm, key, window, cx);
+        if fresh && node.is_none() {
             // 陈错不跨签存续 (同今) —— 乐观态已随 task 5.2 迁入域 VM
             // (3.1 起住 WorkspaceVM)。
             // task 5.4: 经注入句柄写, 本文件不再触服务门面。

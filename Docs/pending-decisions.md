@@ -15,7 +15,7 @@
 runner 排队 15 分钟会 `cancelled`（不是 clippy 红）的先例；② "clippy 豁免
 看编译单元不看文件名"的双条件真值表。需要时重查 `git log -S` 或上游文档。
 
-文件只留**真正待决**的 13 节。
+文件只留**真正待决**的 14 节。
 
 最近一次对齐: 2026-11-30 (change `embed-gpui-agent-terminal` 落地后) ——
 渲染层换代波及节逐节重写/改述, 受影响条款对照 `openspec/specs/agent-shell`。
@@ -291,6 +291,36 @@ agent sessions SHALL NOT be persisted"。
   会话恢复能力 (`/resume`)
 - 写失败红条 / 保留非本区段条款 (workspace-management 已有) 对新字段同样
   适用
+
+## solution 重命名/移动 (配置签 path 只读的根因)
+
+**状态**: 挂账 (2026-12-14, change `solution-config-panel` 落地时记下;
+specs/project-model "Solution path is an identity, not an editable field"
+的只读场景指向本条)。
+
+**当前选择**: 配置签 (edit 模式) 的 path **只读** —— path 是 solution 的
+**身份** (`SolutionItem.path` / `solution://<path>` 节点 id / `SolutionRow.id`
+三者同源), 不是字段; 重命名/移动在本能力范围外。
+
+**为什么仍是这个选择**: 改一个 path 牵动的不只是一行配置 ——
+1. **服务侧要新 action**: 现有 `create`/`configure` 都不改 path, 需要一个
+   rename/move 动作 (且要定语义: 目标存在/跨盘/符号链接各支);
+2. **tab key 迁移**: edit 签的 dedup key = 节点 id 逐字 (design D2),
+   path 一改旧签的 key 就成了陈旧身份 — 要么迁移 key, 要么关签重开
+   (design.md Risks "Stale key after external file edit" 同源问题);
+3. **折叠集跟丢**: `Workspace.collapsed_solutions` 的键也是
+   `solution://<path>` (vm/mod.rs), 改 path 后旧行折叠态丢失。
+
+三件都没做, 与其半吊子不如明确只读 —— 所以 path 在配置签是身份而非字段。
+
+**未来需要重新评估的信号**:
+- 用户抱怨 "solution 建完目录就改不了名/挪不了位置"
+- 需要把 solution 从暂存目录移进正式仓
+
+**要做的事 (若立项)**:
+- spec delta: project-model 的只读 requirement 开例外 (或新增 rename 需求)
+- 服务: 新 action + 目标校验 (与 create 的 unique 预检同源)
+- 视图: edit 签 key 迁移 (或关签重开) + 折叠集键迁移
 
 ## IME preedit 在终端里的预览
 

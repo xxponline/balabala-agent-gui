@@ -36,12 +36,13 @@
 //!
 //! | 状态位置 | 归属 | 例子 | 结果 |
 //! |---|---|---|---|
-//! | **能力在视图**（剪贴板、OS 集成） | [`ExecutedBy::View`] | 复制路径、在 Finder 显示 | 视图本地执行，**不发 invoke** |
-//! | **状态在服务**（配置、落盘） | [`ExecutedBy::Service`] | 注册到资产树、git 管理 | 视图发 invoke，服务执行并回执 |
+//! | **能力在视图**（剪贴板、OS 集成、开应用内 tab） | [`ExecutedBy::View`] | 复制路径、在 Finder 显示、solution 行「配置…」 | 视图本地执行，**不发 invoke** |
+//! | **状态在服务**（配置、落盘） | [`ExecutedBy::Service`] | 拉取、推送、删除 worktree | 视图发 invoke，服务执行并回执 |
 //!
 //! [`ExecutedBy`] **必须显式标注、无缺省值** —— 缺省会让"忘标"静默降级：
 //! 资产动作忘标会把剪贴板动作送进总线（服务在后台线程够不着 GPUI）；
-//! solution 动作忘标会让配置绕过服务、**绕过写入口单点**（design D6）。
+//! solution 动作忘标会让开 tab 的「配置…」带上 invoke（change
+//! solution-config-panel D3：服务无事可执行，发了就是空转消息）。
 //!
 //! 判据的落点：[`contract::view_row_actions`]（服务声明的两条 View 动作）、
 //! [`view`]（菜单从 `node.actions` 派生、效果在面板内落地 —— 全程 0 条
