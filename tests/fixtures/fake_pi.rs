@@ -84,6 +84,12 @@ fn rpc_main() {
         let token = std::env::var("PI_SHELL_TOOL_BRIDGE_TOKEN").unwrap_or_default();
         let _ = std::fs::write(cwd.join("bridge-env.txt"), format!("{addr}|{token}"));
     }
+    // spawn 环境取证 (change fix-agent-spawn-path): 标记存在 = 把子进程
+    // 实收 PATH 落盘 (path-env.txt) —— 时序保证同上 (探活应答前已落盘)。
+    if cwd.join("rpc-env-dump").exists() {
+        let path = std::env::var("PATH").unwrap_or_default();
+        let _ = std::fs::write(cwd.join("path-env.txt"), path);
+    }
     if mode == "restore" || mode == "selection" {
         // 原 `echo $$ > pi.pid`（进程未重启判据：会话内稳定、重启变值）
         let _ = std::fs::write(cwd.join("pi.pid"), std::process::id().to_string());

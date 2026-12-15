@@ -546,3 +546,31 @@ window not found → 无后续"; 无 panic、无 DiagnosticReports 崩溃报告�
 - 本仓自己再注一份信任报告: 要复刻 pi 的判定链（资源探测 / trust.json 最近
   祖先 / defaultProjectTrust / 进程缓存），上游 trust.ts 的注释已明说这条
   弯路不值得走
+
+## 上游探活报错应带子进程 stderr 尾部 (pi-shell-rs)
+
+**状态**: 挂账 (2026-12-15, change `fix-agent-spawn-path` 4.1 另册; 不阻塞
+该 change —— 环境缺损本体已修, 本条只关"下次类似故障好不好查")。
+
+**当前选择**: 不修。探活失败的错误面由上游 `pi-shell-rs` (pin rev
+a39907a) 构造 —— `pi 探活失败 (get_state): transport: stdout closed`,
+真实死因 (`env: node: No such file or directory`) 在子进程 stderr 里被吞。
+本次打包 app 无法启动的排障因此绕了远路 (靠 `env -i` 手工复现才定位)。
+
+**为什么只能上游修**: stderr 读取通道 (`Transport::stderr`) 与探活错误
+路径都在上游 `rpc/process.rs` / `gpui_agent/actor.rs`；本仓拿到的 `Err`
+已是成型字符串, 无从补尾。改动面 = 上游把探活失败时 drain 的 stderr
+尾部 (末 2-3 行) 拼进 `ClientError`, 一行 map_err 的事。
+
+**未来需要重新评估的信号**:
+- 上游换 pin (换 pin 时顺手提 PR/issue 即可, 成本一次性)
+- 再出现一次"报错信息与真因无关"的排障 (两次即值得催上游)
+
+**要做的事 (上游修后)**:
+- 换 pin 到带 stderr 尾部的 rev, 全量回归
+- 视情况在建会话失败的红条/notice 里透出尾部 (今日 notice 只点名 bin 路径)
+
+**备选方案**:
+- 本仓自行 spawn 替代上游 Transport: 改动面大, 且与"会话所有权在上游"的
+  结构相悖
+- 本仓自行 drain stderr 旁路取证: 会与上游读取端抢通道, 双读者丢数据

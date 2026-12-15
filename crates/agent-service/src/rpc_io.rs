@@ -74,8 +74,12 @@ impl RpcSessionIo {
     /// spawn 时的主订阅接收端，无人消费、扇出逐条积压（无界）；废弃后
     /// 该接收端即死，下次扇出自动剔除，服务不持任何数据面接收端
     /// （无第二订阅方）。上游契约见 `RpcSession::discard_events`。
+    ///
+    /// change fix-agent-spawn-path（spec `agent-spawn-env`）：spawn 前
+    /// 过 `launch_env::augment` 补 PATH（与桥形态同待遇）。
     pub fn spawn_with_bin(bin: &str, cwd: &Path, trust: LaunchTrust) -> Result<Self, String> {
-        let mut session = RpcSession::spawn(bin, &launch_tail(trust), Some(cwd))?;
+        let env = crate::launch_env::augment(bin);
+        let mut session = RpcSession::spawn_with_env(bin, &launch_tail(trust), Some(cwd), &env)?;
         session.discard_events();
         Ok(Self {
             session: Mutex::new(session),
@@ -108,6 +112,9 @@ impl RpcSessionIo {
     /// 在每次 spawn 时读共享句柄算出 bin 再调本入口 —— 解析与优先序文档
     /// 见 `balabala-agent-gui` 的 `vm::settings::resolve_agent_bin` 与
     /// `vm::spawn_pi_session`。本函数只负责用给定 bin 起进程 + 装桥。
+    ///
+    /// change fix-agent-spawn-path（spec `agent-spawn-env`）：env = 桥 env
+    /// + `launch_env::augment(bin)`（PATH 补全追加在桥后）。
     pub fn spawn_with_bridge_and_bin(
         bin: &str,
         cwd: &Path,
@@ -122,7 +129,9 @@ impl RpcSessionIo {
         // 桥 args 在前、启动尾部在后（design D6：保住 argv 取证断言的语义）。
         let mut args = bridge.args.clone();
         args.extend(launch_tail(trust));
-        let mut session = RpcSession::spawn_with_env(bin, &args, Some(cwd), &bridge.env)
+        let mut env = bridge.env.clone();
+        env.extend(crate::launch_env::augment(bin));
+        let mut session = RpcSession::spawn_with_env(bin, &args, Some(cwd), &env)
             .map_err(|e| format!("无法启动 pi ({bin}): {e}"))?;
         session.discard_events();
         Ok(Self {

@@ -31,6 +31,8 @@
 pub mod contract;
 // embed-gpui-agent-terminal task 2.2: attach 配对身份 (design D4)
 pub mod pairing;
+// change fix-agent-spawn-path: spawn 环境装配 (PATH 补全; spec agent-spawn-env)
+pub mod launch_env;
 // embed-gpui-agent-terminal task 2.4: RpcSession 后端 (design D2)
 pub mod rpc_io;
 pub mod service;
