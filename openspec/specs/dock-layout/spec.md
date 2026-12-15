@@ -30,8 +30,8 @@ the same step.
 ### Requirement: Left dock is not closable
 
 The system SHALL NOT offer any control that closes or hides the left dock, so
-the left slot's controls (`[+ agent]`, close buttons, add-solution action)
-remain reachable at all times.
+the left slot's controls (row context menus, session close buttons,
+add-solution action) remain reachable at all times.
 
 #### Scenario: No close affordance on left dock
 
