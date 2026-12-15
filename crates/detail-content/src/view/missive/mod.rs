@@ -24,7 +24,7 @@ mod ack_questions;
 mod ask_questions;
 mod default;
 
-use gpui_kit::base::TestTextExt;
+use gpui_kit::base::{Scrollbar, TestTextExt};
 use gpui_kit::base::dock::PanelEvent;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::dock::BasePanel;
@@ -32,8 +32,8 @@ use gpui_kit::component::dock::Panel as ComponentPanel;
 use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, Focusable, FocusHandle,
-    InteractiveElement, IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement,
-    Styled, Subscription, TestSupportExt, Window, div, px,
+    InteractiveElement, IntoElement, ParentElement, Pixels, Point, Render, ScrollHandle,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, TestSupportExt, Window, div, px,
 };
 
 use crate::view::common;
@@ -65,6 +65,8 @@ pub struct MissiveChainView {
     last_form_target: Option<i64>,
     /// 表单组包错误（空题点名等；换目标即清，成功提交即清）。
     ask_form_error: Option<String>,
+    /// 链体滚动句柄（design D4：滚动条 overlay 的视口/偏移来源）。
+    chain_scroll: ScrollHandle,
     /// 唤醒任务（实体 drop 即取消）。
     _wake: gpui_kit::Task<()>,
 }
@@ -90,6 +92,7 @@ impl MissiveChainView {
             form_inputs: HashMap::new(),
             last_form_target: None,
             ask_form_error: None,
+            chain_scroll: ScrollHandle::new(),
             _wake: wake,
         }
     }
@@ -162,6 +165,12 @@ impl MissiveChainView {
             .get(&(target, ix))
             .map(|input| input.read(cx).value().to_string())
             .unwrap_or_default()
+    }
+
+    /// 测试缝：链体滚动读口（offset = 当前偏移；max_offset = 滚动条
+    /// 范围 —— `0` 即不超高、不显示滚动条，design D4）。
+    pub fn chain_scroll_state(&self) -> (Point<Pixels>, Point<Pixels>) {
+        (self.chain_scroll.offset(), self.chain_scroll.max_offset())
     }
 
     /// 回答框（spec: The chain viewer offers an answer box / single-flight）：
@@ -455,13 +464,21 @@ impl Render for MissiveChainView {
                     detail: self.detail.clone(),
                     error: self.ask_form_error.clone(),
                 });
+                // design D2：`missives-list` 同款滚动模式 —— 链体超 pane
+                // 高度时可垂直滚到链尾（spec: Chain content beyond the pane
+                // height is scrollable）；loading / error 是 pane 直接子元素，
+                // 不落此滚动区（spec: Loading and error pages stay fixed）。
                 div()
                     .id("missive-chain-body")
                     .test_support()
                     .w_full()
                     .flex()
                     .flex_1()
+                    .min_h(px(0.)) // flex 子项 min-height auto 会撑开父级
                     .flex_col()
+                    .overflow_y_scroll()
+                    // design D4：滚动条的偏移/范围来源（句柄住视图）
+                    .track_scroll(&self.chain_scroll)
                     .children(chain.iter().enumerate().flat_map(|(ix, m)| {
                         // 成员间分割线（spec: Chain members are visually
                         // separated；首个成员前不画）。
@@ -493,10 +510,24 @@ impl Render for MissiveChainView {
             // focus 走它 —— md 同款；无 editor 时键盘路由到面板）
             .track_focus(&self.focus)
             .size_full()
+            // 滚动条 overlay 的定位上下文（design D4）
+            .relative()
             .flex()
             .flex_col()
             .bg(cx.theme().background)
             .child(body)
+            // 可见滚动条：仅 Ready 链体叠（loading / error 不落滚动区 ——
+            // spec: Loading and error pages stay fixed）；内容不超高时
+            // `Scrollbar` 自身跳过绘制，短链自然无滚动条。
+            .children((!matches!(&state, EntryState::Loading { .. } | EntryState::Failed { .. })).then(|| {
+                div()
+                    .id("missive-chain-scrollbar")
+                    .test_support()
+                    .absolute()
+                    .inset_0()
+                    .child(Scrollbar::vertical(&self.chain_scroll).viewport_from_layout())
+                    .into_any_element()
+            }))
             .into_any_element()
     }
 }

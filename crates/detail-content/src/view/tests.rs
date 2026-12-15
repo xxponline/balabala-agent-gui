@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
-    AnyWindowHandle, AppContext, Bounds, Entity, Focusable, Point, TestAppContext, WindowBounds,
-    WindowOptions, px, size,
+    AnyWindowHandle, AppContext, Bounds, Entity, Focusable, Pixels, Point, ScrollDelta,
+    TestAppContext, WindowBounds, WindowOptions, point, px, size,
 };
 
 use super::md::{MdView, ToggleMdView, ViewMode};
@@ -1287,6 +1287,225 @@ fn chain_title_lands_head_title_after_chain(cx: &mut TestAppContext) {
     let _ = render_texts(handle, &view, cx);
     let landed = cx.update(|cx| view.read(cx).title.clone());
     assert_eq!(landed.as_ref(), "链头标题", "标题 = 链头标题");
+}
+
+// ================= add-missive-chain-scroll: 链体滚动 =================
+
+/// 读元素末帧 bounds（`find` 收含不可见注册 —— 滚出视野的成员也能读）。
+fn bounds_of(handle: AnyWindowHandle, id: String, cx: &mut TestAppContext) -> Bounds<Pixels> {
+    cx.update_window(handle, move |_, window, _| window.find(id).bounds())
+        .expect("read bounds")
+}
+
+/// bounds 是否整块落在 pane 内（原点与右下角都不越界）。
+fn inside(pane: Bounds<Pixels>, b: Bounds<Pixels>) -> bool {
+    b.origin.y >= pane.origin.y
+        && b.origin.x >= pane.origin.x
+        && b.origin.y + b.size.height <= pane.origin.y + pane.size.height
+        && b.origin.x + b.size.width <= pane.origin.x + pane.size.width
+}
+
+/// add-missive-chain-scroll 2.1: 超高链体滚到链尾 —— 滚动前链尾成员 /
+/// 回答框 bounds 落在 pane 之外，滚到底后进入 pane，显示内容不变
+/// （spec: Chain content beyond the pane height is scrollable）。
+#[gpui_kit::test]
+fn chain_body_scrolls_to_tail(cx: &mut TestAppContext) {
+    // 八个 default 成员撑高链体（600px pane 装不下）+ 链尾回答框。
+    let owned: Vec<(String, MissiveType, String)> = (0..8)
+        .map(|i| {
+            (
+                format!("滚动成员 {i}"),
+                MissiveType::Default,
+                format!("滚动成员 {i} 的正文：一段用于撑高链体的示例文本，用来钉滚动位移。"),
+            )
+        })
+        .collect();
+    let members: Vec<(&str, MissiveType, &str)> = owned
+        .iter()
+        .map(|(t, k, c)| (t.as_str(), *k, c.as_str()))
+        .collect();
+    let (detail, _ws, ids) = typed_chain(&members);
+    let anchor = ids[0];
+    let (handle, view) = open_chain_panel(cx, anchor, detail.clone());
+    detail.open_missive(anchor);
+    assert!(
+        wait_chain_state(cx, &detail, anchor, |s| matches!(s, EntryState::Ready)),
+        "链落地"
+    );
+    let _ = render_texts(handle, &view, cx);
+
+    let tail = format!("missive-node-{}", ids[ids.len() - 1]);
+    let pane = bounds_of(handle, "missive-chain-pane".into(), cx);
+    // 滚动条 overlay（design D4）：铺满 pane，轨道贴右缘。
+    let overlay = bounds_of(handle, "missive-chain-scrollbar".into(), cx);
+    assert_eq!(overlay, pane, "滚动条 overlay 铺满 pane");
+    let (offset0, max0) = cx.update(|cx| view.read(cx).chain_scroll_state());
+    assert_eq!(offset0.y, px(0.), "初始在顶部");
+    assert!(
+        max0.y > px(0.),
+        "超高链有滚动范围 → 滚动条会显示: max_offset={max0:?}"
+    );
+    let pane_bottom = pane.origin.y + pane.size.height;
+    let tail_before = bounds_of(handle, tail.clone(), cx);
+    let answer_before = bounds_of(handle, "answer-box".into(), cx);
+    assert!(
+        tail_before.origin.y >= pane_bottom,
+        "滚动前链尾成员在 pane 之外: tail={tail_before:?} pane={pane:?}"
+    );
+    assert!(
+        answer_before.origin.y >= pane_bottom,
+        "滚动前回答框在 pane 之外: answer={answer_before:?} pane={pane:?}"
+    );
+
+    // 滚轮滚到底（链尾与回答框可滚入视野）。
+    cx.update_window(handle, |_, window, cx| {
+        window.scroll(
+            "missive-chain-body",
+            ScrollDelta::Pixels(point(px(0.), px(-4000.))),
+            cx,
+        );
+    })
+    .expect("scroll chain body");
+
+    let pane_after = bounds_of(handle, "missive-chain-pane".into(), cx);
+    assert_eq!(pane_after, pane, "滚动只改可见部分，pane 不动");
+    let tail_after = bounds_of(handle, tail, cx);
+    let answer_after = bounds_of(handle, "answer-box".into(), cx);
+    assert!(
+        inside(pane, tail_after),
+        "滚动后链尾成员进入 pane: tail={tail_after:?} pane={pane:?}"
+    );
+    assert!(
+        inside(pane, answer_after),
+        "滚动后回答框进入 pane: answer={answer_after:?} pane={pane:?}"
+    );
+    let (offset1, max1) = cx.update(|cx| view.read(cx).chain_scroll_state());
+    assert!(
+        offset1.y < px(0.),
+        "滚动后偏移为负 → 滚动条 thumb 跟随: offset={offset1:?}"
+    );
+    assert!(max1.y > px(0.), "滚动范围仍在: max_offset={max1:?}");
+    // 显示内容不变（spec scenario: the displayed chain content is unchanged）。
+    let texts = render_texts(handle, &view, cx);
+    for t in ["滚动成员 0", "滚动成员 7"] {
+        assert!(
+            texts.iter().any(|x| x.contains(t)),
+            "内容 {t} 在场: {texts:?}"
+        );
+    }
+    assert!(
+        texts.iter().any(|x| x.contains("回答此问")),
+        "回答框仍渲染: {texts:?}"
+    );
+}
+
+/// add-missive-chain-scroll 2.2: 短链完整显示无需滚动 —— 回答框 bounds
+/// 在 pane 内，内容不超高时滚动零位移（spec scenario: A fitting chain
+/// displays in full）。
+#[gpui_kit::test]
+fn fitting_chain_shows_whole_chain_without_scrolling(cx: &mut TestAppContext) {
+    let (detail, _ws, ids) = test_detail_chain(); // 三成员 + 链尾回答框
+    let anchor = ids.mid;
+    let (handle, view) = open_chain_panel(cx, anchor, detail.clone());
+    detail.open_missive(anchor);
+    assert!(
+        wait_chain_state(cx, &detail, anchor, |s| matches!(s, EntryState::Ready)),
+        "链落地"
+    );
+    let _ = render_texts(handle, &view, cx);
+
+    let pane = bounds_of(handle, "missive-chain-pane".into(), cx);
+    let head_before = bounds_of(handle, format!("missive-node-{}", ids.head), cx);
+    let (offset0, max0) = cx.update(|cx| view.read(cx).chain_scroll_state());
+    assert_eq!(offset0.y, px(0.), "初始在顶部");
+    assert!(
+        max0.y == px(0.),
+        "短链无滚动范围 → 不显示滚动条: max_offset={max0:?}"
+    );
+    assert!(
+        inside(pane, head_before),
+        "短链首成员本就在 pane 内: head={head_before:?} pane={pane:?}"
+    );
+
+    cx.update_window(handle, |_, window, cx| {
+        window.scroll(
+            "missive-chain-body",
+            ScrollDelta::Pixels(point(px(0.), px(-4000.))),
+            cx,
+        );
+    })
+    .expect("scroll fitting chain body");
+
+    let answer = bounds_of(handle, "answer-box".into(), cx);
+    assert!(
+        inside(pane, answer),
+        "回答框完整在 pane 内: answer={answer:?} pane={pane:?}"
+    );
+    let head_after = bounds_of(handle, format!("missive-node-{}", ids.head), cx);
+    assert_eq!(head_before, head_after, "不超高 → 滚动零位移");
+    let (offset1, max1) = cx.update(|cx| view.read(cx).chain_scroll_state());
+    assert_eq!(offset1.y, px(0.), "不超高 → 滚不动");
+    assert_eq!(max1.y, px(0.), "滚动范围恒为 0 → 滚动条不显示");
+}
+
+/// add-missive-chain-scroll 2.2: Loading / Failed 页仍填满 pane 且不随
+/// 滚动移动（spec scenario: Loading and error pages stay fixed）。
+#[gpui_kit::test]
+fn loading_and_failed_pages_stay_fixed(cx: &mut TestAppContext) {
+    // Loading：entry 缺位 → 防御渲染 Loading 页。
+    let detail = test_detail();
+    let (handle, view) = open_chain_panel(cx, 42, detail);
+    cx.executor().advance_clock(Duration::from_millis(200));
+    cx.run_until_parked();
+    let _ = render_texts(handle, &view, cx);
+    let pane = bounds_of(handle, "missive-chain-pane".into(), cx);
+    let loading = bounds_of(handle, "detail-loading".into(), cx);
+    assert_eq!(loading, pane, "Loading 页填满 pane");
+    let has_scrollbar = cx
+        .update_window(handle, |_, window, _| {
+            window.try_find("missive-chain-scrollbar").is_some()
+        })
+        .expect("read window");
+    assert!(!has_scrollbar, "Loading 页不叠滚动条 overlay");
+    cx.update_window(handle, |_, window, cx| {
+        window.scroll(
+            "missive-chain-pane",
+            ScrollDelta::Pixels(point(px(0.), px(-4000.))),
+            cx,
+        );
+    })
+    .expect("scroll loading page");
+    let loading_after = bounds_of(handle, "detail-loading".into(), cx);
+    assert_eq!(loading_after, pane, "Loading 页不随滚动移动");
+
+    // Failed：书信服务缺位 → 错误页点名原因。
+    let detail = test_detail();
+    let (handle, view) = open_chain_panel(cx, 7, detail.clone());
+    detail.open_missive(7);
+    assert!(
+        wait_chain_state(cx, &detail, 7, |s| matches!(s, EntryState::Failed { .. })),
+        "必须落 Failed"
+    );
+    let _ = render_texts(handle, &view, cx);
+    let pane = bounds_of(handle, "missive-chain-pane".into(), cx);
+    let error = bounds_of(handle, "detail-error".into(), cx);
+    assert_eq!(error, pane, "错误页填满 pane");
+    let has_scrollbar = cx
+        .update_window(handle, |_, window, _| {
+            window.try_find("missive-chain-scrollbar").is_some()
+        })
+        .expect("read window");
+    assert!(!has_scrollbar, "Failed 页不叠滚动条 overlay");
+    cx.update_window(handle, |_, window, cx| {
+        window.scroll(
+            "missive-chain-pane",
+            ScrollDelta::Pixels(point(px(0.), px(-4000.))),
+            cx,
+        );
+    })
+    .expect("scroll error page");
+    let error_after = bounds_of(handle, "detail-error".into(), cx);
+    assert_eq!(error_after, pane, "错误页不随滚动移动");
 }
 
 
