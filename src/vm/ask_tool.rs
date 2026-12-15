@@ -7,6 +7,9 @@
 //! `SessionInfo` 重建同一串再 `==`，分隔符内容不参与判定；只有展示
 //! （红条点名会话）才在最后一处分段取 `name`。
 //!
+//! 构造点本身在 `contracts::shared`（change `add-handoff-to-implement`
+//! design D4：agent-service 的 `QueryAgents` 同串），本模块 re-export。
+//!
 //! spec 锚（agent-ask）: dead-session 边界要求点名会话 —— 展示分段即此用。
 
 use agent_service::contract::SessionInfo;
@@ -18,21 +21,14 @@ use missive_service::service::MissiveService;
 use pi_shell_rs::rpc::bridge::ToolSpec;
 use pi_shell_rs::rpc::{ToolExecResult, ToolExecutor};
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// 复合分隔符（UNIT SEPARATOR, U+001F）：路径与会话名理论可含任意字符，
-/// 路由不依赖它可分；展示取**最后**一段（`name` 不含它）。
-pub const ID_SEPARATOR: char = '\u{1f}';
-
-/// 构造复合身份：`<project_root><SEP><name>`（design D8 唯一构造点）。
-///
-/// 输入: root — 会话容器根; name — 容器内会话名
-/// 输出: 复合串（服务侧视为不透明）
-pub fn composite_id(root: &Path, name: &str) -> String {
-    format!("{}{}{}", root.to_string_lossy(), ID_SEPARATOR, name)
-}
+/// 复合身份词汇（change `add-handoff-to-implement` design D4：构造点升
+/// `contracts::shared` —— agent-service 的 `QueryAgents` 必须产出与书信
+/// `from.id` 同串的复合标识）。本路径继续可用，全仓既有 use 零改写。
+pub use contracts::shared::{ID_SEPARATOR, composite_id};
 
 /// 按复合身份找归属会话（**重建比较**，从不拆串判定）。
 ///
@@ -58,6 +54,11 @@ pub fn display_name(from_id: &str) -> &str {
 
 /// `ask_user` 工具名（design D2）：不撞 pi 内置、不带 `mcp__` 前缀。
 pub const ASK_USER: &str = "ask_user";
+
+/// `handoff_to_implement` 工具名（change add-handoff-to-implement design
+/// D2）：与书信体裁 wire 名同词 —— 保留名拒绝面同款检查（不撞内置、
+/// 不带 `mcp__` 前缀）。
+pub const HANDOFF: &str = "handoff_to_implement";
 
 /// `ask_user` 的模型可见面（change add-structured-ask-questions design D5）：
 /// 参数 = 结构化载荷 `{title, context?, questions[{index?, title, content,
@@ -109,6 +110,34 @@ pub fn ask_user_spec() -> ToolSpec {
     }
 }
 
+/// `handoff_to_implement` 的模型可见面（change add-handoff-to-implement
+/// design D2）：参数 = `{title, content}` 双参（content = 平铺 md 任务书），
+/// **一句话描述、无 prompt 面**（`prompt_snippet` / `prompt_guidelines`
+/// 均不给）—— 调用由使用者的 Skill 在项目工作流中显式驱动，不靠模型
+/// 自发（spec: minimal description / invoked explicitly by user-authored
+/// skills）。
+///
+/// 输入: 无
+/// 输出: 名字/描述/参数 schema 齐全、无 prompt 面的 [`ToolSpec`]
+pub fn handoff_spec() -> ToolSpec {
+    ToolSpec {
+        name: HANDOFF.to_string(),
+        label: Some("移交实现工作".to_string()),
+        description: "把一块实现工作写成任务书信交给操作者，会话随即空闲等待转发。title 是一句话标题；content 是平铺 markdown 任务描述。".to_string(),
+        parameters: json!({
+            "type": "object",
+            "properties": {
+                "title": {"type": "string", "description": "任务标题（一句话）"},
+                "content": {"type": "string", "description": "任务描述（平铺 markdown）"}
+            },
+            "required": ["title", "content"],
+            "additionalProperties": false
+        }),
+        prompt_snippet: None,
+        prompt_guidelines: None,
+    }
+}
+
 /// 操作者侧不透明 id（design D5；回答 missive 的 from 同用）。
 pub const OPERATOR_ID: &str = "operator";
 
@@ -125,20 +154,32 @@ pub struct AskContext {
     pub ask_timeout: Duration,
     /// 截止等待所依的运行时（`Handle::block_on` + `tokio::time`）。
     pub runtime: tokio::runtime::Handle,
+    /// 归属解析口（change add-handoff-to-implement design D3/D10 晚绑定）：
+    /// 会话 root → 属主 project 节点 id；`None`（未装填）或解析不到 →
+    /// 退回 `project_node_id(root)` 现口径。
+    pub owner: Option<OwnerResolver>,
 }
 
-/// 构造注入桥的执行器（design D4/D5）：清单 = [`ask_user_spec`]，
-/// 执行 = 本闭包；每次调用一个桥线程，同步阻塞到回执/截止。
+/// 归属解析口：会话 root → 属主 project 节点 id（`project://<根>`）。
+/// 实现住宿主侧（读 workspace 域快照 → `project_scope`），服务不认树。
+pub type OwnerResolver = Arc<dyn Fn(&std::path::Path) -> Option<String> + Send + Sync>;
+
+/// 归属解析口的**晚绑定槽**（design D3：agent 工厂先于 workspace 域建，
+/// bootstrap 在 workspace 域就绪后 `set` 一次；工厂/执行器只持槽）。
+pub type OwnerSlot = Arc<std::sync::OnceLock<OwnerResolver>>;
+
+/// 构造注入桥的执行器（design D4/D5；change add-handoff-to-implement
+/// design D2 扩为双工具）：清单 = [`ask_user_spec`] + [`handoff_spec`]，
+/// 执行 = 本闭包按名分派；每次调用一个桥线程，同步阻塞到回执/截止。
 ///
 /// 输入: ctx — 会话上下文（工厂侧组装）
 /// 输出: 交 `ToolInjection` 的 [`ToolExecutor`]
-pub fn ask_user_executor(ctx: AskContext) -> ToolExecutor {
-    Arc::new(move |name, args| {
-        if name != ASK_USER {
-            // 桥侧已按清单拦截；防御臂与上游 message_box 同款。
-            return ToolExecResult::error(format!("unknown tool: {name}"));
-        }
-        execute_ask(&ctx, args)
+pub fn session_tool_executor(ctx: AskContext) -> ToolExecutor {
+    Arc::new(move |name, args| match name {
+        ASK_USER => execute_ask(&ctx, args),
+        HANDOFF => execute_handoff(&ctx, args),
+        // 桥侧已按清单拦截；防御臂与上游 message_box 同款。
+        other => ToolExecResult::error(format!("unknown tool: {other}")),
     })
 }
 
@@ -215,6 +256,23 @@ fn execute_ask(ctx: &AskContext, args: Value) -> ToolExecResult {
     };
     raw["content"] = Value::String(content_text);
     raw["type"] = json!("ask_questions");
+    // 宿主身份后覆盖（project 不填 —— ask 现状；handoff 见 execute_handoff）。
+    host_overrides(ctx, &mut raw, Value::Null);
+    match submit_create(ctx, raw) {
+        Ok(id) => ToolExecResult::ok(format!(
+            "已创建书信 #{id}，等待操作者回答（会话将暂停）"
+        ))
+        .with_terminate(),
+        Err(message) => ToolExecResult::error(message),
+    }
+}
+
+/// 宿主身份**后覆盖**（design D3：不信入站的 from/to/会话对/前驱）。
+///
+/// 输入: ctx — 会话上下文; raw — 待提交的 CreateReq JSON（原地改写）;
+///       project — 归属 project 节点 id（ask = `Null` 不填，handoff =
+///       `project_node_id(root)`，change add-handoff-to-implement D3）
+fn host_overrides(ctx: &AskContext, raw: &mut Value, project: Value) {
     raw["from_session"] = json!(composite_id(&ctx.root, &ctx.name));
     raw["to_session"] = Value::Null;
     raw["from"] = json!({
@@ -224,12 +282,63 @@ fn execute_ask(ctx: &AskContext, args: Value) -> ToolExecResult {
     raw["to"] = json!({ "type": "user", "id": OPERATOR_ID });
     raw["prev"] = Value::Null;
     raw["solution"] = Value::Null;
-    raw["project"] = Value::Null;
+    raw["project"] = project;
+}
+
+/// 单次 `handoff_to_implement` 执行（change add-handoff-to-implement
+/// design D2；spec: A handoff call records one missive / A successful handoff
+/// call ends the turn）。
+///
+/// 双参数当场点名（`title` / `content` 必须是字符串），体裁与身份由宿主
+/// 填：type = `handoff_to_implement`、content 原文照存（平铺 md 不校验）、
+/// `project = project_node_id(root)`、solution 不填。成功 → 报新书信 id +
+/// 交接语 + `terminate` 转 idle；任何失败 → 错误结果、零记录、不
+/// `terminate`（spec: failure leaves the turn to the model）。
+fn execute_handoff(ctx: &AskContext, args: Value) -> ToolExecResult {
+    let mut raw = args;
+    if !raw.is_object() {
+        return ToolExecResult::error("arguments must be a JSON object");
+    }
+    let mut errors: Vec<String> = Vec::new();
+    for field in ["title", "content"] {
+        match raw.get(field) {
+            Some(Value::String(_)) => {}
+            Some(_) => errors.push(format!("{field}: expected string")),
+            None => errors.push(format!("{field}: missing required field")),
+        }
+    }
+    if !errors.is_empty() {
+        return ToolExecResult::error(errors.join("; "));
+    }
+    raw["type"] = json!("handoff_to_implement");
+    // D10 归属归一：能解析到属主 project 就记**属主**（wt 会话造的信也
+    // 说自己属于 project P）；解析口缺位 / 树缺位 / 根不在树里 → 退回
+    // 现口径 `project_node_id(root)`（不静默扩范围）。
+    let project = ctx
+        .owner
+        .as_ref()
+        .and_then(|resolve| resolve(&ctx.root))
+        .unwrap_or_else(|| workspace_service::contract::project_node_id(&ctx.root));
+    host_overrides(ctx, &mut raw, json!(project));
+    match submit_create(ctx, raw) {
+        Ok(id) => ToolExecResult::ok(format!(
+            "已创建交接书信 #{id}，实现工作已移交操作者（会话将暂停，待操作者转发）"
+        ))
+        .with_terminate(),
+        Err(message) => ToolExecResult::error(message),
+    }
+}
+
+/// 提交一次 `Create` 并等回执（截止自持；design D5）。成功 = 新书信 id。
+///
+/// 输入: ctx — 会话上下文; raw — 已填好字段的 CreateReq JSON
+/// 输出: `Ok(id)` 或点名原因的 `Err`（形状错 / 服务不可达 / 超时）
+fn submit_create(ctx: &AskContext, raw: Value) -> Result<i64, String> {
     let request = match ops::parse(KIND_CREATE, &raw.to_string()) {
         Ok(ParsedRequest::Create(req)) => req,
         Ok(_) => {
             // KIND_CREATE 恒派 Create；防御臂不 panic（executor 线程 panic = 模型悬等）。
-            return ToolExecResult::error("internal: create dispatch mismatch");
+            return Err("internal: create dispatch mismatch".to_string());
         }
         Err(fields) => {
             let text = fields
@@ -243,7 +352,7 @@ fn execute_ask(ctx: &AskContext, args: Value) -> ToolExecResult {
                 })
                 .collect::<Vec<_>>()
                 .join("; ");
-            return ToolExecResult::error(text);
+            return Err(text);
         }
     };
 
@@ -254,7 +363,7 @@ fn execute_ask(ctx: &AskContext, args: Value) -> ToolExecResult {
     };
     if ctx.missive.tell(call).try_send().is_err() {
         // 邮箱满 / actor 已停 —— 立即失败，不进截止等待。
-        return ToolExecResult::error("missive service unreachable (mailbox full or stopped)");
+        return Err("missive service unreachable (mailbox full or stopped)".to_string());
     }
     // 截止等待（design D5：无截止 = 服务挂起时模型永远拿不到结果）。
     // timeout 必须在 async block 内构造 —— 与 `rt.block_on(sleep(..))`
@@ -263,19 +372,11 @@ fn execute_ask(ctx: &AskContext, args: Value) -> ToolExecResult {
         tokio::time::timeout(ctx.ask_timeout, rx).await
     });
     match outcome {
-        Ok(Ok(Ok(snapshot))) => match newest_id(&snapshot) {
-            Some(id) => ToolExecResult::ok(format!(
-                "已创建书信 #{id}，等待操作者回答（会话将暂停）"
-            ))
-            .with_terminate(),
-            None => {
-                // 契约上不可能（发布快照必含刚落地的书信）；不 panic，如实报错。
-                ToolExecResult::error("created, but published snapshot carries no missive")
-            }
-        },
-        Ok(Ok(Err(e))) => ToolExecResult::error(e.to_string()),
-        Ok(Err(_)) => ToolExecResult::error("missive service stopped"),
-        Err(_) => ToolExecResult::error("missive operation timed out"),
+        Ok(Ok(Ok(snapshot))) => newest_id(&snapshot)
+            .ok_or_else(|| "created, but published snapshot carries no missive".to_string()),
+        Ok(Ok(Err(e))) => Err(e.to_string()),
+        Ok(Err(_)) => Err("missive service stopped".to_string()),
+        Err(_) => Err("missive operation timed out".to_string()),
     }
 }
 
@@ -293,6 +394,7 @@ pub fn newest_id(snapshot: &MissiveSnapshot) -> Option<i64> {
 mod tests {
     use super::*;
     use agent_service::contract::{SessionId, SessionStatus};
+    use std::path::Path;
 
     /// 造一条会话投影条目（root/name 由用例给定）。
     fn info(root: &str, name: &str) -> SessionInfo {
@@ -435,6 +537,7 @@ mod tests {
             missive: svc.clone(),
             ask_timeout: Duration::from_secs(10),
             runtime: rt.handle().clone(),
+            owner: None,
         }
     }
 
@@ -446,7 +549,7 @@ mod tests {
         let svc = spawn_missive(&rt);
         let dir = temp_dir("ok");
         bind(&svc, &dir);
-        let exec = ask_user_executor(ctx_for(&rt, &svc));
+        let exec = session_tool_executor(ctx_for(&rt, &svc));
 
         // 绑定 offload 在途 → NoWorkspace 短暂重试（detail 夹具同款）。
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -527,7 +630,7 @@ mod tests {
     fn executor_rejects_malformed_payload_naming_fields() {
         let rt = ActorRuntime::new();
         let svc = spawn_missive(&rt); // 不绑工作区：结构错在发送前即被拒
-        let exec = ask_user_executor(ctx_for(&rt, &svc));
+        let exec = session_tool_executor(ctx_for(&rt, &svc));
 
         let bad_item = exec(
             ASK_USER,
@@ -559,7 +662,7 @@ mod tests {
     fn executor_unbound_workspace_errors_and_stores_nothing() {
         let rt = ActorRuntime::new();
         let svc = spawn_missive(&rt); // 不绑
-        let exec = ask_user_executor(ctx_for(&rt, &svc));
+        let exec = session_tool_executor(ctx_for(&rt, &svc));
 
         let result = exec(
             ASK_USER,
@@ -594,7 +697,7 @@ mod tests {
         let rt = ActorRuntime::new();
         let svc = spawn_missive(&rt);
         svc.kill();
-        let exec = ask_user_executor(ctx_for(&rt, &svc));
+        let exec = session_tool_executor(ctx_for(&rt, &svc));
 
         let started = Instant::now();
         let result = exec(
@@ -608,5 +711,208 @@ mod tests {
             elapsed < Duration::from_secs(2),
             "不得等满截止（ask_timeout=10s）: {elapsed:?}"
         );
+    }
+
+    // ---- change add-handoff-to-implement task 2.1–2.3 ----
+
+    /// task 2.1 (spec: The session declares the tool)：handoff spec 形状 ——
+    /// `{title, content}` 双参、一句话描述、**无 prompt 面**、过保留名。
+    #[test]
+    fn handoff_spec_is_minimal_and_reserved_safe() {
+        let spec = handoff_spec();
+        assert_eq!(spec.name, HANDOFF);
+        assert!(
+            pi_shell_rs::rpc::bridge::reserved_tool_name(&spec.name).is_none(),
+            "不得撞内置名/mcp__ 前缀"
+        );
+        assert!(!spec.description.is_empty(), "一句话描述在场");
+        assert_eq!(spec.parameters["required"], json!(["title", "content"]));
+        let props = spec.parameters["properties"]
+            .as_object()
+            .expect("properties 是对象");
+        assert_eq!(props.len(), 2, "恰双参");
+        assert_eq!(props["title"]["type"], json!("string"));
+        assert_eq!(props["content"]["type"], json!("string"));
+        assert_eq!(spec.parameters["additionalProperties"], json!(false));
+        assert!(spec.prompt_snippet.is_none(), "无 prompt 面（Skill 显式驱动）");
+        assert!(spec.prompt_guidelines.is_none(), "无 guidelines");
+        // 注入清单两件（工具声明照常注入每个会话）。
+        assert_eq!(ask_user_spec().name, ASK_USER);
+    }
+
+    /// task 2.2/2.3 (spec: A handoff call records one missive / A successful
+    /// handoff call ends the turn)：成功造且仅造一封 —— type/from/to/
+    /// status/project/solution 全断言，正文原样，结果点名 id + 交接语 +
+    /// `terminate`。
+    #[test]
+    fn handoff_executor_records_one_missive_and_ends_turn() {
+        use missive_service::contract::MissiveType;
+
+        let rt = ActorRuntime::new();
+        let svc = spawn_missive(&rt);
+        let dir = temp_dir("handoff");
+        bind(&svc, &dir);
+        let exec = session_tool_executor(ctx_for(&rt, &svc));
+
+        let md = "# 交接任务\n\n- [ ] 第一步\n正文原样";
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let result = loop {
+            let r = exec(
+                HANDOFF,
+                json!({"title": "实现转发闭环", "content": md}),
+            );
+            if r.is_error && r.text.contains("no workspace bound") && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(20)); // 绑定在途
+                continue;
+            }
+            break r;
+        };
+        assert!(!result.is_error, "创建必须成功: {}", result.text);
+        assert!(result.terminate, "成功必须收束（spec: becomes idle）");
+        assert!(result.text.contains("交接"), "结果点明交接: {}", result.text);
+
+        let snap = snapshot(&rt, &svc);
+        assert_eq!(snap.missives.len(), 1, "恰好一封");
+        assert!(snap.finished.is_empty());
+        let m = &snap.missives[0];
+        assert_eq!(m.missive_type, MissiveType::HandoffToImplement, "体裁");
+        assert_eq!(m.status, Status::New, "状态 new");
+        assert!(m.prev.is_none(), "无前驱");
+        assert_eq!(m.from.kind, ActorType::Agent);
+        let composite = composite_id(Path::new("/repos/a/foo"), "foo/pi-1");
+        assert_eq!(m.from.id, composite, "from = 复合身份");
+        assert_eq!(m.from_session.as_deref(), Some(composite.as_str()), "会话对");
+        assert_eq!(m.to.kind, ActorType::User);
+        assert_eq!(m.to.id, OPERATOR_ID, "to = user:operator");
+        assert_eq!(m.to_session, None, "操作者不是会话");
+        assert_eq!(m.content, md, "平铺正文原样存取");
+        assert_eq!(
+            m.project.as_deref(),
+            Some(
+                workspace_service::contract::project_node_id(Path::new("/repos/a/foo"))
+                    .as_str()
+            ),
+            "补填 project = project_node_id(root)"
+        );
+        assert!(m.solution.is_none(), "solution 不填");
+        assert!(
+            result.text.contains(&format!("#{}", m.id)),
+            "结果必须点名 id: {}",
+            result.text
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// task 2.2/2.3 (spec: A failed call stores nothing and says why /
+    /// Failure leaves the turn to the model)：失败点名原因、零记录、
+    /// 不 terminate；结构错点名字段；未知工具名走防御臂。
+    #[test]
+    fn handoff_failure_is_named_stores_nothing_and_keeps_the_turn() {
+        let rt = ActorRuntime::new();
+        let svc = spawn_missive(&rt); // 不绑工作区
+        let exec = session_tool_executor(ctx_for(&rt, &svc));
+
+        let result = exec(HANDOFF, json!({"title": "t", "content": "c"}));
+        assert!(result.is_error, "无工作区必须错误结果");
+        assert!(
+            result.text.contains("no workspace bound"),
+            "点名原因: {}",
+            result.text
+        );
+        assert!(!result.terminate, "失败不收束（spec: turn stays with model）");
+
+        let missing = exec(HANDOFF, json!({"title": "t"}));
+        assert!(missing.is_error, "缺 content 必须错误");
+        assert!(
+            missing.text.contains("content"),
+            "点名字段: {}",
+            missing.text
+        );
+        assert!(!missing.terminate);
+
+        let wrong = exec(HANDOFF, json!({"title": "t", "content": 42}));
+        assert!(wrong.is_error && wrong.text.contains("content"), "{wrong:?}");
+
+        let unknown = exec("not_a_tool", json!({}));
+        assert!(unknown.is_error && unknown.text.contains("unknown tool"));
+
+        // 事后绑定：快照仍空 —— 失败零记录。
+        let dir = temp_dir("handoff-unbound");
+        bind(&svc, &dir);
+        std::thread::sleep(Duration::from_millis(100));
+        let snap = snapshot(&rt, &svc);
+        assert!(snap.missives.is_empty(), "失败创建不得留记录");
+        assert!(snap.finished.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 造一封 handoff 并读回 `project`（每例独立服务 + 临时工作区）。
+    fn handoff_project_of(owner: Option<crate::vm::ask_tool::OwnerResolver>) -> String {
+        let rt = ActorRuntime::new();
+        let svc = spawn_missive(&rt);
+        let dir = temp_dir("owner");
+        bind(&svc, &dir);
+        let mut ctx = ctx_for(&rt, &svc);
+        ctx.owner = owner;
+        let exec = session_tool_executor(ctx);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let result = loop {
+            let r = exec(HANDOFF, json!({"title": "t", "content": "c"}));
+            if r.is_error && r.text.contains("no workspace bound") && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(20)); // 绑定在途
+                continue;
+            }
+            break r;
+        };
+        assert!(!result.is_error, "{}", result.text);
+        let snap = snapshot(&rt, &svc);
+        let project = snap.missives[0]
+            .project
+            .clone()
+            .expect("handoff 必带 project");
+        let _ = std::fs::remove_dir_all(&dir);
+        project
+    }
+
+    /// task 2.4 (design D10: project 归一)：解析口在场 → 记**属主** project
+    /// 节点 id（wt 会话造的信也说自己属于 project P）；解析口缺位 / 解析
+    /// 不到（树缺位、根不在树里）→ 退回 `project_node_id(root)` 现口径。
+    #[test]
+    fn handoff_project_normalizes_to_the_owning_project() {
+        // ① 归一：root 是 wt 路径也记属主
+        let normalized = handoff_project_of(Some(Arc::new(|_| Some("project:///ws/proj".into()))));
+        assert_eq!(normalized, "project:///ws/proj", "记属主 project 节点 id");
+
+        // ② 解析口缺位（未装填）→ 现口径
+        let fallback = handoff_project_of(None);
+        assert_eq!(
+            fallback,
+            workspace_service::contract::project_node_id(Path::new("/repos/a/foo")),
+            "缺位退回 project_node_id(root)"
+        );
+
+        // ③ 解析口在场但解析不到 → 同样退回现口径（不静默扩范围）
+        let unresolved = handoff_project_of(Some(Arc::new(|_| None)));
+        assert_eq!(
+            unresolved,
+            workspace_service::contract::project_node_id(Path::new("/repos/a/foo")),
+            "解析不到退回现口径"
+        );
+    }
+
+    /// task 2.2：停服路径 —— 快速失败、不等满截止、不收束（与 ask 同口径）。
+    #[test]
+    fn handoff_stopped_service_errors_promptly() {
+        let rt = ActorRuntime::new();
+        let svc = spawn_missive(&rt);
+        svc.kill();
+        let exec = session_tool_executor(ctx_for(&rt, &svc));
+
+        let started = Instant::now();
+        let result = exec(HANDOFF, json!({"title": "t", "content": "c"}));
+        let elapsed = started.elapsed();
+        assert!(result.is_error, "停服必须错误结果: {}", result.text);
+        assert!(!result.terminate);
+        assert!(elapsed < Duration::from_secs(2), "不得等满截止: {elapsed:?}");
     }
 }

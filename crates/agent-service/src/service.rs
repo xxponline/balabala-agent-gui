@@ -17,11 +17,13 @@
 //! 在 driver 任务内重放 panic → 既有 monitor JoinErr 上报 supervisor。
 
 use crate::contract::{
-    Attach, AttachOk, Close, CloseOk, ControlErr, ControlResult, Create, CreateOk, IsIdle, LaunchTrust, Quit,
-    QuitOk, Select, SelectOk, SessionId, SessionInfo, SessionStatus, SessionView, StatusTick, Watch,
+    AgentFilter, AgentInfo, Attach, AttachOk, Close, CloseOk, ControlErr, ControlResult, Create,
+    CreateOk, IsIdle, LaunchTrust, QueryAgents, Quit, QuitOk, Select, SelectOk, SessionId,
+    SessionInfo, SessionStatus, SessionView, StatusTick, Watch,
 };
 use crate::session::{LaunchOpts, SessionFactory, QUIT_TIMEOUT, SessionHandle, SessionIo};
 use arc_swap::ArcSwap;
+use contracts::shared::{composite_id, project_node_id};
 use kameo::actor::{Actor, ActorRef, PreparedActor};
 use kameo::error::{ActorStopReason, Infallible, SendError};
 use kameo::mailbox;
@@ -329,6 +331,40 @@ impl AgentService {
         self.sessions.iter().find(|h| h.id == id)?.io.idle()
     }
 
+    /// 会话查询（change add-handoff-to-implement design D4/D10）：registry
+    /// **直答** —— 读内存行，零 RPC 零探针，**读不扰动**（spec: The
+    /// query is read-only：不推投影、不发控制操作）。
+    ///
+    /// - root 匹配：`project_node_id(h.root) == filter.project` **或**
+    ///   `h.root ∈ filter.worktrees`（逐字路径比较，`agent_rows_for` 同
+    ///   纪律）；两者皆空 = 不按 root 过滤；
+    /// - `idle`：`status == Running && !busy`；`None` = 不过滤；
+    /// - 载荷 = 复合 id（与书信 `from.id` 同串）+ 展示名。
+    fn core_query(&self, filter: &AgentFilter) -> Vec<AgentInfo> {
+        self.sessions
+            .iter()
+            .filter(|h| {
+                // root 约束：两个维度**各自可缺席**（缺席 = 不参与判决），
+                // 都缺席 = 不按 root 过滤；在场则 OR（同 project 根 或 其 wt）。
+                let mut root_ok = filter.project.is_none() && filter.worktrees.is_empty();
+                if let Some(node) = filter.project.as_deref() {
+                    root_ok |= project_node_id(&h.root) == node;
+                }
+                if !filter.worktrees.is_empty() {
+                    root_ok |= filter.worktrees.iter().any(|wt| *wt == h.root);
+                }
+                let idle_ok = filter.idle.is_none_or(|want| {
+                    (h.status == SessionStatus::Running && !h.busy) == want
+                });
+                root_ok && idle_ok
+            })
+            .map(|h| AgentInfo {
+                id: composite_id(&h.root, &h.name),
+                name: h.name.clone(),
+            })
+            .collect()
+    }
+
     /// `attach`（task 2.3, design D4）：配对登记 + 回执三件。
     /// - 会话不存在 → `no such session`；会话不可 attach（桩/未接 rpc，
     ///   `attach_handles = None`）→ 显式 Err——两条 Err 路径**不动配对表**；
@@ -462,6 +498,17 @@ impl Message<IsIdle> for AgentService {
         _ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
         self.core_idle(msg.0)
+    }
+}
+
+impl Message<QueryAgents> for AgentService {
+    type Reply = Vec<AgentInfo>;
+    async fn handle(
+        &mut self,
+        msg: QueryAgents,
+        _ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.core_query(&msg.0)
     }
 }
 
@@ -1166,6 +1213,224 @@ mod tests {
             "默认桩即不可答"
         );
         assert_eq!(svc.core_idle(a), None, "不可答 → None");
+    }
+
+    /// change add-handoff-to-implement 3.1：载荷面 —— `AgentFilter` /
+    /// `AgentInfo` serde 往返 + Debug 可读（类型面编译由本测的构造兑底）。
+    #[test]
+    fn agent_filter_and_info_round_trip_serde_and_debug() {
+        let filter = AgentFilter {
+            project: Some("project:///p".to_string()),
+            worktrees: Vec::new(),
+            idle: Some(true),
+        };
+        let value = serde_json::to_value(&filter).expect("serialize");
+        assert_eq!(value["project"], serde_json::json!("project:///p"));
+        assert_eq!(value["idle"], serde_json::json!(true));
+        let back: AgentFilter = serde_json::from_value(value).expect("deserialize");
+        assert_eq!(back, filter, "serde 往返");
+        assert_eq!(
+            serde_json::to_value(AgentFilter::default()).expect("default"),
+            serde_json::json!({"project": null, "worktrees": [], "idle": null}),
+            "缺省 = 不过滤"
+        );
+
+        let info = AgentInfo {
+            id: "/p\u{1f}p/pi-1".to_string(),
+            name: "p/pi-1".to_string(),
+        };
+        let value = serde_json::to_value(&info).expect("serialize");
+        assert_eq!(value["name"], serde_json::json!("p/pi-1"));
+        assert_eq!(value["id"], serde_json::json!("/p\u{1f}p/pi-1"));
+        let text = format!("{info:?}");
+        assert!(text.contains("p/pi-1"), "Debug 面可读: {text}");
+    }
+
+    /// change add-handoff-to-implement 3.2 (spec: Idle sessions of a
+    /// project are queryable)：只命中**同 project 的 idle** 会话（busy /
+    /// Starting / Exited / 他 project 全排除），载荷 = 复合 id + 展示名，
+    /// 且**读不扰动**（零投影推送、零控制操作）。
+    #[test]
+    fn query_agents_matches_only_idle_sessions_of_the_named_project() {
+        let script = Arc::new(Mutex::new(StubScript::default()));
+        let mut svc = rig(Arc::clone(&script));
+        let insert = |svc: &mut AgentService, name: &str, root: &str| {
+            svc.insert_session(
+                name.to_string(),
+                PathBuf::from(root),
+                Box::new(StubSession::new(Arc::clone(&script))),
+            )
+        };
+        let idle_p = insert(&mut svc, "p/pi-1", "/p");
+        let busy_p = insert(&mut svc, "p/pi-2", "/p");
+        let start_p = insert(&mut svc, "p/pi-3", "/p");
+        let exit_p = insert(&mut svc, "p/pi-4", "/p");
+        let idle_q = insert(&mut svc, "q/pi-1", "/q");
+        // 桩共享同一剧本 → 状态/活动位是行自己的快照，插入后按行直置。
+        let set = |svc: &mut AgentService, id, status, busy| {
+            let h = svc
+                .sessions
+                .iter_mut()
+                .find(|h| h.id == id)
+                .expect("行在");
+            h.status = status;
+            h.busy = busy;
+        };
+        set(&mut svc, idle_p, SessionStatus::Running, false);
+        set(&mut svc, busy_p, SessionStatus::Running, true);
+        set(&mut svc, start_p, SessionStatus::Starting, false);
+        set(&mut svc, exit_p, SessionStatus::Exited, false);
+        set(&mut svc, idle_q, SessionStatus::Running, false);
+
+        // 读不扰动：推口记录器见证查询零投影；剧本见证零控制操作。
+        let got = recorder();
+        watch(&svc, &got);
+        let pushes = views(&got).len();
+        let quits_before = script.lock().expect("script").quits.len();
+        let active_before = svc.active();
+        let view_before = svc.session_view();
+
+        let hits = svc.core_query(&AgentFilter {
+            project: Some(project_node_id(std::path::Path::new("/p"))),
+            worktrees: Vec::new(),
+            idle: Some(true),
+        });
+        assert_eq!(hits.len(), 1, "只命中同 project 的 idle 会话: {hits:?}");
+        assert_eq!(hits[0].name, "p/pi-1", "展示名");
+        // 复合 id = 书信 from.id 同串（重建比较命中该会话 —— spec: A
+        // forwarded-to identity routes like a sender identity）。
+        let expected = composite_id(std::path::Path::new("/p"), "p/pi-1");
+        assert_eq!(hits[0].id, expected, "复合 id 同串");
+        let view = svc.session_view();
+        assert!(
+            view.sessions
+                .iter()
+                .find(|s| composite_id(&s.project_root, &s.name) == hits[0].id)
+                .is_some_and(|s| s.id == idle_p),
+            "像 sender id 一样路由命中"
+        );
+
+        // 读不扰动：零投影推送、零控制操作、active/行快照原样。
+        assert_eq!(views(&got).len(), pushes, "查询零状态变化（零推送）");
+        assert_eq!(
+            script.lock().expect("script").quits.len(),
+            quits_before,
+            "查询不触发控制操作"
+        );
+        assert_eq!(svc.active(), active_before, "查询不动 active");
+        assert_eq!(svc.session_view().sessions, view_before.sessions, "行原样");
+
+        // 只滤 project（不滤 idle）→ 同 project 全部四行。
+        let all_p = svc.core_query(&AgentFilter {
+            project: Some(project_node_id(std::path::Path::new("/p"))),
+            worktrees: Vec::new(),
+            idle: None,
+        });
+        assert_eq!(all_p.len(), 4, "{all_p:?}");
+        // 只滤 idle（不滤 project）→ 两个 project 的 idle 会话。
+        let idle_all = svc.core_query(&AgentFilter {
+            project: None,
+            worktrees: Vec::new(),
+            idle: Some(true),
+        });
+        assert_eq!(idle_all.len(), 2, "{idle_all:?}");
+        assert!(idle_all.iter().any(|a| a.name == "q/pi-1"), "{idle_all:?}");
+        // 他 project 不混入。
+        assert!(
+            !hits.iter().any(|a| a.name.starts_with("q/")),
+            "他 project 排除"
+        );
+        assert!(
+            !all_p.iter().any(|a| a.name == "q/pi-1"),
+            "他 project 排除"
+        );
+        let _ = idle_q;
+    }
+
+    /// change add-handoff-to-implement 3.4（design D10 / spec: Worktree
+    /// sessions of the same project match）：同 project 的 **wt 会话**也
+    /// 命中；他 project / busy 仍排除；旧口径（`worktrees` 空）不破。
+    #[test]
+    fn query_agents_includes_worktree_sessions_of_the_same_project() {
+        let script = Arc::new(Mutex::new(StubScript::default()));
+        let mut svc = rig(Arc::clone(&script));
+        let insert = |svc: &mut AgentService, name: &str, root: &str| {
+            svc.insert_session(
+                name.to_string(),
+                PathBuf::from(root),
+                Box::new(StubSession::new(Arc::clone(&script))),
+            )
+        };
+        let root_p = insert(&mut svc, "proj/pi-1", "/ws/proj");
+        let root_wt = insert(&mut svc, "feat/pi-1", "/ws/.balabala.worktrees/feat");
+        let busy_wt = insert(&mut svc, "feat/pi-2", "/ws/.balabala.worktrees/feat");
+        let other = insert(&mut svc, "other/pi-1", "/ws/other");
+        let set = |svc: &mut AgentService, id, status, busy| {
+            let h = svc
+                .sessions
+                .iter_mut()
+                .find(|h| h.id == id)
+                .expect("行在");
+            h.status = status;
+            h.busy = busy;
+        };
+        set(&mut svc, root_p, SessionStatus::Running, false);
+        set(&mut svc, root_wt, SessionStatus::Running, false);
+        set(&mut svc, busy_wt, SessionStatus::Running, true); // 忙的 wt 会话
+        set(&mut svc, other, SessionStatus::Running, false); // 他 project
+
+        let wt_path = PathBuf::from("/ws/.balabala.worktrees/feat");
+        let names = |filter: AgentFilter| -> Vec<String> {
+            svc.core_query(&filter)
+                .into_iter()
+                .map(|a| a.name)
+                .collect()
+        };
+
+        // scope（project + 其 wt 集）→ 根会话 + wt 会话，忙 wt / 他 project 排除
+        let hits = names(AgentFilter {
+            project: Some(project_node_id(std::path::Path::new("/ws/proj"))),
+            worktrees: vec![wt_path.clone()],
+            idle: Some(true),
+        });
+        assert_eq!(
+            hits,
+            vec!["proj/pi-1".to_string(), "feat/pi-1".to_string()],
+            "同 project 的 wt 会话命中, 忙 wt / 他 project 排除: {hits:?}"
+        );
+        // 复合 id 仍与书信 from.id 同串（wt 会话走它自己的 root）。
+        let info = svc
+            .core_query(&AgentFilter {
+                project: None,
+                worktrees: vec![wt_path.clone()],
+                idle: Some(true),
+            })
+            .remove(0);
+        assert_eq!(
+            info.id,
+            composite_id(std::path::Path::new("/ws/.balabala.worktrees/feat"), "feat/pi-1"),
+            "wt 会话的复合 id 用它自己的 root"
+        );
+
+        // 旧口径（worktrees 空）→ 只有 project 根会话（既有行为不破）。
+        let legacy = names(AgentFilter {
+            project: Some(project_node_id(std::path::Path::new("/ws/proj"))),
+            worktrees: Vec::new(),
+            idle: Some(true),
+        });
+        assert_eq!(legacy, vec!["proj/pi-1".to_string()], "{legacy:?}");
+
+        // 两者皆空 → 不按 root 过滤（全部 idle）。
+        let unfiltered = names(AgentFilter {
+            project: None,
+            worktrees: Vec::new(),
+            idle: Some(true),
+        });
+        assert_eq!(unfiltered.len(), 3, "{unfiltered:?}");
+
+        // 读不扰动。
+        assert_eq!(svc.session_view().sessions.len(), 4, "查询零状态变化");
+        let _ = (root_p, root_wt);
     }
 
     #[test]

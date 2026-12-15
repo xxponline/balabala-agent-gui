@@ -392,20 +392,10 @@ pub fn parse_solution_node(node: Option<&str>) -> Option<PathBuf> {
     node?.strip_prefix(SOLUTION_NODE_PREFIX).map(PathBuf::from)
 }
 
-/// project 层节点 id 前缀 — 与 asset 树 `project_id()` 同构
-/// （change solution-overview D2: 复用 `project://<path>`）。
-pub const PROJECT_NODE_PREFIX: &str = "project://";
-
-/// 构造 project 节点 id（视图渲染与服务回指同一函数）。
-pub fn project_node_id(root: &Path) -> String {
-    format!("{PROJECT_NODE_PREFIX}{}", root.display())
-}
-
-/// 解析 project 节点 id → 目标 root；语义同 [`parse_solution_node`]
-/// （None = 契约 bug → reject；前缀对但无此 project → `OpError::NoSuch`）。
-pub fn parse_project_node(node: Option<&str>) -> Option<PathBuf> {
-    node?.strip_prefix(PROJECT_NODE_PREFIX).map(PathBuf::from)
-}
+/// project 层节点 id 前缀与构造/解析（change add-handoff-to-implement
+/// design D4：agent-service 的 `QueryAgents` 也要按它重建比较会话归属
+/// ⇒ 构造点迁中立命名空间, 本路径 re-export 保既有 use 零改写）。
+pub use contracts::shared::{PROJECT_NODE_PREFIX, parse_project_node, project_node_id};
 
 /// project 层节点（hierarchy 第二层）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -583,6 +573,48 @@ impl TreeSnapshot {
                 .into(),
         }
     }
+}
+
+/// project 归属范围（change add-handoff-to-implement design D10）：一个
+/// 根路径所属的 project 节点 id + 该 project 注册的全部 worktree 路径。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectScope {
+    /// 属主 project 节点 id（`project://<根路径>`）。
+    pub project: String,
+    /// 该 project 的全部 worktree 路径（入参是 wt 时含入参本身）。
+    pub worktrees: Vec<PathBuf>,
+}
+
+/// 解析根路径 → 属主 project 归属范围（change add-handoff-to-implement
+/// D10；`worktree_gate` 同纪律：**纯路径比较、零 IO**，比较键由调用方
+/// 传入、不 canonicalize）。
+///
+/// 入参可以是 project 根路径，也可以是该 project 下某个 worktree 的
+/// 路径（会话 root / `project://` 键解析结果）—— 两种都命中属主 project
+/// （session 的所属是扁平路径归属, worktree↔project 的边只活在树里,
+/// 本函数就是那条边的读口）。都命中不了（树里没有 / 游离 wt）→ `None`
+/// （调用方退回现口径, 不静默扩范围）。
+///
+/// 输入: tree — 项目树快照; root — 待归属的根路径
+/// 输出: `Some(scope)` 或 `None`
+pub fn project_scope(tree: &TreeSnapshot, root: &Path) -> Option<ProjectScope> {
+    for solution in tree.hierarchy.iter() {
+        for project in solution.projects.iter() {
+            let owned = project.desc.root == root
+                || project.worktrees.iter().any(|w| w.path == root);
+            if owned {
+                return Some(ProjectScope {
+                    project: project_node_id(&project.desc.root),
+                    worktrees: project
+                        .worktrees
+                        .iter()
+                        .map(|w| w.path.clone())
+                        .collect(),
+                });
+            }
+        }
+    }
+    None
 }
 
 /// 操作失败（统一回执的错误侧）。
@@ -1315,5 +1347,71 @@ mod tests {
             solutions: items.into(),
             hierarchy,
         }
+    }
+
+    /// change add-handoff-to-implement 3.3（design D10）：`project_scope`
+    /// 纯函数四路 —— project 根路径、该 project 下的 wt 路径（两者同解到
+    /// 属主）、无 wt 的另一个 project、未知键（→ None，调用方退回现口径）。
+    #[test]
+    fn project_scope_resolves_owner_from_root_or_worktree_path() {
+        let p_root = std::path::PathBuf::from("/ws/proj");
+        let wt = std::path::PathBuf::from("/ws/.balabala.worktrees/feat");
+        let q_root = std::path::PathBuf::from("/ws/other");
+        let item = SolutionItem::Simple {
+            path: std::path::PathBuf::from("/ws/sol"),
+            register_to_asset_manager: true,
+            git_enabled: true,
+        };
+        let tree = TreeSnapshot {
+            solutions: Arc::from(vec![item.clone()]),
+            hierarchy: Arc::from(vec![SolutionNode {
+                item,
+                projects: Arc::from(vec![
+                    ProjectNode {
+                        desc: ProjectDesc {
+                            name: "proj".into(),
+                            root: p_root.clone(),
+                            is_git: true,
+                        },
+                        worktrees: Arc::from(vec![WorktreeNode {
+                            path: wt.clone(),
+                            branch: Some("feat".into()),
+                            actions: worktree_actions(),
+                        }]),
+                        actions: project_actions(&[]),
+                    },
+                    ProjectNode {
+                        desc: ProjectDesc {
+                            name: "other".into(),
+                            root: q_root.clone(),
+                            is_git: false,
+                        },
+                        worktrees: Arc::from([]),
+                        actions: project_actions(&[]),
+                    },
+                ]),
+                actions: Arc::from([]),
+            }]),
+        };
+
+        // project 根路径 → 自己 + 其 wt 集
+        let scope = project_scope(&tree, &p_root).expect("根路径命中");
+        assert_eq!(scope.project, project_node_id(&p_root));
+        assert_eq!(scope.worktrees, vec![wt.clone()], "wt 集随属主带出");
+
+        // wt 路径 → **属主** project（D10 核心：wt 会话归到属主）
+        let scope = project_scope(&tree, &wt).expect("wt 路径命中");
+        assert_eq!(scope.project, project_node_id(&p_root), "归到属主");
+        assert_eq!(scope.worktrees, vec![wt.clone()]);
+
+        // 无 wt 的另一个 project → 空集（不串门）
+        let scope = project_scope(&tree, &q_root).expect("另一个 project");
+        assert_eq!(scope.project, project_node_id(&q_root));
+        assert!(scope.worktrees.is_empty(), "无 wt 集为空");
+
+        // 未知键 → None（调用方退回现口径, 不静默扩范围）
+        assert!(project_scope(&tree, std::path::Path::new("/stray")).is_none());
+        // 空树 → None（工作区刚开、树未落地）
+        assert!(project_scope(&TreeSnapshot::default(), &p_root).is_none());
     }
 }

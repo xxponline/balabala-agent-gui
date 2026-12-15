@@ -877,8 +877,9 @@ impl From<Missive> for MissiveInfo {
             prev: missive.prev,
             created_at: missive.created_at,
             updated_at: missive.updated_at,
-            // 发布快照与链读回执的单一收口（D2）：两面同源携带描述符。
-            actions: missive_actions(),
+            // 发布快照与链读回执的单一收口（D2）：两面同源携带按行
+            // 构造的描述符（change add-handoff-to-implement 1.2）。
+            actions: missive_actions(missive.missive_type, missive.status),
         }
     }
 }

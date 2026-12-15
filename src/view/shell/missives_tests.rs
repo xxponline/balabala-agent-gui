@@ -538,3 +538,732 @@ fn row_click_full_flow_opens_selects_and_refetches_chain(cx: &mut TestAppContext
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// change add-handoff-to-implement 5.4 (design D10): 查询侧归属解析 ——
+/// 注入含 wt 的树 + 同 project 根/wt 两会话（均 idle）+ 他 project 会话 →
+/// 候选含前两者、不含第三者；树缺位 → 退回精确 project 匹配（现口径）。
+#[gpui_kit::test]
+fn forward_candidates_resolve_the_worktree_scope(cx: &mut TestAppContext) {
+    use agent_service::contract::{AgentFilter, SessionStatus};
+    use workspace_service::contract::project_node_id;
+    use workspace_service::{
+        ProjectDesc, ProjectNode, SolutionItem, SolutionNode, TreeSnapshot, WorktreeNode,
+    };
+
+    let (_handle, app) = open_app(cx);
+    let dir = temp_ws("fwd-scope");
+    let wt = dir.join(".balabala.worktrees").join("feat");
+    let other = temp_ws("fwd-scope-other");
+
+    // 工作区 + 树：project `dir` 带一个 worktree；另一个 project `other`。
+    cx.update(|cx| {
+        app.update(cx, |app, _| {
+            app.domains
+                .workspace
+                .set_workspace_for_test(Some(Workspace::new(dir.clone())));
+            let item = SolutionItem::Simple {
+                path: dir.clone(),
+                register_to_asset_manager: true,
+                git_enabled: true,
+            };
+            app.domains.set_tree_view_for_test(TreeSnapshot {
+                solutions: std::sync::Arc::from(vec![item.clone()]),
+                hierarchy: std::sync::Arc::from(vec![SolutionNode {
+                    item,
+                    projects: std::sync::Arc::from(vec![
+                        ProjectNode {
+                            desc: ProjectDesc {
+                                name: "fwd-scope".into(),
+                                root: dir.clone(),
+                                is_git: true,
+                            },
+                            worktrees: std::sync::Arc::from(vec![WorktreeNode {
+                                path: wt.clone(),
+                                branch: Some("feat".into()),
+                                actions: workspace_service::worktree_actions(),
+                            }]),
+                            actions: workspace_service::project_actions(&[]),
+                        },
+                        ProjectNode {
+                            desc: ProjectDesc {
+                                name: "other".into(),
+                                root: other.clone(),
+                                is_git: false,
+                            },
+                            worktrees: std::sync::Arc::from([]),
+                            actions: workspace_service::project_actions(&[]),
+                        },
+                    ]),
+                    actions: std::sync::Arc::from([]),
+                }]),
+            });
+        })
+    });
+
+    // 三个会话（同 project 根 / 同 project wt / 他 project），全部 Running + idle。
+    for root in [dir.clone(), wt.clone(), other.clone()] {
+        let (_id, shared) = crate::vm::test_sessions::create_session(cx, &app, &root);
+        let shared = shared.expect("平桩会话（无 .rpc_bin 标记）");
+        let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
+        s.inject_output(); // → Running
+        s.idle = Some(true);
+    }
+    assert!(
+        wait_until(
+            || {
+                cx.update(|cx| {
+                    app.update(cx, |app, cx| {
+                        app.poll_sessions(cx);
+                        app.domains.sessions_view().is_some_and(|v| {
+                            v.sessions
+                                .iter()
+                                .filter(|s| s.status == SessionStatus::Running && !s.busy)
+                                .count()
+                                == 3
+                        })
+                    })
+                })
+            },
+            Duration::from_secs(5),
+        ),
+        "三会话应到 Running 且不 busy"
+    );
+
+    // 查询（宿主侧归属解析在 `query_agents` 内）。
+    let names = |cx: &mut TestAppContext, filter: AgentFilter| -> Vec<String> {
+        let mut rx = cx.update(|cx| {
+            app.read_with(cx, |app, cx| app.handles.query_agents(app, cx, filter))
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match rx.try_recv() {
+                Ok(Ok(list)) => return list.into_iter().map(|a| a.name).collect(),
+                Ok(Err(reason)) => panic!("查询失败: {reason}"),
+                Err(_) => {
+                    assert!(Instant::now() < deadline, "查询超时");
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+        }
+    };
+    let filter = || AgentFilter {
+        project: Some(project_node_id(&dir)),
+        worktrees: Vec::new(),
+        idle: Some(true),
+    };
+
+    // ① 树在手 → scope 展开：根会话 + wt 会话都在，他 project 不在。
+    let hits = names(cx, filter());
+    let dir_name = dir.file_name().unwrap().to_string_lossy().into_owned();
+    let other_name = other.file_name().unwrap().to_string_lossy().into_owned();
+    assert_eq!(
+        hits.len(),
+        2,
+        "同 project 根 + wt 两个 idle 会话: {hits:?}"
+    );
+    assert!(
+        hits.iter().any(|n| n == &format!("{dir_name}/pi-1")),
+        "project 根会话在列: {hits:?}"
+    );
+    assert!(
+        hits.iter().any(|n| n == "feat/pi-1"),
+        "同 project 的 wt 会话在列: {hits:?}"
+    );
+    assert!(
+        !hits.iter().any(|n| n.starts_with(&format!("{other_name}/"))),
+        "他 project 排除: {hits:?}"
+    );
+
+    // ② 树缺位 → 退回精确 project 匹配（现口径：只有根会话）。
+    cx.update(|cx| {
+        app.update(cx, |app, _| {
+            app.domains.workspace.set_tree_override_for_test(None);
+        })
+    });
+    let exact = names(cx, filter());
+    assert_eq!(
+        exact,
+        vec![format!("{dir_name}/pi-1")],
+        "树缺位退回精确匹配（不静默扩范围）: {exact:?}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&other);
+}
+
+/// change add-handoff-to-implement 7.1: 端到端 —— **tool 造书信** → 面板行
+/// `转发` → 选择栏选中 → 注入目标会话 → 书信 `PhaseDone` 且 to 改写。
+#[gpui_kit::test]
+fn handoff_forward_end_to_end(cx: &mut TestAppContext) {
+    use crate::vm::ask_tool::{AskContext, HANDOFF, composite_id, session_tool_executor};
+    use gpui_kit::Role;
+    use gpui_kit::test::{TestQueryExt, TestWindowExt};
+    use missive_service::contract::MissiveType;
+    use serde_json::json;
+
+    let (handle, app) = open_app(cx);
+    let dir = temp_ws("handoff-e2e");
+
+    // ---- 绑定工作区（mirror 用例同款：poll_sessions → 绑定落地帧）----
+    cx.update(|cx| {
+        app.update(cx, |app, _| {
+            app.domains
+                .workspace
+                .set_workspace_for_test(Some(Workspace::new(dir.clone())));
+        })
+    });
+    assert!(
+        wait_until(
+            || {
+                cx.update(|cx| {
+                    app.update(cx, |app, cx| {
+                        app.poll_sessions(cx);
+                        app.domains
+                            .missive_view(None)
+                            .is_some_and(|v| v.generation >= 2)
+                    })
+                })
+            },
+            Duration::from_secs(5),
+        ),
+        "工作区绑定应落地"
+    );
+
+    fn wait_view(
+        cx: &mut TestAppContext,
+        app: &Entity<TerminalApp>,
+        pred: impl Fn(&missive_service::contract::MissiveSnapshot) -> bool,
+        what: &str,
+    ) {
+        assert!(
+            wait_until(
+                || {
+                    cx.update(|cx| {
+                        app.update(cx, |app, cx| {
+                            app.poll_sessions(cx);
+                            app.domains
+                                .missive_view(None)
+                                .as_ref()
+                                .is_some_and(|v| pred(v))
+                        })
+                    })
+                },
+                Duration::from_secs(5),
+            ),
+            "{what}"
+        );
+    }
+
+    // ---- 目标会话：同 project 的 idle 会话（Running && !busy、IsIdle 可答 true）----
+    crate::vm::test_sessions::clear_delivered();
+    let root = dir.clone();
+    let (_sid, shared) = crate::vm::test_sessions::create_session(cx, &app, &root);
+    let shared = shared.expect("平桩会话（无 .rpc_bin 标记）");
+    {
+        let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
+        s.inject_output(); // → Running（投影两轴：生命周期 + 活动位）
+        s.idle = Some(true); // IDLE 二次闸放行
+    }
+    assert!(
+        wait_until(
+            || {
+                cx.update(|cx| {
+                    app.update(cx, |app, cx| {
+                        app.poll_sessions(cx);
+                        app.domains.sessions_view().is_some_and(|v| {
+                            v.sessions.iter().any(|s| {
+                                s.project_root == root
+                                    && s.status == agent_service::contract::SessionStatus::Running
+                                    && !s.busy
+                            })
+                        })
+                    })
+                })
+            },
+            Duration::from_secs(5),
+        ),
+        "目标会话应到 Running 且不 busy"
+    );
+    let (name, composite) = cx.update(|cx| {
+        app.read_with(cx, |app, _| {
+            let view = app.domains.sessions_view().expect("投影在场");
+            let target = view
+                .sessions
+                .iter()
+                .find(|s| s.project_root == root)
+                .expect("目标会话在投影中");
+            (
+                target.name.clone(),
+                composite_id(&target.project_root, &target.name),
+            )
+        })
+    });
+
+    // ---- ① tool 造书信（真执行器；桥线程语义 = 同步调用 + 内部 block_on）----
+    let (missive_ref, runtime) = cx.update(|cx| {
+        app.read_with(cx, |app, _| {
+            (
+                app.domains
+                    .missive_ref
+                    .clone()
+                    .expect("测试缝: missive 服务句柄"),
+                app.domains.runtime.handle().clone(),
+            )
+        })
+    });
+    let exec = session_tool_executor(AskContext {
+        root: root.clone(),
+        name: name.clone(),
+        missive: missive_ref,
+        ask_timeout: missive_service::vm::VM_ASK_TIMEOUT,
+        runtime,
+        owner: None,
+    });
+    let md = "# 交接任务\n\n- [ ] 第一步\n正文原样";
+    let title = "端到端交接";
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let result = loop {
+        let r = exec(HANDOFF, json!({"title": title, "content": md}));
+        if r.is_error && r.text.contains("no workspace bound") && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20)); // 绑定在途
+            continue;
+        }
+        break r;
+    };
+    assert!(!result.is_error, "工具造书信必须成功: {}", result.text);
+    assert!(result.terminate, "成功必须收束转 idle");
+    assert!(result.text.contains("交接"), "结果点明交接: {}", result.text);
+
+    // ---- ② 发布快照出现 handoff 行（体裁 + project 补填）----
+    wait_view(
+        cx,
+        &app,
+        |v| {
+            v.missives.iter().any(|m| {
+                m.title == title && m.missive_type == MissiveType::HandoffToImplement
+            })
+        },
+        "handoff 行应落地",
+    );
+    let missive_id = cx.update(|cx| {
+        app.read_with(cx, |app, _| {
+            app.domains
+                .missive_view(None)
+                .expect("镜像在场")
+                .missives
+                .iter()
+                .find(|m| m.title == title)
+                .expect("handoff 行在场")
+                .id
+        })
+    });
+
+    // ---- ③ 面板行渲染 → 右键 → `转发` → 选择栏列候选（按 name）----
+    cx.update_window(handle, |_, window, cx| {
+        app.update(cx, |app, cx| app.show_missives_panel(window, cx));
+    })
+    .expect("select missives tab");
+    let texts = render_texts(handle, cx);
+    assert!(texts.iter().any(|t| t == title), "面板行在场: {texts:?}");
+
+    cx.update_window(handle, |_, window, cx| {
+        window.right_click(format!("missive-row-{missive_id}"), cx);
+    })
+    .expect("right click handoff row");
+    cx.run_until_parked();
+    let item_id = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let items = window.find_all_by_role(Role::MenuItem);
+            assert_eq!(items.len(), 2, "handoff-new 行两项: {items:?}");
+            items
+                .iter()
+                .find(|i| i.label() == Some("转发"))
+                .expect("菜单里有 转发")
+                .path()
+                .last()
+                .expect("菜单项路径")
+                .clone()
+        })
+        .expect("find 转发");
+    cx.update_window(handle, |_, window, cx| {
+        let mut menu = window.within("popup-menu");
+        menu.click(item_id, cx);
+    })
+    .expect("click 转发");
+    cx.run_until_parked();
+
+    let listed = wait_until(
+        || {
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                gpui_kit::base::test_support::texts(window)
+                    .iter()
+                    .any(|t| t.text() == name)
+            })
+            .expect("render")
+        },
+        Duration::from_secs(5),
+    );
+    assert!(listed, "选择栏应按 name 列出候选 {name:?}");
+    let texts = render_texts(handle, cx);
+    assert!(
+        texts.iter().any(|t| t.contains("选择目标会话")),
+        "选择栏在场: {texts:?}"
+    );
+
+    // ---- ④ 选中 → 一次 dispatch（注入目标会话 + 流转原书信）----
+    cx.update_window(handle, |_, window, cx| {
+        window.click("forward-candidate-0", cx);
+    })
+    .expect("select candidate");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            window.try_find("forward-popup").is_none(),
+            "选中即收起弹层"
+        );
+    })
+    .expect("popup closed");
+
+    wait_view(
+        cx,
+        &app,
+        |v| {
+            v.finished.iter().any(|m| {
+                m.id == missive_id
+                    && m.status == missive_service::contract::Status::PhaseDone
+                    && m.to.id == composite
+            })
+        },
+        "书信应 PhaseDone 且 to 改写为目标会话",
+    );
+
+    // ---- ⑤ 注入载荷逐字节精确（内容进了目标会话）----
+    let delivered = crate::vm::test_sessions::delivered_payloads();
+    let hit = delivered.iter().find(|(id, _)| id == &composite);
+    let (delivered_id, payload) = hit.expect("目标会话收到注入");
+    assert_eq!(delivered_id, &composite, "注入打到选中的会话");
+    assert_eq!(
+        payload["message"],
+        format!("[交付 {missive_id}]\n{md}"),
+        "载荷 = [交付 <id>] + 换行 + 原文: {payload}"
+    );
+    assert_eq!(payload["type"], json!("prompt"));
+    assert_eq!(payload["streamingBehavior"], json!("followUp"));
+
+    // ---- ⑥ 记录面：无后继书信、不自动收口、行离开活跃面 ----
+    wait_view(
+        cx,
+        &app,
+        |v| v.missives.iter().all(|m| m.id != missive_id),
+        "handoff 行离开活跃面",
+    );
+    cx.update_window(handle, |_, window, cx| {
+        let mut toggle = window.within("missives-header");
+        toggle.click("missives-toggle-finished", cx);
+    })
+    .expect("show finished");
+    cx.run_until_parked();
+    let texts = render_texts(handle, cx);
+    assert!(
+        texts.iter().any(|t| t.contains(title)) && texts.iter().any(|t| t.contains("PhaseDone")),
+        "已完成面携带 PhaseDone 的交接行: {texts:?}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// change add-handoff-to-implement 7.3 (design D10) 跨 worktree 端到端：
+/// **wt 会话造 handoff（project 归一到属主）** → 选择栏同时列出同 project
+/// 的根会话与 wt 会话、他 project 不在 → 选中 wt 会话 → 注入 wt 会话 +
+/// 书信 `PhaseDone` 且 `to` 改写。
+#[gpui_kit::test]
+fn handoff_forward_across_worktrees_end_to_end(cx: &mut TestAppContext) {
+    use crate::vm::ask_tool::{AskContext, HANDOFF, OwnerResolver, composite_id, session_tool_executor};
+    use agent_service::contract::SessionStatus;
+    use gpui_kit::test::{TestQueryExt, TestWindowExt};
+    use serde_json::json;
+    use workspace_service::contract::project_node_id;
+    use workspace_service::{
+        ProjectDesc, ProjectNode, SolutionItem, SolutionNode, TreeSnapshot, WorktreeNode,
+    };
+
+    let (handle, app) = open_app(cx);
+    let dir = temp_ws("handoff-wt");
+    let wt = dir.join(".balabala.worktrees").join("feat");
+    let other = temp_ws("handoff-wt-other");
+    let dir_name = dir.file_name().unwrap().to_string_lossy().into_owned();
+    let other_name = other.file_name().unwrap().to_string_lossy().into_owned();
+
+    // ---- 绑定工作区 + 注入树（project dir 带一个 wt；另一个 project other）----
+    cx.update(|cx| {
+        app.update(cx, |app, _| {
+            app.domains
+                .workspace
+                .set_workspace_for_test(Some(Workspace::new(dir.clone())));
+            let item = SolutionItem::Simple {
+                path: dir.clone(),
+                register_to_asset_manager: true,
+                git_enabled: true,
+            };
+            app.domains.set_tree_view_for_test(TreeSnapshot {
+                solutions: std::sync::Arc::from(vec![item.clone()]),
+                hierarchy: std::sync::Arc::from(vec![SolutionNode {
+                    item,
+                    projects: std::sync::Arc::from(vec![
+                        ProjectNode {
+                            desc: ProjectDesc {
+                                name: "handoff-wt".into(),
+                                root: dir.clone(),
+                                is_git: true,
+                            },
+                            worktrees: std::sync::Arc::from(vec![WorktreeNode {
+                                path: wt.clone(),
+                                branch: Some("feat".into()),
+                                actions: workspace_service::worktree_actions(),
+                            }]),
+                            actions: workspace_service::project_actions(&[]),
+                        },
+                        ProjectNode {
+                            desc: ProjectDesc {
+                                name: "other".into(),
+                                root: other.clone(),
+                                is_git: false,
+                            },
+                            worktrees: std::sync::Arc::from([]),
+                            actions: workspace_service::project_actions(&[]),
+                        },
+                    ]),
+                    actions: std::sync::Arc::from([]),
+                }]),
+            });
+        })
+    });
+    assert!(
+        wait_until(
+            || {
+                cx.update(|cx| {
+                    app.update(cx, |app, cx| {
+                        app.poll_sessions(cx);
+                        app.domains
+                            .missive_view(None)
+                            .is_some_and(|v| v.generation >= 2)
+                    })
+                })
+            },
+            Duration::from_secs(5),
+        ),
+        "工作区绑定应落地"
+    );
+
+    // ---- 三个会话（同 project 根 / 同 project wt / 他 project），全 idle ----
+    for root in [dir.clone(), wt.clone(), other.clone()] {
+        let (_id, shared) = crate::vm::test_sessions::create_session(cx, &app, &root);
+        let shared = shared.expect("平桩会话");
+        let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
+        s.inject_output();
+        s.idle = Some(true);
+    }
+    assert!(
+        wait_until(
+            || {
+                cx.update(|cx| {
+                    app.update(cx, |app, cx| {
+                        app.poll_sessions(cx);
+                        app.domains.sessions_view().is_some_and(|v| {
+                            v.sessions
+                                .iter()
+                                .filter(|s| s.status == SessionStatus::Running && !s.busy)
+                                .count()
+                                == 3
+                        })
+                    })
+                })
+            },
+            Duration::from_secs(5),
+        ),
+        "三会话应到 Running 且不 busy"
+    );
+    crate::vm::test_sessions::clear_delivered();
+
+    // ---- ① wt 会话造 handoff：归属解析口 = 生产同款（读 workspace 域快照）----
+    let owner: OwnerResolver = {
+        let ws = cx.update(|cx| app.read(cx).domains.workspace.clone());
+        std::sync::Arc::new(move |root: &std::path::Path| {
+            let snap = ws.snapshot();
+            let tree = snap.tree_view_override.as_ref().or(snap.tree_view.as_ref())?;
+            workspace_service::contract::project_scope(tree, root).map(|s| s.project)
+        })
+    };
+    let (missive_ref, runtime) = cx.update(|cx| {
+        app.read_with(cx, |app, _| {
+            (
+                app.domains.missive_ref.clone().expect("测试缝: missive 句柄"),
+                app.domains.runtime.handle().clone(),
+            )
+        })
+    });
+    let exec = session_tool_executor(AskContext {
+        root: wt.clone(),
+        name: "feat/pi-1".into(),
+        missive: missive_ref,
+        ask_timeout: missive_service::vm::VM_ASK_TIMEOUT,
+        runtime,
+        owner: Some(owner),
+    });
+    let md = "# 跨 worktree 交接\n\n- [ ] 第一步";
+    let title = "跨 worktree 交接";
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let result = loop {
+        let r = exec(HANDOFF, json!({"title": title, "content": md}));
+        if r.is_error && r.text.contains("no workspace bound") && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+            continue;
+        }
+        break r;
+    };
+    assert!(!result.is_error, "工具造书信必须成功: {}", result.text);
+    assert!(result.terminate, "成功必须收束");
+
+    // 归一断言：wt 会话造的信记**属主** project 节点 id（不是 wt 路径键）。
+    let missive_id = {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let found = cx.update(|cx| {
+                app.read_with(cx, |app, _| {
+                    app.domains.missive_view(None).and_then(|v| {
+                        v.missives
+                            .iter()
+                            .find(|m| m.title == title)
+                            .map(|m| (m.id, m.project.clone()))
+                    })
+                })
+            });
+            if let Some((id, project)) = found {
+                assert_eq!(
+                    project.as_deref(),
+                    Some(project_node_id(&dir).as_str()),
+                    "project 归一到属主（wt 会话造信）"
+                );
+                break id;
+            }
+            assert!(Instant::now() < deadline, "handoff 行应落地");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+
+    // ---- ② 面板行 → 右键 → `转发` → 候选含根会话与 wt 会话、他 project 不在 ----
+    cx.update_window(handle, |_, window, cx| {
+        app.update(cx, |app, cx| app.show_missives_panel(window, cx));
+    })
+    .expect("select missives tab");
+    cx.update_window(handle, |_, window, cx| {
+        window.right_click(format!("missive-row-{missive_id}"), cx);
+    })
+    .expect("right click handoff row");
+    cx.run_until_parked();
+    let item_id = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window
+                .find_all_by_role(gpui_kit::Role::MenuItem)
+                .iter()
+                .find(|i| i.label() == Some("转发"))
+                .expect("菜单里有 转发")
+                .path()
+                .last()
+                .expect("菜单项路径")
+                .clone()
+        })
+        .expect("find 转发");
+    cx.update_window(handle, |_, window, cx| {
+        let mut menu = window.within("popup-menu");
+        menu.click(item_id, cx);
+    })
+    .expect("click 转发");
+    cx.run_until_parked();
+
+    let listed = wait_until(
+        || {
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                gpui_kit::base::test_support::texts(window)
+                    .iter()
+                    .any(|t| t.text() == "feat/pi-1")
+            })
+            .expect("render")
+        },
+        Duration::from_secs(5),
+    );
+    assert!(listed, "wt 会话应在候选里");
+    let texts = render_texts(handle, cx);
+    assert!(
+        texts.iter().any(|t| t == &format!("{dir_name}/pi-1")),
+        "project 根会话也在候选里: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t.starts_with(&format!("{other_name}/"))),
+        "他 project 不在候选里: {texts:?}"
+    );
+
+    // ---- ③ 选中 wt 会话 → 一次 dispatch → 注入 wt 会话 + 流转原书信 ----
+    let wt_index = cx.update(|cx| {
+        app.read_with(cx, |app, cx| {
+            app.missives_panel
+                .read(cx)
+                .forward
+                .as_ref()
+                .expect("选择栏在场")
+                .candidates
+                .iter()
+                .position(|c| c.name == "feat/pi-1")
+                .expect("wt 候选在列")
+        })
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.click(format!("forward-candidate-{wt_index}"), cx)
+    })
+    .expect("select wt candidate");
+    cx.run_until_parked();
+
+    let wt_composite = composite_id(&wt, "feat/pi-1");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let done = cx.update(|cx| {
+            app.read_with(cx, |app, _| {
+                app.domains.missive_view(None).is_some_and(|v| {
+                    v.finished.iter().any(|m| {
+                        m.id == missive_id
+                            && m.status == missive_service::contract::Status::PhaseDone
+                            && m.to.id == wt_composite
+                    })
+                })
+            })
+        });
+        if done {
+            break;
+        }
+        assert!(Instant::now() < deadline, "书信应 PhaseDone 且 to = wt 会话");
+        cx.run_until_parked();
+        app.update(cx, |app, cx| app.poll_sessions(cx));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    // 注入落在 wt 会话（不是根会话、不是他 project）
+    let delivered = crate::vm::test_sessions::delivered_payloads();
+    let hit = delivered.iter().find(|(id, _)| id == &wt_composite);
+    let (_, payload) = hit.expect("wt 会话收到注入");
+    assert_eq!(
+        payload["message"],
+        format!("[交付 {missive_id}]\n{md}"),
+        "载荷 = [交付 <id>] + 换行 + 原文: {payload}"
+    );
+    assert!(
+        !delivered.iter().any(|(id, _)| id == &composite_id(&dir, &format!("{dir_name}/pi-1"))),
+        "根会话不该收到注入: {delivered:?}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&other);
+}

@@ -836,6 +836,50 @@ fn chain_members_render_by_type_branch(cx: &mut TestAppContext) {
     );
 }
 
+/// change add-handoff-to-implement 6.1（spec: An unanswered handoff gets no
+/// answer box / body falls to the default branch）：new handoff 链**无回答
+/// 面**（无底部答案框、无表单），正文照常按 `default` 分支渲染。
+#[gpui_kit::test]
+fn unanswered_handoff_renders_body_without_an_answer_surface(cx: &mut TestAppContext) {
+    let md = "# 交接任务\n\n- [ ] 第一步\n正文原样";
+    let (detail, _ws, ids) = typed_chain(&[("交接任务", MissiveType::HandoffToImplement, md)]);
+    let anchor = ids[0];
+    let (handle, view) = open_chain_panel(cx, anchor, detail.clone());
+    detail.open_missive(anchor);
+    assert!(
+        wait_chain_state(cx, &detail, anchor, |s| matches!(s, EntryState::Ready)),
+        "链落地"
+    );
+
+    let texts = render_texts(handle, &view, cx);
+    for t in ["交接任务", "第一步", "正文原样"] {
+        assert!(
+            texts.iter().any(|x| x.contains(t)),
+            "正文 {t} 照常渲染: {texts:?}"
+        );
+    }
+    let (in_default, has_answer_box, has_form) = cx
+        .update_window(handle, |_, window, _| {
+            (
+                window
+                    .try_find(format!("missive-default-{anchor}"))
+                    .is_some(),
+                window.try_find("answer-box").is_some(),
+                window
+                    .try_find(format!("missive-ask-submit-{anchor}"))
+                    .is_some(),
+            )
+        })
+        .expect("read window");
+    assert!(in_default, "正文落 default 渲染分支");
+    assert!(!has_answer_box, "handoff 待答无底部答案框");
+    assert!(!has_form, "handoff 待答无表单");
+    assert!(
+        !texts.iter().any(|x| x.contains("回答此问")),
+        "链内无回答面文案: {texts:?}"
+    );
+}
+
 /// add-structured-ask-questions 3.1: 解析失败的 ask 成员落 default 兜底
 /// （spec: Unparsable typed content falls back to the default branch）。
 #[gpui_kit::test]

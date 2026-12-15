@@ -165,7 +165,8 @@ pub async fn deliver(
 }
 
 /// 链读（镜像 detail-content `ask_chain` 的回执形状；零发布）。
-async fn chain_of(
+/// change add-handoff-to-implement：转发流水线（`handoff.rs`）同用。
+pub(crate) async fn chain_of(
     svc: &ActorRef<MissiveService>,
     id: i64,
 ) -> Result<Vec<MissiveInfo>, String> {
@@ -191,7 +192,8 @@ fn chain_failure_reason(error: OpError) -> String {
 }
 
 /// 单次结构化操作（tell + oneshot + 截止；MissiveVM `pump_op` 同款）。
-async fn op_call(
+/// change add-handoff-to-implement：转发记录（`UpdateReq` → `Complete`）同用。
+pub(crate) async fn op_call(
     svc: &ActorRef<MissiveService>,
     op: ParsedRequest,
 ) -> Result<missive_service::contract::MissiveSnapshot, OpError> {
@@ -887,12 +889,13 @@ mod tests {
 
         // 1) 提问：真执行器（ask_tool）创建 —— 执行器为同步桥线程设计
         // （Handle::block_on），经 spawn_blocking 驱动（生产同途）。
-        let exec = crate::vm::ask_tool::ask_user_executor(crate::vm::ask_tool::AskContext {
+        let exec = crate::vm::ask_tool::session_tool_executor(crate::vm::ask_tool::AskContext {
             root: std::path::PathBuf::from(ROOT),
             name: NAME.to_string(),
             missive: svc.clone(),
             ask_timeout: Duration::from_secs(10),
             runtime: tokio::runtime::Handle::current(),
+            owner: None,
         });
         let result = tokio::task::spawn_blocking(move || {
             let deadline = Instant::now() + Duration::from_secs(5);

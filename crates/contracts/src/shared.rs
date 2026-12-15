@@ -107,6 +107,47 @@ pub enum SessionStatus {
     Exited,
 }
 
+/// 会话复合身份的单元分隔符（U+001F, UNIT SEPARATOR）—— 路径与会话名
+/// 理论可含任意字符, 路由不依赖它可分；展示取**最后**一段（`name` 不含它）。
+///
+/// change `add-handoff-to-implement` design D4：复合身份从宿主词汇升为
+/// 跨域共享词汇 —— `agent-service` 的 `QueryAgents` 也必须产出与书信
+/// `from.id` **同串**的复合标识, 构造点只能有一个。
+pub const ID_SEPARATOR: char = '\u{1f}';
+
+/// 构造会话复合身份 `<project_root><SEP><name>`（唯一构造点, design D4）。
+///
+/// **宿主/服务自造、对方不解析**：路由一律**重建比较** —— 用
+/// `SessionInfo` 重建同一串再 `==`, 分隔符内容不参与判定；只有展示
+/// （红条点名会话）才在最后一处分段取 `name`。
+///
+/// 输入: root — 会话容器根; name — 容器内会话名
+/// 输出: 复合串（消费方视为不透明）
+pub fn composite_id(root: &std::path::Path, name: &str) -> String {
+    format!("{}{}{}", root.to_string_lossy(), ID_SEPARATOR, name)
+}
+
+/// project 层节点 id 前缀 — 与 asset 树 `project_id()` 同构
+/// （change solution-overview D2: 复用 `project://<path>`）。
+///
+/// change `add-handoff-to-implement` design D4：project 节点 id 从
+/// workspace-service 单侧词汇升为跨域共享词汇 —— `agent-service` 的
+/// `QueryAgents` 按它**重建比较**会话归属，构造点只能有一个
+/// （`workspace-service` 原路径 re-export，既有 use 零改写）。
+pub const PROJECT_NODE_PREFIX: &str = "project://";
+
+/// 构造 project 节点 id（视图渲染与服务回指同一函数）。
+pub fn project_node_id(root: &std::path::Path) -> String {
+    format!("{PROJECT_NODE_PREFIX}{}", root.display())
+}
+
+/// 解析 project 节点 id → 目标 root；语义同 workspace 侧
+/// `parse_solution_node`（None = 契约 bug → reject；前缀对但无此 project
+/// → `OpError::NoSuch`）。
+pub fn parse_project_node(node: Option<&str>) -> Option<std::path::PathBuf> {
+    node?.strip_prefix(PROJECT_NODE_PREFIX).map(std::path::PathBuf::from)
+}
+
 /// 单会话清单项（列表/徽章/状态栏渲染源）。
 ///
 /// 两轴语义（change `activity-badge-and-quit-intent` design D1）：

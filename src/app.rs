@@ -1585,6 +1585,13 @@ impl TerminalApp {
         self.domains.detail.open_missive(id);
     }
 
+    /// 提交一次转发（change add-handoff-to-implement 5.3：面板选中即一次
+    /// dispatch —— 送达/记录/红条全在宿主流水线，行状态随快照回来；
+    /// fire-and-forget，视图不自行送达/记录）。
+    pub fn forward_missive(&self, id: i64, agent_id: String) {
+        self.domains.forward.submit(id, agent_id);
+    }
+
     /// 开签口排水（detail_wake 泵调用）：队列项 → `open_tab`（唯一开签
     /// 实现不旁路；defer + with_window 取窗 —— close_tab 同款租约纪律）。
     fn enqueue_detail_opens(

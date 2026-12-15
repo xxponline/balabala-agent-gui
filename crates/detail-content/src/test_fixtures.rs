@@ -187,7 +187,7 @@ pub(crate) fn chain_of(ids: &[i64]) -> Vec<MissiveInfo> {
             prev: None,
             created_at: 0,
             updated_at: 0,
-            actions: missive_actions(),
+            actions: missive_actions(Default::default(), Status::New),
         })
         .collect()
 }

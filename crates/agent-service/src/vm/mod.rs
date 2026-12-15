@@ -26,8 +26,8 @@ use kameo::mailbox;
 use kameo::message::{Context, Message};
 
 use crate::contract::{
-    Attach, AttachOk, AttachReq, Close, CreateOk, CtrlOp, Create, IsIdle, Quit, Select, SessionId,
-    SessionView,
+    AgentFilter, AgentInfo, Attach, AttachOk, AttachReq, Close, CreateOk, CtrlOp, Create, IsIdle,
+    QueryAgents, Quit, Select, SessionId, SessionView,
 };
 use crate::pairing::TerminalSink;
 use crate::service::AgentService;
@@ -132,6 +132,10 @@ pub struct VmAttach {
     pub id: SessionId,
     pub sink: ActorRef<TerminalSink>,
 }
+/// 会话查询（change add-handoff-to-implement design D4：`QueryAgents`
+/// typed ask 经域 actor 转问服务 —— registry 直答、零探针、读不扰动）。
+#[derive(Clone)]
+pub struct VmQueryAgents(pub AgentFilter);
 /// 服务句柄换绑（实例重建路径; 同 id 幂等 no-op）。
 #[derive(Clone)]
 pub struct VmSetAgent(pub Option<ActorRef<AgentService>>);
@@ -487,6 +491,26 @@ impl Message<VmIdle> for SessionsVM {
     }
 }
 
+/// 会话查询 handler（change add-handoff-to-implement D4）：转问服务的
+/// `QueryAgents` —— registry 直答（内存行、零探针），非 `IsIdle` 那类
+/// 秒级探针，与 `Select` 同款 inline 判决。
+impl Message<VmQueryAgents> for SessionsVM {
+    type Reply = Result<Vec<AgentInfo>, String>;
+    async fn handle(
+        &mut self,
+        msg: VmQueryAgents,
+        _ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let Some(agent) = self.agent.clone() else {
+            return Err("agent service unavailable".to_string());
+        };
+        match agent.ask(QueryAgents(msg.0)).await {
+            Ok(list) => Ok(list),
+            Err(_) => Err("agent service unreachable".to_string()),
+        }
+    }
+}
+
 impl Message<VmIdleForClose> for SessionsVM {
     type Reply = ();
     async fn handle(
@@ -797,6 +821,16 @@ impl SessionsDomain {
     pub fn ask_idle(&self, id: SessionId) -> bool {
         self.shared.c_op.fetch_add(1, Ordering::Relaxed);
         self.send(VmIdle { id })
+    }
+
+    /// 会话查询（change add-handoff-to-implement design D4）：`QueryAgents`
+    /// 经域 actor 转问服务，**异步回执** —— 调用方（面板转发选择栏）在
+    /// 自己的 executor 上 await，不阻塞主线程；零探针、读不扰动。
+    pub async fn query_agents(&self, filter: AgentFilter) -> Result<Vec<AgentInfo>, String> {
+        self.vm
+            .ask(VmQueryAgents(filter))
+            .await
+            .map_err(|_| "sessions vm unreachable".to_string())
     }
 
     /// attach 配对登记（壳起 sink 后投递; 强引用住壳侧 `sinks` 表, S2 同旧）。

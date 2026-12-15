@@ -27,7 +27,7 @@ use workspace_service::view::{
 use asset_service::contract::{AssetKind, TreeSnapshot};
 use asset_service::view::{AssetHost, AssetOverview};
 use missive_service::contract::MissiveSnapshot;
-use missive_service::panel::{MissiveHost, MissivesPanel};
+use missive_service::panel::{AgentCandidate, MissiveHost, MissivesPanel};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -131,6 +131,37 @@ impl MissiveHost for AppMissiveHost {
         // 注入链（add-missive-chain-detail D4）：app 漏斗转达 detail 域 ——
         // 面板只表达语义，链读/开签/去重全在域内。
         self.app.update(cx, |app, _| app.open_missive_detail(id)).ok();
+    }
+
+    /// 转发候选（change add-handoff-to-implement 5.2）：`QueryAgents
+    /// (project = 书信 project, idle)` 的异步回执 —— 面板只拿候选列表，
+    /// 不认识 agent 服务类型。
+    fn forward_candidates(
+        &self,
+        project: Option<String>,
+        cx: &App,
+    ) -> tokio::sync::oneshot::Receiver<Result<Vec<AgentCandidate>, String>> {
+        let Some(app) = self.app.upgrade() else {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let _ = tx.send(Err("application is gone".to_string()));
+            return rx;
+        };
+        let filter = agent_service::contract::AgentFilter {
+            project,
+            // 5.4 会填（同 project 的 wt 路径集）；树缺位 = 空 = 退回精确匹配。
+            worktrees: Vec::new(),
+            // 选择栏只列空闲会话（spec: the idle sessions of that project）。
+            idle: Some(true),
+        };
+        self.handles.query_agents(&app.read(cx), cx, filter)
+    }
+
+    /// 一次转发 dispatch（5.3）：app 漏斗 → 宿主流水线（送达/记录/红条
+    /// 全在宿主；行状态随快照回来）。
+    fn forward_missive(&self, missive_id: i64, agent_id: String, cx: &mut App) {
+        self.app
+            .update(cx, |app, _| app.forward_missive(missive_id, agent_id))
+            .ok();
     }
 }
 

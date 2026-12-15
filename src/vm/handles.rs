@@ -56,6 +56,39 @@ pub struct DomainHandles {
     pub notice: Option<Entity<crate::vm::notice::NoticeVM>>,
 }
 
+/// 转发候选的归属解析（change add-handoff-to-implement design D10，
+/// `worktree_gate` 同纪律）：`H.project` → 属主 project 节点 id + 该
+/// project 的全部 worktree 路径。纯读 workspace 域快照（arc-swap 无锁，
+/// 与 `Domains::tree_view` 同优先级）。
+///
+/// 输入: app — 装配面（域快照源）; filter — 面板给的原始过滤
+/// 输出: 展开后的过滤；解析不到时原样返回（worktrees 空 = 精确匹配）
+fn resolve_forward_scope(
+    app: &TerminalApp,
+    filter: agent_service::contract::AgentFilter,
+) -> agent_service::contract::AgentFilter {
+    use workspace_service::contract::{parse_project_node, project_scope};
+
+    let Some(key) = filter.project.as_deref() else {
+        return filter; // 无 project 键：无从展开
+    };
+    let Some(path) = parse_project_node(Some(key)) else {
+        return filter; // 非 project:// 键：不解释、不扩范围
+    };
+    let snap = app.domains.workspace.snapshot();
+    let Some(tree) = snap.tree_view_override.as_ref().or(snap.tree_view.as_ref()) else {
+        return filter; // 树缺位（工作区刚开/未加载）→ 精确匹配
+    };
+    match project_scope(tree, &path) {
+        Some(scope) => agent_service::contract::AgentFilter {
+            project: Some(scope.project),
+            worktrees: scope.worktrees,
+            idle: filter.idle,
+        },
+        None => filter, // 键不在树里 → 精确匹配（worktrees 空）
+    }
+}
+
 impl DomainHandles {
     /// solution 树镜像读口（表单预检用；同上两态）。
     pub fn tree_view(
@@ -122,6 +155,58 @@ impl DomainHandles {
             let _ = (self, _cx);
             app.domains.missive_view(None)
         }
+    }
+
+    /// 转发候选查询（change add-handoff-to-implement 5.2）：`QueryAgents
+    /// (project, idle)` typed ask 的**异步回执** —— 调用方在自己的
+    /// executor 上 await，主线程零阻塞（两态同型：生产读注入句柄、
+    /// 测试读域纯值）。
+    pub fn query_agents(
+        &self,
+        app: &TerminalApp,
+        _cx: &gpui_kit::App,
+        filter: agent_service::contract::AgentFilter,
+    ) -> tokio::sync::oneshot::Receiver<Result<Vec<missive_service::AgentCandidate>, String>> {
+        // change add-handoff-to-implement 5.4 (design D10): 查询前做**归属
+        // 解析** —— H.project 可能是 project 根、也可能是该 project 下某
+        // wt 的路径（存量/未归一）；树在手就展开成 scope（project + wt 集）。
+        // 树缺位 / 解析不到 → 退回精确 project 匹配（现口径, 不静默扩范围）。
+        let filter = resolve_forward_scope(app, filter);
+        let sessions = {
+            #[cfg(not(test))]
+            {
+                let _ = app;
+                self.sessions.clone()
+            }
+            #[cfg(test)]
+            {
+                let _ = (self, _cx);
+                Some(app.domains.sessions.clone())
+            }
+        };
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        // 域 actor 住自己的 runtime —— ask 的 await 挂在那里，调用方线程
+        // 拿到 receiver 即返回（面板选择栏在 gpui executor 上 await）。
+        let runtime = app.domains.runtime.handle().clone();
+        runtime.spawn(async move {
+            let outcome = match sessions {
+                Some(sessions) => sessions
+                    .query_agents(filter)
+                    .await
+                    .map(|list| {
+                        // 适配面板词汇（面板 crate 不认识 agent 服务类型）。
+                        list.into_iter()
+                            .map(|info| missive_service::AgentCandidate {
+                                id: info.id,
+                                name: info.name,
+                            })
+                            .collect()
+                    }),
+                None => Err("sessions domain unavailable".to_string()),
+            };
+            let _ = tx.send(outcome);
+        });
+        rx
     }
 
     /// 书信 debug 调用的最近回执。

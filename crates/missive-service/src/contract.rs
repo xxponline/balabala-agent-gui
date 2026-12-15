@@ -44,34 +44,60 @@ pub const KIND_FINALIZE: &str = "missive.finalize";
 /// 删除整条已收口链条（Done 起点）—— `DeleteReq`。
 pub const KIND_DELETE: &str = "missive.delete";
 
-// ---------- 行动作描述符（change missive-row-context-menu D4） ----------
+// ---------- 行动作描述符（change missive-row-context-menu D4；change
+// add-handoff-to-implement 7.1 改按行构造） ----------
 
-/// 书信行右键菜单的唯一动作 id（`打开`）—— 节点动作 id 词汇与
+/// 书信行右键菜单的 `打开` 动作 id（`打开`）—— 节点动作 id 词汇与
 /// `configure.open` 同族；回执/路由按 id 不按文案。
 pub const ACTION_OPEN: &str = "open";
 
-/// 服务为书信行声明的右键菜单动作（spec: Published missive rows declare
-/// an open action）。
+/// 书信行右键菜单的 `转发` 动作 id（change add-handoff-to-implement D7）：
+/// 只有 `handoff_to_implement` 且 `new` 的行携带，label 同样归服务。
+pub const ACTION_FORWARD: &str = "forward";
+
+/// `打开` 描述符（所有行恒附；view-executed —— 开签是视图能力，服务无
+/// 状态参与 ⇒ 视图执行不发 invoke；label 归服务）。
+fn open_desc() -> ActionDesc {
+    ActionDesc {
+        id: ACTION_OPEN.to_string(),
+        label: "打开".to_string(),
+        checked: None,
+        execution: ExecutedBy::View,
+        children: Arc::from([]),
+    }
+}
+
+/// `转发` 描述符（仅 `handoff_to_implement` 且 `new` 的行；同样
+/// view-executed ⇒ 激活不发 invoke，菜单零往返）。
+fn forward_desc() -> ActionDesc {
+    ActionDesc {
+        id: ACTION_FORWARD.to_string(),
+        label: "转发".to_string(),
+        checked: None,
+        execution: ExecutedBy::View,
+        children: Arc::from([]),
+    }
+}
+
+/// 按行构造书信行右键菜单动作（spec: Published missive rows declare an
+/// open action —— 每行恒附 `打开`；`handoff_to_implement` 且 `new` 的行
+/// 再附 `转发`，其余行不带）。
 ///
-/// 共享一份 `OnceLock`（asset `view_row_actions` 同款）：所有行同一条
-/// 动作，`Arc` 克隆只 bump 引用计数 ⇒ `From<Missive>` 每行零分配。
-///
-/// 唯一一项 `打开` 标 [`ExecutedBy::View`]（D3）：开签是视图能力（经
-/// `MissiveHost` 窄缝），服务无状态参与 —— 视图执行 ⇒ 不发 invoke。
-/// label 归服务：视图不需认识 id 就能显示。
-pub fn missive_actions() -> Arc<[ActionDesc]> {
-    static ACTIONS: OnceLock<Arc<[ActionDesc]>> = OnceLock::new();
-    ACTIONS
-        .get_or_init(|| {
-            Arc::from(vec![ActionDesc {
-                id: ACTION_OPEN.to_string(),
-                label: "打开".to_string(),
-                checked: None,
-                execution: ExecutedBy::View,
-                children: Arc::from([]),
-            }])
-        })
-        .clone()
+/// 共享两份 `OnceLock`（asset `view_row_actions` 同款）：`打开` 全行同
+/// 一条 ⇒ 非 handoff 行 `Arc` 克隆只 bump 引用计数（每行零分配）；
+/// `转发` 只在 handoff-new 行二次分配。label 归服务：视图不需认识 id
+/// 就能显示；描述符随快照下传 ⇒ 菜单构建零往返。
+pub fn missive_actions(missive_type: MissiveType, status: Status) -> Arc<[ActionDesc]> {
+    static OPEN: OnceLock<Arc<[ActionDesc]>> = OnceLock::new();
+    static OPEN_FORWARD: OnceLock<Arc<[ActionDesc]>> = OnceLock::new();
+    let open = OPEN.get_or_init(|| Arc::from(vec![open_desc()]));
+    if missive_type == MissiveType::HandoffToImplement && status == Status::New {
+        OPEN_FORWARD
+            .get_or_init(|| Arc::from(vec![open_desc(), forward_desc()]))
+            .clone()
+    } else {
+        open.clone()
+    }
 }
 
 // ---------- 状态机 ----------
@@ -154,7 +180,8 @@ impl fmt::Display for ActorType {
 ///
 /// change add-structured-ask-questions design D2：`type` 与 `content` 同构
 /// —— `ask_questions` 的 content 是结构化 JSON、`ack_questions` 是平铺对账
-/// 文本、`default` 永远裸文本不解析。
+/// 文本、`default` 永远裸文本不解析。change add-handoff-to-implement D1：
+/// `handoff_to_implement` 与 `default` 同口径 —— 平铺 md 裸文本不校验。
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema,
 )]
@@ -169,6 +196,10 @@ pub enum MissiveType {
     /// 平铺对账正文（回答记录，content 不含 context）。
     #[serde(rename = "ack_questions")]
     AckQuestions,
+    /// 工作交接正文（平铺 md 裸文本，与 `default` 同解析口径；
+    /// change add-handoff-to-implement D1）。
+    #[serde(rename = "handoff_to_implement")]
+    HandoffToImplement,
 }
 
 impl fmt::Display for MissiveType {
@@ -177,6 +208,7 @@ impl fmt::Display for MissiveType {
             MissiveType::Default => "default",
             MissiveType::AskQuestions => "ask_questions",
             MissiveType::AckQuestions => "ack_questions",
+            MissiveType::HandoffToImplement => "handoff_to_implement",
         })
     }
 }
@@ -366,8 +398,8 @@ pub struct MissiveInfo {
     pub updated_at: i64,
     /// 行右键菜单动作描述符（spec: menu items come from the descriptors
     /// the service attached to that row in the published view）——
-    /// 随快照下传，菜单构建零往返；当前恒为 [`missive_actions`] 的
-    /// 单条 `打开`。
+    /// 随快照下传，菜单构建零往返；按行构造（[`missive_actions`]）：
+    /// 恒含 `打开`，`handoff_to_implement` 且 `new` 的行另含 `转发`。
     pub actions: Arc<[ActionDesc]>,
 }
 
@@ -498,7 +530,7 @@ mod tests {
             prev: None,
             created_at: 0,
             updated_at: 0,
-            actions: missive_actions(),
+            actions: missive_actions(MissiveType::AskQuestions, Status::New),
         };
         let tail = MissiveInfo {
             id: 2,
@@ -592,5 +624,74 @@ mod tests {
         let b = a;
         assert_eq!(a, b);
         assert_eq!(format!("{a:?}"), "GetChain { id: 42 }");
+    }
+
+    /// change add-handoff-to-implement 1.1（spec: Missive record shape）：
+    /// 体裁 wire 名 `handoff_to_implement` round-trip；旧数据（无 type）
+    /// 缺省 `default` 不受影响。
+    #[test]
+    fn handoff_type_round_trips_and_legacy_stays_default() {
+        let value = serde_json::to_value(MissiveType::HandoffToImplement).expect("serialize");
+        assert_eq!(value, serde_json::json!("handoff_to_implement"));
+        let back: MissiveType =
+            serde_json::from_value(serde_json::json!("handoff_to_implement")).expect("parse");
+        assert_eq!(back, MissiveType::HandoffToImplement);
+        assert_eq!(back.to_string(), "handoff_to_implement");
+        // 旧调用方载荷无 type → 缺省 default（既有语义不破）。
+        let legacy: CreateReq = serde_json::from_value(serde_json::json!({
+            "title": "t", "content": "c",
+            "from": {"type": "agent", "id": "a"},
+            "to": {"type": "user", "id": "u"}
+        }))
+        .expect("legacy parses");
+        assert_eq!(legacy.missive_type, MissiveType::Default);
+        // schemars 规格同样携带新词（debug 视图/工具共享这份规格）。
+        let schema = serde_json::to_value(schemars::schema_for!(CreateReq)).expect("schema json");
+        assert!(
+            schema.to_string().contains("handoff_to_implement"),
+            "schema 枚举词表须含 handoff_to_implement"
+        );
+    }
+
+    /// change add-handoff-to-implement 1.2（spec: Published missive rows
+    /// declare an open action）：恒附 `打开`；仅 `handoff_to_implement` 且
+    /// `new` 的行附 `转发`；label 归服务、view-executed、零往返。
+    #[test]
+    fn forward_descriptor_only_on_new_handoff_rows() {
+        let labels = |m: MissiveType, s: Status| -> Vec<String> {
+            missive_actions(m, s)
+                .iter()
+                .map(|d| d.label.clone())
+                .collect()
+        };
+        assert_eq!(
+            labels(MissiveType::HandoffToImplement, Status::New),
+            vec!["打开", "转发"],
+            "handoff-new 行两项"
+        );
+        for (m, s) in [
+            (MissiveType::HandoffToImplement, Status::Processing),
+            (MissiveType::HandoffToImplement, Status::PhaseDone),
+            (MissiveType::Default, Status::New),
+            (MissiveType::AskQuestions, Status::New),
+            (MissiveType::AckQuestions, Status::New),
+        ] {
+            assert_eq!(labels(m, s), vec!["打开"], "{m} / {s} 只有打开");
+        }
+        // 描述符语义面：id 稳定、label 归服务、view-executed（激活不发 invoke）。
+        let actions = missive_actions(MissiveType::HandoffToImplement, Status::New);
+        assert_eq!(actions[0].id, ACTION_OPEN);
+        assert_eq!(actions[1].id, ACTION_FORWARD);
+        assert!(actions
+            .iter()
+            .all(|d| d.execution == ExecutedBy::View && d.checked.is_none()));
+        // 非 handoff 行与恒附行共享同一份 Arc（零分配锚）。
+        assert!(
+            std::ptr::eq(
+                Arc::as_ptr(&missive_actions(MissiveType::Default, Status::New)),
+                Arc::as_ptr(&missive_actions(MissiveType::AskQuestions, Status::Done))
+            ),
+            "非 handoff 行共享打开描述符"
+        );
     }
 }

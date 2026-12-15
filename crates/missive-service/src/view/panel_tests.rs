@@ -10,8 +10,8 @@ use gpui_kit::{
     WindowOptions, px, size,
 };
 
-use super::{MissiveHost, MissivesPanel};
-use crate::contract::{Actor, ActorType, MissiveInfo, MissiveSnapshot, Status, missive_actions};
+use super::{AgentCandidate, MissiveHost, MissivesPanel};
+use crate::contract::{Actor, ActorType, MissiveInfo, MissiveSnapshot, MissiveType, Status, missive_actions};
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
@@ -23,6 +23,12 @@ struct FakeHost {
     closed: Mutex<usize>,
     /// 点行记录（add-missive-chain-detail task 4.1：open 意图序）。
     opens: Mutex<Vec<i64>>,
+    /// 转发候选查询记录（入参 project；change add-handoff-to-implement 5.2）。
+    queries: Mutex<Vec<Option<String>>>,
+    /// 转发候选回答卷（查询即刻回这份）。
+    candidates: Mutex<Vec<AgentCandidate>>,
+    /// 转发 dispatch 记录 `{missive_id, agent_id}`（5.3：单次 dispatch 断言）。
+    forwards: Mutex<Vec<(i64, String)>>,
 }
 
 impl FakeHost {
@@ -32,11 +38,29 @@ impl FakeHost {
             snapshot: Mutex::new(None),
             closed: Mutex::new(0),
             opens: Mutex::new(Vec::new()),
+            queries: Mutex::new(Vec::new()),
+            candidates: Mutex::new(Vec::new()),
+            forwards: Mutex::new(Vec::new()),
         }
     }
 
     fn set(&self, snapshot: MissiveSnapshot) {
         *lock(&self.snapshot) = Some(snapshot);
+    }
+
+    /// 设候选回答卷（5.2：候选列表 / 空列表）。
+    fn set_candidates(&self, candidates: Vec<AgentCandidate>) {
+        *lock(&self.candidates) = candidates;
+    }
+
+    /// 收到的候选查询（project 入参）。
+    fn queries(&self) -> Vec<Option<String>> {
+        lock(&self.queries).clone()
+    }
+
+    /// 收到的转发 dispatch。
+    fn forwards(&self) -> Vec<(i64, String)> {
+        lock(&self.forwards).clone()
     }
 }
 
@@ -57,6 +81,34 @@ impl MissiveHost for FakeHost {
 
     fn open_missive(&self, id: i64, _cx: &mut App) {
         lock(&self.opens).push(id);
+    }
+
+    /// 候选查询：记入参、即刻回当前答卷（同步通道 —— 测试无需等 RPC）。
+    fn forward_candidates(
+        &self,
+        project: Option<String>,
+        _cx: &App,
+    ) -> tokio::sync::oneshot::Receiver<Result<Vec<AgentCandidate>, String>> {
+        lock(&self.queries).push(project);
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let _ = tx.send(Ok(lock(&self.candidates).clone()));
+        rx
+    }
+
+    /// 转发 dispatch：只记账（视图不自行送达/记录）。
+    fn forward_missive(&self, missive_id: i64, agent_id: String, _cx: &mut App) {
+        lock(&self.forwards).push((missive_id, agent_id));
+    }
+}
+
+/// `handoff_to_implement` 行（带 project —— 候选查询的入参来源）。
+fn handoff(id: i64, title: &str, status: Status) -> MissiveInfo {
+    MissiveInfo {
+        missive_type: MissiveType::HandoffToImplement,
+        project: Some("project:///p".into()),
+        // 描述符按行构造：base helper 用的是 default 体裁，这里重算。
+        actions: missive_actions(MissiveType::HandoffToImplement, status),
+        ..missive(id, title, status)
     }
 }
 
@@ -82,7 +134,7 @@ fn missive(id: i64, title: &str, status: Status) -> MissiveInfo {
         prev: None,
         created_at: 1,
         updated_at: 1,
-        actions: missive_actions(),
+        actions: missive_actions(Default::default(), status),
     }
 }
 
@@ -453,4 +505,219 @@ fn right_click_offers_a_single_open_entry_equal_to_left_click(cx: &mut TestAppCo
         cx.update(|cx| panel.read(cx).show_finished),
         "菜单激活不改显示开关"
     );
+}
+
+// ---- change add-handoff-to-implement task 5.1–5.3 ----
+
+/// 右键 `missive-row-1` 并激活菜单里的 `转发`（选择栏打开的通用前置）。
+fn open_forward_menu(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    use gpui_kit::Role;
+    use gpui_kit::test::{TestQueryExt, TestWindowExt};
+
+    cx.update_window(handle, |_, window, cx| window.right_click("missive-row-1", cx))
+        .expect("right click handoff row");
+    cx.run_until_parked();
+    let item_id = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let items = window.find_all_by_role(Role::MenuItem);
+            let forward = items
+                .iter()
+                .find(|item| item.label() == Some("转发"))
+                .expect("菜单里有 转发");
+            forward.path().last().expect("菜单项路径").clone()
+        })
+        .expect("find 转发 item");
+    cx.update_window(handle, |_, window, cx| {
+        let mut menu = window.within("popup-menu");
+        menu.click(item_id, cx);
+    })
+    .expect("click 转发");
+    cx.run_until_parked();
+}
+
+/// task 5.1（spec: The menu offers `打开` on every row, and SHALL additionally
+/// offer `转发` on exactly those rows whose descriptors carry it）：菜单项与
+/// 行描述符**同构** —— handoff-new 行两项、其余一行一项，零往返。
+#[gpui_kit::test]
+fn menu_items_mirror_row_action_descriptors(cx: &mut TestAppContext) {
+    use gpui_kit::Role;
+    use gpui_kit::test::{TestQueryExt, TestWindowExt};
+
+    let (handle, panel, host) = open_panel(cx, true);
+    host.set(MissiveSnapshot {
+        missives: vec![
+            handoff(1, "交接任务", Status::New),
+            missive(2, "普通任务", Status::New),
+        ],
+        finished: vec![handoff(3, "已完成交接", Status::PhaseDone)],
+        generation: 1,
+    });
+
+    let labels_of = |cx: &mut TestAppContext, row: String| -> Vec<String> {
+        cx.update_window(handle, move |_, window, cx| window.right_click(row, cx))
+            .expect("right click row");
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window
+                .find_all_by_role(Role::MenuItem)
+                .iter()
+                .map(|item| item.label().unwrap_or_default().to_string())
+                .collect()
+        })
+        .expect("menu labels")
+    };
+
+    // handoff + new → 打开 + 转发（描述符同构）
+    assert_eq!(
+        labels_of(cx, "missive-row-1".to_string()),
+        vec!["打开", "转发"],
+        "handoff-new 行两项"
+    );
+    // 普通 new 行 → 只有 打开
+    assert_eq!(
+        labels_of(cx, "missive-row-2".to_string()),
+        vec!["打开"],
+        "非 handoff 行只有一项"
+    );
+
+    // 已完成 handoff 行（非 new）→ 只有 打开
+    cx.update_window(handle, |_, _window, cx| {
+        panel.update(cx, |panel, cx| panel.toggle_finished(cx))
+    })
+    .expect("toggle finished");
+    cx.run_until_parked();
+    assert_eq!(
+        labels_of(cx, "missive-row-3".to_string()),
+        vec!["打开"],
+        "非 new handoff 行只有一项"
+    );
+
+    // 右键本身不产生 open 意图（描述符 view-executed，零服务往返）。
+    assert!(
+        lock(&host.opens).is_empty(),
+        "右键/菜单不产生 open 意图: {:?}",
+        lock(&host.opens)
+    );
+}
+
+/// task 5.2（spec: The forward entry opens an agent selection / No available
+/// agent lists nothing）：候选 = `QueryAgents(project = H.project, idle)`
+/// 按 name 展示；**空列表无创建入口**。
+#[gpui_kit::test]
+fn forward_entry_lists_candidates_and_empty_offers_no_creation(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt;
+
+    let (handle, _panel, host) = open_panel(cx, true);
+    host.set(MissiveSnapshot {
+        missives: vec![handoff(1, "交接任务", Status::New)],
+        finished: Vec::new(),
+        generation: 1,
+    });
+    host.set_candidates(vec![
+        AgentCandidate {
+            id: "/p\u{1f}p/pi-1".into(),
+            name: "p/pi-1".into(),
+        },
+        AgentCandidate {
+            id: "/p\u{1f}p/pi-2".into(),
+            name: "p/pi-2".into(),
+        },
+    ]);
+
+    open_forward_menu(cx, handle);
+    let texts = render_texts(handle, cx);
+    for expect in ["选择目标会话", "p/pi-1", "p/pi-2"] {
+        assert!(
+            texts.iter().any(|t| t.contains(expect)),
+            "候选 {expect:?} 在场: {texts:?}"
+        );
+    }
+    assert_eq!(
+        host.queries(),
+        vec![Some("project:///p".to_string())],
+        "候选查询携带书信 project（idle 在宿主侧固定 true）"
+    );
+
+    // 关栏 → 空候选再开：空列表、无创建入口。
+    cx.update_window(handle, |_, window, cx| window.click("forward-close", cx))
+        .expect("close popup");
+    cx.run_until_parked();
+    host.set_candidates(Vec::new());
+    open_forward_menu(cx, handle);
+    let texts = render_texts(handle, cx);
+    assert!(
+        texts.iter().any(|t| t.contains("没有空闲会话")),
+        "空列表就空列表: {texts:?}"
+    );
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            window.try_find("forward-popup").is_some(),
+            "空列表仍弹层"
+        );
+        assert!(
+            window.try_find("forward-create").is_none(),
+            "空列表无创建入口"
+        );
+    })
+    .expect("no creation entry");
+    assert!(
+        !texts
+            .iter()
+            .any(|t| t.contains("新建") || t.contains("创建") || t.contains("+")),
+        "无任何创建入口文案: {texts:?}"
+    );
+}
+
+/// task 5.3（spec: Selecting a candidate submits the forward / A failed
+/// forward leaves the row forwardable）：选中 = **一次** `{missive_id,
+/// agent_id}` dispatch 并收起弹层；失败后行仍 `new`、`转发` 仍可点。
+#[gpui_kit::test]
+fn selecting_a_candidate_dispatches_once_and_stays_retryable(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt;
+
+    let (handle, _panel, host) = open_panel(cx, true);
+    host.set(MissiveSnapshot {
+        missives: vec![handoff(1, "交接任务", Status::New)],
+        finished: Vec::new(),
+        generation: 1,
+    });
+    host.set_candidates(vec![AgentCandidate {
+        id: "/p\u{1f}p/pi-1".into(),
+        name: "p/pi-1".into(),
+    }]);
+
+    open_forward_menu(cx, handle);
+    cx.update_window(handle, |_, window, cx| window.click("forward-candidate-0", cx))
+        .expect("select candidate");
+    cx.run_until_parked();
+
+    assert_eq!(
+        host.forwards(),
+        vec![(1, "/p\u{1f}p/pi-1".to_string())],
+        "恰一次 dispatch（missive_id, agent_id）"
+    );
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            window.try_find("forward-popup").is_none(),
+            "选中即收起弹层"
+        );
+    })
+    .expect("popup closed");
+
+    // 失败后（host 快照未变 = 行仍 `new`、描述符仍在）→ `转发` 仍可点、
+    // 可再开栏重试，且不重复 dispatch。
+    let texts = render_texts(handle, cx);
+    assert!(
+        texts.iter().any(|t| t == "new"),
+        "行仍 new: {texts:?}"
+    );
+    open_forward_menu(cx, handle);
+    let texts = render_texts(handle, cx);
+    assert!(
+        texts.iter().any(|t| t.contains("p/pi-1")),
+        "重试时候选仍在: {texts:?}"
+    );
+    assert_eq!(host.forwards().len(), 1, "未重复 dispatch");
 }

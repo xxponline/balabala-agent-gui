@@ -8,6 +8,7 @@
 use kameo::actor::ActorRef;
 use pi_shell_rs::gpui_agent::actor::RpcActor;
 use pi_shell_rs::rpc::client::CommandSender;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -125,6 +126,38 @@ pub struct Quit(pub SessionId);
 /// **不得**走 `CtrlOutcome`/notice（否则误触 `Session control
 /// failure feedback` 红条）。
 pub struct IsIdle(pub SessionId);
+
+// ---------- 会话查询（change add-handoff-to-implement design D4） ----------
+
+/// 会话查询过滤：形态可携带、**当前只消费 project + idle**（后续维度
+/// 零破坏地加进来）。两个条件都是「重建比较」：project 比节点 id、
+/// idle 比 `Running && !busy`。
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct AgentFilter {
+    /// project 节点 id（`project://<path>`）；`None` = 不按 project 过滤。
+    pub project: Option<String>,
+    /// 同 project 的 worktree 路径集（design D10：wt 会话的 root 是 wt
+    /// 路径，与 project 根平级归属）—— 匹配 = root 命中其中任一条；
+    /// 空 = 不按 worktree 过滤。归属解析在**调用方**（服务没有树）。
+    pub worktrees: Vec<std::path::PathBuf>,
+    /// idle 位：`Some(true)` = 只要 idle、`Some(false)` = 只要非 idle；
+    /// `None` = 不过滤。
+    pub idle: Option<bool>,
+}
+
+/// 查询会话（typed ask → `Vec<AgentInfo>`；registry **直答**：读内存行，
+/// 零 RPC 零探针，读不扰动 —— spec: The query is read-only）。
+pub struct QueryAgents(pub AgentFilter);
+
+/// 查询载荷：复合标识（与书信 `from.id` **同串** —— 选中即可注入）+
+/// 展示名（转发选择栏按它列出）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentInfo {
+    /// 复合身份（`composite_id(root, name)`；路由/outbox 词汇）。
+    pub id: String,
+    /// 展示名（`SessionInfo::name`）。
+    pub name: String,
+}
 
 /// attach 配对登记（ask → `ControlResult<AttachOk>`）。
 pub struct Attach(pub AttachReq);
