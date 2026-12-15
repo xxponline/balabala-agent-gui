@@ -110,11 +110,20 @@ pub trait SessionIo: Send + Sync + 'static {
     fn as_any(&self) -> &dyn Any;
 }
 
+/// 一次会话的启动参数（change `agent-launch-trust-menu` design D4）：工厂入参
+/// 由裸 `PathBuf` 换成本结构 —— 后续再加启动旋钮是**改字段**而不是改 arity。
+pub struct LaunchOpts {
+    /// 会话工作目录（project root 或 worktree 路径）。
+    pub root: PathBuf,
+    /// 信任口径（[`crate::contract::LaunchTrust`]）。
+    pub trust: crate::contract::LaunchTrust,
+}
+
 /// 会话工厂：`create` handler 用它产出新会话（生产 = RpcSession spawn；
 /// 测试 = 桩 + 捕获闭包）。`Err(String)` = 创建失败（spec delta 场景 3）。
 /// embed group4：注入配色参数随旧渲染层删除（配色归组件全局 Theme）。
 pub type SessionFactory =
-    Arc<dyn Fn(String, PathBuf) -> Result<Box<dyn SessionIo>, String> + Send + Sync>;
+    Arc<dyn Fn(String, LaunchOpts) -> Result<Box<dyn SessionIo>, String> + Send + Sync>;
 
 /// 会话注册表条目（服务侧全部可变状态，driver 单线程顺序访问无锁）。
 pub struct SessionHandle {

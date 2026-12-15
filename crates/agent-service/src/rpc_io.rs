@@ -10,7 +10,7 @@
 //! 徽章换源。`spawn` 阻塞探活 ≤15s —— spike **S6**：与 `EmbeddedApp::
 //! spawn` 同款阻塞，非回归，记录即可。
 
-use crate::contract::AttachOk;
+use crate::contract::{AttachOk, LaunchTrust};
 use crate::session::{IDLE_TIMEOUT, Liveness, SessionIo};
 use pi_shell_rs::gpui_agent::actor::RpcSession;
 use pi_shell_rs::rpc::{ClientError, QuitOutcome, ResponsePolicy};
@@ -18,6 +18,31 @@ use std::any::Any;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
+
+/// 每次 spawn 追加的启动尾部（change `agent-launch-trust-menu` design D6）：
+///
+/// 功能: 无条件拼上游信任报告扩展的 `-e <临时 .ts>`（本仓自行 spawn、
+///       不经上游三条注入路径 —— 不拼就永无信任回报），`Approve` 再追
+///       `--approve`；`Default` **两个旗标都不加**（对齐上游
+///       `EmbedConfig.approve` 的零旗标口径，spec: plain entry passes no
+///       override）；
+/// 输入: trust = 入口选定的启动口径；
+/// 输出: 追加到 argv 尾部的参数 —— 恒在**桥 args 之后**（
+///       `bridge_injection.rs` 取第一个 `-e` 验工具桥，抢在前面会让那条
+///       断言绿着失去意义：两份都是存在的 `.ts`）；
+///       写临时扩展失败 → 只丢那两段 + 一行日志（spec: staging failure
+///       degrades instead of failing），`--approve` 不受该失败影响。
+fn launch_tail(trust: LaunchTrust) -> Vec<String> {
+    let mut tail = Vec::new();
+    match pi_shell_rs::rpc::trust::launch_args() {
+        Ok(args) => tail.extend(args),
+        Err(e) => log::warn!("信任报告扩展注入失败（本次信任状态为未知）: {e}"),
+    }
+    if trust == LaunchTrust::Approve {
+        tail.push("--approve".to_string());
+    }
+    tail
+}
 
 /// 持 `RpcSession` 的会话后端（服务侧持有生死，D2：组件不接管）。
 ///
@@ -29,15 +54,17 @@ pub struct RpcSessionIo {
     session: Mutex<RpcSession>,
     /// 工具桥存活把手 (change add-agent-ask-tool design D4): **持有即语义**
     /// —— `BridgeServer::Drop` 置停止位、接纳线程随退, 与会话同生共死;
-    /// `None` = 无桥形态 (既有 `spawn` 路径, 行为逐字节不变)。
+    /// `None` = 无桥形态 (仍带信任报告扩展, 仅少工具桥那对 `-e`,
+    /// change `agent-launch-trust-menu` D6)。
     #[allow(dead_code)]
     bridge: Option<pi_shell_rs::rpc::bridge::LaunchBridge>,
 }
 
 impl RpcSessionIo {
     /// 以 `PI_BIN`/PATH 解析的 pi 起会话（生产工厂路径）。
-    pub fn spawn(cwd: PathBuf) -> Result<Self, String> {
-        Self::spawn_with_bin(&pi_shell_rs::rpc::resolve_binary(), &cwd)
+    /// `trust` = 启动口径（change `agent-launch-trust-menu` D4/D6）。
+    pub fn spawn(cwd: PathBuf, trust: LaunchTrust) -> Result<Self, String> {
+        Self::spawn_with_bin(&pi_shell_rs::rpc::resolve_binary(), &cwd, trust)
     }
 
     /// 指定二进制起会话（测试工厂 `.rpc_bin` 标记 / stub pi 路径）。
@@ -47,8 +74,8 @@ impl RpcSessionIo {
     /// spawn 时的主订阅接收端，无人消费、扇出逐条积压（无界）；废弃后
     /// 该接收端即死，下次扇出自动剔除，服务不持任何数据面接收端
     /// （无第二订阅方）。上游契约见 `RpcSession::discard_events`。
-    pub fn spawn_with_bin(bin: &str, cwd: &Path) -> Result<Self, String> {
-        let mut session = RpcSession::spawn(bin, &[], Some(cwd))?;
+    pub fn spawn_with_bin(bin: &str, cwd: &Path, trust: LaunchTrust) -> Result<Self, String> {
+        let mut session = RpcSession::spawn(bin, &launch_tail(trust), Some(cwd))?;
         session.discard_events();
         Ok(Self {
             session: Mutex::new(session),
@@ -63,9 +90,15 @@ impl RpcSessionIo {
     /// 以 `PI_BIN`/PATH 解析的 pi 起会话（生产工厂路径）。
     pub fn spawn_with_bridge(
         cwd: PathBuf,
+        trust: LaunchTrust,
         injection: pi_shell_rs::rpc::ToolInjection,
     ) -> Result<Self, String> {
-        Self::spawn_with_bridge_and_bin(&pi_shell_rs::rpc::resolve_binary(), &cwd, injection)
+        Self::spawn_with_bridge_and_bin(
+            &pi_shell_rs::rpc::resolve_binary(),
+            &cwd,
+            trust,
+            injection,
+        )
     }
 
     /// 指定二进制的桥装配形态（测试：桩 pi 路径；形态同上）。
@@ -78,6 +111,7 @@ impl RpcSessionIo {
     pub fn spawn_with_bridge_and_bin(
         bin: &str,
         cwd: &Path,
+        trust: LaunchTrust,
         injection: pi_shell_rs::rpc::ToolInjection,
     ) -> Result<Self, String> {
         let bridge = pi_shell_rs::rpc::bridge::prepare_launch(
@@ -85,7 +119,10 @@ impl RpcSessionIo {
             pi_shell_rs::rpc::bridge::BridgeConfig::default(),
         )
         .map_err(|e| format!("工具桥装配失败: {e}"))?;
-        let mut session = RpcSession::spawn_with_env(bin, &bridge.args, Some(cwd), &bridge.env)
+        // 桥 args 在前、启动尾部在后（design D6：保住 argv 取证断言的语义）。
+        let mut args = bridge.args.clone();
+        args.extend(launch_tail(trust));
+        let mut session = RpcSession::spawn_with_env(bin, &args, Some(cwd), &bridge.env)
             .map_err(|e| format!("无法启动 pi ({bin}): {e}"))?;
         session.discard_events();
         Ok(Self {

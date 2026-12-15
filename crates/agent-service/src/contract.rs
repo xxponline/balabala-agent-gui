@@ -86,9 +86,25 @@ pub struct StatusTick;
 /// 切换 active（ask → `ControlResult<SelectOk>`）。
 pub struct Select(pub SessionId);
 
-/// 创建会话（ask → `ControlResult<CreateOk>`；名额/命名在服务侧，D8）。
+/// 会话启动口径（change `agent-launch-trust-menu` design D4）：由入口一次选定，
+/// 随 create 请求下行到 spawn，用完即弃 —— 不进注册表、不落盘（design D5：
+/// 信任状态的唯一真相是 pi 自己的报告，本仓不存第二份）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LaunchTrust {
+    /// 不传任何信任旗标：由 pi 自己的 trust store 决定（spec: plain entry
+    /// passes no override）。
+    #[default]
+    Default,
+    /// 追加 `--approve`：本次进程信任项目本地文件（pi 语义，**不写盘**，
+    /// 且作用域是整个进程的 cwd —— 见 design R1）。
+    Approve,
+}
+
+/// 创建会话（ask → `ControlResult<CreateOk>`；名额/命名在服务侧，D8；
+/// `trust` = 启动口径，change `agent-launch-trust-menu` D4）。
 pub struct Create {
     pub root: PathBuf,
+    pub trust: LaunchTrust,
 }
 
 /// 关闭会话（ask → `ControlResult<CloseOk>`；清场 typed 化 D6 的载具）。

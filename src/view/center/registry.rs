@@ -216,24 +216,34 @@ fn build_log_viewer(
     Some(built(panel_entity))
 }
 
-/// SolutionForm: 应用内创建表单签 ("打开即清陈错"上移到开签入口
+/// SolutionForm: 应用内表单签 ("打开即清陈错"上移到开签入口
 /// `open_solution_config_tab` —— 建面器不再需要实体通道)。
+///
+/// change solution-config-panel 4.3: 读 `spec.key` 分派模式 — 以
+/// `SOLUTION_NODE_PREFIX` 开头 = edit 签 (key = 节点 id 逐字, D2);
+/// 否则 = create 表单 (固定 key)。**建面器而非调用方解模式**。
 fn build_solution_form(
     this: &mut TabSurface,
-    _spec: &TabKey,
+    spec: &TabKey,
     window: &mut Window,
     cx: &mut gpui_kit::Context<TabSurface>,
 ) -> Option<BuiltPanel> {
     let app = this.app.clone();
     let handles = this.handles.clone();
+    let host = crate::view::shell::AppWorkspaceHost::new(app, handles);
     let panel_entity = cx.new(|cx| {
         // change workspace-view-crate-move 3.2: host 注入 (design D4 —
         // AppWorkspaceHost 一载体两 trait, 落 src/shell)。
-        crate::view::solution_config::SolutionConfigPanel::new(
-            crate::view::shell::AppWorkspaceHost::new(app, handles),
-            window,
-            cx,
-        )
+        if spec.key.starts_with(workspace_service::contract::SOLUTION_NODE_PREFIX) {
+            crate::view::solution_config::SolutionConfigPanel::new_for_solution(
+                spec.key.clone(),
+                host,
+                window,
+                cx,
+            )
+        } else {
+            crate::view::solution_config::SolutionConfigPanel::new(host, window, cx)
+        }
     });
     Some(built(panel_entity))
 }

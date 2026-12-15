@@ -24,6 +24,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui_kit::base::TestTextExt;
 use gpui_kit::base::dock::{PanelEvent, PanelId};
@@ -35,8 +36,9 @@ use gpui_kit::{
     InteractiveElement, IntoElement, ParentElement, Render, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Task, TestSupportExt, Window, div, px,
 };
+use gpui_kit::prelude::FluentBuilder;
 
-use crate::contract::TreeSnapshot;
+use crate::contract::{SolutionItem, TreeSnapshot, parse_solution_node, solution_node_id};
 use crate::valid_checker::create_is_noop;
 
 type ClickListener = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -63,6 +65,23 @@ pub trait SolutionConfigHost: Send + Sync + 'static {
     /// 提交缝（→ `TerminalApp::request_create_solution` → Create ask,
     /// design D3）。宿主实体已死 → no-op（与旧 `.update(..).ok()` 同义）。
     fn create_solution(&self, path: PathBuf, register: bool, git: bool, cx: &mut App);
+
+    /// configure 缝（change solution-config-panel 2.1, design D1）：edit
+    /// 模式一次提交携带两面值（→ `TerminalApp::request_configure_solution`
+    /// → `ActionInvoke{ACTION_CONFIGURE}`）。宿主实体已死 → no-op。
+    fn configure_solution(&self, node: &str, register: bool, git: bool, cx: &mut App);
+}
+
+/// 表单模式（change solution-config-panel design D1）：一份面板、两态。
+/// - `Create`：add-solution 表单（固定 key `solution-config`, 不变）；
+/// - `Edit { node }`：编辑既有 solution, dedup key = solution 节点 id
+///   （`solution://<path>`, D2 两个 key 命名空间）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FormMode {
+    Create,
+    Edit {
+        node: String,
+    },
 }
 
 /// 三预检（design D2; specs/project-model: Failed precheck blocks submission）。
@@ -123,6 +142,17 @@ pub struct SolutionConfigPanel {
     _input_sub: Subscription,
     /// 在途 browse 对话框（面板存续期内保活, drop 即取消）。
     _browse_task: Option<Task<()>>,
+    /// 表单模式（design D1）: create 固定 key / edit 每 solution 一签。
+    pub mode: FormMode,
+    /// edit 模式自己的焦点（design D7）: 无 path 输入可落, tab 焦点
+    /// 目标是面板自己的 handle（create 仍用输入框）。
+    focus: FocusHandle,
+    /// edit 模式上次预填的 (register, git)（design D6 镜像跟随规则）:
+    /// 面板值仍等于它 → 跟随镜像; 不等 → 用户改过, 不踩。
+    last_prefill: Option<(bool, bool)>,
+    /// edit 模式 1s 重绘 tick（design D6, `ClangdConfigView` 同形）:
+    /// 面板亡即停。create 模式无 tick（自关, 无镜像跟随需求）。
+    _mirror_tick: Option<Task<()>>,
 }
 
 impl SolutionConfigPanel {
@@ -143,6 +173,129 @@ impl SolutionConfigPanel {
             panel_id: PanelId::from(cx.entity_id()),
             _input_sub,
             _browse_task: None,
+            mode: FormMode::Create,
+            focus: cx.focus_handle(),
+            last_prefill: None,
+            _mirror_tick: None,
+        }
+    }
+
+    /// edit 模式构造（change solution-config-panel 2.1, design D1）：
+    /// 预填自镜像（服务快照, 面板不留副本）, 标题 = 行 label（`名字 ·
+    /// 类型`, 与 solution 行同源）。节点不在镜像 → 默认值 + 首帧判
+    /// 不可用（2.5）。
+    pub fn new_for_solution(
+        node: String,
+        host: Arc<dyn SolutionConfigHost>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let input = cx.new(|cx| InputState::new(window, cx));
+        let watched = input.clone();
+        let _input_sub = cx.observe(&watched, |_, _, cx| cx.notify());
+        // 构造发生在开签的 app.update 内 — 同步读宿主镜像会撞 TerminalApp
+        // 租约 (entity_map: cannot read while it is already being updated)。
+        // 预填由首帧 `follow_mirror` 承接; 标题延后到 update 外补 (defer
+        // 面板实体已活, 首帧前落地)。
+        let title_fallback = parse_solution_node(Some(&node))
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| node.clone());
+        let host_for_defer = Arc::clone(&host);
+        let node_for_defer = node.clone();
+        let this = cx.entity();
+        cx.defer(move |cx| {
+            let Some(item) = Self::mirror_item(&host_for_defer, &node_for_defer, cx) else {
+                return; // 不可用 (2.5): 标题退回 path, 首帧渲染点名行
+            };
+            let name = item
+                .path()
+                .file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| item.path().to_string_lossy().into_owned());
+            let label = format!("{} · {}", name, item.type_name());
+            this.update(cx, |panel, cx| {
+                panel.title = label.into();
+                cx.notify();
+            });
+        });
+        // 1s tick（design D6）: 镜像变 → notify 重绘（脏门随之重估）。
+        let tick = cx.spawn(async move |this, cx: &mut AsyncApp| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_secs(1))
+                    .await;
+                let Some(panel) = this.upgrade() else {
+                    break; // 面板亡 (关签) — 任务止
+                };
+                panel.update(cx, |_, cx| cx.notify());
+            }
+        });
+        Self {
+            input,
+            register_to_asset_manager: true,
+            git_enabled: true,
+            title: title_fallback.into(),
+            host,
+            panel_id: PanelId::from(cx.entity_id()),
+            _input_sub,
+            _browse_task: None,
+            mode: FormMode::Edit { node },
+            focus: cx.focus_handle(),
+            last_prefill: Some((true, true)),
+            _mirror_tick: Some(tick),
+        }
+    }
+
+    /// 镜像里该节点的 item（2.1: edit 面板从快照解自己的 solution,
+    /// 节点缺席 → `None`）。静态缝: 构造期与渲染期共用。
+    fn mirror_item(
+        host: &Arc<dyn SolutionConfigHost>,
+        node: &str,
+        cx: &App,
+    ) -> Option<SolutionItem> {
+        let tree = host.tree_view(cx)?;
+        tree.solutions
+            .iter()
+            .find(|i| solution_node_id(i.path()) == node)
+            .cloned()
+    }
+
+    /// edit 模式的镜像对 (register, git)（2.1）: 节点不在快照 → `None`
+    /// （2.5 不可用态, Save 门关）。
+    pub fn mirror_pair(&self, cx: &App) -> Option<(bool, bool)> {
+        let FormMode::Edit { node } = &self.mode else {
+            return None;
+        };
+        let item = Self::mirror_item(&self.host, node, cx)?;
+        Some((
+            item.register_to_asset_manager(),
+            item.git_enabled(),
+        ))
+    }
+
+    /// 脏门（design D5）: 面板值 vs 同帧读到的镜像对。不可用 → false
+    /// （Save 关, 2.5 不提交陈旧目标）。create 模式不用（走预检）。
+    pub fn is_dirty(&self, cx: &App) -> bool {
+        let Some((mr, mg)) = self.mirror_pair(cx) else {
+            return false;
+        };
+        self.register_to_asset_manager != mr || self.git_enabled != mg
+    }
+
+    /// 镜像跟随（design D6）: 面板值仍等于上次预填 → 跟随镜像;
+    /// 用户改过（≠ last_prefill）→ 不踩。面板值已与镜像一致 → 重基
+    /// last_prefill（提交落地后镜像追平, 脏门自关, 后续变更继续跟随）。
+    fn follow_mirror(&mut self, cx: &App) {
+        let Some((mr, mg)) = self.mirror_pair(cx) else {
+            return; // 不可用: 保留表单值, 门已关
+        };
+        let cur = (self.register_to_asset_manager, self.git_enabled);
+        if cur == (mr, mg) {
+            self.last_prefill = Some(cur);
+        } else if self.last_prefill == Some(cur) {
+            self.register_to_asset_manager = mr;
+            self.git_enabled = mg;
+            self.last_prefill = Some((mr, mg));
         }
     }
 
@@ -158,9 +311,14 @@ impl SolutionConfigPanel {
         Prechecks::compute(&self.path_value(cx), tree.as_ref())
     }
 
-    /// 提交门控（spec: enable submission only while they all pass）。
+    /// 提交门控（design D1 两态）: create = 三预检全过（spec: enable
+    /// submission only while they all pass）; edit = 脏（spec: enabled
+    /// only while the form differs from the service's values）。
     pub fn can_submit(&self, cx: &App) -> bool {
-        self.prechecks(cx).all_pass()
+        match &self.mode {
+            FormMode::Create => self.prechecks(cx).all_pass(),
+            FormMode::Edit { .. } => self.is_dirty(cx),
+        }
     }
 
     /// 填入 path（测试缝: update_window 内直调; browse 回填走 with_window
@@ -177,6 +335,14 @@ impl SolutionConfigPanel {
     pub fn submit(&mut self, cx: &mut Context<Self>) {
         if !self.can_submit(cx) {
             return; // spec: submission is disabled … failing precheck shown
+        }
+        // edit 模式（design D1）: 一次 configure 携带两面值, 不自关
+        // （spec: SHALL stay open after submitting）。
+        if let FormMode::Edit { node } = self.mode.clone() {
+            let register = self.register_to_asset_manager;
+            let git = self.git_enabled;
+            self.host.configure_solution(&node, register, git, cx);
+            return;
         }
         let raw = self.path_value(cx);
         // canonicalize 与旧 picker 流一致（存在性已由预检把门, 失败兜底原值）。
@@ -217,10 +383,14 @@ impl ComponentPanel for SolutionConfigPanel {
 impl EventEmitter<PanelEvent> for SolutionConfigPanel {}
 
 impl Focusable for SolutionConfigPanel {
-    /// 焦点 = 输入框焦点（签切换交焦即落进 path 输入 — 键盘/IME 随 active
-    /// tab 走）。
+    /// 焦点（design D7）: edit = 面板自己的 handle（无 path 输入可落,
+    /// tab 焦点不能落空）; create = 输入框（签切换交焦即落进 path 输入 —
+    /// 键盘/IME 随 active tab 走）。
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.input.read(cx).focus_handle(cx)
+        match &self.mode {
+            FormMode::Edit { .. } => self.focus.clone(),
+            FormMode::Create => self.input.read(cx).focus_handle(cx),
+        }
     }
 }
 
@@ -229,9 +399,30 @@ impl Render for SolutionConfigPanel {
         let theme_muted = cx.theme().muted_foreground;
         let theme_danger = cx.theme().danger;
         let theme_hover = cx.theme().list_hover;
+        let edit = matches!(self.mode, FormMode::Edit { .. });
+        // edit: 镜像跟随 (design D6) — 面板值未被手改才跟随, 之后再算脏门
+        if edit {
+            self.follow_mirror(cx);
+        }
         let pre = self.prechecks(cx);
-        let blocked = !pre.all_pass();
+        // 门控两态 (design D1): create = 三预检; edit = 脏 (spec: enabled
+        // only while the form differs)。不可用节点 → mirror None → false。
+        let blocked = !self.can_submit(cx);
+        // edit: 节点不在快照 (2.5 不可用态) — Save 关 + 点名行。
+        let unavailable = if edit {
+            self.mirror_pair(cx).is_none()
+        } else {
+            false
+        };
         let status = |ok: bool| if ok { "ok" } else { "fail" };
+        // edit 的只读 path 行 (spec: Solution path is an identity, not an
+        // editable field): 节点 id 解出 path, 只读展示, 无 Input/browse。
+        let path_row = match &self.mode {
+            FormMode::Edit { node } => parse_solution_node(Some(node))
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| node.clone()),
+            FormMode::Create => String::new(),
+        };
 
         // browse: rfd 只填输入, 不直连提交（旧 add_solution 直连链已退役,
         // task 2.2）。取消 picker → 早退, 输入与文件均不变（specs/project-model:
@@ -301,10 +492,22 @@ impl Render for SolutionConfigPanel {
         let row_empty = row("path not empty", pre.not_empty);
         let row_uniq = row("unique solution", pre.unique);
         let row_dir = row("existing directory", pre.existing_dir);
+        // 提交钮文案两态 (design D1 表): create = add solution,
+        // edit = save (spec: submission is disabled …)。
+        let submit_text = if edit { "save" } else { "add solution" };
+        let unavailable_text = match &self.mode {
+            FormMode::Edit { node } if unavailable => {
+                format!("solution unavailable: {node}")
+            }
+            _ => String::new(),
+        };
 
-        div()
+        let root = div()
             .id("solution-config-pane")
             .test_support()
+            // edit 自己的焦点目标 (design D7): 无 path 输入可落, 根 div
+            // track 面板 handle; create 不挂 (焦点仍是输入框)。
+            .when(edit, |e| e.track_focus(&self.focus))
             .size_full()
             .bg(cx.theme().background)
             .child(
@@ -313,7 +516,7 @@ impl Render for SolutionConfigPanel {
                     .flex_row()
                     .gap_6()
                     .p_4()
-                    // 左栏: path 输入 + browse
+                    // 左栏: create = path 输入 + browse; edit = 只读 path 行
                     .child(
                         div()
                             .flex()
@@ -332,8 +535,22 @@ impl Render for SolutionConfigPanel {
                                             .test_text("project path"),
                                     ),
                             )
-                            .child(Input::new(&self.input).w_full())
-                            .child(
+                            // edit: 只读文本行 — path 是身份非字段 (spec:
+                            // Path cannot be edited from the configuration tab)。
+                            .children(edit.then(|| {
+                                div()
+                                    .id("solution-config-path-ro")
+                                    .test_support()
+                                    .text_xs()
+                                    .text_color(theme_muted)
+                                    .child(
+                                        div()
+                                            .child(path_row.clone())
+                                            .test_text(path_row.clone()),
+                                    )
+                            }))
+                            .children((!edit).then(|| Input::new(&self.input).w_full()))
+                            .children((!edit).then(|| {
                                 div()
                                     .id("solution-config-browse")
                                     .cursor_pointer()
@@ -346,10 +563,10 @@ impl Render for SolutionConfigPanel {
                                     .text_xs()
                                     .text_color(theme_muted)
                                     .on_click(on_browse)
-                                    .child(div().child("browse…").test_text("browse…")),
-                            ),
+                                    .child(div().child("browse…").test_text("browse…"))
+                            })),
                     )
-                    // 右栏: 两个创建 flag + 三预检 + 提交 + 行内错误
+                    // 右栏: 两个 flag + 三预检 (create only) + 提交 + 行内错误
                     .child(
                         div()
                             .flex()
@@ -367,9 +584,31 @@ impl Render for SolutionConfigPanel {
                                 self.git_enabled,
                                 on_toggle_git,
                             ))
-                            .child(div().child(row_empty.clone()).test_text(row_empty))
-                            .child(div().child(row_uniq.clone()).test_text(row_uniq))
-                            .child(div().child(row_dir.clone()).test_text(row_dir))
+                            // edit 不渲染三预检行 (design D5 后果: unique
+                            // 恒 fail 会永久关 Save 并显示红行)。
+                            .children((!edit).then(|| {
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_2()
+                                    .child(div().child(row_empty.clone()).test_text(row_empty))
+                                    .child(div().child(row_uniq.clone()).test_text(row_uniq))
+                                    .child(div().child(row_dir.clone()).test_text(row_dir))
+                            }))
+                            // edit: 节点不在快照 → 点名行 (spec: the tab
+                            // states that the solution is unavailable)。
+                            .children(unavailable.then(|| {
+                                div()
+                                    .id("solution-config-unavailable")
+                                    .test_support()
+                                    .text_xs()
+                                    .text_color(theme_danger)
+                                    .child(
+                                        div()
+                                            .child(unavailable_text.clone())
+                                            .test_text(unavailable_text.clone()),
+                                    )
+                            }))
                             .child(
                                 div()
                                     .id("solution-config-submit")
@@ -383,9 +622,11 @@ impl Render for SolutionConfigPanel {
                                     .text_xs()
                                     .text_color(if blocked { theme_muted } else { cx.theme().accent })
                                     .on_click(on_submit)
-                                    .child(div().child("add solution").test_text("add solution")),
+                                    .child(div().child(submit_text).test_text(submit_text)),
                             )
-                            .children(self.host.form_error(cx).map(|err| {
+                            // 行内错误是 create 的回执面 (design D8: edit 不写
+                            // form_error) — edit 不渲染, 失败走 notice 红条。
+                            .children((!edit).then(|| self.host.form_error(cx)).flatten().map(|err| {
                                 div()
                                     // 观测锚点: 行内错误可见性按 **id**
                                     // 断言, 不按文案 (design D7 — label
@@ -398,7 +639,7 @@ impl Render for SolutionConfigPanel {
                                     .child(err)
                             })),
                     ),
-            )
-            .into_any_element()
+            );
+        root.into_any_element()
     }
 }

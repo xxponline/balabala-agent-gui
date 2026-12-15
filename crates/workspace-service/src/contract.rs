@@ -117,40 +117,18 @@ pub struct ProjectTree {
     pub projects: Arc<[ProjectDesc]>,
 }
 
-/// 按 action_id + 当前值构造 invoke 的 `args`（change solution-overview
-/// design D4 修订 — 甲）。
-///
-/// 视图在**点击时**由描述符的 `checked` 取反得到目标值：不预构建
-/// `Payload`（D3：预构建会把快照期的值冻结），也不让视图逐字段拼
-/// `ConfigureReq`（形状知识留在契约）。
-///
-/// 返回 `None` = 非开关动作或当前值未知 → invoke 不带 `args`。
-pub fn configure_action_args(action_id: &str, checked: Option<bool>) -> Option<ConfigureReq> {
-    let current = checked?;
-    match action_id {
-        ACTION_CONFIGURE_REGISTER => Some(ConfigureReq {
-            register_to_asset_manager: Some(!current),
-            git_enabled: None,
-        }),
-        ACTION_CONFIGURE_GIT => Some(ConfigureReq {
-            register_to_asset_manager: None,
-            git_enabled: Some(!current),
-        }),
-        _ => None,
-    }
-}
-
 /// 视图点击时按 `action_id` 构造 invoke 的 typed args（change
 /// solution-git-worktree design D6: 形状知识留在契约, 视图只管一行调用）：
 /// - 创建 worktree → 默认名 `<project>-<epoch毫秒>`（change
 ///   solution-git-worktree OQ2: 表单未就绪的过渡, 见
 ///   [`default_create_worktree_args`]）；
-/// - configure 两开关 → 目标态反值（[`configure_action_args`]）；
-/// - 其余（拉取/推送/删除 worktree）无 args。
-pub fn action_args(action_id: &str, node: &str, checked: Option<bool>) -> Option<Payload> {
+/// - 其余（configure / 拉取/推送/删除 worktree）无 args —— configure 的
+///   `ConfigureReq` 由 SolutionConfig 面板自带两值拼装（change
+///   solution-config-panel design D4: 一次 invoke 携带两面值）。
+pub fn action_args(action_id: &str, node: &str, _checked: Option<bool>) -> Option<Payload> {
     match action_id {
         ACTION_CREATE_WORKTREE => default_create_worktree_args(node).map(Payload::new),
-        _ => configure_action_args(action_id, checked).map(Payload::new),
+        _ => None,
     }
 }
 
@@ -226,8 +204,12 @@ fn branch_safe_segment(raw: &str) -> String {
 /// 动作 id 常量 — 描述符声明与服务端 `match` 分派共用同一词汇
 /// （change solution-overview design D6）。
 pub const ACTION_CREATE: &str = "create";
-pub const ACTION_CONFIGURE_REGISTER: &str = "configure.register_to_asset_manager";
-pub const ACTION_CONFIGURE_GIT: &str = "configure.git_enabled";
+/// 配置 solution 的服务执行动作 id（change solution-config-panel D4）：
+/// 一次 invoke 携带 `ConfigureReq` 两面值, 服务端不再按 id 挑字段。
+pub const ACTION_CONFIGURE: &str = "configure";
+/// solution 行「配置…」菜单项的视图执行动作 id（同 change D3）：
+/// 点击开 tab、零 invoke —— 不进服务端 `match` 分派。
+pub const ACTION_CONFIGURE_OPEN: &str = "configure.open";
 /// git 操作四个动作 id（change solution-git-worktree, design D5）：
 /// 描述符声明与服务端 `match` 分派共用同一词汇。
 pub const ACTION_PULL: &str = "git.pull";
@@ -239,28 +221,50 @@ pub const ACTION_DELETE_WORKTREE: &str = "worktree.delete";
 /// （worktree HEAD 快进 project）。
 pub const ACTION_SYNC_WORKTREE_FROM_PROJECT: &str = "worktree.sync_from_project";
 pub const ACTION_SYNC_PROJECT_FROM_WORKTREE: &str = "project.sync_from_worktree";
+/// 会话启动两个入口 id（change `agent-launch-trust-menu` design D3）：
+/// 领域前缀与 `git.*` / `worktree.*` 同词汇。**本服务不执行它们**
+/// （`ExecutedBy::View`，见下方 `agent_launch_actions`），故 `on_op` 无对应
+/// 分派臂 —— invoke 即 `UnknownAction`（spec: invoking a session entry
+/// changes nothing）。用两个 id 而非一个 id + 参数：菜单描述符不为点击留
+/// 参数位，而单 id 会把“两口径Z差异”逼回视图硬编码。
+pub const ACTION_AGENT_CREATE: &str = "agent.create";
+pub const ACTION_AGENT_CREATE_TRUSTED: &str = "agent.create_trusted";
 
-/// solution 节点声明的可用操作（design D3: 描述符随快照下传）。
+/// solution 节点声明的可用操作（change solution-config-panel D3）：
+/// 唯一一条「配置…」, `ExecutedBy::View` —— 点击开 SolutionConfig tab、
+/// 零 invoke; 两个开关的当前值住在 tab 里（镜像预填）, 不再是菜单勾选态。
+pub fn solution_actions(_item: &SolutionItem) -> Arc<[ActionDesc]> {
+    Arc::from(vec![ActionDesc {
+        id: ACTION_CONFIGURE_OPEN.to_string(),
+        label: "配置…".to_string(),
+        checked: None,
+        execution: ExecutedBy::View,
+        children: Arc::from([]),
+    }])
+}
+
+/// 会话启动两入口的共享描述符（change `agent-launch-trust-menu` design D2）：
+/// project 行与 worktree 行同声明。
 ///
-/// 两个开关的 `checked` 取自该 item 的当前配置值 — **当前值只有服务
-/// 知道**, 视图只负责渲染勾选态。
-pub fn solution_actions(item: &SolutionItem) -> Arc<[ActionDesc]> {
-    Arc::from(vec![
-        ActionDesc {
-            id: ACTION_CONFIGURE_REGISTER.to_string(),
-            label: "注册到资产树".to_string(),
-            checked: Some(item.register_to_asset_manager()),
-            execution: ExecutedBy::Service,
-            children: Arc::from([]),
-        },
-        ActionDesc {
-            id: ACTION_CONFIGURE_GIT.to_string(),
-            label: "git 管理".to_string(),
-            checked: Some(item.git_enabled()),
-            execution: ExecutedBy::Service,
-            children: Arc::from([]),
-        },
-    ])
+/// 为何标 `ExecutedBy::View`：会话归 agent-service, 本服务只拥有节点与
+/// label —— 视图把激活折成 `WorkspaceOverviewEvent::NewAgent`, 不发 invoke
+/// （与资产树 复制路径 / 在 Finder 显示、与待行的“配置…”同形）。
+/// `checked` 恒 `None`：非开关, 当前信任态只在 pi 那一侧（spec: session
+/// entries are not toggles）。
+fn agent_launch_actions() -> Vec<ActionDesc> {
+    [
+        (ACTION_AGENT_CREATE, "+ agent"),
+        (ACTION_AGENT_CREATE_TRUSTED, "+ agent (trust)"),
+    ]
+    .into_iter()
+    .map(|(id, label)| ActionDesc {
+        id: id.to_string(),
+        label: label.to_string(),
+        checked: None,
+        execution: ExecutedBy::View,
+        children: Arc::from([]),
+    })
+    .collect()
 }
 
 /// project 节点声明的可用操作（恒声明, design D5 方案 b）：
@@ -302,6 +306,8 @@ pub fn project_actions(worktrees: &[WorktreeNode]) -> Arc<[ActionDesc]> {
                 .into(),
         });
     }
+    // 会话启动两入口尾随 git 动作之后（change `agent-launch-trust-menu` 2.1）。
+    acts.extend(agent_launch_actions());
     acts.into()
 }
 
@@ -317,8 +323,9 @@ pub fn worktree_display_name(w: &WorktreeNode) -> String {
 }
 
 /// worktree 节点声明的可用操作（恒声明, 同 `project_actions` 立场）。
+/// 尾部同样携带会话启动两入口（change `agent-launch-trust-menu` 2.1）。
 pub fn worktree_actions() -> Arc<[ActionDesc]> {
-    Arc::from(vec![
+    let mut acts = vec![
         ActionDesc {
             id: ACTION_DELETE_WORKTREE.to_string(),
             label: "删除 worktree".to_string(),
@@ -333,7 +340,9 @@ pub fn worktree_actions() -> Arc<[ActionDesc]> {
             execution: ExecutedBy::Service,
             children: Arc::from([]),
         },
-    ])
+    ];
+    acts.extend(agent_launch_actions());
+    acts.into()
 }
 
 /// 徽标键归一（change solution-git-sync design D4）：Windows 上 create
@@ -349,14 +358,17 @@ pub fn badge_key(path: &str) -> String {
 pub fn action_label(action_id: &str) -> Option<&'static str> {
     match action_id {
         ACTION_CREATE => Some("添加 solution"), // 文案源头在视图提交处
-        ACTION_CONFIGURE_REGISTER => Some("注册到资产树"),
-        ACTION_CONFIGURE_GIT => Some("git 管理"),
+        ACTION_CONFIGURE => Some("配置 solution"),
         ACTION_PULL => Some("拉取"),
         ACTION_PUSH => Some("推送"),
         ACTION_CREATE_WORKTREE => Some("创建 worktree"),
         ACTION_DELETE_WORKTREE => Some("删除 worktree"),
         ACTION_SYNC_WORKTREE_FROM_PROJECT => Some("同步 Project 代码"),
         ACTION_SYNC_PROJECT_FROM_WORKTREE => Some("从 worktree 同步"),
+        // change `agent-launch-trust-menu` 2.2: 视图执行的动作同样要能被
+        // id 点名（node-actions: view-executed 失败按 id 路由）。
+        ACTION_AGENT_CREATE => Some("+ agent"),
+        ACTION_AGENT_CREATE_TRUSTED => Some("+ agent (trust)"),
         _ => None,
     }
 }
@@ -863,8 +875,8 @@ mod tests {
         );
     }
 
-    /// 2.2: `solution_actions()` 为 solution 节点声明两个开关，
-    /// `checked` 取 item 当前值（design D3: 当前值只有服务知道）。
+    /// change solution-config-panel 1.2: `solution_actions()` 只声明一条
+    /// 「配置…」— `ExecutedBy::View`, 无 `checked`（当前值住在 tab 里）。
     #[test]
     fn solution_actions_describe_the_two_config_toggles() {
         let on = SolutionItem::Simple {
@@ -873,17 +885,14 @@ mod tests {
             git_enabled: false,
         };
         let acts = solution_actions(&on);
-        assert_eq!(acts.len(), 2, "两个配置开关");
-        assert_eq!(acts[0].id, ACTION_CONFIGURE_REGISTER);
-        assert_eq!(acts[0].label, "注册到资产树", "label 归服务所有");
-        assert_eq!(acts[0].checked, Some(true), "checked 取当前值");
-        assert_eq!(acts[1].id, ACTION_CONFIGURE_GIT);
-        assert_eq!(acts[1].label, "git 管理", "label 归服务所有");
-        assert_eq!(acts[1].checked, Some(false), "checked 取当前值");
+        assert_eq!(acts.len(), 1, "唯一一条配置入口");
+        assert_eq!(acts[0].id, ACTION_CONFIGURE_OPEN);
+        assert_eq!(acts[0].label, "配置…", "label 归服务所有");
+        assert_eq!(acts[0].checked, None, "不再是开关: 当前值在 tab");
     }
 
-    /// change asset-service 1.3: solution 动作必须显式标 `Service`（
-    /// design D6 —— 配置写入口在服务, 服务执行 ⇒ 视图发 invoke）。
+    /// change asset-service 1.3 / solution-config-panel D3: solution 动作
+    /// 标 `ExecutedBy::View` —— 开 tab 是视图能力, 服务无事可执行。
     /// 缺省值不存在, 漏标是编译错（见 `contracts::shared::ActionDesc`
     /// 的 `compile_fail` doctest）。
     #[test]
@@ -894,16 +903,16 @@ mod tests {
             git_enabled: true,
         };
         let acts = solution_actions(&item);
-        assert_eq!(acts.len(), 2);
+        assert_eq!(acts.len(), 1);
         for a in acts.iter() {
             assert_eq!(
                 a.execution,
-                ExecutedBy::Service,
-                "{} 必须标为服务执行 (无缺省值)",
+                ExecutedBy::View,
+                "{} 必须标为视图执行 (无缺省值)",
                 a.id
             );
         }
-        assert_ne!(acts[0].execution, ExecutedBy::View, "反例自检");
+        assert_ne!(acts[0].execution, ExecutedBy::Service, "反例自检");
     }
 
     /// 2.2: 快照节点携带描述符（含 label）— 右键菜单零往返的来源。
@@ -918,12 +927,13 @@ mod tests {
         let ids: Vec<&str> = root.actions.iter().map(|a| a.id.as_str()).collect();
         assert_eq!(
             ids,
-            vec![ACTION_CONFIGURE_REGISTER, ACTION_CONFIGURE_GIT],
-            "solution 节点声明两个动作"
+            vec![ACTION_CONFIGURE_OPEN],
+            "solution 节点声明唯一一条配置入口"
         );
         let labels: Vec<&str> = root.actions.iter().map(|a| a.label.as_str()).collect();
-        assert_eq!(labels, vec!["注册到资产树", "git 管理"], "描述符携带 label");
+        assert_eq!(labels, vec!["配置…"], "描述符携带 label");
         // change solution-git-worktree 2.1: project 节点从空 → 恒声明三个 git 动作
+        // change agent-launch-trust-menu 2.1: 尾部再带会话启动两入口
         let pids: Vec<&str> = root.projects[0]
             .actions
             .iter()
@@ -931,8 +941,14 @@ mod tests {
             .collect();
         assert_eq!(
             pids,
-            vec![ACTION_PULL, ACTION_PUSH, ACTION_CREATE_WORKTREE],
-            "project 节点恒声明 pull/push/create-worktree (design D5 恒声明)"
+            vec![
+                ACTION_PULL,
+                ACTION_PUSH,
+                ACTION_CREATE_WORKTREE,
+                ACTION_AGENT_CREATE,
+                ACTION_AGENT_CREATE_TRUSTED
+            ],
+            "project 节点恒声明 pull/push/create-worktree + 会话两入口 (design D5 恒声明)"
         );
         assert_eq!(
             root.item.path(),
@@ -946,16 +962,17 @@ mod tests {
     /// 返回 None（调用方回退裸 id）。
     #[test]
     fn action_label_covers_declared_ids() {
-        let expected: [(&str, &str); 9] = [
+        let expected: [(&str, &str); 10] = [
             (ACTION_CREATE, "添加 solution"), // 文案源头在视图提交处
-            (ACTION_CONFIGURE_REGISTER, "注册到资产树"),
-            (ACTION_CONFIGURE_GIT, "git 管理"),
+            (ACTION_CONFIGURE, "配置 solution"),
             (ACTION_PULL, "拉取"),
             (ACTION_PUSH, "推送"),
             (ACTION_CREATE_WORKTREE, "创建 worktree"),
             (ACTION_DELETE_WORKTREE, "删除 worktree"),
             (ACTION_SYNC_WORKTREE_FROM_PROJECT, "同步 Project 代码"),
             (ACTION_SYNC_PROJECT_FROM_WORKTREE, "从 worktree 同步"),
+            (ACTION_AGENT_CREATE, "+ agent"),
+            (ACTION_AGENT_CREATE_TRUSTED, "+ agent (trust)"),
         ];
         for (id, label) in expected {
             assert_eq!(action_label(id), Some(label), "{id}");
@@ -990,6 +1007,63 @@ mod tests {
         assert_eq!(badge_key(&badge_key(r"D:\ws")), badge_key("D:/ws"));
     }
 
+    /// change `agent-launch-trust-menu` 2.1: git 类动作判定（这些必须标
+    /// `ExecutedBy::Service`）—— 与会话两入口分流, 后者本服务不执行。
+    fn is_git_action(id: &str) -> bool {
+        matches!(
+            id,
+            ACTION_PULL
+                | ACTION_PUSH
+                | ACTION_CREATE_WORKTREE
+                | ACTION_DELETE_WORKTREE
+                | ACTION_SYNC_WORKTREE_FROM_PROJECT
+                | ACTION_SYNC_PROJECT_FROM_WORKTREE
+        )
+    }
+
+    /// change `agent-launch-trust-menu` 2.1 验证: project 与 worktree 节点
+    /// **尾部**各带会话启动两入口 —— 声明为视图执行（本服务不受理）、
+    /// 非开关（无 checked）、无 children（spec: both row kinds carry both
+    /// entries / a declared session entry is executed by the view /
+    /// session entries are not toggles）。
+    #[test]
+    fn project_and_worktree_nodes_declare_session_entries() {
+        for (what, acts) in [
+            ("project", project_actions(&[])),
+            ("worktree", worktree_actions()),
+        ] {
+            let pair: Vec<&ActionDesc> = acts
+                .iter()
+                .filter(|a| !is_git_action(&a.id))
+                .collect();
+            assert_eq!(
+                pair.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(),
+                vec![ACTION_AGENT_CREATE, ACTION_AGENT_CREATE_TRUSTED],
+                "{what} 节点恒带会话两入口, 且只有两个"
+            );
+            assert_eq!(
+                pair.iter().map(|a| a.label.as_str()).collect::<Vec<_>>(),
+                vec!["+ agent", "+ agent (trust)"],
+                "{what}: label 归服务所有"
+            );
+            for a in pair.iter() {
+                assert_eq!(
+                    a.execution,
+                    ExecutedBy::View,
+                    "{} 由视图执行（会话归 agent-service）", a.id
+                );
+                assert_eq!(a.checked, None, "{} 非开关", a.id);
+                assert!(a.children.is_empty(), "{} 无子菜单", a.id);
+            }
+            // 尾随 git 动作之后（与菜单阅读序一致）
+            assert_eq!(
+                acts.last().map(|a| a.id.as_str()),
+                Some(ACTION_AGENT_CREATE_TRUSTED),
+                "{what}: 会话入口居尾"
+            );
+        }
+    }
+
     /// 任务 2.1 验证: 两类节点携带的 descriptor 集合与 label（对齐
     /// `solution_actions` 既有测试形态）；solution-git-sync D3: 层非空
     /// 追加 sync 父 + children, 层空不声明。
@@ -1000,7 +1074,13 @@ mod tests {
         let p0ids: Vec<&str> = p0.iter().map(|a| a.id.as_str()).collect();
         assert_eq!(
             p0ids,
-            vec![ACTION_PULL, ACTION_PUSH, ACTION_CREATE_WORKTREE]
+            vec![
+                ACTION_PULL,
+                ACTION_PUSH,
+                ACTION_CREATE_WORKTREE,
+                ACTION_AGENT_CREATE,
+                ACTION_AGENT_CREATE_TRUSTED
+            ]
         );
 
         // 有 worktree → 第四个 sync 父描述符, children = 每 worktree 一条
@@ -1017,22 +1097,34 @@ mod tests {
                 ACTION_PULL,
                 ACTION_PUSH,
                 ACTION_CREATE_WORKTREE,
-                ACTION_SYNC_PROJECT_FROM_WORKTREE
+                ACTION_SYNC_PROJECT_FROM_WORKTREE,
+                ACTION_AGENT_CREATE,
+                ACTION_AGENT_CREATE_TRUSTED
             ],
-            "层非空 → 追加 sync 父描述符"
+            "层非空 → 追加 sync 父描述符（会话两入口恒在尾部）"
         );
         let plabels: Vec<&str> = p.iter().map(|a| a.label.as_str()).collect();
         assert_eq!(
             plabels,
-            vec!["拉取", "推送", "创建 worktree", "从 worktree 同步"],
+            vec![
+                "拉取",
+                "推送",
+                "创建 worktree",
+                "从 worktree 同步",
+                "+ agent",
+                "+ agent (trust)",
+            ],
             "label 归服务所有"
         );
-        for a in p.iter() {
+        for a in p.iter().filter(|a| is_git_action(&a.id)) {
             assert_eq!(a.execution, ExecutedBy::Service, "{} 必须标 Service", a.id);
             assert_eq!(a.checked, None, "{} 非开关", a.id);
         }
         // children: label = 行同源显示名, node = 裸路径
-        let sync = p.last().expect("sync 父在场");
+        let sync = p
+            .iter()
+            .find(|a| a.id == ACTION_SYNC_PROJECT_FROM_WORKTREE)
+            .expect("sync 父在场");
         assert_eq!(sync.children.len(), 1, "每 worktree 一条 child");
         assert_eq!(sync.children[0].label, "feat");
         assert_eq!(
@@ -1053,14 +1145,14 @@ mod tests {
             "detached → 目录末段"
         );
 
-        // worktree 节点: delete + sync 两动作
+        // worktree 节点: delete + sync 两动作 + 会话两入口
         let w = worktree_actions();
-        assert_eq!(w.len(), 2);
+        assert_eq!(w.len(), 4);
         assert_eq!(w[0].id, ACTION_DELETE_WORKTREE);
         assert_eq!(w[0].label, "删除 worktree");
         assert_eq!(w[1].id, ACTION_SYNC_WORKTREE_FROM_PROJECT);
         assert_eq!(w[1].label, "同步 Project 代码");
-        for a in w.iter() {
+        for a in w.iter().filter(|a| is_git_action(&a.id)) {
             assert_eq!(a.execution, ExecutedBy::Service);
             assert_eq!(a.checked, None);
         }
@@ -1176,10 +1268,11 @@ mod tests {
             .expect("CreateWorktreeReq");
         assert!(req.name.starts_with("proj-"), "{}", req.name);
 
-        let a =
-            action_args(ACTION_CONFIGURE_REGISTER, node, Some(false)).expect("configure 有 args");
-        let cfg = a.downcast::<ConfigureReq>().expect("ConfigureReq");
-        assert_eq!(cfg.register_to_asset_manager, Some(true), "checked 取反");
+        let a = action_args(ACTION_CONFIGURE, node, Some(false));
+        assert!(
+            a.is_none(),
+            "configure 无 args: ConfigureReq 由面板自带两值拼装 (D4)"
+        );
 
         assert!(
             action_args(ACTION_PULL, node, None).is_none(),

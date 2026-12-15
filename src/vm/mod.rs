@@ -109,8 +109,10 @@ fn spawn_pi_session(
     outbox: answer::AnswerOutbox,
     settings: settings::SettingsHandle,
     name: String,
-    root: std::path::PathBuf,
+    opts: agent_service::session::LaunchOpts,
 ) -> Result<Box<dyn agent_service::session::SessionIo>, String> {
+    let root = opts.root;
+    let trust = opts.trust;
     // 每 spawn 重读共享句柄 (D4 晚绑定) → 解析 (D3 优先序 + 硬失败)。
     let bin = {
         let s = settings.read().expect("settings handle poisoned");
@@ -132,10 +134,12 @@ fn spawn_pi_session(
         executor: ask_tool::ask_user_executor(ctx),
     };
     // 解析结果直接进显式二进制入口 (task 2.1: spawn_with_bridge 内联的
-    // resolve_binary 换成上面按设置解析出的 bin)。
+    // resolve_binary 换成上面按设置解析出的 bin; trust 随 LaunchOpts 传
+    // —— change agent-launch-trust-menu)。
     let io = agent_service::rpc_io::RpcSessionIo::spawn_with_bridge_and_bin(
         &bin,
         &root,
+        trust,
         injection,
     )?;
     // 纯读三件套拿 commander（SessionIo trait 方法；不动配对表）。
@@ -183,14 +187,14 @@ fn agent_session_factory(
     outbox: answer::AnswerOutbox,
     settings: settings::SettingsHandle,
 ) -> agent_service::session::SessionFactory {
-    std::sync::Arc::new(move |name, root| {
+    std::sync::Arc::new(move |name, opts| {
         spawn_pi_session(
             missive.clone(),
             runtime.clone(),
             outbox.clone(),
             settings.clone(),
             name,
-            root,
+            opts,
         )
     })
 }
@@ -1436,7 +1440,7 @@ mod tests {
     #[test]
     fn solution_tree_changed_reaches_mirror() {
         use workspace_service::contract::{
-            ACTION_CONFIGURE_REGISTER, ACTION_CREATE, ConfigureReq, CreateReq,
+            ACTION_CONFIGURE, ACTION_CREATE, ConfigureReq, CreateReq,
         };
 
         let dir = temp_scan("sol-mirror");
@@ -1493,17 +1497,18 @@ mod tests {
             "默认双 true: 交树含新 project"
         );
 
-        // configure: 关注册 → handoff 收缩, 全量集保留 (spec: Asset
-        // registration flag gates project handoff)
+        // configure: 一次请求带两面值 → handoff 收缩, 全量集保留 (spec:
+        // One request sets both flags / Asset registration flag gates
+        // project handoff)
         assert!(
             layer.workspace.op(
                 workspace_service::ActionInvoke {
-                    // 目标单源 = node (design D4); 值在 args
+                    // 目标单源 = node (design D4); 两面值在 args (D4)
                     node: Some(workspace_service::solution_node_id(&proj)),
-                    action_id: ACTION_CONFIGURE_REGISTER.to_string(),
+                    action_id: ACTION_CONFIGURE.to_string(),
                     args: Some(contracts::payload::Payload::new(ConfigureReq {
                         register_to_asset_manager: Some(false),
-                        git_enabled: None,
+                        git_enabled: Some(false),
                     })),
                 },
                 "配置 solution".to_string(),
@@ -1516,12 +1521,16 @@ mod tests {
                     layer.pump();
                     matches!(
                         layer.workspace_of(None).tree_view,
-                        Some(ref t) if t.handoff().projects.is_empty() && t.tree().projects.len() == 1
+                        Some(ref t) if t.handoff().projects.is_empty()
+                            && t.tree().projects.len() == 1
+                            && t.solutions.iter().all(|i| {
+                                !i.register_to_asset_manager() && !i.git_enabled()
+                            })
                     )
                 },
                 Duration::from_secs(3)
             ),
-            "configure 后门控交树收缩, solution 的 project 集保留"
+            "configure 后两面值都落地, 门控交树收缩, solution 的 project 集保留"
         );
         std::fs::remove_dir_all(&dir).ok();
     }

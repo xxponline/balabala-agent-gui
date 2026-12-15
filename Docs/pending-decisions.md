@@ -15,7 +15,7 @@
 runner 排队 15 分钟会 `cancelled`（不是 clippy 红）的先例；② "clippy 豁免
 看编译单元不看文件名"的双条件真值表。需要时重查 `git log -S` 或上游文档。
 
-文件只留**真正待决**的 14 节。
+文件只留**真正待决**的 16 节。
 
 最近一次对齐: 2026-11-30 (change `embed-gpui-agent-terminal` 落地后) ——
 渲染层换代波及节逐节重写/改述, 受影响条款对照 `openspec/specs/agent-shell`。
@@ -292,6 +292,36 @@ agent sessions SHALL NOT be persisted"。
 - 写失败红条 / 保留非本区段条款 (workspace-management 已有) 对新字段同样
   适用
 
+## solution 重命名/移动 (配置签 path 只读的根因)
+
+**状态**: 挂账 (2026-12-14, change `solution-config-panel` 落地时记下;
+specs/project-model "Solution path is an identity, not an editable field"
+的只读场景指向本条)。
+
+**当前选择**: 配置签 (edit 模式) 的 path **只读** —— path 是 solution 的
+**身份** (`SolutionItem.path` / `solution://<path>` 节点 id / `SolutionRow.id`
+三者同源), 不是字段; 重命名/移动在本能力范围外。
+
+**为什么仍是这个选择**: 改一个 path 牵动的不只是一行配置 ——
+1. **服务侧要新 action**: 现有 `create`/`configure` 都不改 path, 需要一个
+   rename/move 动作 (且要定语义: 目标存在/跨盘/符号链接各支);
+2. **tab key 迁移**: edit 签的 dedup key = 节点 id 逐字 (design D2),
+   path 一改旧签的 key 就成了陈旧身份 — 要么迁移 key, 要么关签重开
+   (design.md Risks "Stale key after external file edit" 同源问题);
+3. **折叠集跟丢**: `Workspace.collapsed_solutions` 的键也是
+   `solution://<path>` (vm/mod.rs), 改 path 后旧行折叠态丢失。
+
+三件都没做, 与其半吊子不如明确只读 —— 所以 path 在配置签是身份而非字段。
+
+**未来需要重新评估的信号**:
+- 用户抱怨 "solution 建完目录就改不了名/挪不了位置"
+- 需要把 solution 从暂存目录移进正式仓
+
+**要做的事 (若立项)**:
+- spec delta: project-model 的只读 requirement 开例外 (或新增 rename 需求)
+- 服务: 新 action + 目标校验 (与 create 的 unique 预检同源)
+- 视图: edit 签 key 迁移 (或关签重开) + 折叠集键迁移
+
 ## IME preedit 在终端里的预览
 
 **当前选择 (2026-11-30 更新, 随 `embed-gpui-agent-terminal` 换代)**:
@@ -481,3 +511,38 @@ window not found → 无后续"; 无 panic、无 DiagnosticReports 崩溃报告�
 **未来需要重新评估的信号**:
 - 需要频繁在 agent 控制台里跑 GUI 冒烟, 每次都要手动腾终端
 - 第二次出现"未正常终止"误判并去排查不存在的挂起 (本次已花一次排查)
+## 会话信任态在本仓界面层的露出
+
+**状态**: 挂账 (2026-12-15, change `agent-launch-trust-menu` 探索定案 D7)。
+
+**当前选择**: 只吃引擎自绘的状态格 —— 上游 `pi-shell-rs` 的 App 在收到信任
+报告扩展的 `setStatus` 后，**仅未信任**时占格显示 `project untrusted (/trust)`，
+已信任与未知都不占格。该格随 vt100 帧进本仓 console，宿主零代码、零第二真相。
+
+**为什么先这样做**: 上游 `GPUIAgentTerminal` 没有 `trust_state()` / `host` 透传
+（实测 `src/gpui_agent/` 零命中，信任槽的写点 `App::set_trust_state` 是私有），
+本仓又在 `crates/agent-service/src/rpc_io.rs` 自行 spawn，不经上游三条注入路径。
+两条路都不通时，界面层若要显示三态只能去**匹配状态格文案** —— 那文案是上游常量
+`App::TRUST_UNTRUSTED_LABEL`，改字即断，等于把上游 UI 抄成自己的解析器。
+
+**上游需要的一件**: `GPUIAgentTerminal` 透传其内部 `HostApi::trust_state()`
+（一行 passthrough 即可，槽已由 `with_trust_slot` 接好）。
+
+**未来需要重新评估的信号**:
+- 上游加上透传（则本条从"做不到"变"要不要做"）
+- 用户反馈"没注意到会话跑在未信任目录"（状态格在 console 里，不在视野中心）
+- `+ agent` / `+ agent (trust)` 两入口的实际使用分布（若 trust 被滥用，
+  值得在会话行徽章区给一个持久提示）
+
+**要做的事 (有透传之后)**:
+- 决定显示位：会话行徽章区（与既有活动三态同排）、console 状态条、还是
+  仅 `+ agent` 入口的副标题
+- 三态口径照抄上游（未知/已信任不显示，只有未信任显示）—— 本仓不得自行
+  推断"未信任"，`None` 与 `Some(false)` 是两件事
+- 同步 `agent-shell` spec 补一条需求（现册只写了"界面层不作信任声明"）
+
+**备选方案**:
+- 解析状态格文案: 见上，脆且越界
+- 本仓自己再注一份信任报告: 要复刻 pi 的判定链（资源探测 / trust.json 最近
+  祖先 / defaultProjectTrust / 进程缓存），上游 trust.ts 的注释已明说这条
+  弯路不值得走

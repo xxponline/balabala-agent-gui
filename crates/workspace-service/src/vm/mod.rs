@@ -62,6 +62,7 @@ impl Workspace {
 }
 
 /// 当前工作区视图（None = 未打开 → 无行）。
+#[derive(Clone)]
 pub struct WsView {
     /// solution 行 — 每个 solution 一个，其下挂自己的 project 行。
     pub solutions: Vec<SolutionRow>,
@@ -70,6 +71,7 @@ pub struct WsView {
 }
 
 /// 一个 Solution 行的渲染数据（拥有值）。
+#[derive(Clone)]
 pub struct SolutionRow {
     /// `solution://<path>` — 命名空间化身份。
     pub id: String,
@@ -86,12 +88,13 @@ pub struct SolutionRow {
 }
 
 /// 一个 project 行的渲染数据（拥有值）。
+#[derive(Clone)]
 pub struct ProjectRow {
     /// project root 绝对路径（事件载荷 / 锚点 id）。
     pub root: String,
     /// 显示名（project name = root 末段）。
     pub name: String,
-    /// 是否折叠（折叠隐藏 agent 行与 [+ agent]）。
+    /// 是否折叠（折叠隐藏 agent 行与 worktree 块）。
     pub collapsed: bool,
     /// 展开时渲染的 agent 行（collapsed 时为空）。
     pub agents: Vec<AgentRow>,
@@ -104,20 +107,23 @@ pub struct ProjectRow {
 }
 
 /// 一个 worktree 行的渲染数据（拥有值）。
+#[derive(Clone)]
 pub struct WorktreeRow {
     /// worktree 绝对路径（身份 / 锚点 id；worktree 行用裸路径）。
     pub path: String,
     /// 显示名：分支名（detached → 目录末段）。
     pub name: String,
-    /// 服务为该节点声明的动作（右键菜单源, 恒含 delete）。
+    /// 服务为该节点声明的动作（右键菜单源, 恒含 delete + 会话启动两入口）。
     pub actions: Vec<ActionDesc>,
-    /// 展开时渲染的 agent 行（worktree 会话按 root 归到本行）。
+    /// 展开时渲染的 agent 行（worktree 会话按 root 归到本行；创建入口在
+    /// 本行右键菜单, change `agent-launch-trust-menu` 5.1）。
     pub agents: Vec<AgentRow>,
     /// 仓库状态徽标：None = 未观测（灰）。
     pub badge: Option<RepoState>,
 }
 
 /// 一个 agent 行的渲染数据（拥有值）。
+#[derive(Clone)]
 pub struct AgentRow {
     /// 稳定身份（服务分配 SessionId）。
     pub id: SessionId,
@@ -1396,7 +1402,7 @@ mod tests {
         assert!(dom.op(
             ActionInvoke {
                 node: Some(solution_node_id(std::path::Path::new("/gone/proj"))),
-                action_id: crate::contract::ACTION_CONFIGURE_REGISTER.into(),
+                action_id: crate::contract::ACTION_CONFIGURE.into(),
                 args: None,
             },
             "添加 solution".into(),
@@ -1405,7 +1411,7 @@ mod tests {
         let VmEffect::Notice(id, text) = e else { unreachable!() };
         assert_eq!(
             id.as_deref(),
-            Some(crate::contract::ACTION_CONFIGURE_REGISTER),
+            Some(crate::contract::ACTION_CONFIGURE),
             "路由按 id"
         );
         assert!(

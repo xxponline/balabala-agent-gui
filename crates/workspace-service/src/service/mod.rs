@@ -22,7 +22,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::contract::{
-    ACTION_CONFIGURE_GIT, ACTION_CONFIGURE_REGISTER, ACTION_CREATE, ACTION_CREATE_WORKTREE,
+    ACTION_CONFIGURE, ACTION_CREATE, ACTION_CREATE_WORKTREE,
     ACTION_DELETE_WORKTREE, ACTION_PULL, ACTION_PUSH, ACTION_SYNC_PROJECT_FROM_WORKTREE,
     ACTION_SYNC_WORKTREE_FROM_PROJECT, ActionInvoke, ConfigureReq, CreateReq, CreateWorktreeReq,
     GetTree, GitOpDone, GitOpFinished, Open, OpenDone, OpCall, OpError, OpResult, ProjectNode,
@@ -389,9 +389,7 @@ impl WorkspaceService {
     async fn on_op(&mut self, invoke: ActionInvoke, reply: oneshot::Sender<OpResult>) {
         match invoke.action_id.as_str() {
             ACTION_CREATE => self.on_create(&invoke, reply).await,
-            ACTION_CONFIGURE_REGISTER | ACTION_CONFIGURE_GIT => {
-                self.on_configure(&invoke, reply).await
-            }
+            ACTION_CONFIGURE => self.on_configure(&invoke, reply).await,
             ACTION_PULL | ACTION_PUSH => self.on_git_pull_push(&invoke, reply).await,
             ACTION_CREATE_WORKTREE => self.on_create_worktree(&invoke, reply).await,
             ACTION_DELETE_WORKTREE => self.on_delete_worktree(&invoke, reply).await,
@@ -984,16 +982,9 @@ impl WorkspaceService {
         let Some(cfg) = invoke.args.as_ref().and_then(|a| a.downcast::<ConfigureReq>()) else {
             return; // reply 丢弃 = typed 通路的 reject 等价 (调用方点名超时)
         };
-        // `action_id` 选改哪个 flag, 值取自 `args` — 视图在点击时由
-        // 描述符的 `checked` 取反构造 (design D4 修订: 与 2.5 同形)。
-        let (register, git) = match invoke.action_id.as_str() {
-            ACTION_CONFIGURE_REGISTER => (cfg.register_to_asset_manager, None),
-            ACTION_CONFIGURE_GIT => (None, cfg.git_enabled),
-            other => {
-                let _ = reply.send(Err(OpError::UnknownAction(other.to_string())));
-                return;
-            }
-        };
+        // 两面值直读 payload（change solution-config-panel D4）: `None` =
+        // 未指定 → 该 flag 不改; 服务端不再按 action_id 挑字段。
+        let (register, git) = (cfg.register_to_asset_manager, cfg.git_enabled);
         if valid_checker::configure_is_noop(&self.items, &target, register, git) {
             // 幂等 no-op: 状态/文件/交树均不变 (spec), 不发树变更
             let snap = self.snapshot().await;

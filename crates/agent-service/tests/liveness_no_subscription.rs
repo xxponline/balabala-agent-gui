@@ -16,6 +16,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use agent_service::contract::LaunchTrust;
 use agent_service::rpc_io::RpcSessionIo;
 
 /// 源码红线：agent-service src 内禁止出现的订阅面 token。
@@ -42,7 +43,7 @@ fn spawn_discards_primary_receiver() {
     fs::create_dir_all(&dir).unwrap();
     let stub = ensure_fake_pi();
 
-    let io = RpcSessionIo::spawn_with_bin(stub.to_str().unwrap(), &dir).expect("spawn 应成功");
+    let io = RpcSessionIo::spawn_with_bin(stub.to_str().unwrap(), &dir, LaunchTrust::Default).expect("spawn 应成功");
 
     // 主订阅已废弃：events() 槽位空 → panic。即弃即证 —— 服务侧零
     // 数据面接收端，事件流只经组件自订阅消费（无第二订阅方）。
