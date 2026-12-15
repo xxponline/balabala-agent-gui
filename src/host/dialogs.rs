@@ -59,6 +59,21 @@ pub async fn pick_folder() -> Option<PathBuf> {
     None
 }
 
+/// 文件选择 (change add-global-settings 3.1, General 面板 Browse): 生产 =
+/// 原生 picker; 测试 = `None` (= 用户取消 —— 面板字段不动, spec:
+/// Canceling the picker changes nothing)。rfd 胶水只住本门控 (grep 口径同上)。
+#[cfg(not(test))]
+pub async fn pick_file() -> Option<PathBuf> {
+    let handle = rfd::AsyncFileDialog::new().pick_file().await?;
+    Some(handle.path().to_path_buf())
+}
+
+#[cfg(test)]
+pub async fn pick_file() -> Option<PathBuf> {
+    probe::hit();
+    None
+}
+
 /// 致命错误框 + 退出 (启动/打开失败的收场)。测试构建 **no-op**: 测试经
 /// `open_failure` 观测面断言 (headless 弹框会挂死测试, 见 `surface_fatal`
 /// 历史注释), 且绝不 `exit` —— 那会杀掉测试 runner。
@@ -94,5 +109,20 @@ pub mod probe {
     /// 取走并清零 (测试断言用)。
     pub fn take() -> usize {
         HITS.with(|h| h.replace(0))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! 门控测试构建语义 (change add-global-settings 3.1 验收):
+    //! `pick_file` 测试构建立即回 `None` (= 用户取消), 不弹原生框 ——
+    //! 面板 Browse 取消时字段不动的前置保证。
+
+    /// 测试构建的 `pick_file` 回 `None` (= 取消)。
+    #[test]
+    fn pick_file_is_none_in_tests() {
+        let got = futures::executor::block_on(super::pick_file());
+        assert!(got.is_none(), "测试构建 pick_file 必须回 None (= 取消)");
+        assert!(super::probe::take() > 0, "门控外壳被走到");
     }
 }

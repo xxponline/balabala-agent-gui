@@ -60,6 +60,7 @@ fn open_app(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<TerminalApp>) {
                         cx,
                         history.clone(),
                         crate::host::theme_preference::default_path(),
+                        crate::host::settings_file::default_path(),
                         None,
                     )
                     .expect("app 启动")

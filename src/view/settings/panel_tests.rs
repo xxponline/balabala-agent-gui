@@ -306,3 +306,112 @@ fn open_app(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<TerminalApp>) {
     // task 4.2: 样板单源 `crate::view::test_kit` (空态钉口径)
     crate::view::test_kit::open_app(cx)
 }
+
+// ---------- change add-global-settings 3.3: General 面板注册 ----------
+
+/// task 3.3: 装配链注册 — `TerminalApp::new` 把 General 设置面板登记进
+/// service-config 注册表 (release 级, 与 clangd 同位, 菜单构建前)。
+#[gpui_kit::test]
+fn assembly_registers_general_panel(cx: &mut TestAppContext) {
+    let (_handle, _app) = open_app(cx);
+
+    let panel = settings::panel_by_id("app.general")
+        .expect("装配后注册表含 General 面板");
+    assert_eq!(panel.title, "General", "标题 = Settings… 与签标题");
+}
+
+/// task 3.3 (菜单 + 开签 + dedup): View > Settings… 按**注册序**列出
+/// General (在 clangd 之后); action 派发 → 中槽开签 (console 后尾插 +
+/// 激活); 再选中 → 单签 + 聚焦既有签 (spec: re-selecting focuses the
+/// open panel)。
+#[gpui_kit::test]
+fn general_panel_lists_in_menu_and_opens_via_action(cx: &mut TestAppContext) {
+    let (handle, app) = open_app(cx);
+    render(handle, cx);
+
+    // ---- 菜单: View → Settings… 含 "General", 注册序在 clangd 之后 ----
+    let menus = cx.update(|cx| cx.get_menus()).expect("菜单已安装");
+    let view = menus
+        .iter()
+        .find(|m| m.name.as_str() == "View")
+        .expect("View 菜单在场");
+    let settings_menu = view
+        .items
+        .iter()
+        .find_map(|item| match item {
+            OwnedMenuItem::Submenu(sub) if sub.name.as_str() == "Settings…" => Some(sub),
+            _ => None,
+        })
+        .expect("Settings… 子菜单在场");
+    let titles: Vec<&str> = settings_menu
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            OwnedMenuItem::Action { name, .. } => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
+    let general_ix = titles
+        .iter()
+        .position(|t| *t == "General")
+        .expect("菜单按注册表列出 General");
+    let clangd_ix = titles
+        .iter()
+        .position(|t| *t == "C++ (clangd)")
+        .expect("clangd 也在场");
+    assert!(
+        general_ix > clangd_ix,
+        "注册序: General 在 clangd 之后 (装配序 clangd → general): {titles:?}"
+    );
+
+    // ---- 派发 action → 开签 (真实链路: 全局监听 → open_config_panel) ----
+    cx.update_window(handle, |_, window, _| window.activate_window())
+        .expect("activate");
+    cx.update(|cx| {
+        cx.dispatch_action(&OpenConfigPanel {
+            id: "app.general".to_string(),
+        })
+    });
+    cx.run_until_parked();
+    render(handle, cx);
+
+    let panel_id = cx.update(|cx| {
+        app.read(cx)
+            .tab_panel_id(crate::vm::tabs::TabKind::ConfigPanel, "app.general", cx)
+            .expect("菜单项 action → 开签入口命中")
+    });
+    let (panels, active) = center_tabs(cx, &app);
+    assert_eq!(panels.len(), 2, "console + 面板签: {panels:?}");
+    assert!(panels.contains(&panel_id), "面板签在中心槽 (签打开)");
+    assert_eq!(
+        panels[0],
+        console_id(cx, &app),
+        "面板尾插 console 后 (spec: after the console)"
+    );
+    assert_eq!(active, 1, "新签激活");
+    let panel = panel_entity(cx, &app, "app.general");
+    let title = cx.update(|cx| panel.read(cx).title.clone());
+    assert_eq!(title.as_str(), "General", "签标题 = 注册标题");
+
+    // ---- 再选中 → 单签 + 聚焦既有签 (dedup) ----
+    cx.update_window(handle, |_, window, _| window.activate_window())
+        .expect("activate");
+    cx.update(|cx| {
+        cx.dispatch_action(&OpenConfigPanel {
+            id: "app.general".to_string(),
+        })
+    });
+    cx.run_until_parked();
+    let (panels2, active2) = center_tabs(cx, &app);
+    assert_eq!(panels2.len(), 2, "二次开签不产生第三签 (dedup)");
+    assert_eq!(active2, 1, "既有签保持 active");
+    let panel_focus = cx.update(|cx| panel.read(cx).focus_handle(cx));
+    let focused = cx
+        .update_window(handle, |_, window, cx| window.focused(cx))
+        .expect("focused");
+    assert_eq!(
+        focused,
+        Some(panel_focus),
+        "再选中 → 聚焦既有签 (spec: re-selecting focuses it)"
+    );
+}

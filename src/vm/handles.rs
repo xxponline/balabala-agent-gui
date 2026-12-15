@@ -44,6 +44,12 @@ pub struct DomainHandles {
     pub workspace: Option<workspace_service::vm::WorkspaceDomain>,
     /// 主题偏好（`ThemePrefVM`）。
     pub theme_pref: Option<Entity<crate::vm::theme_pref::ThemePrefVM>>,
+    /// 全局设置共享句柄（change add-global-settings design D4 晚绑定）：
+    /// 设置面板构造期克隆一份（保存/预填读写同一 Arc, 工厂每 spawn 重读）。
+    /// 两态同型 —— `Arc<RwLock>` 非 Entity, 无 cfg 分流；**装配时必须显式
+    /// 传 `domains.settings.clone()`**（`..Default::default()` 会给一份脱钩的
+    /// 新句柄, 面板写它工厂读不到）。
+    pub settings: crate::vm::settings::SettingsHandle,
     /// notice 域句柄（红条显示位读口；change vm-view-restructure D3 拆自
     /// 原 `bus_health`—— metrics 采样不经本句柄，threads-pipeline 直读
     /// `Domains::metrics_of`）。

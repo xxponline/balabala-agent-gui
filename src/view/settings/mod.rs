@@ -12,8 +12,10 @@
 //!   specs/app-menu-bar: opens as a center tab after the console)。
 //!
 //! 配置文件帮助在 [`config_file`] — 单一写者纪律见其模块文档。
+//! General 设置面板在 [`general`] (change add-global-settings)。
 
 pub mod config_file;
+pub mod general;
 pub mod panel;
 
 use std::sync::{Mutex, OnceLock};

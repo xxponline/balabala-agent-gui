@@ -69,6 +69,12 @@ impl RpcSessionIo {
     }
 
     /// 指定二进制的桥装配形态（测试：桩 pi 路径；形态同上）。
+    ///
+    /// **bin 由调用方解析后传入**（change add-global-settings design D3）：
+    /// 生产工厂按 配置路径（硬失败, 不回退）> `PI_BIN` > 平台解析 的优先序
+    /// 在每次 spawn 时读共享句柄算出 bin 再调本入口 —— 解析与优先序文档
+    /// 见 `balabala-agent-gui` 的 `vm::settings::resolve_agent_bin` 与
+    /// `vm::spawn_pi_session`。本函数只负责用给定 bin 起进程 + 装桥。
     pub fn spawn_with_bridge_and_bin(
         bin: &str,
         cwd: &Path,

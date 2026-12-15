@@ -48,6 +48,13 @@ impl SettingsPanel {
             focus: cx.focus_handle(),
         }
     }
+
+    /// 内层面板视图 (类型擦除; 测试经此下钻到具体视图, General 面板
+    /// save/browse 缝断言用 —— 面板签本身无行为可断)。
+    #[cfg(test)]
+    pub(crate) fn inner_view(&self) -> AnyView {
+        self.view.clone()
+    }
 }
 
 impl BasePanel for SettingsPanel {

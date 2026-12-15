@@ -81,6 +81,9 @@ pub struct TerminalApp {
     pub handles: crate::vm::handles::DomainHandles,
     /// 主题偏好文件路径 (测试缝: `new_inner` 注入; 正式 = 全局应用数据目录)
     pub theme_preference_path: PathBuf,
+    /// 全局设置文件路径 (测试缝: `new_inner` 注入; 正式 = 全局应用数据目录)
+    /// —— change add-global-settings: pi 路径保存的落点 (`save_pi_agent_path`)。
+    pub settings_path: PathBuf,
     /// 当前主题偏好的**宿主镜像位已退役** (task 2.10, D16 修正): 真源在
     /// `domains.theme_pref` (ThemePrefVM: mode + 已应用位 + 判决)。
     /// 保留字段名仅供菜单勾选/外观门控改读 VM 后的对照注释 —— 见下。
@@ -246,6 +249,7 @@ impl TerminalApp {
             cx,
             crate::launcher::history::default_path(),
             crate::host::theme_preference::default_path(),
+            crate::host::settings_file::default_path(),
             startup,
         )
     }
@@ -259,6 +263,7 @@ impl TerminalApp {
         cx: &mut Context<Self>,
         history_path: PathBuf,
         theme_preference_path: PathBuf,
+        settings_path: PathBuf,
         startup: Option<PathBuf>,
     ) -> Result<Self, String> {
         let key_bindings = {
@@ -274,6 +279,16 @@ impl TerminalApp {
         // 服务层启动接线 (task 6.1): 扫 plugins/ 建 Catalog + 装载核心假
         // 服务 + GUI mailbox/订阅; 失败即启动失败 (扫描目录不存在 = 空, 不错)
         let mut domains = crate::vm::Domains::bootstrap(Some(cx))?;
+        // change add-global-settings (spec: Saved value survives restart):
+        // **启动回灌** —— 宿主读盘, 结果作参数写入共享句柄 (D25 只回灌不
+        // 发起; ThemePrefVM note_loaded 同款)。装配期最早可得句柄处, 先于
+        // shell 装配/菜单/面板/工厂的任何消费。
+        let loaded = crate::host::settings_file::load_at(&settings_path);
+        domains
+            .settings
+            .write()
+            .expect("settings handle poisoned")
+            .note_loaded(loaded);
 
         // 装配 DockArea 三槽 (shell::build; panel_handle 包装见其文档)
         let weak_app = cx.weak_entity();
@@ -290,12 +305,16 @@ impl TerminalApp {
             workspace: Some(domains.workspace.clone()),
             theme_pref: Some(domains.theme_pref.clone()),
             notice: Some(domains.notice.clone()),
+            // add-global-settings: 必须显式传域里的句柄 (Default 会脱钩)
+            settings: domains.settings.clone(),
         };
         #[cfg(test)]
         let handles = crate::vm::handles::DomainHandles {
             // detail-content 两态同型: 测试装配同样注入（面板读快照要真域;
             // 其余字段仍 None —— 各面板经 *_of 助手读纯值, 口径不变）。
             detail: Some(domains.detail.clone()),
+            // add-global-settings: 同上, 显式注入 (Default 会脱钩)
+            settings: domains.settings.clone(),
             ..Default::default()
         };
         // 面板 (asset-package-merge design D7: 构造注入, 无兄弟跳)
@@ -568,6 +587,7 @@ impl TerminalApp {
             history_path,
             handles,
             theme_preference_path,
+            settings_path,
             _update_task: None,
             _input_drain_task: None,
             _dialog_task: None,
@@ -617,6 +637,23 @@ impl TerminalApp {
                     cpp_language_service::ClangdConfigView::new(
                         cx,
                         crate::view::shell::AppClangdHost::new(app, handles.clone()),
+                    )
+                })
+                .into()
+            },
+        });
+        // change add-global-settings 3.3: General 设置面板进 service-config
+        // 注册表 (release 级, 与 clangd 同位) → View > Settings… 可开;
+        // 注册在菜单构建前 (design D11 同序)。数据经注入句柄 (R2), 保存经
+        // `save_pi_agent_path` (单写者)。
+        crate::view::settings::register(crate::view::settings::ConfigPanel {
+            id: "app.general",
+            title: "General",
+            factory: |_, cx, app, handles| {
+                cx.new(|_| {
+                    crate::view::settings::general::GeneralSettingsView::new(
+                        app,
+                        handles.settings.clone(),
                     )
                 })
                 .into()
@@ -870,6 +907,29 @@ impl TerminalApp {
         }
         self.rebuild_menus(cx);
         cx.set_menus(crate::view::menu::build(self.copy_enabled, mode));
+    }
+
+    /// 保存 pi agent 路径 (change add-global-settings design D5): **校验 →
+    /// 落盘 → 更新共享句柄**（工厂每 spawn 重读, 下一个会话即用 —— D4 晚
+    /// 绑定）。校验 (须指名已存在文件, `validate_agent_path`) 失败 → `Err`
+    /// 点名且**存储值不动** (spec: An invalid value SHALL NOT be persisted)；
+    /// 落盘失败 → `Err` 描述, 同样不动句柄。成功 `Ok(())`。
+    ///
+    /// `settings.json` 的单写者 (宿主半边模块 doc 同款纪律)；面板经
+    /// 弱 app 调用, Err 文案由面板行内呈现。
+    pub fn save_pi_agent_path(&self, value: &str) -> Result<(), String> {
+        let trimmed = value.trim();
+        crate::host::settings_file::validate_agent_path(trimmed)?;
+        let new = crate::vm::settings::AppSettings {
+            pi_agent_path: trimmed.to_string(),
+        };
+        crate::host::settings_file::save_at(&new, &self.settings_path)?;
+        *self
+            .domains
+            .settings
+            .write()
+            .expect("settings handle poisoned") = new;
+        Ok(())
     }
 
     /// 系统外观变化的实体侧处理 (add-theme-preference design D4 门控):
@@ -4244,6 +4304,9 @@ pub(crate) mod tests {
         theme_preference_path: PathBuf,
         startup: Option<PathBuf>,
     ) -> (gpui_kit::AnyWindowHandle, gpui_kit::Entity<TerminalApp>) {
+        // settings 路径: 本 helper 的调用者都不写设置 → 进程私有 default 可读
+        // (写入者必须注入自己的 temp — 见宿主半边写纪律)。
+        let settings_path = crate::host::settings_file::default_path();
         cx.update(gpui_kit::init);
         let (handle, app) = cx.update(|cx| {
             gpui_kit::open_window(
@@ -4258,12 +4321,14 @@ pub(crate) mod tests {
                 |window, cx| {
                     let startup = startup.clone();
                     let theme_preference_path = theme_preference_path.clone();
+                    let settings_path = settings_path.clone();
                     cx.new(move |cx| {
                         TerminalApp::new_inner(
                             window,
                             cx,
                             history.clone(),
                             theme_preference_path.clone(),
+                            settings_path.clone(),
                             startup,
                         )
                         .expect("new_inner 启动 (打开失败走 open_failure, 非 Err)")
@@ -6872,6 +6937,85 @@ pub(crate) mod tests {
         });
         assert_eq!(len, 1, "失败建无新行 (spec delta 场景 3)");
         let _ = fs::remove_dir_all(&bad_root);
+        let _ = fs::remove_dir_all(&ws_path);
+    }
+
+    /// change add-global-settings task 2.2 (spec: Invalid configured path
+    /// fails session creation visibly): 全局设置里配了陈旧 pi 路径 →
+    /// **既有** failed-create notice 上浮且**点名该路径**, 无新会话行
+    /// (工厂 Err → 服务回执 → notice, 与 .rpc_bin 坏二进制同链路)。
+    #[gpui_kit::test]
+    fn stale_settings_path_fails_create_with_named_notice(cx: &mut TestAppContext) {
+        use std::time::{Duration, Instant};
+
+        let history = fresh_history_path();
+        let (_handle, app_entity) = open_app(cx, history, None);
+        app_entity.update(cx, |app, _cx| {
+            inject_test_workspace(app, "stale-pi");
+        });
+        let ws_path = cx.update(|cx| {
+            app_entity
+                .read(cx)
+                .domains
+                .workspace_of(None)
+                .workspace
+                .as_ref()
+                .unwrap()
+                .path
+                .clone()
+        });
+
+        // 注入陈旧配置路径 (直接写共享句柄 — 等价于面板存了后来被删的路径)
+        let stale = "/nonexistent/stale-pi-binary-xyz";
+        app_entity.update(cx, |app, _| {
+            *app
+                .domains
+                .settings
+                .write()
+                .expect("settings handle poisoned") = crate::vm::settings::AppSettings {
+                pi_agent_path: stale.to_string(),
+            };
+        });
+
+        let before = cx.update(|cx| {
+            app_entity
+                .read(cx)
+                .domains
+                .sessions_view()
+                .map(|v| v.sessions.len())
+                .unwrap_or(0)
+        });
+        app_entity.update(cx, |app, cx| app.create_agent(&ws_path, cx));
+
+        // 既有 failed-create 通路上浮 + 点名陈旧路径
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            cx.run_until_parked();
+            app_entity.update(cx, |app, cx| app.poll_sessions(cx));
+            let got = cx.update(|cx| app_entity.read(cx).domains.notice.notice.clone());
+            if got
+                .as_deref()
+                .is_some_and(|n| n.contains("创建会话失败") && n.contains(stale))
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "失败 notice 未点名陈旧路径: {got:?}"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        // 无新行 (spec: no new session row)
+        let after = cx.update(|cx| {
+            app_entity
+                .read(cx)
+                .domains
+                .sessions_view()
+                .map(|v| v.sessions.len())
+                .expect("投影在场")
+        });
+        assert_eq!(after, before, "陈旧路径失败建无新行");
         let _ = fs::remove_dir_all(&ws_path);
     }
 

@@ -78,11 +78,30 @@ impl SessionIo for SharedIo {
 
 /// 测试工厂：产出登记入表的共享会话（`create` 的 root = 登记键）。
 ///
-/// **root 标记文件约定**：root 下存在 `.pi_bin`（内容 = 二进制路径）时
+/// **root 标记文件约定**：root 下存在 `.rpc_bin`（内容 = 二进制路径）时
 /// 真实 spawn 嵌入会话（stub pi e2e — input_kick 类测试用）；否则产出
 /// 可检视测试会话（计数/帧脚本）。
-pub fn factory() -> SessionFactory {
-    Arc::new(|_name, root| {
+///
+/// **全局设置硬失败/优先序闸**（change add-global-settings D3, 与生产
+/// `spawn_pi_session` 同源 —— 共享 `resolve_agent_bin`, 判据不漂移）：
+/// 设置句柄里配置了非空 pi 路径时，每次创建先校验 —— 陈旧路径 → `Err`
+/// 点名该路径（spec: Invalid configured path fails session creation
+/// visibly, 测试构建同样成立）；有效配置 → 用它真实 spawn（与 `.rpc_bin`
+/// 同机制, 无桥）。配置为空 → 走标记/桩语义（不读 `PI_BIN`, 测试确定性）。
+pub fn factory(settings: crate::vm::settings::SettingsHandle) -> SessionFactory {
+    Arc::new(move |_name, root| {
+        // add-global-settings D3 硬失败/优先序闸 (与生产 spawn_pi_session
+        // 同源: 共享 resolve_agent_bin, 判据不漂移)。
+        let configured = settings
+            .read()
+            .expect("settings handle poisoned")
+            .pi_agent_path
+            .clone();
+        if !configured.is_empty() {
+            let bin = crate::vm::settings::resolve_agent_bin(&configured, None)?;
+            let io = agent_service::rpc_io::RpcSessionIo::spawn_with_bin(&bin, &root)?;
+            return Ok(Box::new(io) as Box<dyn SessionIo>);
+        }
         // embed change task 2.4: `.rpc_bin` → RpcSession 后端 (可 attach,
         // design D2)；旧 `.pi_bin` embed 后端已随 group4 删除。
         let marker_rpc = root.join(".rpc_bin");
@@ -228,5 +247,77 @@ pub fn wait_until(
             "等待超时: {what}"
         );
         std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+// ---------- change add-global-settings task 2.2: 工厂硬失败闸 ----------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vm::settings::{AppSettings, SettingsHandle};
+    use std::sync::{Arc, RwLock};
+
+    fn handle_with(path: &str) -> SettingsHandle {
+        Arc::new(RwLock::new(AppSettings {
+            pi_agent_path: path.to_string(),
+        }))
+    }
+
+    /// task 2.2: 陈旧配置路径 → 工厂 `Err` **点名该路径** (spec: Invalid
+    /// configured path fails session creation visibly) —— 与 `.rpc_bin`
+    /// 坏二进制同款失败面, 但失败源是全局设置。
+    #[test]
+    fn factory_stale_settings_path_returns_err_naming_path() {
+        let stale = "/nonexistent/stale-pi-binary-xyz";
+        let factory = factory(handle_with(stale));
+        let err = match factory("s".into(), std::path::PathBuf::from("/tmp")) {
+            Ok(_) => panic!("陈旧配置路径必须 Err"),
+            Err(e) => e,
+        };
+        assert!(
+            err.contains(stale),
+            "Err 须点名无效路径 (spec: notice naming the invalid path): {err}"
+        );
+    }
+
+    /// task 2.3 晚绑定: 句柄值在两次创建之间被改 → 第二次读到新值
+    /// (design D4: 工厂每 spawn 重读, 保存 → 下一个会话即用)。
+    #[test]
+    fn factory_reads_settings_handle_on_every_spawn() {
+        let handle = handle_with("");
+        let factory = factory(handle.clone());
+
+        // 第一次: 空配置 → 走桩语义 Ok
+        let root = std::env::temp_dir().join(format!(
+            "factory-late-bind-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).expect("mkdir");
+        factory("a".into(), root.clone()).expect("空配置 = 桩会话");
+
+        // 改成陈旧路径 → 第二次创建立即 Err (读到新值, 非装配期冻结)
+        handle
+            .write()
+            .expect("settings lock")
+            .pi_agent_path = "/nonexistent/stale-pi-binary-xyz".to_string();
+        let err = match factory("b".into(), root.clone()) {
+            Ok(_) => panic!("改后第二次创建须 Err"),
+            Err(e) => e,
+        };
+        assert!(err.contains("/nonexistent/stale-pi-binary-xyz"), "{err}");
+
+        // 改回空 → 第三次恢复 Ok (晚绑定双向)
+        handle
+            .write()
+            .expect("settings lock")
+            .pi_agent_path = String::new();
+        factory("c".into(), root.clone()).expect("改回空 = 桩会话");
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

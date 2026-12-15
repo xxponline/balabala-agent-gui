@@ -74,6 +74,7 @@ pub fn boot_history(
                         cx,
                         history.clone(),
                         crate::host::theme_preference::default_path(),
+                        crate::host::settings_file::default_path(),
                         None,
                     )
                     .expect("app 启动")

@@ -90,14 +90,35 @@ pub use agent_service::contract::CtrlOp;
 /// 即身份与执行器依赖）并在 spawn 后**纯读**登记注入通道到 outbox
 /// （Attach 是挂载期一次性，活配对拒二次 —— 查询拿不到句柄）；
 /// 桥装配失败 = 建会话失败 (spec: every session has ask_user, 不降级)。
+///
+/// change add-global-settings design D3/D4：**每次 spawn 读共享句柄**
+/// （晚绑定 —— 面板保存后的下一个会话即用新值, 无需重启）并按
+/// `settings::resolve_agent_bin` 解析二进制：
+/// 1. 配置路径非空 → 必须指名已存在文件，否则 `Err` 点名该路径 ——
+///    **不回退** `PI_BIN`/PATH（spec: Invalid configured path fails session
+///    creation visibly）。与 clangd「目录存在才用、否则 PATH」的回落先例
+///    刻意不同：clangd 配的是*目录*且语义就是「有则用之」，这里配的是
+///    用户手输的*文件*路径，其全部意义就是被 honored —— 静默换一个 pi
+///    比失败更难查。
+/// 2. 配置为空 → 非空 `PI_BIN` → 用它；
+/// 3. 否则 `pi_shell_rs::rpc::resolve_binary()`（今日行为逐字节）。
 #[cfg(not(test))]
 fn spawn_pi_session(
     missive: kameo::actor::ActorRef<missive_service::service::MissiveService>,
     runtime: tokio::runtime::Handle,
     outbox: answer::AnswerOutbox,
+    settings: settings::SettingsHandle,
     name: String,
     root: std::path::PathBuf,
 ) -> Result<Box<dyn agent_service::session::SessionIo>, String> {
+    // 每 spawn 重读共享句柄 (D4 晚绑定) → 解析 (D3 优先序 + 硬失败)。
+    let bin = {
+        let s = settings.read().expect("settings handle poisoned");
+        settings::resolve_agent_bin(
+            &s.pi_agent_path,
+            std::env::var("PI_BIN").ok().as_deref(),
+        )?
+    };
     let composite = ask_tool::composite_id(&root, &name);
     let ctx = ask_tool::AskContext {
         root: root.clone(),
@@ -110,7 +131,13 @@ fn spawn_pi_session(
         tools: vec![ask_tool::ask_user_spec()],
         executor: ask_tool::ask_user_executor(ctx),
     };
-    let io = agent_service::rpc_io::RpcSessionIo::spawn_with_bridge(root, injection)?;
+    // 解析结果直接进显式二进制入口 (task 2.1: spawn_with_bridge 内联的
+    // resolve_binary 换成上面按设置解析出的 bin)。
+    let io = agent_service::rpc_io::RpcSessionIo::spawn_with_bridge_and_bin(
+        &bin,
+        &root,
+        injection,
+    )?;
     // 纯读三件套拿 commander（SessionIo trait 方法；不动配对表）。
     use agent_service::session::SessionIo as _;
     if let Some(ok) = io.attach_handles() {
@@ -122,7 +149,7 @@ fn spawn_pi_session(
     Ok(Box::new(io))
 }
 
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::path::PathBuf;
 
 // notice 域 (change vm-view-restructure D3): 失败点名回显 (queue + 红条);
@@ -140,19 +167,31 @@ pub mod answer;
 // 主题偏好纯状态半边 (change vm-view-restructure D7; IO/apply 半边在
 // `crate::host::theme_preference`)
 pub mod theme_pref;
+// 应用全局设置纯状态半边 + 每 spawn 二进制解析 (change add-global-settings
+// D6; 文件 IO 半边在 `crate::host::settings_file`, 单写者纪律见其模块 doc)
+pub mod settings;
 
 /// 生产会话工厂 (直起面): `RpcSession` 后端 —— cfg 选择留在调用方
 /// (change retire-router-vml 3.2: `SessionFactory` 直取签名)。
-/// 捕获 missive 句柄、运行时与回答 outbox (add-agent-ask-tool D3/D5/D6：
-/// 装配顺序见 bootstrap —— missive 先于 agent 起)。
+/// 捕获 missive 句柄、运行时、回答 outbox 与**全局设置共享句柄**
+/// (add-agent-ask-tool D3/D5/D6 + add-global-settings D4 晚绑定：
+/// 装配顺序见 bootstrap —— missive 先于 agent 起, 设置句柄先于工厂建)。
 #[cfg(not(test))]
 fn agent_session_factory(
     missive: kameo::actor::ActorRef<missive_service::service::MissiveService>,
     runtime: tokio::runtime::Handle,
     outbox: answer::AnswerOutbox,
+    settings: settings::SettingsHandle,
 ) -> agent_service::session::SessionFactory {
     std::sync::Arc::new(move |name, root| {
-        spawn_pi_session(missive.clone(), runtime.clone(), outbox.clone(), name, root)
+        spawn_pi_session(
+            missive.clone(),
+            runtime.clone(),
+            outbox.clone(),
+            settings.clone(),
+            name,
+            root,
+        )
     })
 }
 
@@ -161,13 +200,19 @@ pub(crate) mod test_sessions;
 
 /// 测试会话工厂: 可检视测试会话 (登记表按 root 隔离; task 3.2/3.3)。
 /// 签名与生产同形 (入参占位 —— 测试工厂不建执行器/不装配桥/不登记)。
+///
+/// change add-global-settings：同款**硬失败闸**（非空配置必须指名已存在
+/// 文件, 否则 `Err` 点名 —— spec 的失败面在测试构建同样成立）；有效配置
+/// 则用它 spawn（与 `.rpc_bin` 同机制, 无桥 —— 测试工厂本就不装桥）。
+/// 配置为空时**不**走 `PI_BIN`/平台解析（测试必须确定性, 不随环境漂移）。
 #[cfg(test)]
 fn agent_session_factory(
     _missive: kameo::actor::ActorRef<missive_service::service::MissiveService>,
     _runtime: tokio::runtime::Handle,
     _outbox: answer::AnswerOutbox,
+    settings: settings::SettingsHandle,
 ) -> agent_service::session::SessionFactory {
-    test_sessions::factory()
+    test_sessions::factory(settings)
 }
 
 /// GUI 参与者的服务层 —— **view-model 角色的装配与观测面**
@@ -244,6 +289,10 @@ pub struct Domains {
     pub theme_pref: Entity<ThemePrefVM>,
     #[cfg(test)]
     pub theme_pref: ThemePrefVM,
+    /// 全局设置共享句柄（change add-global-settings design D4 晚绑定）：
+    /// 会话工厂每 spawn 读、设置面板保存写 —— 启动回灌在
+    /// `TerminalApp::new_inner`（shell 读盘 → 句柄, D25 只回灌不发起）。
+    pub settings: settings::SettingsHandle,
     /// workspace 域 handle（change workspace-kameo-migration D8, asset 同款）：
     /// 状态住 `WorkspaceVM` actor；本字段是 GUI 侧唯一入口（快照读 / 命令
     /// 出口 / 效果取件 / 观测计数）—— actor 句柄无 gpui，两态合一。
@@ -586,6 +635,12 @@ impl Domains {
         // dispatch 出队回灌 notice 域。
         let answer_outbox = answer::AnswerOutbox::new();
         let answer_notices = answer::AnswerNotices::default();
+        // change add-global-settings D4: 全局设置共享句柄 —— **先于** agent
+        // 工厂建（工厂捕获 clone, 每 spawn 重读 = 晚绑定）；启动回灌由
+        // shell (`TerminalApp::new_inner`) 注入（D25: 外部事实作命令参数
+        // 进 VM, bootstrap 不自行读盘）。
+        let settings: settings::SettingsHandle =
+            Arc::new(RwLock::new(settings::AppSettings::default()));
         // change add-agent-ask-tool D3: missive **先于** agent —— 会话工厂
         // 要捕获 missive 句柄（ask_user 执行器, task 2.3 接线）；两服务在
         // 装配期互不依赖，纯移动。
@@ -600,7 +655,12 @@ impl Domains {
         let agent_actor = agent_service::service::spawn_service_with(
             &handle,
             on_crash_hook(registry.clone(), "agent"),
-            agent_session_factory(missive_actor.clone(), handle.clone(), answer_outbox.clone()),
+            agent_session_factory(
+                missive_actor.clone(),
+                handle.clone(),
+                answer_outbox.clone(),
+                settings.clone(),
+            ),
         )
         .map_err(|e| format!("直起 agent: {e}"))?;
         registry.mark_available("agent");
@@ -709,6 +769,7 @@ impl Domains {
             theme_pref: cx.new(|_| ThemePrefVM::default()),
             #[cfg(test)]
             theme_pref: ThemePrefVM::default(),
+            settings,
             #[cfg(not(test))]
             notice: cx.new(|_| NoticeVM::default()),
             #[cfg(test)]

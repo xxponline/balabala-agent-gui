@@ -11,6 +11,8 @@
 //! - `project_model::files` —— marker / solutions 两文件契约的 re-export 缝
 //!   (实现已迁 `workspace-service::lifecycle`, merge-workspace-domain 1.2)
 //! - `theme_preference::{load_at, save_at}` —— 偏好文件镜像 IO (D16 修正)
+//! - `settings_file::{load_at, save_at}` —— 应用全局设置文件镜像 IO +
+//!   pi 路径保存校验 (change add-global-settings D6; 单写者 = 面板保存缝)
 //! - `dialogs` —— 原生对话框门控 (change no-native-dialogs-in-tests D1:
 //!   rfd 胶水唯一住处, 测试构建 no-op)
 //! - 本模块 —— 路径规范化的通用件
@@ -20,6 +22,10 @@
 // 主题偏好的宿主半边 (change vm-view-restructure D7 拆半: 镜像 IO +
 // gpui apply; 纯状态住 `crate::vm::theme_pref`)
 pub mod theme_preference;
+
+// 应用全局设置文件镜像 IO + pi 路径校验 (change add-global-settings D6:
+// 纯状态住 `crate::vm::settings`, 单写者/测试路径纪律见其模块 doc)
+pub mod settings_file;
 
 // 原生对话框门控 (rfd 胶水唯一住处; 测试构建 no-op — spec test-hermeticity)
 pub mod dialogs;
