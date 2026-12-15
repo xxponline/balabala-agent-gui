@@ -13,15 +13,15 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext, Bounds, Entity, Point, TestAppContext, Window, WindowBounds,
-    WindowOptions, px, size,
+    AnyWindowHandle, App, AppContext, Bounds, Entity, Point, TestAppContext, Window,
+    WindowBounds, WindowOptions, px, size,
 };
 
 use super::solution_config::{SolutionConfigHost, SolutionConfigPanel};
 use super::{
     SidebarSnapshot, WorkspaceOverviewEvent, WorkspaceOverviewHost, WorkspaceOverviewPanel,
 };
-use crate::contract::{SolutionItem, TreeSnapshot};
+use crate::contract::{ACTION_AGENT_CREATE, ACTION_AGENT_CREATE_TRUSTED, SolutionItem, TreeSnapshot};
 use crate::vm::{AgentRow, ProjectRow, SolutionRow, WsView};
 use contracts::shared::{SessionId, SessionStatus};
 
@@ -118,7 +118,43 @@ fn render_texts(handle: AnyWindowHandle, cx: &mut TestAppContext) -> Vec<String>
     .expect("update window")
 }
 
-/// 5.1：overview 面板离开 TerminalApp 可活 — 空帧语义、空态动作渲染、
+    /// change `agent-launch-trust-menu` 3.1: 视图执行的会话入口经**事件漏斗**
+    /// 派发、且不发任何 invoke（`node-actions`: View-executed actions produce
+    /// no message）；路由键 = action_id，未知 id 静默不响应（不留隐式默认）。
+    ///
+    /// 菜单**渲染**由 2.1 的声明用例与 4.1 的右键手势用例覆盖：本桩宿主是
+    /// take-once 快照，右键弹出的 popup 落在独立窗口，鼠标手势在此不可靠。
+    #[gpui_kit::test]
+    fn session_entries_dispatch_events_without_invoke(cx: &mut TestAppContext) {
+        let (handle, view, host) = open_overview(cx);
+
+        let mut activate = |id: &'static str, node: &'static str| {
+            cx.update_window(handle, |_, window, cx| {
+                view.update(cx, |panel, cx| {
+                    panel.activate_view_action(id, std::path::Path::new(node), window, cx);
+                })
+            })
+            .expect("activate view action");
+        };
+        activate(ACTION_AGENT_CREATE, "/ws/foo");
+        assert_eq!(
+            lock(&host.dispatched).as_slice(),
+            &[r#"NewAgent("/ws/foo", false)"#.to_string()],
+            "plain 入口 → 事件，口径 false"
+        );
+        activate(ACTION_AGENT_CREATE_TRUSTED, "/ws/.balabala.worktrees/feat");
+        assert_eq!(
+            lock(&host.dispatched)[1..],
+            [r#"NewAgent("/ws/.balabala.worktrees/feat", true)"#.to_string()],
+            "trust 入口 → 同一事件形态, 口径 true"
+        );
+        // 未知 id：不猜口径、不发消息、不产生事件
+        activate("agent.unknown", "/ws/foo");
+        assert_eq!(lock(&host.dispatched).len(), 2, "未知 id 静默不响应");
+        assert!(lock(&host.invoked).is_empty(), "视图执行项一条 invoke 也不发");
+    }
+
+    /// 5.1：overview 面板离开 TerminalApp 可活 — 空帧语义、空态动作渲染、
 /// 右键动作经窄缝转发（面板零 TerminalApp 类型触碰）。
 #[gpui_kit::test]
 fn overview_panel_opens_without_terminal_app(cx: &mut TestAppContext) {

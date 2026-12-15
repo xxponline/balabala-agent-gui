@@ -12,7 +12,7 @@ use gpui_kit::component::dock::{DockArea, DockPlacement};
 use gpui_kit::*;
 
 use agent_service::contract::{
-    SessionId,
+    LaunchTrust, SessionId,
 };
 // change solution-service 2.3/5.2: 打开链路 load + create 均走服务 ask (design D8)
 // solution-overview 2.5/3.x: create 经 `solution.action` 单点 (design D6),
@@ -668,17 +668,19 @@ impl TerminalApp {
             .collapse_solution(solution_id.to_string(), on);
     }
 
-    /// 用户点了某 Project 行下的 "[+ agent]": 经服务创建 (ask, D6 —
+    /// 会话创建单缝 (菜单 `+ agent` / `+ agent (trust)` 或已删的行内按钮):
+    /// 经服务创建 (ask, D6 —
     /// 命名/active 归服务; 成功回执由 pump 切 console, 失败 notice 点名,
     /// spec: Project session creation + spec delta 场景 3)。
-    pub fn create_agent(&mut self, root: &Path, cx: &mut Context<Self>) {
+    /// `trust` = 入口选定的启动口径（change `agent-launch-trust-menu` D4）。
+    pub fn create_agent(&mut self, root: &Path, trust: LaunchTrust, cx: &mut Context<Self>) {
         if self.domains.workspace_of(Some(cx)).workspace.is_none() {
             return; // 无工作区 (按钮本不该渲染)
         }
         // change agent-sessions-kameo-migration D3: typed 命令直达 sessions
         // VM (VM 内 ask 服务, 回执配对结构自带); fail-fast 文案与旧 submit
         // 同位同字。
-        if self.domains.sessions.create(root.to_path_buf()) {
+        if self.domains.sessions.create(root.to_path_buf(), trust) {
             self.kick_input_drain(cx); // 快泵: 回执尽快达
         } else {
             self.domains.with_notice_mut(Some(&mut *cx), |vm| {
@@ -1606,7 +1608,17 @@ impl TerminalApp {
             WorkspaceOverviewEvent::ToggleProjectCollapse(root) => {
                 self.toggle_project_collapse(&root, cx)
             }
-            WorkspaceOverviewEvent::NewAgent(root) => self.create_agent(&root, cx),
+            // change `agent-launch-trust-menu` 4.1: 菜单两项共用本臂, 差别只在
+            // bool → `LaunchTrust` 的翻译（视图不给口径, 口径来自声明的 id）。
+            WorkspaceOverviewEvent::NewAgent(root, trusted) => self.create_agent(
+                &root,
+                if trusted {
+                    LaunchTrust::Approve
+                } else {
+                    LaunchTrust::Default
+                },
+                cx,
+            ),
             WorkspaceOverviewEvent::SelectAgent(id) => {
                 // typed 命令 (D3): 成功回执切 console + active 镜像由投影
                 // 驱动; 失败 notice 点名 (spec delta 场景 2)。D10 一步
@@ -2158,7 +2170,7 @@ pub(crate) mod tests {
     /// hermetic: 注入测试专用 workspace (仅内存, 不写盘) — 让测试不依赖
     /// 全局历史/仓库根遗留配置 (2026-11-09 冒烟清空该文件后 4 个
     /// 测试齐挂的教训)。返回 full_path 字符串供行 id 拼装/定位;
-    /// 同时注入一个同路径 root project — 项目行/`[+ agent]`/分组都锚
+    /// 同时注入一个同路径 root project — 项目行/agent 行/分组都锚
     /// 在它上 (project root == workspace dir 是测试约定)。
     pub(crate) fn inject_test_workspace(app: &mut TerminalApp, tag: &str) -> String {
         let path = std::env::temp_dir().join(format!("bw-test-{tag}-{}", std::process::id()));
@@ -2456,7 +2468,7 @@ pub(crate) mod tests {
     /// funnel 的 notify_panels 必须 `cx.defer` — 同步 panel.update 会重入
     /// panic/abort ("cannot update WorkspaceOverviewPanel while it is already being
     /// updated")。同时覆盖: 2.2 稳定身份载荷 +漏斗后面板确实重渲
-    /// (defer 生效: 折叠后 [+ agent] 按钮从观测中消失)。
+    /// (defer 生效: 折叠后 agent 行从观测中消失)。
     #[gpui_kit::test]
     fn workspace_overview_row_click_toggles_collapse(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
@@ -2489,19 +2501,38 @@ pub(crate) mod tests {
             )
         });
 
-        let new_agent_id = format!("new-agent-label-{path}");
+        // change `agent-launch-trust-menu` 5.1: 行内创建按钮已删 —— 折叠
+        // 可见性的探针换成 **agent 行**自身的锚点 (spec: Project row collapse
+        // toggle hides agent rows)。
+        app_entity.update(cx, |app, cx| {
+            use agent_service::contract::{SessionId, SessionInfo, SessionStatus, SessionView};
+            app.domains.set_sessions_view_for_test(SessionView {
+                sessions: std::sync::Arc::from(vec![SessionInfo {
+                    id: SessionId(7),
+                    name: "row-click/pi-1".to_string(),
+                    project_root: PathBuf::from(&path),
+                    status: SessionStatus::Running,
+                    busy: false,
+                }]),
+                active: Some(SessionId(7)),
+            });
+            app.workspace_overview.update(cx, |_p, cx| cx.notify());
+        });
+        cx.run_until_parked();
+
+        let agent_anchor = "agent-close-btn-7".to_string();
         let row_id = format!("project-name-{path}");
 
-        // 首帧: 行/按钮进入观测注册表 (初始未折叠 -> 按钮可见)
-        let id = new_agent_id.clone();
-        let _ = cx.update_window(handle.into(), move |_, window, cx| {
+        // 首帧: 行/agent 行进入观测注册表 (初始未折叠 -> 该行可见)
+        let id = agent_anchor.clone();
+        let _ = cx.update_window(handle, move |_, window, cx| {
             window.render_frame(cx);
-            assert!(window.try_find(id).is_some(), "初始应展开, [+ agent] 可见");
+            assert!(window.try_find(id).is_some(), "初始应展开, agent 行可见");
         });
 
         // 点击行 → listener (面板 lease 内) → funnel → defer notify
         // (修复前: 此处重入 panic → abort)
-        let _ = cx.update_window(handle.into(), |_, window, cx| {
+        let _ = cx.update_window(handle, |_, window, cx| {
             window.click(row_id.clone(), cx);
         });
         cx.run_until_parked();
@@ -2515,17 +2546,17 @@ pub(crate) mod tests {
             before, after,
             "点击 project 行应切换折叠 (且不得重入 panic)"
         );
-        // defer 生效: 面板已重渲, 折叠后 [+ agent] 消失 (旧观测不能残留)
-        let id = new_agent_id.clone();
-        let _ = cx.update_window(handle.into(), move |_, window, _cx| {
+        // defer 生效: 面板已重渲, 折叠后 agent 行消失 (旧观测不能残留)
+        let id = agent_anchor.clone();
+        let _ = cx.update_window(handle, move |_, window, _cx| {
             assert!(
                 window.try_find(id).is_none(),
-                "折叠后面板必须重渲, [+ agent] 应消失"
+                "折叠后面板必须重渲, agent 行应消失"
             );
         });
 
         // 再点恢复
-        let _ = cx.update_window(handle.into(), |_, window, cx| {
+        let _ = cx.update_window(handle, |_, window, cx| {
             window.click(row_id, cx);
         });
         cx.run_until_parked();
@@ -2536,11 +2567,11 @@ pub(crate) mod tests {
             ws.collapsed_projects.contains(&ws.path)
         });
         assert_eq!(before, back, "再次点击应恢复原状态");
-        let id = new_agent_id.clone();
-        let _ = cx.update_window(handle.into(), move |_, window, _cx| {
+        let id = agent_anchor.clone();
+        let _ = cx.update_window(handle, move |_, window, _cx| {
             assert!(
                 window.try_find(id).is_some(),
-                "展开后面板必须重渲, [+ agent] 应回来"
+                "展开后面板必须重渲, agent 行应回来"
             );
         });
     }
@@ -4791,6 +4822,209 @@ pub(crate) mod tests {
         });
     }
 
+    /// 右键某行 → 点其中指定 label 的菜单项（app 级手势, 菜单内容取自快照
+    /// 声明）。change `agent-launch-trust-menu` 用例共用。
+    fn click_menu_item(
+        handle: gpui_kit::AnyWindowHandle,
+        row_id: String,
+        label: &str,
+        cx: &mut TestAppContext,
+    ) {
+        use gpui_kit::Role;
+        use gpui_kit::test::{TestQueryExt, TestWindowExt};
+
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.right_click(row_id.clone(), cx)
+        })
+        .expect("right click row");
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+            .expect("render menu");
+        let item = cx
+            .update_window(handle, |_, window, _| {
+                window
+                    .find_all_by_role(Role::MenuItem)
+                    .iter()
+                    .find(|i| i.label() == Some(label))
+                    .and_then(|i| i.path().last().cloned())
+            })
+            .expect("menu items")
+            .unwrap_or_else(|| panic!("菜单缺 {label:?}"));
+        cx.update_window(handle, |_, window, cx| {
+            let mut menu = window.within("popup-menu");
+            menu.click(item, cx);
+        })
+        .expect("click menu item");
+        cx.run_until_parked();
+    }
+
+    /// 右键某行 → 读菜单 label 集（菜单项必须与服务声明一一对应）。
+    fn menu_labels(
+        handle: gpui_kit::AnyWindowHandle,
+        row_id: String,
+        cx: &mut TestAppContext,
+    ) -> Vec<String> {
+        use gpui_kit::Role;
+        use gpui_kit::test::{TestQueryExt, TestWindowExt};
+
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.right_click(row_id.clone(), cx)
+        })
+        .expect("right click row");
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window
+                .find_all_by_role(Role::MenuItem)
+                .iter()
+                .filter_map(|i| i.label().map(str::to_string))
+                .collect::<Vec<_>>()
+        })
+        .expect("menu labels")
+    }
+
+    /// change `agent-launch-trust-menu` 4.1 + 4.3: 两项菜单入口经**真实手势**
+    /// 把口径送抵会话工厂（菜单 → 事件 → `create_agent` → 工厂），且与命名/
+    /// active 正交（spec: both entries offered on a project row / only the
+    /// override differs between the two entries）。id 是路由键 —— label 只在
+    /// 菜单面上出现，映射处不收 label（4.3）。
+    #[gpui_kit::test]
+    fn project_row_menu_entries_launch_sessions_with_chosen_trust(
+        cx: &mut TestAppContext,
+    ) {
+        use agent_service::contract::LaunchTrust;
+        use gpui_kit::Role;
+        use gpui_kit::test::{TestQueryExt, TestWindowExt};
+        use workspace_service::contract::project_actions;
+
+        let (handle, app_entity) = open_app(cx, fresh_history_path(), None);
+        let root = PathBuf::from(app_entity.update(cx, |app, _cx| {
+            inject_test_workspace(app, "menu-trust")
+        }));
+        let root_str = root.to_string_lossy().into_owned();
+        // 显示名 = 容器目录末段 (agent-service 命名语义, spec: Per-container
+        // session naming)
+        let proj = root.file_name().unwrap().to_string_lossy().into_owned();
+
+        // 菜单唯一来源是快照声明 (node-actions) —— inject 注入的节点 actions
+        // 为空, 本用例把服务声明的动作集填进镜像。
+        app_entity.update(cx, |app, _cx| {
+            let mut snap = app.domains.tree_view(None).unwrap().clone();
+            let mut hierarchy = snap.hierarchy.to_vec();
+            let mut projects = hierarchy[0].projects.to_vec();
+            projects[0].actions = project_actions(&[]);
+            hierarchy[0].projects = projects.into();
+            snap.hierarchy = hierarchy.into();
+            app.domains.set_tree_view_for_test(snap);
+        });
+        cx.run_until_parked();
+
+        let row = format!("project-name-{root_str}");
+        let activate_entry = |cx: &mut TestAppContext, label: &str| {
+            cx.update_window(handle, |_, window, cx| window.right_click(row.clone(), cx))
+                .expect("right click project row");
+            cx.run_until_parked();
+            cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+                .expect("render menu");
+            let item = cx
+                .update_window(handle, |_, window, _| {
+                    window
+                        .find_all_by_role(Role::MenuItem)
+                        .iter()
+                        .find(|i| i.label() == Some(label))
+                        .and_then(|i| i.path().last().cloned())
+                })
+                .expect("menu items")
+                .unwrap_or_else(|| panic!("project 行菜单缺 {label:?}"));
+            cx.update_window(handle, |_, window, cx| {
+                let mut menu = window.within("popup-menu");
+                menu.click(item, cx);
+            })
+            .expect("click menu item");
+            cx.run_until_parked();
+        };
+
+        activate_entry(cx, "+ agent (trust)");
+        wait_sol_settled(
+            cx,
+            &app_entity,
+            |a| {
+                a.domains
+                    .sessions_view()
+                    .is_some_and(|v| v.sessions.len() == 1)
+            },
+            "trust 入口建会话",
+        );
+        assert_eq!(
+            test_sessions::launch_trusts_of(&root),
+            vec![LaunchTrust::Approve],
+            "菜单项 → Approve"
+        );
+        assert!(
+            cx.update(|cx| app_entity.read(cx)
+                .domains
+                .sessions_view()
+                .and_then(|v| v.active)
+                .is_some()),
+            "新建会话即 active (既有语义不因口径变)"
+        );
+
+        activate_entry(cx, "+ agent");
+        wait_sol_settled(
+            cx,
+            &app_entity,
+            |a| {
+                a.domains
+                    .sessions_view()
+                    .is_some_and(|v| v.sessions.len() == 2)
+            },
+            "plain 入口建会话",
+        );
+        assert_eq!(
+            test_sessions::launch_trusts_of(&root),
+            vec![LaunchTrust::Approve, LaunchTrust::Default],
+            "同 root 两口径互不覆盖 (spec: the choice does not leak between sessions)"
+        );
+        assert_eq!(
+            cx.update(|cx| {
+                app_entity
+                    .read(cx)
+                    .domains
+                    .sessions_view()
+                    .map(|v| v.sessions.iter().map(|s| s.name.clone()).collect::<Vec<_>>())
+            }),
+            Some(vec![format!("{proj}/pi-1"), format!("{proj}/pi-2")]),
+            "命名序列不因口径分叉"
+        );
+    }
+
+    /// change `agent-launch-trust-menu` task 1.5：入口选定的启动口径一路落到
+    /// 会话工厂（测试工厂把它记进 `TestSession::launch_trust`），两口径同
+    /// root 互不覆盖 —— 上游 argv 面另由 `bridge_injection` 取证。
+    #[gpui_kit::test]
+    fn create_path_records_launch_trust_per_session(cx: &mut TestAppContext) {
+        use agent_service::contract::LaunchTrust;
+
+        let (_handle, app_entity) = open_app(cx, fresh_history_path(), None);
+        app_entity.update(cx, |app, _cx| {
+            inject_test_workspace(app, "launch-trust");
+        });
+        let root = temp_dir("launch-trust-root");
+        fs::create_dir_all(&root).unwrap();
+
+        let (_id1, _) =
+            test_sessions::create_session_with_trust(cx, &app_entity, &root, LaunchTrust::Approve);
+        let (_id2, _) =
+            test_sessions::create_session_with_trust(cx, &app_entity, &root, LaunchTrust::Default);
+        assert_eq!(
+            test_sessions::launch_trusts_of(&root),
+            vec![LaunchTrust::Approve, LaunchTrust::Default],
+            "口径按创建序原样记录，后者不覆盖前者"
+        );
+    }
+
     /// 3.2: 路由键 = action_id — **改 label 文案不影响行内错误落签**。
     /// (design D7: 之前靠对 notice 文案做子串匹配来路由 — 文案一改错误
     ///  就静默漏掉; 现按 action_id)
@@ -5403,7 +5637,13 @@ pub(crate) mod tests {
                 .map(|a| a.label.clone())
                 .collect::<Vec<_>>()
         });
-        assert_eq!(proj_expected.len(), 3, "project 节点恒声明三项 (design D5)");
+        // change `agent-launch-trust-menu` 2.1: 三个 git 动作 + 会话启动两入口
+        // （后者声明为视图执行, 仍居同一声明集 —— 菜单唯一来源是快照）。
+        assert_eq!(
+            proj_expected.len(),
+            5,
+            "project 节点恒声明三项 git + 两项会话 (design D5 / agent-launch D1)"
+        );
         let proj_row = format!("project-name-{}", proj.display());
         cx.update_window(handle, |_, window, cx| {
             window.right_click(proj_row.clone(), cx)
@@ -6021,10 +6261,15 @@ pub(crate) mod tests {
         );
     }
 
-    /// 5.2: 零 project 工作区 → 只给 add-solution 动作, 不渲染 [+ agent]
-    /// (spec: If no project exists yet, no [+ agent] button)。
+    /// 5.2: 零 project 工作区 → 只给 add-solution 动作, 无会话创建入口
+    /// (spec: No project renders no button / 入口不再以按钮渲染)。
+    /// change `agent-launch-trust-menu` 5.1: 按钮已删 —— 本用例改按**元素 id**
+    /// 断言"零 project 行 ⇒ 无可激活会话入口的节点", 并保留按钮文本不再出现
+    /// 的反证 (入口只可能来自菜单)。
     #[gpui_kit::test]
-    fn no_project_workspace_renders_add_solution_not_agent_button(cx: &mut TestAppContext) {
+    fn no_project_workspace_renders_add_solution_and_no_session_entries(
+        cx: &mut TestAppContext,
+    ) {
         let history = fresh_history_path();
         let (handle, app_entity) = open_app(cx, history, None);
         app_entity.update(cx, |app, _| {
@@ -6047,7 +6292,24 @@ pub(crate) mod tests {
         );
         assert!(
             !texts.iter().any(|t| t.contains("+ agent")),
-            "零 project 不得渲染 [+ agent], 实际: {texts:?}"
+            "会话入口不再以按钮渲染, 实际: {texts:?}"
+        );
+        // 零 project 行 ⇒ 没有携带会话入口声明的节点 (菜单唯一来源是快照)
+        let ids = cx
+            .update_window(handle, |_, window, cx| {
+                use gpui_kit::test::TestQueryExt;
+                window.render_frame(cx);
+                window
+                    .elements()
+                    .iter()
+                    .filter_map(|e| e.path().last().map(|id| id.to_string()))
+                    .collect::<Vec<_>>()
+            })
+            .expect("elements");
+        assert!(
+            !ids.iter().any(|i| i.starts_with("project-row-")
+                || i.starts_with("worktree-row-")),
+            "零 project 不得出现 project/worktree 行, 实际: {ids:?}"
         );
     }
 
@@ -7014,7 +7276,7 @@ pub(crate) mod tests {
         fs::write(bad_root.join(".rpc_bin"), "/nonexistent/pi-binary-xyz").unwrap();
         app_entity.update(cx, |app, cx| {
             app.domains.notice.notice = None;
-            app.create_agent(&bad_root, cx);
+            app.create_agent(&bad_root, agent_service::contract::LaunchTrust::Default, cx);
         });
         wait_notice(cx, "创建会话失败");
         let len = cx.update(|cx| {
@@ -7694,9 +7956,11 @@ pub(crate) mod tests {
 
     /// change agent-worktree-sessions 1.3 (spec: Worktree session creation
     /// 场景 First session / Empty worktree layer renders no button):
-    /// wt 行后紧跟其 agent 行与 worktree 级 [+ agent]; project 版按钮回归。
+    /// wt 行后紧跟其 agent 行; 会话入口在两类节点的右键菜单里。
     #[gpui_kit::test]
-    fn worktree_row_renders_sessions_and_new_agent_button(cx: &mut TestAppContext) {
+    fn worktree_row_renders_sessions_and_declares_session_entries(
+        cx: &mut TestAppContext,
+    ) {
         use workspace_service::{
             ProjectDesc, ProjectNode, SolutionItem, SolutionNode, TreeSnapshot, WorktreeNode,
         };
@@ -7776,12 +8040,12 @@ pub(crate) mod tests {
         });
         cx.run_until_parked();
 
+        // change `agent-launch-trust-menu` 5.1: 行内创建按钮已删 ——
+        // 任何位置都不得再出现该文本 (spec: no button remains anywhere)。
         let texts = render_texts(handle, cx);
-        // 按钮: wt 1 + project 2 (空 wt 层 project 不产 wt 按钮)
-        assert_eq!(
-            texts.iter().filter(|t| *t == "+ agent").count(),
-            3,
-            "+ agent 按钮数 = wt1 + project2: {texts:?}"
+        assert!(
+            !texts.iter().any(|t| t == "+ agent"),
+            "会话入口不再以按钮渲染: {texts:?}"
         );
 
         // 顺序断言走元素 id 序 (agent 行无 test_text, texts() 看不见)
@@ -7803,19 +8067,14 @@ pub(crate) mod tests {
         };
         let w = pos(&format!("worktree-name-{}", wt_path.display()));
         let a1 = pos("agent-name-1"); // wt 会话 (id=1)
-        let b1 = pos(&format!("new-agent-label-{}", wt_path.display()));
         let a2 = pos("agent-name-2"); // project 会话 (id=2)
-        let b2 = pos(&format!("new-agent-label-{}", with_wt.display()));
-        let b3 = pos(&format!("new-agent-label-{}", without_wt.display()));
+        let first_without_wt = pos(&format!("project-name-{}", without_wt.display()));
+        assert!(a2 < w, "project 会话先于 worktree 行 (冒烟定序): {ids:?}");
+        assert!(w < a1, "wt 行 → wt 会话 顺序: {ids:?}");
         assert!(
-            a2 < b2 && b2 < w,
-            "project 会话与 [+ agent] 先于 worktree 行 (冒烟定序): {ids:?}"
+            a1 < first_without_wt,
+            "with-wt 全段先于 without-wt 段: {ids:?}"
         );
-        assert!(
-            w < a1 && a1 < b1,
-            "wt 行 → wt 会话 → wt [+ agent] 顺序: {ids:?}"
-        );
-        assert!(b1 < b3, "with-wt 全段先于 without-wt 段: {ids:?}");
         assert_eq!(
             ids.iter()
                 .filter(|i| i.starts_with("worktree-name-"))
@@ -7823,14 +8082,30 @@ pub(crate) mod tests {
             1,
             "空 wt 层无 wt 行: {ids:?}"
         );
+
+        // 会话入口改由**菜单**承载: 两类节点都列出两项, label 归服务 (2.1)。
+        for (what, row_id) in [
+            ("project", format!("project-name-{}", with_wt.display())),
+            ("worktree", format!("worktree-name-{}", wt_path.display())),
+        ] {
+            let labels = menu_labels(handle, row_id, cx);
+            for want in ["+ agent", "+ agent (trust)"] {
+                assert!(
+                    labels.iter().any(|l| l == want),
+                    "{what} 行菜单缺 {want:?}, 实际: {labels:?}"
+                );
+            }
+        }
     }
 
     /// change agent-worktree-sessions 2.1 (spec: Cwd equals worktree path
-    /// + Worktree session creation 场景 First session): 点 wt 行 [+ agent]
+    /// + Worktree session creation 场景 First session); change
+    /// `agent-launch-trust-menu` 5.1: 入口由行内按钮改为 wt 行右键菜单项 ——
+    /// 点 wt 行菜单的会话入口
     /// → CreateReq{root=wt.path} → 会话 project_root=wt、成为 active、
     /// 中心 pane 切入，且 stub 真 spawn 的 pwd.txt 实证 cwd = wt 目录。
     #[gpui_kit::test]
-    fn worktree_button_click_creates_session_with_worktree_root(cx: &mut TestAppContext) {
+    fn worktree_menu_entry_creates_session_with_worktree_root(cx: &mut TestAppContext) {
         // 组件归约泵跨线程唤醒 gpui 前台任务（上游 `cfg(test)` 对依赖方不
         // 生效）——官方 I/O 测试语义, 见 embed_attach_mounts_component 同注。
         cx.executor().allow_parking();
@@ -7890,12 +8165,8 @@ pub(crate) mod tests {
         let stub = write_stub(&stub_dir);
         fs::write(wt_dir.join(".rpc_bin"), stub.to_str().unwrap()).unwrap();
 
-        // 首帧渲染 → 点击 wt 行自己的 [+ agent] (载荷 = wt 路径)
-        cx.update_window(handle, |_, window, cx| {
-            window.render_frame(cx);
-            window.click(format!("new-agent-label-{}", wt_dir.display()), cx);
-        })
-        .expect("update window");
+        // 右键 wt 行 → 点 plain 会话入口 (载荷 = 行自身裸路径 = wt)
+        click_menu_item(handle, format!("worktree-name-{}", wt_dir.display()), "+ agent", cx);
 
         // 等回执落投影 (同 create_session 泵法: run_until_parked + 手动 poll)
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -7915,7 +8186,7 @@ pub(crate) mod tests {
             }
             assert!(
                 std::time::Instant::now() < deadline,
-                "点击 [+ agent] 后 wt 会话应创建"
+                "菜单激活会话入口后 wt 会话应创建"
             );
             std::thread::sleep(std::time::Duration::from_millis(5));
         };

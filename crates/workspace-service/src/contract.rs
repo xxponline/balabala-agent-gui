@@ -221,6 +221,14 @@ pub const ACTION_DELETE_WORKTREE: &str = "worktree.delete";
 /// （worktree HEAD 快进 project）。
 pub const ACTION_SYNC_WORKTREE_FROM_PROJECT: &str = "worktree.sync_from_project";
 pub const ACTION_SYNC_PROJECT_FROM_WORKTREE: &str = "project.sync_from_worktree";
+/// 会话启动两个入口 id（change `agent-launch-trust-menu` design D3）：
+/// 领域前缀与 `git.*` / `worktree.*` 同词汇。**本服务不执行它们**
+/// （`ExecutedBy::View`，见下方 `agent_launch_actions`），故 `on_op` 无对应
+/// 分派臂 —— invoke 即 `UnknownAction`（spec: invoking a session entry
+/// changes nothing）。用两个 id 而非一个 id + 参数：菜单描述符不为点击留
+/// 参数位，而单 id 会把“两口径Z差异”逼回视图硬编码。
+pub const ACTION_AGENT_CREATE: &str = "agent.create";
+pub const ACTION_AGENT_CREATE_TRUSTED: &str = "agent.create_trusted";
 
 /// solution 节点声明的可用操作（change solution-config-panel D3）：
 /// 唯一一条「配置…」, `ExecutedBy::View` —— 点击开 SolutionConfig tab、
@@ -233,6 +241,30 @@ pub fn solution_actions(_item: &SolutionItem) -> Arc<[ActionDesc]> {
         execution: ExecutedBy::View,
         children: Arc::from([]),
     }])
+}
+
+/// 会话启动两入口的共享描述符（change `agent-launch-trust-menu` design D2）：
+/// project 行与 worktree 行同声明。
+///
+/// 为何标 `ExecutedBy::View`：会话归 agent-service, 本服务只拥有节点与
+/// label —— 视图把激活折成 `WorkspaceOverviewEvent::NewAgent`, 不发 invoke
+/// （与资产树 复制路径 / 在 Finder 显示、与待行的“配置…”同形）。
+/// `checked` 恒 `None`：非开关, 当前信任态只在 pi 那一侧（spec: session
+/// entries are not toggles）。
+fn agent_launch_actions() -> Vec<ActionDesc> {
+    [
+        (ACTION_AGENT_CREATE, "+ agent"),
+        (ACTION_AGENT_CREATE_TRUSTED, "+ agent (trust)"),
+    ]
+    .into_iter()
+    .map(|(id, label)| ActionDesc {
+        id: id.to_string(),
+        label: label.to_string(),
+        checked: None,
+        execution: ExecutedBy::View,
+        children: Arc::from([]),
+    })
+    .collect()
 }
 
 /// project 节点声明的可用操作（恒声明, design D5 方案 b）：
@@ -274,6 +306,8 @@ pub fn project_actions(worktrees: &[WorktreeNode]) -> Arc<[ActionDesc]> {
                 .into(),
         });
     }
+    // 会话启动两入口尾随 git 动作之后（change `agent-launch-trust-menu` 2.1）。
+    acts.extend(agent_launch_actions());
     acts.into()
 }
 
@@ -289,8 +323,9 @@ pub fn worktree_display_name(w: &WorktreeNode) -> String {
 }
 
 /// worktree 节点声明的可用操作（恒声明, 同 `project_actions` 立场）。
+/// 尾部同样携带会话启动两入口（change `agent-launch-trust-menu` 2.1）。
 pub fn worktree_actions() -> Arc<[ActionDesc]> {
-    Arc::from(vec![
+    let mut acts = vec![
         ActionDesc {
             id: ACTION_DELETE_WORKTREE.to_string(),
             label: "删除 worktree".to_string(),
@@ -305,7 +340,9 @@ pub fn worktree_actions() -> Arc<[ActionDesc]> {
             execution: ExecutedBy::Service,
             children: Arc::from([]),
         },
-    ])
+    ];
+    acts.extend(agent_launch_actions());
+    acts.into()
 }
 
 /// 徽标键归一（change solution-git-sync design D4）：Windows 上 create
@@ -328,6 +365,10 @@ pub fn action_label(action_id: &str) -> Option<&'static str> {
         ACTION_DELETE_WORKTREE => Some("删除 worktree"),
         ACTION_SYNC_WORKTREE_FROM_PROJECT => Some("同步 Project 代码"),
         ACTION_SYNC_PROJECT_FROM_WORKTREE => Some("从 worktree 同步"),
+        // change `agent-launch-trust-menu` 2.2: 视图执行的动作同样要能被
+        // id 点名（node-actions: view-executed 失败按 id 路由）。
+        ACTION_AGENT_CREATE => Some("+ agent"),
+        ACTION_AGENT_CREATE_TRUSTED => Some("+ agent (trust)"),
         _ => None,
     }
 }
@@ -892,6 +933,7 @@ mod tests {
         let labels: Vec<&str> = root.actions.iter().map(|a| a.label.as_str()).collect();
         assert_eq!(labels, vec!["配置…"], "描述符携带 label");
         // change solution-git-worktree 2.1: project 节点从空 → 恒声明三个 git 动作
+        // change agent-launch-trust-menu 2.1: 尾部再带会话启动两入口
         let pids: Vec<&str> = root.projects[0]
             .actions
             .iter()
@@ -899,8 +941,14 @@ mod tests {
             .collect();
         assert_eq!(
             pids,
-            vec![ACTION_PULL, ACTION_PUSH, ACTION_CREATE_WORKTREE],
-            "project 节点恒声明 pull/push/create-worktree (design D5 恒声明)"
+            vec![
+                ACTION_PULL,
+                ACTION_PUSH,
+                ACTION_CREATE_WORKTREE,
+                ACTION_AGENT_CREATE,
+                ACTION_AGENT_CREATE_TRUSTED
+            ],
+            "project 节点恒声明 pull/push/create-worktree + 会话两入口 (design D5 恒声明)"
         );
         assert_eq!(
             root.item.path(),
@@ -914,7 +962,7 @@ mod tests {
     /// 返回 None（调用方回退裸 id）。
     #[test]
     fn action_label_covers_declared_ids() {
-        let expected: [(&str, &str); 8] = [
+        let expected: [(&str, &str); 10] = [
             (ACTION_CREATE, "添加 solution"), // 文案源头在视图提交处
             (ACTION_CONFIGURE, "配置 solution"),
             (ACTION_PULL, "拉取"),
@@ -923,6 +971,8 @@ mod tests {
             (ACTION_DELETE_WORKTREE, "删除 worktree"),
             (ACTION_SYNC_WORKTREE_FROM_PROJECT, "同步 Project 代码"),
             (ACTION_SYNC_PROJECT_FROM_WORKTREE, "从 worktree 同步"),
+            (ACTION_AGENT_CREATE, "+ agent"),
+            (ACTION_AGENT_CREATE_TRUSTED, "+ agent (trust)"),
         ];
         for (id, label) in expected {
             assert_eq!(action_label(id), Some(label), "{id}");
@@ -957,6 +1007,63 @@ mod tests {
         assert_eq!(badge_key(&badge_key(r"D:\ws")), badge_key("D:/ws"));
     }
 
+    /// change `agent-launch-trust-menu` 2.1: git 类动作判定（这些必须标
+    /// `ExecutedBy::Service`）—— 与会话两入口分流, 后者本服务不执行。
+    fn is_git_action(id: &str) -> bool {
+        matches!(
+            id,
+            ACTION_PULL
+                | ACTION_PUSH
+                | ACTION_CREATE_WORKTREE
+                | ACTION_DELETE_WORKTREE
+                | ACTION_SYNC_WORKTREE_FROM_PROJECT
+                | ACTION_SYNC_PROJECT_FROM_WORKTREE
+        )
+    }
+
+    /// change `agent-launch-trust-menu` 2.1 验证: project 与 worktree 节点
+    /// **尾部**各带会话启动两入口 —— 声明为视图执行（本服务不受理）、
+    /// 非开关（无 checked）、无 children（spec: both row kinds carry both
+    /// entries / a declared session entry is executed by the view /
+    /// session entries are not toggles）。
+    #[test]
+    fn project_and_worktree_nodes_declare_session_entries() {
+        for (what, acts) in [
+            ("project", project_actions(&[])),
+            ("worktree", worktree_actions()),
+        ] {
+            let pair: Vec<&ActionDesc> = acts
+                .iter()
+                .filter(|a| !is_git_action(&a.id))
+                .collect();
+            assert_eq!(
+                pair.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(),
+                vec![ACTION_AGENT_CREATE, ACTION_AGENT_CREATE_TRUSTED],
+                "{what} 节点恒带会话两入口, 且只有两个"
+            );
+            assert_eq!(
+                pair.iter().map(|a| a.label.as_str()).collect::<Vec<_>>(),
+                vec!["+ agent", "+ agent (trust)"],
+                "{what}: label 归服务所有"
+            );
+            for a in pair.iter() {
+                assert_eq!(
+                    a.execution,
+                    ExecutedBy::View,
+                    "{} 由视图执行（会话归 agent-service）", a.id
+                );
+                assert_eq!(a.checked, None, "{} 非开关", a.id);
+                assert!(a.children.is_empty(), "{} 无子菜单", a.id);
+            }
+            // 尾随 git 动作之后（与菜单阅读序一致）
+            assert_eq!(
+                acts.last().map(|a| a.id.as_str()),
+                Some(ACTION_AGENT_CREATE_TRUSTED),
+                "{what}: 会话入口居尾"
+            );
+        }
+    }
+
     /// 任务 2.1 验证: 两类节点携带的 descriptor 集合与 label（对齐
     /// `solution_actions` 既有测试形态）；solution-git-sync D3: 层非空
     /// 追加 sync 父 + children, 层空不声明。
@@ -967,7 +1074,13 @@ mod tests {
         let p0ids: Vec<&str> = p0.iter().map(|a| a.id.as_str()).collect();
         assert_eq!(
             p0ids,
-            vec![ACTION_PULL, ACTION_PUSH, ACTION_CREATE_WORKTREE]
+            vec![
+                ACTION_PULL,
+                ACTION_PUSH,
+                ACTION_CREATE_WORKTREE,
+                ACTION_AGENT_CREATE,
+                ACTION_AGENT_CREATE_TRUSTED
+            ]
         );
 
         // 有 worktree → 第四个 sync 父描述符, children = 每 worktree 一条
@@ -984,22 +1097,34 @@ mod tests {
                 ACTION_PULL,
                 ACTION_PUSH,
                 ACTION_CREATE_WORKTREE,
-                ACTION_SYNC_PROJECT_FROM_WORKTREE
+                ACTION_SYNC_PROJECT_FROM_WORKTREE,
+                ACTION_AGENT_CREATE,
+                ACTION_AGENT_CREATE_TRUSTED
             ],
-            "层非空 → 追加 sync 父描述符"
+            "层非空 → 追加 sync 父描述符（会话两入口恒在尾部）"
         );
         let plabels: Vec<&str> = p.iter().map(|a| a.label.as_str()).collect();
         assert_eq!(
             plabels,
-            vec!["拉取", "推送", "创建 worktree", "从 worktree 同步"],
+            vec![
+                "拉取",
+                "推送",
+                "创建 worktree",
+                "从 worktree 同步",
+                "+ agent",
+                "+ agent (trust)",
+            ],
             "label 归服务所有"
         );
-        for a in p.iter() {
+        for a in p.iter().filter(|a| is_git_action(&a.id)) {
             assert_eq!(a.execution, ExecutedBy::Service, "{} 必须标 Service", a.id);
             assert_eq!(a.checked, None, "{} 非开关", a.id);
         }
         // children: label = 行同源显示名, node = 裸路径
-        let sync = p.last().expect("sync 父在场");
+        let sync = p
+            .iter()
+            .find(|a| a.id == ACTION_SYNC_PROJECT_FROM_WORKTREE)
+            .expect("sync 父在场");
         assert_eq!(sync.children.len(), 1, "每 worktree 一条 child");
         assert_eq!(sync.children[0].label, "feat");
         assert_eq!(
@@ -1020,14 +1145,14 @@ mod tests {
             "detached → 目录末段"
         );
 
-        // worktree 节点: delete + sync 两动作
+        // worktree 节点: delete + sync 两动作 + 会话两入口
         let w = worktree_actions();
-        assert_eq!(w.len(), 2);
+        assert_eq!(w.len(), 4);
         assert_eq!(w[0].id, ACTION_DELETE_WORKTREE);
         assert_eq!(w[0].label, "删除 worktree");
         assert_eq!(w[1].id, ACTION_SYNC_WORKTREE_FROM_PROJECT);
         assert_eq!(w[1].label, "同步 Project 代码");
-        for a in w.iter() {
+        for a in w.iter().filter(|a| is_git_action(&a.id)) {
             assert_eq!(a.execution, ExecutedBy::Service);
             assert_eq!(a.checked, None);
         }

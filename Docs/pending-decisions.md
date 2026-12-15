@@ -478,3 +478,39 @@ as a named notice"), 信息型消息会把 "红条=出错了" 的读法冲淡。
   错过就没了; 连"把面板摆出来"都做不到, 用户还要二次操作
 - 徽章 (会话行 / View 菜单): 持久但被动, 要跨域投影 (missive → sessions),
   多会话时才有价值 — 留作 notice-system 之后的增强
+
+## 会话信任态在本仓界面层的露出
+
+**状态**: 挂账 (2026-12-15, change `agent-launch-trust-menu` 探索定案 D7)。
+
+**当前选择**: 只吃引擎自绘的状态格 —— 上游 `pi-shell-rs` 的 App 在收到信任
+报告扩展的 `setStatus` 后，**仅未信任**时占格显示 `project untrusted (/trust)`，
+已信任与未知都不占格。该格随 vt100 帧进本仓 console，宿主零代码、零第二真相。
+
+**为什么先这样做**: 上游 `GPUIAgentTerminal` 没有 `trust_state()` / `host` 透传
+（实测 `src/gpui_agent/` 零命中，信任槽的写点 `App::set_trust_state` 是私有），
+本仓又在 `crates/agent-service/src/rpc_io.rs` 自行 spawn，不经上游三条注入路径。
+两条路都不通时，界面层若要显示三态只能去**匹配状态格文案** —— 那文案是上游常量
+`App::TRUST_UNTRUSTED_LABEL`，改字即断，等于把上游 UI 抄成自己的解析器。
+
+**上游需要的一件**: `GPUIAgentTerminal` 透传其内部 `HostApi::trust_state()`
+（一行 passthrough 即可，槽已由 `with_trust_slot` 接好）。
+
+**未来需要重新评估的信号**:
+- 上游加上透传（则本条从"做不到"变"要不要做"）
+- 用户反馈"没注意到会话跑在未信任目录"（状态格在 console 里，不在视野中心）
+- `+ agent` / `+ agent (trust)` 两入口的实际使用分布（若 trust 被滥用，
+  值得在会话行徽章区给一个持久提示）
+
+**要做的事 (有透传之后)**:
+- 决定显示位：会话行徽章区（与既有活动三态同排）、console 状态条、还是
+  仅 `+ agent` 入口的副标题
+- 三态口径照抄上游（未知/已信任不显示，只有未信任显示）—— 本仓不得自行
+  推断"未信任"，`None` 与 `Some(false)` 是两件事
+- 同步 `agent-shell` spec 补一条需求（现册只写了"界面层不作信任声明"）
+
+**备选方案**:
+- 解析状态格文案: 见上，脆且越界
+- 本仓自己再注一份信任报告: 要复刻 pi 的判定链（资源探测 / trust.json 最近
+  祖先 / defaultProjectTrust / 进程缓存），上游 trust.ts 的注释已明说这条
+  弯路不值得走

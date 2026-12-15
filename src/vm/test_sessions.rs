@@ -21,6 +21,9 @@ pub struct TestSession {
     /// 后端「输出即事件」折算，embed group4：drain 已删，折算点移注入缝）。
     pub saw_event: bool,
     pub shutdowns: u32,
+    /// 本次 create 抵达工厂的启动口径（change `agent-launch-trust-menu`
+    /// task 1.5）：入口选定的值在测试里可直接回读。
+    pub launch_trust: agent_service::contract::LaunchTrust,
 }
 
 impl TestSession {
@@ -55,6 +58,15 @@ pub fn sessions_of(root: &std::path::Path) -> Vec<SharedSession> {
         .unwrap_or_default()
 }
 
+/// 某 root 下各会话抵达工厂的启动口径（按创建序，change
+/// `agent-launch-trust-menu` task 1.5）。
+pub fn launch_trusts_of(root: &std::path::Path) -> Vec<agent_service::contract::LaunchTrust> {
+    sessions_of(root)
+        .iter()
+        .map(|s| s.lock().expect("test session").launch_trust)
+        .collect()
+}
+
 /// 包一层共享状态的 `SessionIo`（服务侧持有）。
 struct SharedIo(SharedSession);
 
@@ -82,7 +94,9 @@ impl SessionIo for SharedIo {
 /// 真实 spawn 嵌入会话（stub pi e2e — input_kick 类测试用）；否则产出
 /// 可检视测试会话（计数/帧脚本）。
 pub fn factory() -> SessionFactory {
-    Arc::new(|_name, root| {
+    Arc::new(|_name, opts| {
+        let root = opts.root;
+        let trust = opts.trust;
         // embed change task 2.4: `.rpc_bin` → RpcSession 后端 (可 attach,
         // design D2)；旧 `.pi_bin` embed 后端已随 group4 删除。
         let marker_rpc = root.join(".rpc_bin");
@@ -92,10 +106,15 @@ pub fn factory() -> SessionFactory {
             let io = agent_service::rpc_io::RpcSessionIo::spawn_with_bin(
                 bin.trim(),
                 &root,
+                trust,
             )?;
             return Ok(Box::new(io) as Box<dyn SessionIo>);
         }
-        let session: SharedSession = Arc::new(Mutex::new(TestSession::running()));
+        let session: SharedSession = Arc::new(Mutex::new(TestSession {
+            alive: true,
+            launch_trust: trust,
+            ..TestSession::default()
+        }));
         registry()
             .lock()
             .expect("test session registry")
@@ -108,10 +127,27 @@ pub fn factory() -> SessionFactory {
 
 /// 经服务创建会话并等投影镜像就位（真实 tokio 线程 → 轮询等）。
 /// 返回 (SessionId, 共享状态) — 真 spawn 路径无共享状态（None）。
+/// 默认启动口径（`LaunchTrust::Default`）。
 pub fn create_session(
     cx: &mut gpui_kit::TestAppContext,
     app: &gpui_kit::Entity<crate::app::TerminalApp>,
     root: &std::path::Path,
+) -> (agent_service::contract::SessionId, Option<SharedSession>) {
+    create_session_with_trust(
+        cx,
+        app,
+        root,
+        agent_service::contract::LaunchTrust::Default,
+    )
+}
+
+/// 带启动口径的创建（change `agent-launch-trust-menu` task 1.5）：口径经工厂
+/// 落进 [`TestSession::launch_trust`]，测试据 [`launch_trusts_of`] 回读。
+pub fn create_session_with_trust(
+    cx: &mut gpui_kit::TestAppContext,
+    app: &gpui_kit::Entity<crate::app::TerminalApp>,
+    root: &std::path::Path,
+    trust: agent_service::contract::LaunchTrust,
 ) -> (agent_service::contract::SessionId, Option<SharedSession>) {
     use agent_service::contract::SessionId;
     // 基线: 同 root 已有会话 — 等"新增"而非"存在" (同 root 多次 create)
@@ -127,7 +163,7 @@ pub fn create_session(
             })
             .unwrap_or_default()
     });
-    app.update(cx, |app, cx| app.create_agent(root, cx));
+    app.update(cx, |app, cx| app.create_agent(root, trust, cx));
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
     let mut iters: u32 = 0;
     let mut max_iter_ms: u128 = 0;

@@ -49,25 +49,19 @@ input, including a just-created session.
 
 ### Requirement: Project session creation
 
-The system SHALL provide a `[+ agent]` button at the bottom of each project
-row's agent list. Clicking it SHALL create a new agent session inside that
-project with the name assigned by the agent session service (naming
-semantics live in `agent-service`), display it as `<project>/pi-N`, start
-an embedded session driving the `pi` agent process, and make it the
-active session in the main pane. If no project exists, no `[+ agent]`
-button SHALL render.
+The system SHALL offer session creation through a project row's context menu, declaring two entries: one under the default project-trust policy, one with the project's local files trusted for that run. Activating either SHALL create a session in that project, named by the agent session service (naming semantics live in `agent-service`), displayed as `<project>/pi-N`, driving an embedded `pi` process, and made the active session. The project row SHALL NOT render a session-creation button.
 
 #### Scenario: First session
 
-- **WHEN** the user expands a previously empty project `foo` rooted at
-  `/Users/me/code/foo` and clicks `[+ agent]`
+- **WHEN** the user right-clicks an empty project `foo` rooted at
+  `/Users/me/code/foo` and activates the session entry
 - **THEN** a new item labelled `foo/pi-1` appears indented under the project,
   the main pane shows that session's output area, and the session's `pi`
   process runs with cwd `/Users/me/code/foo`
 
 #### Scenario: Multiple sessions
 
-- **WHEN** the user clicks `[+ agent]` twice in a row inside project `foo`
+- **WHEN** the user activates the project's session entry twice in a row
 - **THEN** the sidebar contains `foo/pi-1` and `foo/pi-2`, and `foo/pi-2` is
   the active session shown in the main pane
 
@@ -77,26 +71,37 @@ button SHALL render.
   project `bar`
 - **THEN** the sidebar shows both `foo/pi-1` and `bar/pi-1` as separate items
 
+#### Scenario: No button remains where the project block is
+
+- **WHEN** the user expands a project that already has agent sessions
+- **THEN** the block renders its agent rows and no session-creation button,
+  and starting another session goes through the project row's menu
+
 #### Scenario: No project renders no button
 
 - **WHEN** the workspace has zero projects
-- **THEN** no `[+ agent]` button is rendered anywhere in the sidebar
+- **THEN** no `[+ agent]` button is rendered anywhere in the sidebar, and
+  with no project row there is also no project session entry to activate
 
+#### Scenario: Both entries offered on a project row
 
+- **WHEN** the user right-clicks a project row
+- **THEN** the menu offers the plain session entry and the trusted variant,
+  and activating either creates exactly one session in that project
 ### Requirement: Worktree session creation
 
-The system SHALL provide a `[+ agent]` button at the bottom of each
-worktree row's agent list. Clicking it SHALL create a new agent session
-rooted at that worktree's path with the name assigned by the agent
-session service (naming semantics live in `agent-service`), display it
-as `<worktree>/pi-N` indented under the worktree row, and make it the
-active session in the main pane. A project whose worktree layer is empty
-renders no such button.
+The system SHALL offer session creation for a worktree through that worktree
+row's context menu, with the same two entries as a project row, creating a
+session rooted at that worktree's path with the name assigned by the agent
+session service and displaying it as `<worktree>/pi-N` indented under the
+worktree row, making it the active session in the main pane. A worktree row
+SHALL carry these entries whether or not it already has sessions, and SHALL NOT
+render a session-creation button.
 
 #### Scenario: First session in a worktree
 
-- **WHEN** the user expands project `foo`, whose worktree `feat-x` has no
-  sessions, and clicks that worktree's `[+ agent]`
+- **WHEN** the user right-clicks the worktree row `feat-x`, which has no
+  sessions, and activates its session entry
 - **THEN** an item labelled `feat-x/pi-1` appears indented under the
   worktree row `feat-x`, and the session's `pi` process runs with cwd
   `/Users/me/ws/.balabala.worktrees/feat-x`
@@ -117,18 +122,16 @@ renders no such button.
 
 #### Scenario: Project block precedes worktree blocks
 
-- **WHEN** a project has agent sessions and one or more worktree
-  sessions
-- **THEN** the project's agent rows and its `[+ agent]` render
-  immediately after the project row, and each worktree row with its
-  agent rows and its own `[+ agent]` renders after the project block
+- **WHEN** a project has agent sessions and one or more worktree rows with
+  agent sessions
+- **THEN** the project's agent rows render immediately after the project row,
+  and each worktree row with its agent rows renders after the project block
 
 #### Scenario: Empty worktree layer renders no button
 
 - **WHEN** the workspace has a project with an empty worktree layer
-- **THEN** no worktree-level `[+ agent]` button renders for that project
-
-
+- **THEN** no worktree row renders, so no worktree-level session entry exists,
+  while the project row's own session entries remain available
 ### Requirement: Project row and session selection focus model
 
 The center slot SHALL render as a tab group whose content is the active tab;

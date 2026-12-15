@@ -749,7 +749,7 @@ step 4  装配切换         <- 只有这一步依赖 spike 通过
    `finish_update` flush，此时面板 lease 已释放）；顺带补全 3.3 遗留——
    转发列表加 **terminal 面板**（输出滚动，spike §10.5 已证面板自读不重建）。
    **回归测试** `sidebar_row_click_toggles_collapse`：点击行 → funnel →
-   defer → 面板重渲（折叠后 `[+ agent]` 从观测消失）；已反向验证——
+   defer → 面板重渲（折叠后 agent 行从观测消失）；已反向验证——
    改回同步版测试复现完全相同的 panic。
 
 ---

@@ -9,6 +9,7 @@
 //! 假 pi 走根 crate 共享夹具 `tests/fixtures/fake_pi.rs`（rustc 按需编译，
 //! 二进制名含 `rpc` 才进 rpc 协议分支——`rpc-mode` 标记才生效）。
 
+use agent_service::contract::LaunchTrust;
 use agent_service::rpc_io::RpcSessionIo;
 use agent_service::session::{Liveness, SessionIo};
 use std::fs;
@@ -83,7 +84,7 @@ fn production_busy_seeds_from_probe_streaming() {
     let cwd = temp_cwd("streaming");
     fs::write(cwd.join("rpc-mode"), "streaming").expect("标记应写出");
 
-    let io = RpcSessionIo::spawn_with_bin(bin.to_str().unwrap(), &cwd).expect("spawn 应成功");
+    let io = RpcSessionIo::spawn_with_bin(bin.to_str().unwrap(), &cwd, LaunchTrust::Default).expect("spawn 应成功");
     assert!(io.busy(), "探活种子 isStreaming=true → 忙");
     drop(io);
     let _ = fs::remove_dir_all(&cwd);
@@ -96,7 +97,7 @@ fn production_busy_seeds_idle_when_probe_lacks_streaming() {
     let bin = ensure_fake_rpc_pi();
     let cwd = temp_cwd("idle");
 
-    let io = RpcSessionIo::spawn_with_bin(bin.to_str().unwrap(), &cwd).expect("spawn 应成功");
+    let io = RpcSessionIo::spawn_with_bin(bin.to_str().unwrap(), &cwd, LaunchTrust::Default).expect("spawn 应成功");
     assert!(!io.busy(), "探活缺字段 → 闲");
     drop(io);
     let _ = fs::remove_dir_all(&cwd);
