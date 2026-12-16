@@ -25,10 +25,10 @@ use crate::contract::{
     ACTION_CONFIGURE, ACTION_CREATE, ACTION_CREATE_WORKTREE,
     ACTION_DELETE_WORKTREE, ACTION_PULL, ACTION_PUSH, ACTION_SYNC_PROJECT_FROM_WORKTREE,
     ACTION_SYNC_WORKTREE_FROM_PROJECT, ActionInvoke, ConfigureReq, CreateReq, CreateWorktreeReq,
-    GetTree, GitOpDone, GitOpFinished, Open, OpenDone, OpCall, OpError, OpResult, ProjectNode,
-    RepoState, RepoStatus, SolutionItem, SolutionNode, TreeChanged, TreeSnapshot, VmHandle,
-    WatchReq, WORKTREES_DIR, WorktreeNode, parse_project_node, parse_solution_node, project_actions,
-    solution_actions, worktree_actions,
+    GetTree, GitOpDone, GitOpFinished, Open, OpenDone, OpCall, OpError, OpResult, ProjectDesc,
+    ProjectNode, RepoState, RepoStatus, SolutionItem, SolutionNode, TreeChanged, TreeSnapshot,
+    VmHandle, WatchReq, WORKTREES_DIR, WorktreeNode, parse_project_node, parse_solution_node,
+    project_actions, solution_actions, worktree_actions,
 };
 use crate::loader;
 use crate::valid_checker;
@@ -47,9 +47,10 @@ const NO_BOUND_WORKSPACE: &str = "no workspace bound — load the workspace firs
 /// 属主查找（池内, change solution-git-sync D1/D2 与 delete 同款）：
 /// 遍历 git 项目的 worktree 层, canonicalize 匹配 → 属主 project root;
 /// 找不到 → `None`（无此 worktree, 或 solution 关了 git 管理）。
+///
+/// change solution-multi-project D3: 一个 item 解 N project, 展平后逐个查。
 async fn find_worktree_owner(items: &[SolutionItem], path: &std::path::Path) -> Option<PathBuf> {
-    for item in items {
-        let desc = loader::expand_item(item);
+    for desc in loader::expand_items(items) {
         if !desc.is_git {
             continue;
         }
@@ -63,6 +64,14 @@ async fn find_worktree_owner(items: &[SolutionItem], path: &std::path::Path) -> 
         }
     }
     None
+}
+
+/// project root → 其 [`ProjectDesc`]（含逐根 `is_git` 解析）。
+///
+/// 服务端的 pull/push/create-worktree 都以 `project://<root>` 为目标，
+/// 1 item 解 N project 后不能再按 item 整体比 —— 按 root 反查（D3）。
+fn desc_for_root(items: &[SolutionItem], root: &std::path::Path) -> Option<ProjectDesc> {
+    loader::expand_items(items).into_iter().find(|d| d.root == root)
 }
 
 /// merge 成功摘要（进 notice detail）: 取带语义的摘要行 ——
@@ -116,19 +125,25 @@ fn conflict_detail(out: &crate::git::GitOutput) -> String {
 /// 由 items 现算快照（自由函数：`snapshot` 与 `open_core` 共用）。
 /// hierarchy 是唯一展开数据（solution-overview D1）；git worktree 列举
 /// 经异步出口落阻塞池（spec: Git work does not delay other services）。
+///
+/// change solution-multi-project D3: 一个 item → N 个 project 行（顺序 =
+/// `paths` 列表序）, 每行各自带 worktree 层。
 async fn assemble_snapshot(items: &[SolutionItem]) -> TreeSnapshot {
     let mut nodes = Vec::with_capacity(items.len());
     for item in items {
-        let worktrees = WorkspaceService::worktree_layer(item).await;
-        let actions = project_actions(&worktrees);
-        let projects = Arc::from(vec![ProjectNode {
-            desc: loader::expand_item(item),
-            worktrees,
-            actions,
-        }]);
+        let mut projects = Vec::new();
+        for desc in loader::expand_item(item) {
+            let worktrees = WorkspaceService::worktree_layer(&desc).await;
+            let actions = project_actions(&worktrees);
+            projects.push(ProjectNode {
+                desc,
+                worktrees,
+                actions,
+            });
+        }
         nodes.push(SolutionNode {
             item: item.clone(),
-            projects,
+            projects: projects.into(),
             actions: solution_actions(item),
         });
     }
@@ -290,8 +305,10 @@ impl WorkspaceService {
     /// metadata）。主仓自身条目（path == project root）滤掉；非 git
     /// 项目或 git 调用失败 → 空层（不阻断快照）。子进程走异步出口
     /// （阻塞池）—— 列表不占单 worker（change solution-git-offload D1）。
-    async fn worktree_layer(item: &SolutionItem) -> Arc<[WorktreeNode]> {
-        let desc = loader::expand_item(item);
+    ///
+    /// change solution-multi-project D3: 入参改为**单个 project 描述**
+    /// （一个 item 解 N project, 每根各查各的 worktree 层）。
+    async fn worktree_layer(desc: &ProjectDesc) -> Arc<[WorktreeNode]> {
         if !desc.is_git {
             return Arc::from([]);
         }
@@ -416,13 +433,14 @@ impl WorkspaceService {
         let Some(root) = parse_project_node(invoke.node.as_deref()) else {
             return; // reply 丢弃 = typed 通路的 reject 等价 (调用方点名超时)
         };
-        // v1: 1 item → 1 project, project root == item path
-        let Some(item) = self.items.iter().find(|i| i.path() == root.as_path()) else {
+        // 1 item 解 N project (change solution-multi-project D3): 按 root
+        // 反查描述 (含逐根 is_git 解析), 不再拿 item 整体比
+        let Some(desc) = desc_for_root(&self.items, root.as_path()) else {
             let _ = reply.send(Err(OpError::NoSuch(root)));
             return;
         };
         // 门1: is_git (非 git 项目 / solution 关了 git 管理 → 拒)
-        if !loader::expand_item(item).is_git {
+        if !desc.is_git {
             let _ = reply.send(Err(OpError::Git(format!(
                 "{} 不是 git 管理的项目",
                 root.display()
@@ -518,11 +536,11 @@ impl WorkspaceService {
         let Some(root) = parse_project_node(invoke.node.as_deref()) else {
             return; // reply 丢弃 = typed 通路的 reject 等价 (调用方点名超时)
         };
-        let Some(item) = self.items.iter().find(|i| i.path() == root.as_path()) else {
+        let Some(desc) = desc_for_root(&self.items, root.as_path()) else {
             let _ = reply.send(Err(OpError::NoSuch(root)));
             return;
         };
-        if !loader::expand_item(item).is_git {
+        if !desc.is_git {
             let _ = reply.send(Err(OpError::Git(format!(
                 "{} 不是 git 管理的项目",
                 root.display()
@@ -622,8 +640,7 @@ impl WorkspaceService {
         let done_sink = self.done_sink.clone();
         let fut: TaskFuture = Box::pin(async move {
             let mut owner: Option<std::path::PathBuf> = None;
-            for item in &items {
-                let desc = loader::expand_item(item);
+            for desc in loader::expand_items(&items) {
                 if !desc.is_git {
                     continue;
                 }
@@ -917,8 +934,9 @@ impl WorkspaceService {
     }
 
     /// `create`：append simple item + 落盘。幂等（spec: Create idempotent）：
-    /// 同 path 已存在 → 原样回执、不重复。写失败 → `Persist` 红条回执 +
-    /// **内存变更保留** + 树变更照发（workspace-management 契约）。
+    /// 同 `name` 已存在 → 原样回执、不重复（change solution-multi-project
+    /// D2: 身份键 = name）。写失败 → `Persist` 红条回执 + **内存变更保留**
+    /// + 树变更照发（workspace-management 契约）。
     async fn on_create(&mut self, invoke: &ActionInvoke, reply: oneshot::Sender<OpResult>) {
         // 参数在 `args` 里 — 视图构造 typed args (design D6, 与 2.5 同形);
         // 缺失或类型不对 = 契约 bug → reject (`TypeMismatch` 同类)。
@@ -931,13 +949,24 @@ impl WorkspaceService {
         };
         // 路径归一 (fix-windows-test-baseline C): canonicalize 的 `\\?\`
         // 前缀不进 no-op 比对、不落盘 —— 与 load 侧同一 helper, 两侧同形
-        // （旧带前缀条目归一后与 plain 入参比对相等 → 不重复）
-        let path = loader::strip_verbatim_prefix(&create_req.path);
-        if valid_checker::create_is_noop(&self.items, &path) {
+        // （旧带前缀条目归一后与 plain 入参比对相等 → 不重复）。
+        // **逐元素**（D1: 一个 item N 个 path）。
+        let paths: Vec<PathBuf> = create_req
+            .paths
+            .iter()
+            .map(|p| loader::strip_verbatim_prefix(p))
+            .collect();
+        if valid_checker::create_is_noop(&self.items, &create_req.name) {
             // 幂等 no-op (spec: Re-adding an existing solution changes
             // nothing): 不写盘、不发树变更、原样回执
             let snap = self.snapshot().await;
         let _ = reply.send(Ok(snap));
+            return;
+        }
+        // 写入前自检: 新文件必须能通过下次载入的梯子 (否则 create 完
+        // 下次开区就败) —— 非空 / 列表内无重 / 不与既有成员撞。
+        if let Err(e) = loader::check_new_paths(&self.items, &paths) {
+            let _ = reply.send(Err(OpError::Load(e)));
             return;
         }
         // 未绑定工作区 (load 从未成功) → 无处落盘; **先查再改内存**,
@@ -947,7 +976,8 @@ impl WorkspaceService {
             return;
         };
         self.items.push(SolutionItem::Simple {
-            path,
+            name: create_req.name.clone(),
+            paths,
             // 请求值原样落地, `None` = 未指定 → enabled (design D1, 与
             // 文件缺省口径一致)
             register_to_asset_manager: create_req.register_to_asset_manager.unwrap_or(true),
@@ -975,17 +1005,27 @@ impl WorkspaceService {
         let Some(target) = parse_solution_node(invoke.node.as_deref()) else {
             return; // reply 丢弃 = typed 通路的 reject 等价 (调用方点名超时)
         };
-        if !self.items.iter().any(|i| i.path() == target.as_path()) {
-            let _ = reply.send(Err(OpError::NoSuch(target)));
+        if !self.items.iter().any(|i| i.name() == target) {
+            let _ = reply.send(Err(OpError::NoSuch(PathBuf::from(&target))));
             return;
         }
         let Some(cfg) = invoke.args.as_ref().and_then(|a| a.downcast::<ConfigureReq>()) else {
             return; // reply 丢弃 = typed 通路的 reject 等价 (调用方点名超时)
         };
-        // 两面值直读 payload（change solution-config-panel D4）: `None` =
-        // 未指定 → 该 flag 不改; 服务端不再按 action_id 挑字段。
-        let (register, git) = (cfg.register_to_asset_manager, cfg.git_enabled);
-        if valid_checker::configure_is_noop(&self.items, &target, register, git) {
+        // 三面值直读 payload（change solution-config-panel D4）: `None` =
+        // 未指定 → 该字段不改; 服务端不再按 action_id 挑字段。
+        // `paths: Some(list)` = 成员整表按值替换 (change solution-multi-project D5)。
+        let (register, git, paths) = (
+            cfg.register_to_asset_manager,
+            cfg.git_enabled,
+            cfg.paths.as_deref().map(|list| {
+                list.iter()
+                    .map(|p| loader::strip_verbatim_prefix(p))
+                    .collect::<Vec<_>>()
+            }),
+        );
+        let paths = paths.as_deref();
+        if valid_checker::configure_is_noop(&self.items, &target, register, git, paths) {
             // 幂等 no-op: 状态/文件/交树均不变 (spec), 不发树变更
             let snap = self.snapshot().await;
         let _ = reply.send(Ok(snap));
@@ -996,8 +1036,23 @@ impl WorkspaceService {
             let _ = reply.send(Err(OpError::Persist(NO_BOUND_WORKSPACE.into())));
             return;
         };
+        // 成员整表替换的写入前自检 (同 create): 非空 / 列表内无重 /
+        // 不与**其他** solution 的成员撞 (自己保留的成员不计 —— 它们本
+        // 就在既有表里, 换序/删行不误报)。不过 → 不改内存不落盘。
+        if let Some(list) = paths {
+            let others: Vec<SolutionItem> = self
+                .items
+                .iter()
+                .filter(|i| i.name() != target)
+                .cloned()
+                .collect();
+            if let Err(e) = loader::check_new_paths(&others, list) {
+                let _ = reply.send(Err(OpError::Load(e)));
+                return;
+            }
+        }
         for item in &mut self.items {
-            if item.path() != target.as_path() {
+            if item.name() != target {
                 continue;
             }
             if let Some(v) = register {
@@ -1006,8 +1061,11 @@ impl WorkspaceService {
             if let Some(v) = git {
                 item.set_git_enabled(v);
             }
-        }
-        let snap = self.snapshot().await;
+            if let Some(list) = paths {
+                // 整表按值替换, 顺序即请求顺序 (D5)
+                item.set_paths(list.to_vec());
+            }
+        }        let snap = self.snapshot().await;
         match loader::save_items(&ws_dir, &self.items) {
             Ok(()) => {
                 let _ = reply.send(Ok(snap.clone()));

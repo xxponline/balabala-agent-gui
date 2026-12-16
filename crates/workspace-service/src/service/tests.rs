@@ -240,8 +240,20 @@
             .clone()
     }
 
+    /// 项目根 → solution 节点 id（change solution-multi-project D2: 身份键
+    /// = `name`, 而本文件的 fixture 走 legacy `path` 载入 → name = 根末段,
+    /// 与服务端推导同源）。
+    fn node_of(p: &std::path::Path) -> String {
+        solution_node_id(
+            p.file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .as_deref()
+                .unwrap_or(""),
+        )
+    }
+
     /// 写入口单点后的 create ask（design D6）：`node = None`
-    /// （workspace 级动作, design D4）。
+    /// （workspace 级动作, design D4）。name 由根末段推导（同 loader）。
     fn create_env(path: PathBuf) -> Ask {
         create_env_with(path, None, None)
     }
@@ -253,13 +265,18 @@
         register_to_asset_manager: Option<bool>,
         git_enabled: Option<bool>,
     ) -> Ask {
+        let name = path
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
         ask_env(
             KIND_ACTION,
             ActionInvoke {
                 node: None,
                 action_id: ACTION_CREATE.to_string(),
                 args: Some(Payload::new(CreateReq {
-                    path,
+                    name,
+                    paths: vec![path],
                     register_to_asset_manager,
                     git_enabled,
                 })),
@@ -315,7 +332,7 @@
         ask_env(
             KIND_ACTION,
             ActionInvoke {
-                node: Some(solution_node_id(target)),
+                node: Some(node_of(target)),
                 action_id: ACTION_CONFIGURE.to_string(),
                 args: Some(Payload::new(cfg)),
             },
@@ -463,7 +480,8 @@
 
         let on_disk = loader::load_items(&ws).expect("落盘可读");
         assert_eq!(on_disk.len(), 1, "create 应写进绑定的目录");
-        assert_eq!(on_disk[0].path(), foo.as_path());
+        assert_eq!(on_disk[0].paths(), [foo.as_path()]);
+        assert_eq!(on_disk[0].name(), "foo", "name 由根末段推导");
     }
 
     /// change solution-create-flags 1.2: create 请求的两个 flag 原样落盘;
@@ -572,7 +590,7 @@
         drive(&mut svc, ask_env(
             KIND_ACTION,
             ActionInvoke {
-                node: Some(solution_node_id(&foo)),
+                node: Some(node_of(&foo)),
                 action_id: "does.not.exist".to_string(),
                 args: None,
             },
@@ -614,7 +632,7 @@
         drive(&mut svc, ask_env(
             KIND_ACTION,
             ActionInvoke {
-                node: Some(solution_node_id(std::path::Path::new("/a/gone"))),
+                node: Some(node_of(std::path::Path::new("/a/gone"))),
                 action_id: ACTION_CONFIGURE.to_string(),
                 args: None,
             },
@@ -656,7 +674,7 @@
             drive(&mut svc, ask_env(
                 KIND_ACTION,
                 ActionInvoke {
-                    node: Some(solution_node_id(&foo)),
+                    node: Some(node_of(&foo)),
                     action_id: id.to_string(),
                     args: None,
                 },
@@ -748,7 +766,8 @@
         assert_eq!(second.tree().projects.len(), 1, "不产生重复 project");
         assert_eq!(second, first, "回执同值 (原样返回)");
         let text = std::fs::read_to_string(loader::solutions_path(&ws)).unwrap();
-        assert_eq!(text.matches("\"path\"").count(), 1, "solutions 文件不重复");
+        // 落盘写新形态 (`name` + `paths`) —— 数条目以 name 为准
+        assert_eq!(text.matches("\"name\"").count(), 1, "solutions 文件不重复: {text}");
         let tells_after_second = msg
             .sent()
             .iter()
@@ -795,6 +814,7 @@
         let cfg = ConfigureReq {
             register_to_asset_manager: Some(false),
             git_enabled: None,
+            paths: None,
         };
         drive(&mut svc, configure_env(&foo.clone(), cfg));
         let after_change = last_reply(&msg).unwrap();
@@ -809,6 +829,7 @@
         let cfg2 = ConfigureReq {
             register_to_asset_manager: Some(false),
             git_enabled: None,
+            paths: None,
         };
         drive(&mut svc, configure_env(&foo.clone(), cfg2));
         let after_replay = last_reply(&msg).unwrap();
@@ -822,6 +843,314 @@
             tells_after_replay, tells_after_change,
             "同值重放不发树变更 (不 re-trigger handoff, spec)"
         );
+    }
+
+    /// task 2.1 验证: configure 的 `paths` **整表按值替换**（顺序即请求
+    /// 顺序）/ 省略不动 / 同值重放 = no-op（spec: Paths list replaces by
+    /// value / Omitted paths list stays untouched / Re-applying the same
+    /// configuration is a no-op）。
+    #[test]
+    fn configure_paths_replace_by_value_and_omission_keeps_them() {
+        use crate::contract::ConfigureReq;
+
+        let ws = temp_ws("cfg-paths");
+        let alpha = make_project(&ws, "alpha");
+        let beta = make_project(&ws, "beta");
+        let gamma = make_project(&ws, "gamma");
+        let (msg, mut svc) = new_rig();
+        drive(&mut svc, ask_env(KIND_WATCH, ()));
+        std::fs::write(
+            loader::solutions_path(&ws),
+            serde_json::json!([{
+                "type": "simple",
+                "paths": [alpha.display().to_string(), beta.display().to_string()]
+            }])
+            .to_string(),
+        )
+        .unwrap();
+        drive(&mut svc, ask_env(KIND_LOAD, LoadReq { workspace_dir: ws.clone() }));
+        assert!(last_reply(&msg).is_ok(), "两 path 载入应成功");
+        let tells_base = msg
+            .sent()
+            .iter()
+            .filter(|e| e.kind == KIND_TREE_CHANGED)
+            .count();
+
+        // (a) 整表替换: [alpha, beta] → [beta, gamma], 顺序即请求顺序
+        drive(
+            &mut svc,
+            configure_env(
+                &alpha,
+                ConfigureReq {
+                    register_to_asset_manager: None,
+                    git_enabled: None,
+                    paths: Some(vec![beta.clone(), gamma.clone()]),
+                },
+            ),
+        );
+        assert!(last_reply(&msg).is_ok(), "替换应成功");
+        let on_disk = loader::load_items(&ws).expect("落盘可读");
+        assert_eq!(
+            on_disk[0].paths(),
+            [beta.as_path(), gamma.as_path()],
+            "持久化按值按序"
+        );
+        drive(&mut svc, ask_env(KIND_GET_TREE, GetTreeReq));
+        let roots: Vec<PathBuf> = last_reply(&msg)
+            .unwrap()
+            .tree()
+            .projects
+            .iter()
+            .map(|p| p.root.clone())
+            .collect();
+        assert_eq!(
+            roots,
+            vec![beta.clone(), gamma.clone()],
+            "project 行跟随列表序 (spec: one project per path)"
+        );
+
+        // (b) 省略 paths → 成员不动, 只翻 flag
+        drive(
+            &mut svc,
+            configure_env(
+                &alpha,
+                ConfigureReq {
+                    register_to_asset_manager: Some(false),
+                    git_enabled: None,
+                    paths: None,
+                },
+            ),
+        );
+        assert!(last_reply(&msg).is_ok());
+        let on_disk = loader::load_items(&ws).expect("落盘可读");
+        assert_eq!(
+            on_disk[0].paths(),
+            [beta.as_path(), gamma.as_path()],
+            "省略列表 → 成员原样"
+        );
+        assert!(
+            !on_disk[0].register_to_asset_manager(),
+            "被点名的 flag 照常落地"
+        );
+
+        // (c) 同值重放 → no-op: 不再发树变更
+        let tells_before = msg
+            .sent()
+            .iter()
+            .filter(|e| e.kind == KIND_TREE_CHANGED)
+            .count();
+        drive(
+            &mut svc,
+            configure_env(
+                &alpha,
+                ConfigureReq {
+                    register_to_asset_manager: Some(false),
+                    git_enabled: None,
+                    paths: Some(vec![beta.clone(), gamma.clone()]),
+                },
+            ),
+        );
+        assert!(last_reply(&msg).is_ok());
+        let tells_after = msg
+            .sent()
+            .iter()
+            .filter(|e| e.kind == KIND_TREE_CHANGED)
+            .count();
+        assert_eq!(tells_after, tells_before, "同值重放不发树变更");
+        assert!(tells_before >= tells_base, "(a)(b) 各发一次树变更");
+    }
+
+    /// task 2.4 验证: 手编文件的重名 / 重 path → 载入回复**点名重复值**,
+    /// 且不带部分树（spec: Duplicate identity fails the load）。
+    #[test]
+    fn duplicate_identity_fails_load_naming_the_value() {
+        let ws = temp_ws("dup-load");
+        let (msg, mut svc) = new_rig();
+
+        // 重名（跨 item）→ 点名 name
+        std::fs::write(
+            loader::solutions_path(&ws),
+            serde_json::json!([
+                {"type": "simple", "name": "foo", "paths": ["/a/1"]},
+                {"type": "simple", "name": "foo", "paths": ["/a/2"]}
+            ])
+            .to_string(),
+        )
+        .unwrap();
+        drive(&mut svc, ask_env(KIND_LOAD, LoadReq { workspace_dir: ws.clone() }));
+        match last_reply(&msg) {
+            Err(OpError::Load(LoadError::DuplicateName(n))) => assert_eq!(n, "foo"),
+            other => panic!("应点名重复 name, 实际: {other:?}"),
+        }
+        // 失败不带部分树: 树面仍空
+        drive(&mut svc, ask_env(KIND_GET_TREE, GetTreeReq));
+        assert!(
+            last_reply(&msg).unwrap().tree().projects.is_empty(),
+            "失败不缓存部分树"
+        );
+
+        // 重 path（列表内）→ 点名 path
+        std::fs::write(
+            loader::solutions_path(&ws),
+            serde_json::json!([{
+                "type": "simple",
+                "name": "a",
+                "paths": ["/a/x", "/a/x"]
+            }])
+            .to_string(),
+        )
+        .unwrap();
+        drive(&mut svc, ask_env(KIND_LOAD, LoadReq { workspace_dir: ws.clone() }));
+        match last_reply(&msg) {
+            Err(OpError::Load(LoadError::DuplicatePath(p))) => {
+                assert_eq!(p, std::path::Path::new("/a/x"))
+            }
+            other => panic!("应点名重复 path, 实际: {other:?}"),
+        }
+    }
+
+    /// change solution-multi-project 4.2 冒烟（脚本化, 记录落
+    /// `openspec/changes/solution-multi-project/smoke.md`）：legacy 文件
+    /// 载入 → 两 path create → 成员加/删 → **重启**（新 rig 重载）仍等值
+    /// 且文件已收敛到新形态（`name` + `paths`）。
+    #[test]
+    fn smoke_two_path_lifecycle_and_legacy_convergence() {
+        use crate::contract::CreateReq;
+
+        let ws = temp_ws("smoke");
+        let legacy = make_project(&ws, "legacy");
+        let a = make_project(&ws, "alpha");
+        let b = make_project(&ws, "beta");
+        let c = make_project(&ws, "gamma");
+        let d = make_project(&ws, "delta");
+        let (msg, mut svc) = new_rig();
+        drive(&mut svc, ask_env(KIND_WATCH, ()));
+
+        // 场景 4a: legacy 文件 (单 `path`, 无 `name`) → 载入, name 推导
+        std::fs::write(
+            loader::solutions_path(&ws),
+            serde_json::json!([{
+                "type": "simple",
+                "path": legacy.display().to_string(),
+                "register_to_asset_manager": false
+            }])
+            .to_string(),
+        )
+        .unwrap();
+        drive(&mut svc, ask_env(KIND_LOAD, LoadReq { workspace_dir: ws.clone() }));
+        let snap = last_reply(&msg).expect("legacy 应可载入");
+        assert_eq!(snap.tree().projects.len(), 1, "单 path → 一个 project");
+        assert_eq!(snap.solutions[0].name(), "legacy", "name 由首 path 推导");
+        assert!(
+            !snap.solutions[0].register_to_asset_manager(),
+            "显式 false 原样保留"
+        );
+
+        // 场景 1: create 一个两 path 的 solution
+        drive(
+            &mut svc,
+            ask_env(
+                KIND_ACTION,
+                ActionInvoke {
+                    node: None,
+                    action_id: ACTION_CREATE.to_string(),
+                    args: Some(Payload::new(CreateReq {
+                        name: "web".into(),
+                        paths: vec![a.clone(), b.clone()],
+                        register_to_asset_manager: Some(true),
+                        git_enabled: Some(true),
+                    })),
+                },
+            ),
+        );
+        assert!(last_reply(&msg).is_ok(), "两 path create 成功");
+        drive(&mut svc, ask_env(KIND_GET_TREE, GetTreeReq));
+        assert_eq!(
+            last_reply(&msg).unwrap().tree().projects.len(),
+            3,
+            "1 legacy + 2 新 project"
+        );
+
+        // 场景 2: 成员编辑 —— 先加后删 (整表按值)
+        drive(
+            &mut svc,
+            configure_env_paths("web", vec![a.clone(), b.clone(), c.clone()]),
+        );
+        assert!(last_reply(&msg).is_ok(), "加一行落地");
+        drive(&mut svc, ask_env(KIND_GET_TREE, GetTreeReq));
+        let roots: Vec<PathBuf> = last_reply(&msg)
+            .unwrap()
+            .tree()
+            .projects
+            .iter()
+            .map(|p| p.root.clone())
+            .collect();
+        assert_eq!(roots.len(), 4, "加行 → 4 个 project");
+
+        drive(&mut svc, configure_env_paths("web", vec![a.clone(), d.clone()]));
+        assert!(last_reply(&msg).is_ok(), "删两行换一行落地");
+        drive(&mut svc, ask_env(KIND_GET_TREE, GetTreeReq));
+        let snap = last_reply(&msg).unwrap();
+        let web = snap
+            .solutions
+            .iter()
+            .find(|i| i.name() == "web")
+            .expect("web 在");
+        assert_eq!(web.paths(), [a.as_path(), d.as_path()], "成员 = 留下的两行");
+        assert_eq!(
+            snap.tree().projects.len(),
+            3,
+            "1 legacy + 2 web project"
+        );
+
+        // 场景 4b: **重启**（新 rig + 重载）→ 等值, 且文件已收敛新形态
+        let before = loader::load_items(&ws).expect("落盘可读");
+        let text = std::fs::read_to_string(loader::solutions_path(&ws)).unwrap();
+        assert!(text.contains("\"name\""), "文件写 name: {text}");
+        assert!(text.contains("\"paths\""), "文件写 paths: {text}");
+        assert!(
+            !text.contains("\"path\":"),
+            "不再写单值 path (收敛): {text}"
+        );
+        assert!(
+            text.contains("\"register_to_asset_manager\": false"),
+            "legacy 条目的显式 flag 保留: {text}"
+        );
+
+        let (msg2, mut svc2) = new_rig();
+        drive(&mut svc2, ask_env(KIND_WATCH, ()));
+        drive(
+            &mut svc2,
+            ask_env(KIND_LOAD, LoadReq { workspace_dir: ws.clone() }),
+        );
+        assert_eq!(
+            last_reply(&msg2).expect("重载成功"),
+            {
+                // 同一份文件的快照: 用第一次 rig 的状态比
+                drive(&mut svc, ask_env(KIND_GET_TREE, GetTreeReq));
+                last_reply(&msg).expect("旧 rig 快照")
+            },
+            "重启后快照等值"
+        );
+        let after = loader::load_items(&ws).expect("重载可读");
+        assert_eq!(before, after, "items 等值");
+    }
+
+    /// 冒烟辅助: 按 `name` 直接发 configure（整表成员）。
+    fn configure_env_paths(name: &str, paths: Vec<PathBuf>) -> Ask {
+        use crate::contract::ConfigureReq;
+        ask_env(
+            KIND_ACTION,
+            ActionInvoke {
+                node: Some(solution_node_id(name)),
+                action_id: ACTION_CONFIGURE.to_string(),
+                args: Some(Payload::new(ConfigureReq {
+                    register_to_asset_manager: None,
+                    git_enabled: None,
+                    paths: Some(paths),
+                })),
+            },
+        )
     }
 
     /// change solution-config-panel 1.4: 一次 invoke 携带两面值 — 两个
@@ -844,6 +1173,7 @@
             ConfigureReq {
                 register_to_asset_manager: Some(false),
                 git_enabled: Some(false),
+                paths: None,
             },
         ));
         let snap = last_reply(&msg).expect("configure 成功");
@@ -869,6 +1199,7 @@
             ConfigureReq {
                 register_to_asset_manager: Some(true),
                 git_enabled: None,
+                paths: None,
             },
         ));
         let snap = last_reply(&msg).expect("configure 成功");
@@ -912,6 +1243,7 @@
             ConfigureReq {
                 register_to_asset_manager: Some(true),
                 git_enabled: None,
+                paths: None,
             },
         ));
         let snap = last_reply(&msg).unwrap();

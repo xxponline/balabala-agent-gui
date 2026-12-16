@@ -30,7 +30,7 @@ pub use contract::{
     worktree_display_name,
 };
 /// 幂等工具 crate 根导出（design D6: View/Server 共用同一实现）。
-pub use valid_checker::{configure_is_noop, create_is_noop};
+pub use valid_checker::{configure_is_noop, create_is_noop, path_taken};
 pub mod vm;
 /// change workspace-view-crate-move (design D2): workspace 域 view 块 —
 /// 面板只表达语义, 宿主窄缝 (WorkspaceOverviewHost) 实现在 bin 的 src/shell。

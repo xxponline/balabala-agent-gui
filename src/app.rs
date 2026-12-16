@@ -232,6 +232,18 @@ pub(crate) const LUA_WAKE_INTERVAL_MS: u64 = 16;
 /// cpp 域效果取件间隔 (clean-batch; 注入/配置失败红条)。
 pub(crate) const CPP_WAKE_INTERVAL_MS: u64 = 16;
 
+/// 测试缝（change solution-multi-project D2）: 项目根 → solution 节点 id ——
+/// 身份键是 `name`, fixture 的 name 由根末段推导（同 loader）。
+#[cfg(test)]
+pub(crate) fn sol_node_id(p: &std::path::Path) -> String {
+    workspace_service::solution_node_id(
+        p.file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .as_deref()
+            .unwrap_or(""),
+    )
+}
+
 impl TerminalApp {
     /// 启动入口: 默认读全局历史文件 (design D4)。
     ///
@@ -1123,15 +1135,20 @@ impl TerminalApp {
 
     /// Create ask 发送点（表单签提交与测试共用缝; change solution-service
     /// 5.2 / solution-config-tab 3.1）。幂等前置检与 Server 同一
-    /// ValidChecker（design D6）: 同 path 已存在 → 原样不变。提交入信箱
-    /// 即置 `sol_config_inflight`（回执成败由 `poll_sessions` 消费 → 行内
+    /// ValidChecker（design D6）: 同 `name` 已存在 → 原样不变（change
+    /// solution-multi-project D2: 身份键 = name）；成员被占（别的
+    /// solution / project 根）同样早退 —— 发出去也会被服务的写入前
+    /// 自检拒, 这里保住「重复 = 零变化」的旧行为。提交入信箱即置
+    /// `sol_config_inflight`（回执成败由 `poll_sessions` 消费 → 行内
     /// 错误 / 成功自关, specs/project-model delta 结果分支）。
     ///
     /// 两个 flag = 创建时指定的配置（change solution-create-flags D1）:
     /// 表单勾选原样透传, `None` 语义在服务端（未指定 → enabled）。
+    /// `paths` 按行序（change solution-multi-project D7）。
     pub(crate) fn request_create_solution(
         &mut self,
-        path: PathBuf,
+        name: String,
+        paths: Vec<PathBuf>,
         register_to_asset_manager: bool,
         git_enabled: bool,
         cx: &mut Context<Self>,
@@ -1141,21 +1158,23 @@ impl TerminalApp {
             return;
         }
         let dup = self.domains.tree_view(Some(cx), ).is_some_and(|t| {
-            workspace_service::create_is_noop(&t.solutions, &path)
-                || t.tree().projects.iter().any(|p| p.root == path)
+            workspace_service::create_is_noop(&t.solutions, &name)
+                || paths.iter().any(|p| {
+                    workspace_service::path_taken(&t.solutions, p)
+                        || t.tree().projects.iter().any(|proj| proj.root == *p)
+                })
         });
         if dup {
             return; // spec: Re-adding an existing solution changes nothing
         }
-        // 写入口单点 (design D6): create 也走 `solution.action`,
-        // `node = None` (workspace 级动作, D4), 参数在 `args`。
         // 写入口单点 (design D6): create 也经 VM 命令 (D3 台账蒸发)。
         let ok = self.domains.workspace.op(
             workspace_service::ActionInvoke {
                 node: None,
                 action_id: SOL_ACTION_CREATE.to_string(),
                 args: Some(contracts::payload::Payload::new(SolCreateReq {
-                    path,
+                    name,
+                    paths,
                     register_to_asset_manager: Some(register_to_asset_manager),
                     git_enabled: Some(git_enabled),
                 })),
@@ -1175,20 +1194,71 @@ impl TerminalApp {
 
     /// configure ask 发送点（edit 签提交与测试共用缝; change
     /// solution-config-panel 4.1, design D4）：一次 invoke 携带
-    /// `ConfigureReq` 两面值, 目标 = `node`（服务端从 node 解, 无单独
-    /// target 字段）。**不置 `sol_config_inflight`** — edit 签不自关
+    /// `ConfigureReq` 两面值 + **整表成员列表**（change
+    /// solution-multi-project D5），目标 = `node`（服务端从 node 解, 无
+    /// 单独 target 字段）。**不置 `sol_config_inflight`** — edit 签不自关
     /// （specs/project-model: SHALL stay open after submitting）, 回执成败
     /// 由既有 notice 链路按 action_id 路由（design D8）。
+    ///
+    /// **摘除会话门**（change solution-multi-project D6, 与 delete-worktree
+    /// 的 `worktree_gate` 同纪律）: invoke **前**判 —— 被摘的 project root
+    /// 下（或其已注册 worktree 根下）有任意状态的会话（含 `Exited`）→
+    /// notice 点名占住它的会话, **不发 invoke**（服务端不持会话镜像,
+    /// 门只能在视图侧 invoke 边界跑）。
     pub(crate) fn request_configure_solution(
         &mut self,
         node: String,
         register_to_asset_manager: bool,
         git_enabled: bool,
+        paths: Vec<PathBuf>,
         cx: &mut Context<Self>,
     ) {
         // 落盘目标由服务持有的绑定给出 (design D5) — 这里只需确认有工作区。
         if self.domains.workspace_of(Some(cx)).workspace.is_none() {
             return;
+        }
+        let reason = {
+            let snap = self.domains.workspace_of(Some(cx));
+            let tree = snap
+                .tree_view_override
+                .as_ref()
+                .or(snap.tree_view.as_ref());
+            let canon = crate::host::canonicalize_or_self;
+            // 现存成员（本次将被整表替换掉的那份）→ 与新表的差集 = 被摘 root
+            let stored: Vec<PathBuf> = tree
+                .and_then(|t| {
+                    t.solutions
+                        .iter()
+                        .find(|i| workspace_service::solution_node_id(i.name()) == node)
+                        .map(|i| i.paths().to_vec())
+                })
+                .unwrap_or_default();
+            let fresh: Vec<PathBuf> = paths.iter().map(|p| canon(p)).collect();
+            let removed: Vec<PathBuf> = stored
+                .iter()
+                .filter(|p| !fresh.contains(&canon(p)))
+                .map(|p| canon(p))
+                .collect();
+            let projects = tree
+                .map(crate::vm::Domains::gate_projects_of)
+                .unwrap_or_default();
+            let sessions = snap
+                .sessions_view
+                .as_ref()
+                .map(crate::vm::Domains::gate_sessions_of)
+                .unwrap_or_default();
+            workspace_service::vm::removal_gate(&removed, &projects, &sessions)
+                .map(|(proj, busy)| format!("{proj} 下有 agent 会话 ({busy})"))
+        };
+        if let Some(reason) = reason {
+            let msg = format!("配置 solution失败: {reason}");
+            log::info!("[notice] {msg}");
+            self.domains.with_notice_mut(Some(&mut *cx), |vm| {
+                vm.notice = Some(msg);
+            });
+            cx.notify();
+            self.notify_panels(cx);
+            return; // 不发 invoke: 拒绝的提交什么也不改
         }
         let ok = self.domains.workspace.op(
             workspace_service::ActionInvoke {
@@ -1197,6 +1267,7 @@ impl TerminalApp {
                 args: Some(contracts::payload::Payload::new(SolConfigureReq {
                     register_to_asset_manager: Some(register_to_asset_manager),
                     git_enabled: Some(git_enabled),
+                    paths: Some(paths),
                 })),
             },
             "配置 solution".to_string(),
@@ -1211,6 +1282,58 @@ impl TerminalApp {
         }
         cx.notify();
         self.notify_panels(cx);
+    }
+
+    /// 测试缝（change solution-multi-project D2）: 旧形态 create —— 单
+    /// path, `name` 由根末段推导（同 loader）, 调用点零改写。
+    #[cfg(test)]
+    pub(crate) fn request_create_solution_at(
+        &mut self,
+        path: PathBuf,
+        register_to_asset_manager: bool,
+        git_enabled: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let name = path
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        self.request_create_solution(
+            name,
+            vec![path],
+            register_to_asset_manager,
+            git_enabled,
+            cx,
+        );
+    }
+
+    /// 测试缝: 旧形态 configure —— 只翻 flag, 成员沿用镜像里的整表
+    /// （= "paths 不动" 的语义）。
+    #[cfg(test)]
+    pub(crate) fn request_configure_solution_at(
+        &mut self,
+        node: String,
+        register_to_asset_manager: bool,
+        git_enabled: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let paths = self
+            .domains
+            .tree_view(Some(cx))
+            .and_then(|t| {
+                t.solutions
+                    .iter()
+                    .find(|i| workspace_service::solution_node_id(i.name()) == node)
+                    .map(|i| i.paths().to_vec())
+            })
+            .unwrap_or_default();
+        self.request_configure_solution(
+            node,
+            register_to_asset_manager,
+            git_enabled,
+            paths,
+            cx,
+        );
     }
 
     /// 树镜像变更 → 资产注册 (handoff 交树 = 注册唯一来源, 全量替换语义;
@@ -2256,7 +2379,8 @@ pub(crate) mod tests {
             solutions: std::sync::Arc::from(vec![]),
             hierarchy: std::sync::Arc::from(vec![workspace_service::SolutionNode {
                 item: workspace_service::SolutionItem::Simple {
-                    path: path.clone(),
+                    name: (path.clone()).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
+                    paths: vec![path.clone()],
                     register_to_asset_manager: true,
                     git_enabled: false,
                 },
@@ -4721,7 +4845,7 @@ pub(crate) mod tests {
 
         // 成功支: create p1 → 镜像 1 项, 无红条无 notice
         app_entity.update(cx, |app, cx| {
-            app.request_create_solution(p1.clone(), true, true, cx)
+            app.request_create_solution_at(p1.clone(), true, true, cx)
         });
         wait_sol_settled(
             cx,
@@ -4746,7 +4870,7 @@ pub(crate) mod tests {
         //  已不再影响写入位置 — 只能从绑定的目标下手)
         break_persist(&ws);
         app_entity.update(cx, |app, cx| {
-            app.request_create_solution(p2.clone(), true, true, cx);
+            app.request_create_solution_at(p2.clone(), true, true, cx);
         });
         wait_sol_settled(cx, &app_entity, |app| app.domains.notice.notice.is_some(), "写失败 notice");
         cx.update(|cx| {
@@ -4781,7 +4905,7 @@ pub(crate) mod tests {
 
         // 创建时指定 register=false, git 未动 (true)
         app_entity.update(cx, |app, cx| {
-            app.request_create_solution(p1.clone(), false, true, cx)
+            app.request_create_solution_at(p1.clone(), false, true, cx)
         });
         wait_sol_settled(
             cx,
@@ -4825,7 +4949,7 @@ pub(crate) mod tests {
         wait_sol_settled(cx, &app_entity, |app| app.domains.workspace_of(None).workspace.is_some(), "打开落定");
 
         // 双 true 创建 → 基线
-        app_entity.update(cx, |app, cx| app.request_create_solution(p1.clone(), true, true, cx));
+        app_entity.update(cx, |app, cx| app.request_create_solution_at(p1.clone(), true, true, cx));
         wait_sol_settled(
             cx,
             &app_entity,
@@ -4835,9 +4959,9 @@ pub(crate) mod tests {
 
         // 两面值一次落地 (spec: One request sets both flags) — 无 notice =
         // 无 OpError 回执
-        let node = workspace_service::contract::solution_node_id(&p1);
+        let node = crate::app::sol_node_id(&p1);
         app_entity.update(cx, |app, cx| {
-            app.request_configure_solution(node.clone(), false, false, cx)
+            app.request_configure_solution_at(node.clone(), false, false, cx)
         });
         wait_sol_settled(
             cx,
@@ -4871,8 +4995,8 @@ pub(crate) mod tests {
 
         // 拒绝支: 不存在的节点 → notice 点名「配置 solution」(design D8)
         app_entity.update(cx, |app, cx| {
-            app.request_configure_solution(
-                workspace_service::contract::solution_node_id(&ws.join("gone")),
+            app.request_configure_solution_at(
+                crate::app::sol_node_id(&ws.join("gone")),
                 true,
                 true,
                 cx,
@@ -5124,7 +5248,8 @@ pub(crate) mod tests {
                     node: None,
                     action_id: SOL_ACTION_CREATE.to_string(),
                     args: Some(contracts::payload::Payload::new(SolCreateReq {
-                        path,
+                        name: path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
+                        paths: vec![path],
                         register_to_asset_manager: None,
                         git_enabled: None,
                     })),
@@ -5182,7 +5307,8 @@ pub(crate) mod tests {
                     node: None,
                     action_id: SOL_ACTION_CREATE.to_string(),
                     args: Some(contracts::payload::Payload::new(SolCreateReq {
-                        path: target,
+                        name: (target).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
+                        paths: vec![target],
                         register_to_asset_manager: None,
                         git_enabled: None,
                     })),
@@ -5259,7 +5385,8 @@ pub(crate) mod tests {
             let mut hierarchy = snap.hierarchy.to_vec();
             hierarchy.push(workspace_service::SolutionNode {
                 item: workspace_service::SolutionItem::Simple {
-                    path: external.clone(),
+                    name: (external.clone()).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
+                    paths: vec![external.clone()],
                     register_to_asset_manager: true,
                     git_enabled: false,
                 },
@@ -5456,7 +5583,7 @@ pub(crate) mod tests {
 
         // 提交 — 走 request_create_solution → `ActionInvoke` 单点 (design D6)
         app_entity.update(cx, |app, cx| {
-            app.request_create_solution(target.clone(), true, true, cx)
+            app.request_create_solution_at(target.clone(), true, true, cx)
         });
         wait_sol_settled(
             cx,
@@ -5477,7 +5604,7 @@ pub(crate) mod tests {
 
         // create_is_noop 前置检 (design D6: view 与 Server 同一 ValidChecker)
         app_entity.update(cx, |app, cx| {
-            app.request_create_solution(target.clone(), true, true, cx)
+            app.request_create_solution_at(target.clone(), true, true, cx)
         });
         cx.run_until_parked();
         cx.update(|cx| {
@@ -5609,7 +5736,7 @@ pub(crate) mod tests {
         });
         assert!(!expected.is_empty(), "服务应声明至少一个动作");
 
-        let sol_id = format!("solution-name-solution://{}", proj.display());
+        let sol_id = format!("solution-name-{}", crate::app::sol_node_id(&proj));
         let tabs_before = center_tabs(cx, &app_entity);
 
         // 左键 = 纯折叠, 不打开任何签 (D2)
@@ -5650,7 +5777,7 @@ pub(crate) mod tests {
         // 点唯一项「配置…」(view-executed, change solution-config-panel 5.1)
         // → 开该 solution 的 edit 签 (dedup key = 节点 id), **零 invoke**
         // (交树不变 = 服务未收到任何写消息)。
-        let sol_node = format!("solution://{}", proj.display());
+        let sol_node = crate::app::sol_node_id(&proj);
         let item_id = cx
             .update_window(handle, |_, window, _| {
                 window.find_all_by_role(Role::MenuItem)[0]
@@ -6254,7 +6381,7 @@ pub(crate) mod tests {
         let full = app_entity.update(cx, |app, _cx| inject_test_workspace(app, "sol-collapse"));
         cx.run_until_parked();
 
-        let sol_id = format!("solution-name-solution://{}", full);
+        let sol_id = format!("solution-name-{}", crate::app::sol_node_id(std::path::Path::new(&full)));
         let proj_prefix = format!("project-name-{full}");
         let (ids_before, _) = ids_and_texts(handle, cx);
         assert!(
@@ -6307,7 +6434,7 @@ pub(crate) mod tests {
                     .as_ref()
                     .unwrap()
                     .collapsed_solutions
-                    .contains(&format!("solution://{}", full))
+                    .contains(&crate::app::sol_node_id(std::path::Path::new(&full)))
             }),
             "折叠态记在 collapsed_solutions (键 = 节点 id)"
         );
@@ -6466,7 +6593,7 @@ pub(crate) mod tests {
         let project_dir = ws.join("bar");
         fs::create_dir_all(&project_dir).unwrap();
         app_entity.update(cx, |app, cx| {
-            app.request_create_solution(project_dir.clone(), true, true, cx)
+            app.request_create_solution_at(project_dir.clone(), true, true, cx)
         });
         wait_sol_settled(
             cx,
@@ -7651,7 +7778,7 @@ pub(crate) mod tests {
         fs::write(pdir.join("main.rs"), "x").unwrap();
         // 5.2: create 走 ask (picker 之后的发送点), 回执/树变更经泵消费
         app_entity.update(cx, |app, cx| {
-            app.request_create_solution(pdir.clone(), true, true, cx)
+            app.request_create_solution_at(pdir.clone(), true, true, cx)
         });
         wait_sol_settled(
             cx,
@@ -7884,13 +8011,15 @@ pub(crate) mod tests {
             };
             app.domains.set_tree_view_for_test(TreeSnapshot {
                 solutions: std::sync::Arc::from(vec![SolutionItem::Simple {
-                    path: proj_root.clone(),
+                    name: (proj_root.clone()).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
+                    paths: vec![proj_root.clone()],
                     register_to_asset_manager: true,
                     git_enabled: true,
                 }]),
                 hierarchy: std::sync::Arc::from(vec![SolutionNode {
                     item: SolutionItem::Simple {
-                        path: proj_root.clone(),
+                        name: (proj_root.clone()).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
+                        paths: vec![proj_root.clone()],
                         register_to_asset_manager: true,
                         git_enabled: true,
                     },
@@ -8039,13 +8168,15 @@ pub(crate) mod tests {
             };
             app.domains.set_tree_view_for_test(TreeSnapshot {
                 solutions: std::sync::Arc::from(vec![SolutionItem::Simple {
-                    path: ws_path.clone(),
+                    name: (ws_path.clone()).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
+                    paths: vec![ws_path.clone()],
                     register_to_asset_manager: true,
                     git_enabled: true,
                 }]),
                 hierarchy: std::sync::Arc::from(vec![SolutionNode {
                     item: SolutionItem::Simple {
-                        path: ws_path.clone(),
+                        name: (ws_path.clone()).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
+                        paths: vec![ws_path.clone()],
                         register_to_asset_manager: true,
                         git_enabled: true,
                     },
@@ -8143,13 +8274,15 @@ pub(crate) mod tests {
             };
             app.domains.set_tree_view_for_test(TreeSnapshot {
                 solutions: std::sync::Arc::from(vec![SolutionItem::Simple {
-                    path: ws_path.clone(),
+                    name: (ws_path.clone()).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
+                    paths: vec![ws_path.clone()],
                     register_to_asset_manager: true,
                     git_enabled: true,
                 }]),
                 hierarchy: std::sync::Arc::from(vec![SolutionNode {
                     item: SolutionItem::Simple {
-                        path: ws_path.clone(),
+                        name: (ws_path.clone()).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
+                        paths: vec![ws_path.clone()],
                         register_to_asset_manager: true,
                         git_enabled: true,
                     },
@@ -8278,13 +8411,15 @@ pub(crate) mod tests {
             };
             app.domains.set_tree_view_for_test(TreeSnapshot {
                 solutions: std::sync::Arc::from(vec![SolutionItem::Simple {
-                    path: proj_root.clone(),
+                    name: (proj_root.clone()).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
+                    paths: vec![proj_root.clone()],
                     register_to_asset_manager: true,
                     git_enabled: false,
                 }]),
                 hierarchy: std::sync::Arc::from(vec![SolutionNode {
                     item: SolutionItem::Simple {
-                        path: proj_root.clone(),
+                        name: (proj_root.clone()).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
+                        paths: vec![proj_root.clone()],
                         register_to_asset_manager: true,
                         git_enabled: false,
                     },
@@ -8409,13 +8544,15 @@ pub(crate) mod tests {
             };
             app.domains.set_tree_view_for_test(TreeSnapshot {
                 solutions: std::sync::Arc::from(vec![SolutionItem::Simple {
-                    path: proj_root.clone(),
+                    name: (proj_root.clone()).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
+                    paths: vec![proj_root.clone()],
                     register_to_asset_manager: true,
                     git_enabled: false,
                 }]),
                 hierarchy: std::sync::Arc::from(vec![SolutionNode {
                     item: SolutionItem::Simple {
-                        path: proj_root.clone(),
+                        name: (proj_root.clone()).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
+                        paths: vec![proj_root.clone()],
                         register_to_asset_manager: true,
                         git_enabled: false,
                     },

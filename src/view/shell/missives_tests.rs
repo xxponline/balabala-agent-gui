@@ -562,7 +562,8 @@ fn forward_candidates_resolve_the_worktree_scope(cx: &mut TestAppContext) {
                 .workspace
                 .set_workspace_for_test(Some(Workspace::new(dir.clone())));
             let item = SolutionItem::Simple {
-                path: dir.clone(),
+                name: (dir.clone()).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
+                paths: vec![dir.clone()],
                 register_to_asset_manager: true,
                 git_enabled: true,
             };
@@ -1003,7 +1004,8 @@ fn handoff_forward_across_worktrees_end_to_end(cx: &mut TestAppContext) {
                 .workspace
                 .set_workspace_for_test(Some(Workspace::new(dir.clone())));
             let item = SolutionItem::Simple {
-                path: dir.clone(),
+                name: (dir.clone()).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
+                paths: vec![dir.clone()],
                 register_to_asset_manager: true,
                 git_enabled: true,
             };

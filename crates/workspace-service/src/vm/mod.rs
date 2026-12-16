@@ -47,7 +47,7 @@ pub struct Workspace {
     pub path: PathBuf,
     /// 折叠的 Project 行（易失, 不持久化）。
     pub collapsed_projects: HashSet<PathBuf>,
-    /// 折叠的 Solution 行（易失, 不持久化）；键 = `solution://<path>`。
+    /// 折叠的 Solution 行（易失, 不持久化）；键 = `solution://<name>`。
     pub collapsed_solutions: HashSet<String>,
 }
 
@@ -73,11 +73,12 @@ pub struct WsView {
 /// 一个 Solution 行的渲染数据（拥有值）。
 #[derive(Clone)]
 pub struct SolutionRow {
-    /// `solution://<path>` — 命名空间化身份。
+    /// `solution://<name>` — 命名空间化身份（change solution-multi-project
+    /// D2: 键 = solution 的 `name`, 不再是 path）。
     pub id: String,
-    /// `foo · simple` — 类型标记。
+    /// `name · simple` —— 身份名 + 类型标记（D8: 随身份走 `name`）。
     pub label: String,
-    /// 完整 path（tooltip）。
+    /// 成员路径列表（tooltip; 顺序 = `paths` 列表序）。
     pub tooltip: String,
     /// 是否折叠（折叠隐藏其下 project/agent 行）。
     pub collapsed: bool,
@@ -196,14 +197,36 @@ fn project_row(p: &ProjectNode, ws: &Workspace, sessions: Option<&SessionView>) 
     }
 }
 
-/// 行内短名：路径末段。
-fn node_name(path: &Path) -> String {
-    path.file_name()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| path.to_string_lossy().into_owned())
-}
+// ---- 会话前置门（判决本体）: path 摘除 / delete-worktree ----
 
-// ---- delete-worktree 会话前置门（判决本体）----
+/// path 摘除会话前置门的**判决本体**（change solution-multi-project D6,
+/// 与 `worktree_gate` 同纪律）：被摘的 project root 下 —— 或该 project
+/// 已注册的任一 worktree 根下 —— 有**任意状态**的会话（含 `Exited`）→
+/// `Some((project 名, 占住它的会话名))` = 应拦下；否则 `None` = 放行。
+///
+/// **纯路径比较、零 IO** —— 比较键（canon root / worktree / session root）
+/// 由调用方在 invoke 边界算好作参数传入。树里找不到被摘的 root → 不拦
+/// （无从归属会话, 不静默扩范围）。
+pub fn removal_gate(
+    removed: &[PathBuf],
+    projects: &[(String, Vec<PathBuf>, PathBuf)],
+    sessions: &[(String, PathBuf)],
+) -> Option<(String, String)> {
+    for root in removed {
+        let Some((name, worktrees, owner_root)) =
+            projects.iter().find(|(_, _, r)| r == root)
+        else {
+            continue; // 树里无此 project → 无会话可归, 不拦
+        };
+        if let Some((busy, _)) = sessions
+            .iter()
+            .find(|(_, sr)| sr == owner_root || worktrees.iter().any(|w| w == sr))
+        {
+            return Some((name.clone(), busy.clone()));
+        }
+    }
+    None
+}
 
 /// delete-worktree 会话前置门的**判决本体**（change agent-worktree-sessions
 /// D2 路线 A）：返回 `Some((属主名, 占住它的会话名))` = 应拦下；`None` =
@@ -288,7 +311,7 @@ impl WorkspaceSnapshot {
                 t.hierarchy
                     .iter()
                     .map(|node| {
-                        let id = solution_node_id(node.item.path());
+                        let id = solution_node_id(node.item.name());
                         let collapsed = ws.collapsed_solutions.contains(&id);
                         // 折叠时 project 行也不入树 (与 project 折叠隐藏 agent 同构)
                         let projects = if collapsed {
@@ -309,12 +332,20 @@ impl WorkspaceSnapshot {
                         };
                         SolutionRow {
                             id,
+                            // D8: `name · simple` —— label 随身份走 name,
+                            // 不再从 path 末段推
                             label: format!(
                                 "{} · {}",
-                                node_name(node.item.path()),
+                                node.item.name(),
                                 node.item.type_name()
                             ),
-                            tooltip: node.item.path().to_string_lossy().into_owned(),
+                            tooltip: node
+                                .item
+                                .paths()
+                                .iter()
+                                .map(|p| p.display().to_string())
+                                .collect::<Vec<_>>()
+                                .join(", "),
                             collapsed,
                             actions: node.actions.to_vec(),
                             projects,
@@ -1388,6 +1419,138 @@ mod tests {
         assert_eq!(worktree_gate(PathBuf::from("/stray").as_path(), &p, &s2), None);
     }
 
+    /// task 2.3 验证: `removal_gate` 三面覆盖（与 `worktree_gate` 同形）——
+    /// root 命中、worktree 命中、**别的 project 的会话不拦**; 任意状态
+    /// （含 `Exited`）都算占住（spec: Path removal requires no session
+    /// under the project）。
+    #[test]
+    fn removal_gate_blocks_only_sessions_under_removed_roots() {
+        fn projects() -> Vec<(String, Vec<PathBuf>, PathBuf)> {
+            vec![
+                (
+                    "alpha".into(),
+                    vec![PathBuf::from("/repo/wt-a")],
+                    PathBuf::from("/repo"),
+                ),
+                ("beta".into(), vec![], PathBuf::from("/other")),
+            ]
+        }
+        let p = projects();
+
+        // root 命中: 被摘 root 下有会话 → 拦, 点名 (project, session)
+        let s = vec![("pi-1".to_string(), PathBuf::from("/repo"))];
+        assert_eq!(
+            removal_gate(&[PathBuf::from("/repo")], &p, &s),
+            Some(("alpha".into(), "pi-1".into()))
+        );
+
+        // worktree 命中: 会话挂在被摘 project 的已注册 worktree 上 → 拦
+        let s2 = vec![("pi-2".to_string(), PathBuf::from("/repo/wt-a"))];
+        assert_eq!(
+            removal_gate(&[PathBuf::from("/repo")], &p, &s2),
+            Some(("alpha".into(), "pi-2".into()))
+        );
+
+        // Exited 同样拦 (严格口径)
+        let exited = vec![("pi-3".to_string(), PathBuf::from("/repo"))];
+        assert_eq!(
+            removal_gate(&[PathBuf::from("/repo")], &p, &exited),
+            Some(("alpha".into(), "pi-3".into())),
+            "任意状态含 Exited"
+        );
+
+        // 别的 project 的会话不拦: 摘 /other, 会话在 /repo 下 → 放行
+        let s3 = vec![("pi-4".to_string(), PathBuf::from("/repo"))];
+        assert_eq!(
+            removal_gate(&[PathBuf::from("/other")], &p, &s3),
+            None,
+            "别人的会话不替别人拦"
+        );
+
+        // 树里没有被摘的 root → 放行 (无从归属会话, 不静默扩范围)
+        assert_eq!(
+            removal_gate(&[PathBuf::from("/stray")], &p, &s),
+            None
+        );
+        // 空会话投影 → 放行
+        assert_eq!(
+            removal_gate(&[PathBuf::from("/repo")], &p, &[]),
+            None
+        );
+    }
+
+    /// task 2.2 验证: solution 行身份 = `name` —— id 形态
+    /// (`solution://<name>`)、label 形态 (`name · simple`)、同 project
+    /// 末段的两个 solution **不撞行**（spec: Solution row identity and
+    /// label）；折叠集键与行 id 同源。
+    #[test]
+    fn solution_rows_key_on_name_and_stay_distinct() {
+        use crate::contract::{SolutionItem, SolutionNode};
+
+        let mk = |name: &str, root: &str| SolutionItem::Simple {
+            name: name.into(),
+            paths: vec![PathBuf::from(root)],
+            register_to_asset_manager: true,
+            git_enabled: true,
+        };
+        let items = vec![mk("web-a", "/x/ui"), mk("web-b", "/y/ui")];
+        let hierarchy: std::sync::Arc<[SolutionNode]> = items
+            .iter()
+            .map(|item| SolutionNode {
+                item: item.clone(),
+                projects: std::sync::Arc::from(vec![ProjectNode {
+                    desc: ProjectDesc {
+                        name: item.paths()[0]
+                            .file_name()
+                            .map(|s| s.to_string_lossy().into_owned())
+                            .unwrap_or_default(),
+                        root: item.paths()[0].clone(),
+                        is_git: false,
+                    },
+                    worktrees: std::sync::Arc::from([]),
+                    actions: crate::contract::project_actions(&[]),
+                }]),
+                actions: crate::contract::solution_actions(item),
+            })
+            .collect::<Vec<_>>()
+            .into();
+
+        let mut state = WorkspaceSnapshot::default();
+        state.workspace = Some(Workspace::new(PathBuf::from("/ws")));
+        state.tree_view = Some(TreeSnapshot {
+            solutions: items.into(),
+            hierarchy,
+        });
+        let view = state.ws_view().expect("视图");
+
+        // id 形态 + label 形态
+        assert_eq!(view.solutions[0].id, "solution://web-a", "id = 命名空间 + name");
+        assert_eq!(view.solutions[1].id, "solution://web-b");
+        assert_eq!(view.solutions[0].label, "web-a · simple", "label = name · 类型标记");
+        assert_eq!(view.solutions[1].label, "web-b · simple");
+
+        // 同 project 末段 (ui) 的两个 solution 不撞行
+        assert_ne!(view.solutions[0].id, view.solutions[1].id, "身份不同行");
+        assert_eq!(view.solutions[0].projects[0].name, "ui");
+        assert_eq!(view.solutions[1].projects[0].name, "ui", "显示名可重复");
+        assert_ne!(
+            view.solutions[0].projects[0].root,
+            view.solutions[1].projects[0].root,
+            "project 身份仍是 root"
+        );
+
+        // 折叠集键 = 行 id（rekey 后同源）
+        state
+            .workspace
+            .as_mut()
+            .expect("workspace")
+            .collapsed_solutions
+            .insert(view.solutions[0].id.clone());
+        let again = state.ws_view().expect("视图");
+        assert!(again.solutions[0].collapsed, "折叠态按 name 键命中");
+        assert!(!again.solutions[1].collapsed, "另一行不受影响");
+    }
+
     // ---- 随迁: 台账等价（OpCall 嵌入式回执后的可观察行为）----
 
     /// 失败臂: notice 路由键 = action_id (非文案), label 只进文本 (D7)。
@@ -1401,7 +1564,7 @@ mod tests {
         // configure 不存在的 solution → 服务结构化 NoSuch (点名路径)
         assert!(dom.op(
             ActionInvoke {
-                node: Some(solution_node_id(std::path::Path::new("/gone/proj"))),
+                node: Some(solution_node_id("gone-proj")),
                 action_id: crate::contract::ACTION_CONFIGURE.into(),
                 args: None,
             },

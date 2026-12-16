@@ -225,17 +225,33 @@ impl SolutionConfigHost for AppWorkspaceHost {
         self.handles.solution_form_error(app.read(cx), cx)
     }
 
-    fn create_solution(&self, path: PathBuf, register: bool, git: bool, cx: &mut App) {
+    fn create_solution(
+        &self,
+        name: String,
+        paths: Vec<PathBuf>,
+        register: bool,
+        git: bool,
+        cx: &mut App,
+    ) {
         self.app
-            .update(cx, |app, cx| app.request_create_solution(path, register, git, cx))
+            .update(cx, |app, cx| {
+                app.request_create_solution(name, paths, register, git, cx)
+            })
             .ok();
     }
 
-    fn configure_solution(&self, node: &str, register: bool, git: bool, cx: &mut App) {
+    fn configure_solution(
+        &self,
+        node: &str,
+        register: bool,
+        git: bool,
+        paths: Vec<PathBuf>,
+        cx: &mut App,
+    ) {
         let node = node.to_string();
         self.app
             .update(cx, |app, cx| {
-                app.request_configure_solution(node, register, git, cx)
+                app.request_configure_solution(node, register, git, paths, cx)
             })
             .ok();
     }

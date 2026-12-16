@@ -1231,7 +1231,8 @@ mod tests {
             solutions: std::sync::Arc::from(vec![]),
             hierarchy: std::sync::Arc::from(vec![SolutionNode {
                 item: SolutionItem::Simple {
-                    path: raw_root.clone(),
+                    name: (raw_root.clone()).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
+                    paths: vec![raw_root.clone()],
                     register_to_asset_manager: false,
                     git_enabled: false,
                 },
@@ -1527,7 +1528,11 @@ mod tests {
                     node: None,
                     action_id: ACTION_CREATE.to_string(),
                     args: Some(contracts::payload::Payload::new(CreateReq {
-                        path: proj.clone(),
+                        name: proj
+                            .file_name()
+                            .map(|s| s.to_string_lossy().into_owned())
+                            .unwrap_or_default(),
+                        paths: vec![proj.clone()],
                         register_to_asset_manager: None,
                         git_enabled: None,
                     })),
@@ -1559,11 +1564,12 @@ mod tests {
             layer.workspace.op(
                 workspace_service::ActionInvoke {
                     // 目标单源 = node (design D4); 两面值在 args (D4)
-                    node: Some(workspace_service::solution_node_id(&proj)),
+                    node: Some(crate::app::sol_node_id(&proj)),
                     action_id: ACTION_CONFIGURE.to_string(),
                     args: Some(contracts::payload::Payload::new(ConfigureReq {
                         register_to_asset_manager: Some(false),
                         git_enabled: Some(false),
+                        paths: None,
                     })),
                 },
                 "配置 solution".to_string(),
@@ -1693,9 +1699,7 @@ mod tests {
         assert!(
             layer.workspace.op(
                 workspace_service::ActionInvoke {
-                    node: Some(workspace_service::solution_node_id(
-                        std::path::Path::new("/gone/proj"),
-                    )),
+                    node: Some(workspace_service::solution_node_id("gone-proj")),
                     action_id: ACTION_PULL.to_string(),
                     args: None,
                 },
@@ -1740,9 +1744,7 @@ mod tests {
         assert!(
             layer.workspace.op(
                 workspace_service::ActionInvoke {
-                    node: Some(workspace_service::solution_node_id(
-                        std::path::Path::new("/gone/proj"),
-                    )),
+                    node: Some(workspace_service::solution_node_id("gone-proj")),
                     action_id: ACTION_PULL.to_string(),
                     args: None,
                 },
