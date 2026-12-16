@@ -19,6 +19,14 @@ name = "balabala-agent-gui"
 version = "0.1.0"
 edition = "2024"
 
+# change fix-packaged-bundle-identifier (design D1/D2): cargo-bundle 0.12 对
+# 主 target 的 identifier 兜底是**空串** (settings.rs:560), 产出的
+# CFBundleIdentifier = "" → 打包形态 +[NSOpenPanel openPanel] 返回 NULL →
+# objc2 none_fail 主线程 panic → 原生弹框即崩且 release 无提示。
+# org 前缀与 crates/logging 的 ProjectDirs::from("com.balabala", …) 同源。
+[package.metadata.bundle]
+identifier = "com.balabala.balabala-agent-gui"
+
 [dependencies]
 gpui-kit = { version = "0.9.0", features = ["syntect"] }
 vt100 = "0.18.1"

@@ -89,6 +89,20 @@ cargo run      # 启动 / launch the workbench
 cargo test     # 无头测试套件 / headless test suite
 ```
 
+## 打包 / Packaging
+
+```bash
+scripts/package.sh    # 打包收尾入口: cargo bundle -r + bundle identifier 自检
+```
+
+产物落在 `target/release/bundle/osx/balabala-agent-gui.app` 与
+`target/release/bundle/dmg/`（需先 `cargo install cargo-bundle`）。
+
+自检可单独执行：`scripts/check-bundle-identifier.sh [<app> ...]`（缺省查上述
+两处产物），断言每个 `.app` 的 `CFBundleIdentifier` **非空且为反向域名**；
+空串、键缺失或形态非法一律失败并打印 offending value（`cargo-bundle` 对未配置
+identifier 的兜底是**静默**写空串，缺了这道闸坏产物照常产出）。
+
 ## 规格 / Specifications
 
 本仓库以 spec-driven 方式开发，行为契约维护在 `openspec/specs/`：
