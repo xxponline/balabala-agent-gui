@@ -140,6 +140,7 @@ fn input_spec(tag: &str, prefill: &str) -> DialogSpec {
 
 fn notice_spec(tag: &str) -> DialogSpec {
     DialogSpec::Notice {
+        level: dialog::MessageLevel::Info,
         title: format!("通知-{tag}"),
         message: format!("正文-{tag}"),
     }
@@ -445,7 +446,11 @@ fn rename_agent_end_to_end_from_event_to_sidebar_and_cancel(cx: &mut TestAppCont
     cx.update(|c| {
         app.update(c, |app, _cx| {
             assert!(
-                app.domains.sessions.create(root.clone(), LaunchTrust::Default),
+                app.domains.sessions.create(
+                    root.clone(),
+                    LaunchTrust::Default,
+                    agent_service::contract::SessionLocation::from_working_dir(root.clone()),
+                ),
                 "create 受理"
             );
         });

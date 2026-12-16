@@ -30,9 +30,20 @@ use std::time::Duration;
 
 use arc_swap::ArcSwapOption;
 
+use agent_service::contract::{AgentFilter, AgentInfo, QueryAgents};
+use agent_service::inject::AnswerOutbox;
+use agent_service::service::AgentService;
+use agent_service::vm::SessionsDomain;
+use dialog::client::DialogClient;
+use dialog::contract::{
+    Answer, DialogOption, DialogSpec, Feedback, InputDecision, MessageLevel,
+};
+use dialog::DialogVM;
+
 use crate::contract::{
     MissiveSnapshot, MissivesChanged, OpCall, OpError, OpResult, SetWorkspaceReq, VmHandle, WatchReq,
 };
+use crate::forward;
 use crate::ops::ParsedRequest;
 use crate::service::MissiveService;
 use kameo::actor::{Actor, ActorId, ActorRef, Spawn};
@@ -49,6 +60,40 @@ pub const VM_ASK_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// 绑定自愈重试延时（旧"每 50ms 泵拍重试"的 actor 化等价物）。
 pub const VM_RETRY_DELAY: Duration = Duration::from_millis(50);
+
+/// 转发触发时查询有效会话的截止（对齐 `VM_ASK_TIMEOUT` 口径）。
+const FORWARD_QUERY_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// 转发选择/提示框超时（口径同会话关闭确认/重命名）。
+const FORWARD_DIALOG_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// 转发 dialog 业务键（change `iterate-handoff-forward-dialog` D4：永不
+/// 出本 crate —— dialog 只认 `DialogId` 与 `DialogSpec`）。
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub enum DlgKey {
+    /// 交接书信转发（确认框/提示框按 missive id 同键撤旧）。
+    Forward(i64),
+}
+
+/// dialog 回执消息（`DialogClient` 的 wrap 目标）。
+#[derive(Clone)]
+pub enum MissiveMsg {
+    DialogFb(Feedback),
+}
+
+/// 转发编排依赖（change `iterate-handoff-forward-dialog` D4）：全 `Option`，
+/// 缺位只留日志/降级。bin 在 `Domains` 装配期注入；测试按需构造。
+#[derive(Clone, Default)]
+pub struct MissiveVmDeps {
+    /// 会话服务句柄（`QueryAgents` 查有效会话）。
+    pub agent: Option<ActorRef<AgentService>>,
+    /// 会话投影（送达二次验证：存活/忙闲路由）。
+    pub sessions: Option<SessionsDomain>,
+    /// 注入通道（会话创建时工厂登记；转发注入共用同一份）。
+    pub outbox: Option<AnswerOutbox>,
+    /// dialog 域句柄（发起提示/选择框）。
+    pub dialog: Option<ActorRef<DialogVM>>,
+}
 
 /// 版本化快照（读面单元）：不可变，整体替换。
 #[derive(Clone, Debug)]
@@ -136,6 +181,13 @@ pub struct MissiveVM {
     held: Option<PathBuf>,
     /// watch 握手已投递到的服务 actor（服务重建 ⇒ id 变化自动重发）。
     watched_for: Option<ActorId>,
+    /// 会话服务句柄（转发查询）。
+    agent: Option<ActorRef<AgentService>>,
+    /// 会话投影与注入通道（转发投递）。
+    sessions: Option<SessionsDomain>,
+    outbox: Option<AnswerOutbox>,
+    /// dialog 脚手架（转发提示/选择框；回执 tell 回本 actor mailbox）。
+    dialog: Option<DialogClient<DlgKey>>,
 }
 
 /// 入站命令（GUI → VM；均 tell —— 受理与否由 try_send 同步判定）。
@@ -148,17 +200,29 @@ struct VmDebugOp(ParsedRequest);
 /// 自持定时：绑定自愈重试拍。
 #[derive(Clone)]
 struct VmRetry;
+/// 面板 `转发` 触发（tell）。
+#[derive(Clone)]
+struct VmBeginForward(i64);
+/// 会话查询结果自投（spawn 任务 → 信箱）。
+#[derive(Clone)]
+struct VmForwardAgents {
+    missive_id: i64,
+    result: Result<Vec<AgentInfo>, String>,
+}
 
 // ---------------- Actor ----------------
 
 impl Actor for MissiveVM {
-    type Args = (Option<ActorRef<MissiveService>>, Arc<Shared>);
+    type Args = (Option<ActorRef<MissiveService>>, MissiveVmDeps, Arc<Shared>);
     type Error = Infallible;
 
     async fn on_start(
-        (svc, shared): Self::Args,
+        (svc, deps, shared): Self::Args,
         me: ActorRef<Self>,
     ) -> Result<Self, Self::Error> {
+        let dialog = deps
+            .dialog
+            .map(|vm| DialogClient::new(vm, me.clone(), MissiveMsg::DialogFb));
         Ok(Self {
             svc,
             me,
@@ -170,6 +234,10 @@ impl Actor for MissiveVM {
             bound: None,
             held: None,
             watched_for: None,
+            agent: deps.agent,
+            sessions: deps.sessions,
+            outbox: deps.outbox,
+            dialog,
         })
     }
 }
@@ -244,6 +312,173 @@ impl MissiveVM {
     /// 自愈重试拍（50ms; 与 GUI 节拍解耦）。
     fn schedule_retry(&self) {
         let _ = self.me.tell(VmRetry).send_after(VM_RETRY_DELAY);
+    }
+
+    /// 发起转发提示/选择框（同键 `Forward(id)` 自动撤旧）。
+    fn show_forward_dialog(&mut self, missive_id: i64, spec: DialogSpec) {
+        let Some(client) = self.dialog.as_mut() else {
+            log::warn!("missive forward: dialog 未装配，跳过弹框");
+            return;
+        };
+        let _ = client.show(DlgKey::Forward(missive_id), spec, FORWARD_DIALOG_TIMEOUT);
+    }
+
+    /// 触发转发：按 missive.project 异步查有效会话，结果自投信箱。
+    fn begin_forward(&mut self, missive_id: i64) {
+        if self.dialog.is_none() {
+            log::warn!("missive forward: dialog 未装配，转发起点被忽略");
+            return;
+        }
+        // 取该 missive 的 project（当前镜像；缺失 → 视为无有效会话）
+        let project = self.view.as_ref().and_then(|view| {
+            view.missives
+                .iter()
+                .chain(view.finished.iter())
+                .find(|m| m.id == missive_id)
+                .and_then(|m| m.project.clone())
+        });
+        let Some(project) = project else {
+            log::info!("missive forward: 书信 #{missive_id} 未记录 project，按无可用会话处理");
+            self.show_forward_dialog(
+                missive_id,
+                DialogSpec::Notice {
+                    level: MessageLevel::Info,
+                    title: "没有可用的会话".to_string(),
+                    message: "该交接书信未记录所属 project，无法找到可转发的空闲会话。".to_string(),
+                },
+            );
+            return;
+        };
+        let Some(agent) = self.agent.clone() else {
+            self.show_forward_dialog(
+                missive_id,
+                DialogSpec::Notice {
+                    level: MessageLevel::Error,
+                    title: "查询会话失败".to_string(),
+                    message: "会话服务不可用，无法获取有效会话。".to_string(),
+                },
+            );
+            return;
+        };
+        let me = self.me.clone();
+        let fut = async move {
+            let result = tokio::time::timeout(
+                FORWARD_QUERY_TIMEOUT,
+                agent.ask(QueryAgents(AgentFilter {
+                    project: Some(project),
+                    idle: Some(true),
+                })),
+            )
+            .await;
+            let outcome = match result {
+                Ok(Ok(list)) => Ok(list),
+                Ok(Err(_)) => Err("会话服务不可达".to_string()),
+                Err(_) => Err("查询有效会话超时".to_string()),
+            };
+            let _ = me
+                .tell(VmForwardAgents {
+                    missive_id,
+                    result: outcome,
+                })
+                .try_send();
+        };
+        let _guard = vm_runtime().enter();
+        tokio::spawn(fut);
+    }
+
+    /// 查询结果落地：空 → Info 提示；失败 → Error 提示；有 → 单选 dialog。
+    fn land_forward_agents(&mut self, missive_id: i64, result: Result<Vec<AgentInfo>, String>) {
+        match result {
+            Err(reason) => {
+                log::warn!("missive forward: 书信 #{missive_id} 查询有效会话失败: {reason}");
+                self.show_forward_dialog(
+                    missive_id,
+                    DialogSpec::Notice {
+                        level: MessageLevel::Error,
+                        title: "查询会话失败".to_string(),
+                        message: format!("获取有效会话失败：{reason}"),
+                    },
+                );
+            }
+            Ok(list) if list.is_empty() => {
+                self.show_forward_dialog(
+                    missive_id,
+                    DialogSpec::Notice {
+                        level: MessageLevel::Info,
+                        title: "没有可用的会话".to_string(),
+                        message: "该项目下没有空闲会话，无法转发。".to_string(),
+                    },
+                );
+            }
+            Ok(list) => {
+                let options = list
+                    .into_iter()
+                    .map(|a| DialogOption {
+                        id: a.id,
+                        label: a.name,
+                    })
+                    .collect();
+                self.show_forward_dialog(
+                    missive_id,
+                    DialogSpec::Select {
+                        title: "选择目标会话".to_string(),
+                        message: format!("选择接收交接书信 #{missive_id} 的会话"),
+                        options,
+                    },
+                );
+            }
+        }
+    }
+
+    /// dialog 回执：只有单选确认且带选中 id 才发起转发；取消/超时/陈旧零动作。
+    fn on_dialog_feedback(&mut self, fb: Feedback) {
+        let Some(client) = self.dialog.as_mut() else {
+            return;
+        };
+        let Some((key, answer)) = client.received(&fb) else {
+            log::debug!("missive forward: 陈旧回执丢弃: {}", fb.id);
+            return;
+        };
+        match (key, answer) {
+            (
+                DlgKey::Forward(missive_id),
+                Answer::Select {
+                    decision: InputDecision::Confirm,
+                    id: Some(agent_id),
+                },
+            ) => {
+                let Some(svc) = self.svc.clone() else {
+                    log::warn!("missive forward: 书信服务不可用，跳过转发 #{missive_id}");
+                    return;
+                };
+                let (Some(agent), Some(sessions), Some(outbox)) = (
+                    self.agent.clone(),
+                    self.sessions.clone(),
+                    self.outbox.clone(),
+                ) else {
+                    log::warn!("missive forward: 转发依赖缺位，跳过 #{missive_id}");
+                    return;
+                };
+                let fut = async move {
+                    if let Err(reason) = forward::forward_confirmed(
+                        &outbox,
+                        &sessions,
+                        &agent,
+                        &svc,
+                        missive_id,
+                        &agent_id,
+                    )
+                    .await
+                    {
+                        log::warn!("missive forward: 书信 #{missive_id} 未转发：{reason}");
+                    }
+                };
+                let _guard = vm_runtime().enter();
+                tokio::spawn(fut);
+            }
+            // 取消 / 超时默认（{Cancel, None}）/ 无 id：零动作
+            (DlgKey::Forward(_), _) => {}
+        }
     }
 
     /// debug 结构化操作出站（嵌入式回执通道 + 调用方截止）。
@@ -349,6 +584,41 @@ impl Message<MissivesChanged> for MissiveVM {
     }
 }
 
+impl Message<VmBeginForward> for MissiveVM {
+    type Reply = ();
+    async fn handle(
+        &mut self,
+        msg: VmBeginForward,
+        _ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.begin_forward(msg.0);
+    }
+}
+
+impl Message<VmForwardAgents> for MissiveVM {
+    type Reply = ();
+    async fn handle(
+        &mut self,
+        msg: VmForwardAgents,
+        _ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.land_forward_agents(msg.missive_id, msg.result);
+    }
+}
+
+impl Message<MissiveMsg> for MissiveVM {
+    type Reply = ();
+    async fn handle(
+        &mut self,
+        msg: MissiveMsg,
+        _ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        match msg {
+            MissiveMsg::DialogFb(fb) => self.on_dialog_feedback(fb),
+        }
+    }
+}
+
 // ---------------- handle（GUI 侧唯一入口；零 kameo 类型外泄） ----------------
 
 /// 物理宿主：惰性自持的 1-worker runtime（asset 同款先例）。
@@ -373,13 +643,22 @@ pub struct MissiveDomain {
 
 impl MissiveDomain {
     /// 起域 actor（有界信箱 fail-fast；bootstrap 装载后调用, 服务句柄
-    /// 从 manager 的实例槽读回后直注）。
+    /// 从 manager 的实例槽读回后直注）。默认无转发依赖（测试包装）。
     pub fn spawn(service: Option<ActorRef<MissiveService>>) -> Self {
+        Self::spawn_with_deps(service, MissiveVmDeps::default())
+    }
+
+    /// 起带转发依赖的域 actor（change `iterate-handoff-forward-dialog` D4：
+    /// bin 装配 agent / sessions / outbox / dialog；测试按需注入）。
+    pub fn spawn_with_deps(
+        service: Option<ActorRef<MissiveService>>,
+        deps: MissiveVmDeps,
+    ) -> Self {
         let rt = vm_runtime();
         let _guard = rt.enter();
         let shared = Arc::new(Shared::default());
         let vm = MissiveVM::spawn_with_mailbox(
-            (service, shared.clone()),
+            (service, deps, shared.clone()),
             mailbox::bounded::<MissiveVM>(VM_MAILBOX_BOUND),
         );
         drop(_guard);
@@ -444,6 +723,12 @@ impl MissiveDomain {
     pub fn debug_op(&self, op: ParsedRequest) -> bool {
         self.shared.c_op.fetch_add(1, Ordering::Relaxed);
         self.send(VmDebugOp(op))
+    }
+
+    /// 触发一次转发（面板 `转发` 入口；行为异步：查有效会话 → 弹框 →
+    /// 回执确认后走流水线）。`false` = 投递即败（信箱满/已停）。
+    pub fn begin_forward(&self, missive_id: i64) -> bool {
+        self.send(VmBeginForward(missive_id))
     }
 
     fn send<M>(&self, msg: M) -> bool

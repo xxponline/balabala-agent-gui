@@ -1257,6 +1257,9 @@ dependencies = [
 [[package]]
 name = "contracts"
 version = "0.1.0"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "convert_case"
@@ -5142,8 +5145,10 @@ dependencies = [
 name = "missive-service"
 version = "0.1.0"
 dependencies = [
+ "agent-service",
  "arc-swap",
  "contracts",
+ "dialog",
  "futures",
  "gpui-kit",
  "kameo",

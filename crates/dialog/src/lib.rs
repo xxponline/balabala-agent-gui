@@ -43,7 +43,8 @@ pub mod view;
 
 pub use client::DialogClient;
 pub use contract::{
-    Answer, Cancel, DialogId, DialogSpec, Effect, Feedback, InputDecision, ReplyPort, Show,
+    Answer, Cancel, DialogId, DialogOption, DialogSpec, Effect, Feedback, InputDecision,
+    MessageLevel, ReplyPort, Show,
 };
 pub use view::DialogView;
 pub use vm::{DialogDomain, DialogVM, VM_MAILBOX_BOUND};

@@ -8,7 +8,8 @@
 //!   中立 crate（零依赖），保证 `contract-a` / `contract-b` 永不形成编译期
 //!   互依。
 //!
-//! 本 crate **零依赖**（`cargo build -p contracts` 不引入任何外部 crate）。
+//! 本 crate **零运行时依赖**（change `iterate-handoff-forward-dialog`：允许
+//! `serde` 派生以承载可序列化的共享数据词汇，不引入任何运行时 crate）。
 
 /// 节点动作由哪一层执行（change asset-service design D6）。
 ///
@@ -89,7 +90,7 @@ pub struct ActionChild {
 // 路径零改写。全部 std-only 自包含，守本 crate 零依赖纪律。
 
 /// 会话稳定身份（服务分配；`gpui EntityId` 消亡后的替代，design D4）。
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct SessionId(pub u64);
 
 impl std::fmt::Display for SessionId {
@@ -100,7 +101,7 @@ impl std::fmt::Display for SessionId {
 
 /// 会话语义状态（与旧 GUI `SessionStatus` 同义，随 change 移入服务侧）：
 /// `Starting`（已创建无输出）→ `Running`（已有输出）→ `Exited`（io 终止）。
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub enum SessionStatus {
     Starting,
     Running,
@@ -148,6 +149,34 @@ pub fn parse_project_node(node: Option<&str>) -> Option<std::path::PathBuf> {
     node?.strip_prefix(PROJECT_NODE_PREFIX).map(std::path::PathBuf::from)
 }
 
+/// 会话归属位置（change `iterate-handoff-forward-dialog` D1）：创建时由
+/// 拥有工作区树的一方确定，随会话生命周期存在、随投影送达，字段可序列化
+/// （为后续会话持久化做准备）。**不参与复合身份**：路由仍是
+/// `composite_id(working_dir, name)`。
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SessionLocation {
+    /// 所属 solution 节点 id（`solution://<name>`；非工作区上下文创建 = `None`）。
+    pub solution: Option<String>,
+    /// 归属的 project 节点 id（`project://<root>`；未提供时回落工作目录推导）。
+    pub project: String,
+    /// 创建所在 worktree 路径（project 根创建 = `None`）。
+    pub worktree: Option<std::path::PathBuf>,
+    /// 工作目录（= 原 `root`；复合身份与容器计数的键）。
+    pub working_dir: std::path::PathBuf,
+}
+
+impl SessionLocation {
+    /// 仅知工作目录时的最小归属：project 由工作目录推导，solution/worktree 缺省。
+    pub fn from_working_dir(working_dir: std::path::PathBuf) -> Self {
+        Self {
+            solution: None,
+            project: project_node_id(&working_dir),
+            worktree: None,
+            working_dir,
+        }
+    }
+}
+
 /// 单会话清单项（列表/徽章/状态栏渲染源）。
 ///
 /// 两轴语义（change `activity-badge-and-quit-intent` design D1）：
@@ -155,14 +184,16 @@ pub fn parse_project_node(node: Option<&str>) -> Option<std::path::PathBuf> {
 /// [`SessionInfo::busy`] 是**活动位**（非单调，徽章黄/绿专用）——
 /// `status == Exited` 时 busy 保留关闭前值，徽章 MUST 先判 status 再看 busy
 /// （上游活动观察口同款约束）。
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SessionInfo {
     pub id: SessionId,
     pub name: String,
     /// 自定义显示名（纯展示，不参与复合身份 `id` 也不改变 `name`）；
     /// `None` = 未设置（展示回落 [`SessionInfo::label`] 的自动名）。
     pub display_name: Option<String>,
-    pub project_root: std::path::PathBuf,
+    /// 会话归属位置与工作目录（change `iterate-handoff-forward-dialog` D1：
+    /// 原 `project_root` 统一为 `location.working_dir`）。
+    pub location: SessionLocation,
     pub status: SessionStatus,
     /// 忙闲位：`true` = agent 执行中（流式/工具/压缩），`false` = 等待用户输入。
     pub busy: bool,
@@ -174,6 +205,11 @@ impl SessionInfo {
     /// 路由永远走 `id`。
     pub fn label(&self) -> &str {
         display_label(self.display_name.as_deref(), &self.name)
+    }
+
+    /// 工作目录（= 原 `project_root`；复合身份重建与容器归属用）。
+    pub fn working_dir(&self) -> &std::path::Path {
+        &self.location.working_dir
     }
 }
 
@@ -208,7 +244,7 @@ mod display_label_tests {
             id: SessionId(1),
             name: "pi-1".into(),
             display_name: None,
-            project_root: "/p".into(),
+            location: SessionLocation::from_working_dir("/p".into()),
             status: SessionStatus::Starting,
             busy: false,
         };
@@ -220,6 +256,52 @@ mod display_label_tests {
         assert_eq!(renamed.label(), "后端重构");
         assert_eq!(renamed.id, base.id, "显示名不参与身份");
         assert_eq!(renamed.name, base.name, "显示名不改自动名");
+    }
+}
+
+#[cfg(test)]
+mod session_location_tests {
+    use super::*;
+
+    /// change iterate-handoff-forward-dialog 1.1：location 字段齐备且可序列化。
+    #[test]
+    fn session_location_carries_solution_project_worktree_and_working_dir() {
+        fn assert_serde<T: serde::Serialize + for<'de> serde::Deserialize<'de>>() {}
+        assert_serde::<SessionLocation>();
+        assert_serde::<SessionInfo>();
+
+        let loc = SessionLocation {
+            solution: Some("solution://s".into()),
+            project: "project:///p".into(),
+            worktree: Some("/p/.balabala.worktrees/feat".into()),
+            working_dir: "/p/.balabala.worktrees/feat".into(),
+        };
+        assert_eq!(loc.solution.as_deref(), Some("solution://s"));
+        assert_eq!(loc.project, "project:///p");
+        assert_eq!(
+            loc.worktree.as_deref(),
+            Some(std::path::Path::new("/p/.balabala.worktrees/feat"))
+        );
+        assert_eq!(
+            loc.working_dir,
+            std::path::PathBuf::from("/p/.balabala.worktrees/feat")
+        );
+
+        let info = SessionInfo {
+            id: SessionId(1),
+            name: "feat/pi-1".into(),
+            display_name: None,
+            location: loc,
+            status: SessionStatus::Running,
+            busy: false,
+        };
+        assert_eq!(info.working_dir(), std::path::Path::new("/p/.balabala.worktrees/feat"));
+        assert_eq!(info.label(), "feat/pi-1", "location 不改变展示名");
+
+        let bare = SessionLocation::from_working_dir("/p".into());
+        assert_eq!(bare.project, "project:///p", "缺省回落 project_node_id");
+        assert_eq!(bare.solution, None);
+        assert_eq!(bare.worktree, None);
     }
 }
 

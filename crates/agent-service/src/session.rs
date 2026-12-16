@@ -117,6 +117,9 @@ pub struct LaunchOpts {
     pub root: PathBuf,
     /// 信任口径（[`crate::contract::LaunchTrust`]）。
     pub trust: crate::contract::LaunchTrust,
+    /// 会话归属位置（change `iterate-handoff-forward-dialog` D1：创建时确定，
+    /// 随会话生命周期保存；`working_dir` 与 `root` 同值）。
+    pub location: crate::contract::SessionLocation,
 }
 
 /// 会话工厂：`create` handler 用它产出新会话（生产 = RpcSession spawn；
@@ -132,7 +135,9 @@ pub struct SessionHandle {
     /// 自定义显示名（change `add-agent-rename` D1）：纯展示，不改 `name` /
     /// 复合身份；`None` = 用自动名。随会话生命周期（不落盘）。
     pub display_name: Option<String>,
-    pub root: PathBuf,
+    /// 归属位置与工作目录（change `iterate-handoff-forward-dialog` D1；
+    /// 原 `root` 统一到 `location.working_dir`）。
+    pub location: crate::contract::SessionLocation,
     pub status: crate::contract::SessionStatus,
     /// 活动位快照（change `activity-badge-and-quit-intent` design D2，
     /// 两轴第二轴）：`tick()` 与 `status` 同拍采样，任一变化即推投影。

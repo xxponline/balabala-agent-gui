@@ -56,7 +56,7 @@ use crate::contract::{
     agent_actions, badge_key, project_node_id,
 };
 use crate::vm::{AgentRow, ProjectRow, SolutionRow, WsView, WorktreeRow};
-use contracts::shared::{SessionId, SessionStatus};
+use contracts::shared::{SessionId, SessionLocation, SessionStatus};
 
 pub use solution_config::SolutionConfigHost;
 pub use tooltip::TextTooltip;
@@ -118,11 +118,12 @@ pub enum WorkspaceOverviewEvent {
     ToggleSolutionCollapse(String),
     /// 点 project 行: 只切该行折叠 (spec: Project row collapse toggle)。
     ToggleProjectCollapse(PathBuf),
-    /// 激活容器行的会话入口 (载荷 = 容器 root
-    /// = cwd)。`trusted` = 启动口径（change `agent-launch-trust-menu` D4：
-    /// 此处用 bool 而非 `LaunchTrust` —— workspace 域不依赖 agent-service，
-    /// 口径在 app 缝翻译）。
-    NewAgent(PathBuf, bool),
+    /// 激活容器行的会话入口 (载荷 = 会话归属位置：solution / project /
+    /// worktree / 工作目录；change `iterate-handoff-forward-dialog` D1 由
+    /// 拥有工作区树的视图在创建时确定)。`trusted` = 启动口径（change
+    /// `agent-launch-trust-menu` D4：此处用 bool 而非 `LaunchTrust` ——
+    /// workspace 域不依赖 agent-service，口径在 app 缝翻译）。
+    NewAgent(SessionLocation, bool),
     SelectAgent(SessionId),
     CloseAgent(SessionId),
     /// agent 行右键「重命名…」（change `add-agent-rename` D4）：翻译成
@@ -185,7 +186,7 @@ impl WorkspaceOverviewPanel {
     pub(crate) fn activate_view_action(
         &mut self,
         action_id: &str,
-        root: &Path,
+        location: &SessionLocation,
         window: &mut Window,
         cx: &mut App,
     ) {
@@ -197,8 +198,11 @@ impl WorkspaceOverviewPanel {
                 return;
             }
         };
-        self.host
-            .dispatch(WorkspaceOverviewEvent::NewAgent(root.to_path_buf(), trusted), window, cx);
+        self.host.dispatch(
+            WorkspaceOverviewEvent::NewAgent(location.clone(), trusted),
+            window,
+            cx,
+        );
     }
 }
 
@@ -283,7 +287,7 @@ impl Render for WorkspaceOverviewPanel {
                     continue; // 分组头折叠 → 隐藏其下全部 (D2)
                 }
                 for project in &sol.projects {
-                    rows.push(build_project_row(project, cx).into_any_element());
+                    rows.push(build_project_row(&sol.id, project, cx).into_any_element());
                     if !project.collapsed {
                         // project 级 agent 行紧随 project 行, 整段先于 worktree
                         // 块 —— 冒烟定序: "Project 的 Agent 放在 Worktree 前面"
@@ -295,7 +299,10 @@ impl Render for WorkspaceOverviewPanel {
                         // 行紧随其后 —— change `agent-launch-trust-menu` 5.1:
                         // 行内创建按钮已删, 入口移入节点右键菜单
                         for wt in &project.worktrees {
-                            rows.push(build_worktree_row(wt, cx).into_any_element());
+                            rows.push(
+                                build_worktree_row(&sol.id, &project.root, wt, cx)
+                                    .into_any_element(),
+                            );
                             for agent in &wt.agents {
                                 rows.push(build_agent_row(agent, cx).into_any_element());
                             }
@@ -468,10 +475,28 @@ fn build_solution_row(
         })
 }
 
+/// 组装会话归属位置（change `iterate-handoff-forward-dialog` D1）：视图在
+/// project / worktree 行触发会话创建时唯一构造点 —— solution 节点 id、
+/// 属主 project 节点 id、可选 worktree 路径与工作目录（= 行 root）。
+fn session_location(
+    sol_id: &str,
+    project_root: &Path,
+    working_dir: &Path,
+    worktree: Option<PathBuf>,
+) -> SessionLocation {
+    SessionLocation {
+        solution: Some(sol_id.to_string()),
+        project: project_node_id(project_root),
+        worktree,
+        working_dir: working_dir.to_path_buf(),
+    }
+}
+
 /// 构建一行 project。listener 在这里用 cx 预构建 (值捕获 root),
 /// 返回**具体类型** `ContextMenu<Stateful<Div>>` 而非 opaque: Rust 2024 的
 /// RPIT 会捕获 cx 的借用生命周期, 导致循环里无法多次调用。
 fn build_project_row(
+    sol_id: &str,
     p: &ProjectRow,
     cx: &mut Context<WorkspaceOverviewPanel>,
 ) -> ContextMenu<Stateful<Div>> {
@@ -538,6 +563,7 @@ fn build_project_row(
             let weak = cx.entity().downgrade();
             let actions = p.actions.clone();
             let node = project_node_id(&root);
+            let launch_location = session_location(sol_id, &root, &root, None);
             move |menu, window, cx| {
                 let mut menu = menu;
                 for desc in actions.iter() {
@@ -555,15 +581,15 @@ fn build_project_row(
                         let act_exec = desc.execution;
                         let weak = weak.clone();
                         let node = node.clone();
-                        // 视图执行项的载荷 = 行自身 root (裸路径 = cwd)；
-                        // `node` 是 `project://` 命名空间的 invoke 键, 不外泄
-                        // 到会话创建 (change `agent-launch-trust-menu` 3.1)。
-                        let launch_root = root.clone();
+                        // 视图执行项的载荷 = 会话归属位置（solution +
+                        // project + worktree/working_dir；change
+                        // `iterate-handoff-forward-dialog` D1）。
+                        let launch_location = launch_location.clone();
                         item = item.on_click(move |_, window, cx| {
                             weak.update(cx, |panel, cx| {
                                 match act_exec {
                                     ExecutedBy::View => panel
-                                        .activate_view_action(&act_id, &launch_root, window, cx),
+                                        .activate_view_action(&act_id, &launch_location, window, cx),
                                     ExecutedBy::Service => panel.invoke_action(
                                         node.clone(),
                                         act_id.clone(),
@@ -624,6 +650,8 @@ fn build_project_row(
 /// - 右键菜单由服务声明的 `actions` 构建 (同 solution 行形态, D3) ——
 ///   恒含 delete；无打开语义 (开终端归 agent-service, 本 change 边界外)。
 fn build_worktree_row(
+    sol_id: &str,
+    project_root: &str,
     w: &WorktreeRow,
     cx: &mut Context<WorkspaceOverviewPanel>,
 ) -> ContextMenu<Stateful<Div>> {
@@ -668,6 +696,12 @@ fn build_worktree_row(
             let weak = cx.entity().downgrade();
             let actions = w.actions.clone();
             let node = w.path.clone();
+            let launch_location = session_location(
+                sol_id,
+                Path::new(project_root),
+                &PathBuf::from(&w.path),
+                Some(PathBuf::from(&w.path)),
+            );
             move |menu, _window, _cx| {
                 let mut menu = menu;
                 for desc in actions.iter() {
@@ -682,13 +716,13 @@ fn build_worktree_row(
                     let act_exec = desc.execution;
                     let weak = weak.clone();
                     let node = node.clone();
-                    let launch_root = PathBuf::from(&node);
+                    let launch_location = launch_location.clone();
                     item = item.on_click(move |_, window, cx| {
                         weak
                             .update(cx, |panel, cx| {
                                 match act_exec {
                                     ExecutedBy::View => panel
-                                        .activate_view_action(&act_id, &launch_root, window, cx),
+                                        .activate_view_action(&act_id, &launch_location, window, cx),
                                     ExecutedBy::Service => panel.invoke_action(
                                         node.clone(),
                                         act_id.clone(),

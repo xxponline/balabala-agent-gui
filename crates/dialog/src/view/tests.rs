@@ -302,6 +302,7 @@ fn notice_view_dismisses_without_receipt(cx: &mut TestAppContext) {
     let got = receipts();
     let (handle, view) = open_view(cx, dom.clone());
     let spec = DialogSpec::Notice {
+        level: crate::contract::MessageLevel::Info,
         title: "通知-n".into(),
         message: "正文-n".into(),
     };
@@ -348,6 +349,7 @@ fn stale_close_does_not_dismiss_newer_frame(cx: &mut TestAppContext) {
     let got = receipts();
     let (_handle, view) = open_view(cx, dom.clone());
     let spec = DialogSpec::Notice {
+        level: crate::contract::MessageLevel::Info,
         title: "通知-s".into(),
         message: "正文-s".into(),
     };
@@ -367,5 +369,105 @@ fn stale_close_does_not_dismiss_newer_frame(cx: &mut TestAppContext) {
     assert!(
         !cx.update(|c| view.read(c).is_open()),
         "id 匹配关闭生效"
+    );
+}
+
+/// Select 型（change `iterate-handoff-forward-dialog` 2.2/2.3）：只显示
+/// label 不显示隐藏 id；未选中时确认不生效且不关框；选中后确认回执
+/// `{Confirm, Some(id)}`；取消回执 `{Cancel, None}`。
+#[gpui_kit::test]
+fn select_renders_labels_and_confirm_returns_hidden_id(cx: &mut TestAppContext) {
+    let dom = test_domain();
+    let got = receipts();
+    let (handle, view) = open_view(cx, dom.clone());
+    let spec = DialogSpec::Select {
+        title: "选择目标".into(),
+        message: "挑一个会话".into(),
+        options: vec![
+            crate::contract::DialogOption {
+                id: "hidden-a".into(),
+                label: "后端重构".into(),
+            },
+            crate::contract::DialogOption {
+                id: "hidden-b".into(),
+                label: "foo/pi-2".into(),
+            },
+        ],
+    };
+    let id = show(&dom, spec, Duration::from_secs(60), &got);
+    let spec = take_open(&dom, id);
+    cx.update(|c| view.update(c, |v, cx| v.open(id, spec, cx)));
+
+    let texts = render_texts(handle, cx);
+    for want in ["选择目标", "挑一个会话", "后端重构", "foo/pi-2", "取消", "确认"] {
+        assert!(texts.iter().any(|t| t.contains(want)), "缺 {want:?}: {texts:?}");
+    }
+    assert!(
+        !texts.iter().any(|t| t.contains("hidden-a") || t.contains("hidden-b")),
+        "隐藏 id 不得呈现: {texts:?}"
+    );
+
+    // 未选中点确认：不产生回执、不关框
+    cx.update(|c| view.update(c, |v, cx| v.confirm(cx)));
+    cx.run_until_parked();
+    assert!(recorded(&got).is_empty(), "未选中确认不得产生回执");
+    assert!(cx.update(|c| view.read(c).is_open()), "未选中确认不得关框");
+
+    // 选中第二项（隐藏 id）→ 确认 → {Confirm, Some(id)}
+    cx.update(|c| view.update(c, |v, cx| v.select("hidden-b", cx)));
+    cx.run_until_parked();
+    cx.update(|c| view.update(c, |v, cx| v.confirm(cx)));
+    let r = wait_receipts(&got, 1);
+    assert_eq!(
+        r[0].answer,
+        Answer::Select {
+            decision: InputDecision::Confirm,
+            id: Some("hidden-b".into()),
+        },
+        "确认携带选中项隐藏 id"
+    );
+
+    // 取消 → {Cancel, None}
+    let spec = DialogSpec::Select {
+        title: "再选".into(),
+        message: "m".into(),
+        options: vec![crate::contract::DialogOption {
+            id: "hidden-c".into(),
+            label: "C".into(),
+        }],
+    };
+    let id2 = show(&dom, spec, Duration::from_secs(60), &got);
+    let spec2 = take_open(&dom, id2);
+    cx.update(|c| view.update(c, |v, cx| v.open(id2, spec2, cx)));
+    cx.update(|c| view.update(c, |v, cx| v.cancel(cx)));
+    let r = wait_receipts(&got, 2);
+    assert_eq!(
+        r[1].answer,
+        Answer::Select {
+            decision: InputDecision::Cancel,
+            id: None,
+        },
+        "取消返回 {{Cancel, 无标识}}"
+    );
+}
+
+/// Notice 级别呈现（change 2.2）：级别词面上屏（info/warning/error）。
+#[gpui_kit::test]
+fn notice_renders_message_level(cx: &mut TestAppContext) {
+    let dom = test_domain();
+    let got = receipts();
+    let (handle, view) = open_view(cx, dom.clone());
+    let spec = DialogSpec::Notice {
+        level: crate::contract::MessageLevel::Error,
+        title: "出错了".into(),
+        message: "查询失败".into(),
+    };
+    let id = show(&dom, spec, Duration::from_secs(60), &got);
+    let spec = take_open(&dom, id);
+    cx.update(|c| view.update(c, |v, cx| v.open(id, spec, cx)));
+    let texts = render_texts(handle, cx);
+    assert!(
+        texts.iter().any(|t| t == "error"),
+        "级别词面上屏: {texts:?}"
     );
 }

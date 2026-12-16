@@ -124,7 +124,7 @@ pub fn clear_delivered() {
 /// 记录型注入通道（`answer::FeedbackSink` 实现；登记到 outbox 的测试等价位）。
 struct RecordingSink(String);
 
-impl crate::vm::answer::FeedbackSink for RecordingSink {
+impl agent_service::inject::FeedbackSink for RecordingSink {
     fn deliver(&self, payload: serde_json::Value) -> Result<(), String> {
         delivered()
             .lock()
@@ -155,7 +155,7 @@ pub fn factory(settings: crate::vm::settings::SettingsHandle) -> SessionFactory 
 /// 转发/回答的送达面在测试构建同样成立（生产登记的是 `CommanderSink`）。
 pub fn factory_with_outbox(
     settings: crate::vm::settings::SettingsHandle,
-    outbox: Option<crate::vm::answer::AnswerOutbox>,
+    outbox: Option<agent_service::inject::AnswerOutbox>,
 ) -> SessionFactory {
     Arc::new(move |name, opts| {
         let root = opts.root;
@@ -233,7 +233,21 @@ pub fn create_session_with_trust(
     root: &std::path::Path,
     trust: agent_service::contract::LaunchTrust,
 ) -> (agent_service::contract::SessionId, Option<SharedSession>) {
+    let location = agent_service::contract::SessionLocation::from_working_dir(root.to_path_buf());
+    create_session_at(cx, app, location, trust)
+}
+
+/// 带显式归属位置的创建（change `iterate-handoff-forward-dialog`：worktree
+/// 会话的归属 project 由调用方给定，而非从其工作目录推导）。
+pub fn create_session_at(
+    cx: &mut gpui_kit::TestAppContext,
+    app: &gpui_kit::Entity<crate::app::TerminalApp>,
+    location: agent_service::contract::SessionLocation,
+    trust: agent_service::contract::LaunchTrust,
+) -> (agent_service::contract::SessionId, Option<SharedSession>) {
     use agent_service::contract::SessionId;
+    let root = location.working_dir.clone();
+    let root = root.as_path();
     // 基线: 同 root 已有会话 — 等"新增"而非"存在" (同 root 多次 create)
     let before: Vec<SessionId> = app.read_with(cx, |app, _| {
         app.domains
@@ -241,13 +255,13 @@ pub fn create_session_with_trust(
             .map(|v| {
                 v.sessions
                     .iter()
-                    .filter(|s| s.project_root == root)
+                    .filter(|s| s.working_dir() == root)
                     .map(|s| s.id)
                     .collect()
             })
             .unwrap_or_default()
     });
-    app.update(cx, |app, cx| app.create_agent(root, trust, cx));
+    app.update(cx, |app, cx| app.create_agent(location, trust, cx));
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
     let mut iters: u32 = 0;
     let mut max_iter_ms: u128 = 0;
@@ -264,7 +278,7 @@ pub fn create_session_with_trust(
             let view = app.domains.sessions_view()?;
             view.sessions
                 .iter()
-                .filter(|s| s.project_root == root && !before.contains(&s.id))
+                .filter(|s| s.working_dir() == root && !before.contains(&s.id))
                 .map(|s| s.id)
                 .max()
         });
@@ -368,9 +382,12 @@ mod tests {
     /// 工厂入参包装 (change agent-launch-trust-menu: `root` 收进
     /// `LaunchOpts`, trust 取默认口径 —— 本组测试不关心信任态)。
     fn opts(root: std::path::PathBuf) -> agent_service::session::LaunchOpts {
+        let location =
+            agent_service::contract::SessionLocation::from_working_dir(root.clone());
         agent_service::session::LaunchOpts {
             root,
             trust: agent_service::contract::LaunchTrust::Default,
+            location,
         }
     }
 

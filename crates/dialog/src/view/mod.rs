@@ -26,7 +26,7 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, Window, anchored, deferred, div, point, px,
 };
 
-use crate::{Answer, DialogDomain, DialogId, DialogSpec, InputDecision};
+use crate::{Answer, DialogDomain, DialogId, DialogSpec, InputDecision, MessageLevel};
 
 /// 当前呈现的弹框（单槽；`DialogVM` 保证同时至多一个 `Open` 在途）。
 #[derive(Clone, Debug, PartialEq)]
@@ -45,6 +45,8 @@ pub struct DialogView {
     frame: Option<DialogFrame>,
     /// `Input` 型的输入实体（首帧惰性建 —— `InputState::new` 要 window）。
     input: Option<Entity<InputState>>,
+    /// `Select` 型当前选中项的隐藏 id（`open`/`close` 清零）。
+    selected: Option<String>,
 }
 
 // 注: `frame` / `is_open` / `set_input` / `input_value` 是 task 5.1/5.3 的
@@ -57,6 +59,7 @@ impl DialogView {
             dialog,
             frame: None,
             input: None,
+            selected: None,
         }
     }
 
@@ -73,8 +76,9 @@ impl DialogView {
     /// 开框（`dialog_wake` 泵调用；单槽覆盖 —— 迟到的 `Open` 直接顶掉）。
     pub fn open(&mut self, id: DialogId, spec: DialogSpec, cx: &mut Context<Self>) {
         self.frame = Some(DialogFrame { id, spec });
-        // 换框重建输入 (下帧 ensure_input 按新规格预填)
+        // 换框重建输入 (下帧 ensure_input 按新规格预填)；选择态清零
         self.input = None;
+        self.selected = None;
         cx.notify();
     }
 
@@ -83,18 +87,60 @@ impl DialogView {
         if self.frame.as_ref().is_some_and(|f| f.id == id) {
             self.frame = None;
             self.input = None;
+            self.selected = None;
             cx.notify();
         }
     }
 
     // ---- 答复通路（task 5.3；按钮体与测试缝共用） ----
 
-    /// 确认框「确认」：`Answer::Confirm(true)`。
+    /// 确认键（按框型分支）：
+    /// - `Confirm` → `Answer::Confirm(true)`；
+    /// - `Select` → 仅当已选中某项时发 `{Confirm, Some(id)}`；未选中不发
+    ///   回执、不关框（change `iterate-handoff-forward-dialog` 2.2）。
     pub fn confirm(&mut self, _cx: &mut Context<Self>) {
         let Some(frame) = self.frame.clone() else {
             return;
         };
-        self.dialog.answer(frame.id, Answer::Confirm(true));
+        match &frame.spec {
+            DialogSpec::Confirm { .. } => {
+                self.dialog.answer(frame.id, Answer::Confirm(true));
+            }
+            DialogSpec::Select { options, .. } => {
+                let chosen = self
+                    .selected
+                    .clone()
+                    .filter(|id| options.iter().any(|o| &o.id == id));
+                if let Some(id) = chosen {
+                    self.dialog.answer(
+                        frame.id,
+                        Answer::Select {
+                            decision: InputDecision::Confirm,
+                            id: Some(id),
+                        },
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// 选中单选框某项（按隐藏 id；不在选项集内忽略）。
+    pub fn select(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(frame) = self.frame.as_ref() else {
+            return;
+        };
+        if let DialogSpec::Select { options, .. } = &frame.spec
+            && options.iter().any(|o| o.id == id)
+        {
+            self.selected = Some(id.to_string());
+            cx.notify();
+        }
+    }
+
+    /// 当前选中项的隐藏 id（测试/诊断读口）。
+    pub fn selected(&self) -> Option<&str> {
+        self.selected.as_deref()
     }
 
     /// 反馈框「取消」/ 关闭键：**送该框型的默认反馈经同一回执**
@@ -210,6 +256,21 @@ impl Render for DialogView {
                     .child(message.clone())
                     .test_text(message),
             );
+        if let Some(level) = frame.spec.level() {
+            let level_color = match level {
+                MessageLevel::Info => theme_fg,
+                MessageLevel::Warning => cx.theme().warning,
+                MessageLevel::Error => cx.theme().danger,
+            };
+            card = card.child(
+                div()
+                    .id("dialog-level")
+                    .text_xs()
+                    .text_color(level_color)
+                    .child(level.as_str())
+                    .test_text(level.as_str()),
+            );
+        }
 
         match &frame.spec {
             DialogSpec::Confirm { .. } => {
@@ -286,6 +347,65 @@ impl Render for DialogView {
                                 .child(div().child("确定").test_text("确定")),
                         ),
                 );
+            }
+            DialogSpec::Select { options, .. } => {
+                // 一列单选项（只显示 label，id 不呈现）+ 取消/确认
+                let selected = self.selected.clone();
+                let mut list = div().id("dialog-options").flex().flex_col().gap_1();
+                for (ix, opt) in options.iter().enumerate() {
+                    let opt_id = opt.id.clone();
+                    let on_select = cx.listener(move |view, _ev, _window, cx| {
+                        view.select(&opt_id, cx);
+                    });
+                    let is_selected = selected.as_deref() == Some(opt.id.as_str());
+                    list = list.child(
+                        div()
+                            .id(format!("dialog-option-{ix}"))
+                            .test_support()
+                            .cursor_pointer()
+                            .px_2()
+                            .py_1()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .on_click(on_select)
+                            .child(div().child(if is_selected { "◉" } else { "○" }))
+                            .child(div().child(opt.label.clone()).test_text(opt.label.clone())),
+                    );
+                }
+                card = card
+                    .child(list)
+                    .child(
+                        div()
+                            .id("dialog-buttons")
+                            .flex()
+                            .gap_2()
+                            .justify_end()
+                            .child(
+                                div()
+                                    .id("dialog-cancel")
+                                    .cursor_pointer()
+                                    .px_2()
+                                    .py_1()
+                                    .border_1()
+                                    .rounded_md()
+                                    .border_color(theme_border)
+                                    .on_click(on_cancel)
+                                    .child(div().child("取消").test_text("取消")),
+                            )
+                            .child(
+                                div()
+                                    .id("dialog-confirm")
+                                    .cursor_pointer()
+                                    .px_2()
+                                    .py_1()
+                                    .border_1()
+                                    .rounded_md()
+                                    .border_color(theme_border)
+                                    .on_click(on_confirm)
+                                    .child(div().child("确认").test_text("确认")),
+                            ),
+                    );
             }
             DialogSpec::Notice { .. } => {
                 // 通知框只有 dismiss (无回执, spec「通知框无回执」)

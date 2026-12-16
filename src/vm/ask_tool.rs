@@ -37,7 +37,7 @@ pub use contracts::shared::{ID_SEPARATOR, composite_id};
 pub fn find_session<'a>(sessions: &'a [SessionInfo], from_id: &str) -> Option<&'a SessionInfo> {
     sessions
         .iter()
-        .find(|s| composite_id(&s.project_root, &s.name) == from_id)
+        .find(|s| composite_id(s.working_dir(), &s.name) == from_id)
 }
 
 /// 展示分段：取复合身份最后一段（会话名）。仅用于人读文案 ——
@@ -154,19 +154,11 @@ pub struct AskContext {
     pub ask_timeout: Duration,
     /// 截止等待所依的运行时（`Handle::block_on` + `tokio::time`）。
     pub runtime: tokio::runtime::Handle,
-    /// 归属解析口（change add-handoff-to-implement design D3/D10 晚绑定）：
-    /// 会话 root → 属主 project 节点 id；`None`（未装填）或解析不到 →
-    /// 退回 `project_node_id(root)` 现口径。
-    pub owner: Option<OwnerResolver>,
+    /// 会话归属 project 节点 id（change `iterate-handoff-forward-dialog`
+    /// D1：由会话创建时记录的 `SessionLocation.project` 传入，不再在工具
+    /// 调用时读工作区树解析）。
+    pub project: String,
 }
-
-/// 归属解析口：会话 root → 属主 project 节点 id（`project://<根>`）。
-/// 实现住宿主侧（读 workspace 域快照 → `project_scope`），服务不认树。
-pub type OwnerResolver = Arc<dyn Fn(&std::path::Path) -> Option<String> + Send + Sync>;
-
-/// 归属解析口的**晚绑定槽**（design D3：agent 工厂先于 workspace 域建，
-/// bootstrap 在 workspace 域就绪后 `set` 一次；工厂/执行器只持槽）。
-pub type OwnerSlot = Arc<std::sync::OnceLock<OwnerResolver>>;
 
 /// 构造注入桥的执行器（design D4/D5；change add-handoff-to-implement
 /// design D2 扩为双工具）：清单 = [`ask_user_spec`] + [`handoff_spec`]，
@@ -311,15 +303,9 @@ fn execute_handoff(ctx: &AskContext, args: Value) -> ToolExecResult {
         return ToolExecResult::error(errors.join("; "));
     }
     raw["type"] = json!("handoff_to_implement");
-    // D10 归属归一：能解析到属主 project 就记**属主**（wt 会话造的信也
-    // 说自己属于 project P）；解析口缺位 / 树缺位 / 根不在树里 → 退回
-    // 现口径 `project_node_id(root)`（不静默扩范围）。
-    let project = ctx
-        .owner
-        .as_ref()
-        .and_then(|resolve| resolve(&ctx.root))
-        .unwrap_or_else(|| workspace_service::contract::project_node_id(&ctx.root));
-    host_overrides(ctx, &mut raw, json!(project));
+    // 归属归一：直接记会话创建时确定的属主 project（wt 会话造的信也说
+    // 自己属于 project P）；会话元数据已在创建时把归属定下来。
+    host_overrides(ctx, &mut raw, json!(ctx.project));
     match submit_create(ctx, raw) {
         Ok(id) => ToolExecResult::ok(format!(
             "已创建交接书信 #{id}，实现工作已移交操作者（会话将暂停，待操作者转发）"
@@ -402,7 +388,9 @@ mod tests {
             id: SessionId(1),
             name: name.to_string(),
             display_name: None,
-            project_root: Path::new(root).to_path_buf(),
+            location: agent_service::contract::SessionLocation::from_working_dir(
+                Path::new(root).to_path_buf(),
+            ),
             status: SessionStatus::Running,
             busy: false,
         }
@@ -426,7 +414,7 @@ mod tests {
         ];
         let owner = composite_id(Path::new("/repos/b/foo"), "foo/pi-1");
         let hit = find_session(&sessions, &owner).expect("必须命中");
-        assert_eq!(hit.project_root, Path::new("/repos/b/foo"));
+        assert_eq!(hit.working_dir(), Path::new("/repos/b/foo"));
         assert_eq!(hit.name, "foo/pi-1");
         // 不存在的复合 → None（死会话路径）。
         assert!(find_session(&sessions, "/repos/c/foo\u{1f}foo/pi-1").is_none());
@@ -538,7 +526,7 @@ mod tests {
             missive: svc.clone(),
             ask_timeout: Duration::from_secs(10),
             runtime: rt.handle().clone(),
-            owner: None,
+            project: workspace_service::contract::project_node_id(Path::new("/repos/a/foo")),
         }
     }
 
@@ -848,13 +836,13 @@ mod tests {
     }
 
     /// 造一封 handoff 并读回 `project`（每例独立服务 + 临时工作区）。
-    fn handoff_project_of(owner: Option<crate::vm::ask_tool::OwnerResolver>) -> String {
+    fn handoff_project_of(project: &str) -> String {
         let rt = ActorRuntime::new();
         let svc = spawn_missive(&rt);
         let dir = temp_dir("owner");
         bind(&svc, &dir);
         let mut ctx = ctx_for(&rt, &svc);
-        ctx.owner = owner;
+        ctx.project = project.to_string();
         let exec = session_tool_executor(ctx);
         let deadline = Instant::now() + Duration::from_secs(5);
         let result = loop {
@@ -875,30 +863,14 @@ mod tests {
         project
     }
 
-    /// task 2.4 (design D10: project 归一)：解析口在场 → 记**属主** project
-    /// 节点 id（wt 会话造的信也说自己属于 project P）；解析口缺位 / 解析
-    /// 不到（树缺位、根不在树里）→ 退回 `project_node_id(root)` 现口径。
+    /// change `iterate-handoff-forward-dialog` 1.5：handoff 记会话自己的
+    /// 归属 project（wt 会话造的信也记属主 project 节点 id，逐字不解析）。
     #[test]
-    fn handoff_project_normalizes_to_the_owning_project() {
-        // ① 归一：root 是 wt 路径也记属主
-        let normalized = handoff_project_of(Some(Arc::new(|_| Some("project:///ws/proj".into()))));
-        assert_eq!(normalized, "project:///ws/proj", "记属主 project 节点 id");
-
-        // ② 解析口缺位（未装填）→ 现口径
-        let fallback = handoff_project_of(None);
-        assert_eq!(
-            fallback,
-            workspace_service::contract::project_node_id(Path::new("/repos/a/foo")),
-            "缺位退回 project_node_id(root)"
-        );
-
-        // ③ 解析口在场但解析不到 → 同样退回现口径（不静默扩范围）
-        let unresolved = handoff_project_of(Some(Arc::new(|_| None)));
-        assert_eq!(
-            unresolved,
-            workspace_service::contract::project_node_id(Path::new("/repos/a/foo")),
-            "解析不到退回现口径"
-        );
+    fn handoff_project_uses_session_owning_project() {
+        let owning = handoff_project_of("project:///ws/proj");
+        assert_eq!(owning, "project:///ws/proj", "记属主 project 节点 id");
+        let fallback = handoff_project_of("project:///repos/a/foo");
+        assert_eq!(fallback, "project:///repos/a/foo", "缺省口径由工厂传入");
     }
 
     /// task 2.2：停服路径 —— 快速失败、不等满截止、不收束（与 ask 同口径）。

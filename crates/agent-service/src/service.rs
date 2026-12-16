@@ -19,7 +19,7 @@
 use crate::contract::{
     AgentFilter, AgentInfo, AgentMsg, Attach, AttachOk, Close, CloseOk, ControlErr, ControlResult,
     Create, CreateOk, IsIdle, LaunchTrust, QueryAgents, Quit, QuitOk, Select, SelectOk, SessionId,
-    SessionInfo, SessionStatus, SessionView, StatusTick, Watch,
+    SessionInfo, SessionLocation, SessionStatus, SessionView, StatusTick, Watch,
 };
 // change add-dialog-module task 4.2: dialog 模块首个使用方 —— 内嵌
 // `DialogClient<DlgKey>` (design D2 形态 1: 回执 tell 回本 actor mailbox)。
@@ -28,7 +28,7 @@ use dialog::contract::{Answer, DialogSpec, Feedback, InputDecision};
 use dialog::DialogVM;
 use crate::session::{LaunchOpts, SessionFactory, QUIT_TIMEOUT, SessionHandle, SessionIo};
 use arc_swap::ArcSwap;
-use contracts::shared::{composite_id, display_label, project_node_id};
+use contracts::shared::{composite_id, display_label};
 use kameo::actor::{Actor, ActorRef, PreparedActor};
 use kameo::error::{ActorStopReason, Infallible, SendError};
 use kameo::mailbox;
@@ -174,8 +174,21 @@ impl AgentService {
 
     // ---------- 注册表 ----------
 
-    /// 登记新会话（`create` 的底层；测试直插用）。
+    /// 登记新会话（`create` 的底层；测试直插用 —— 仅知工作目录时回落
+    /// 最小归属 `SessionLocation::from_working_dir(root)`）。
+    #[cfg_attr(not(test), allow(dead_code))]
     fn insert_session(&mut self, name: String, root: PathBuf, io: Box<dyn SessionIo>) -> SessionId {
+        let location = SessionLocation::from_working_dir(root);
+        self.insert_session_at(name, location, io)
+    }
+
+    /// 登记带完整归属位置的新会话（change `iterate-handoff-forward-dialog` D1）。
+    fn insert_session_at(
+        &mut self,
+        name: String,
+        location: SessionLocation,
+        io: Box<dyn SessionIo>,
+    ) -> SessionId {
         self.next_id += 1;
         let id = SessionId(self.next_id);
         // 状态唯一来源 = liveness (design D6): 新会话按三原子位推导
@@ -187,7 +200,7 @@ impl AgentService {
             id,
             name,
             display_name: None,
-            root,
+            location,
             status,
             busy,
             io,
@@ -215,7 +228,7 @@ impl AgentService {
                     id: h.id,
                     name: h.name.clone(),
                     display_name: h.display_name.clone(),
-                    project_root: h.root.clone(),
+                    location: h.location.clone(),
                     status: h.status,
                     // 两轴：生命周期 × 活动位（design D1/D2）。
                     busy: h.busy,
@@ -279,7 +292,16 @@ impl AgentService {
     /// `create`：名额计数 → 工厂产会话 → 登记 + 置 active；工厂 Err →
     /// 无新行、无投影、Err 回执（spec delta 场景 3）。`trust` 只下行到工厂
     /// （change `agent-launch-trust-menu` D5：不记入会话行）。
-    fn core_create(&mut self, root: PathBuf, trust: LaunchTrust) -> ControlResult<CreateOk> {
+    fn core_create(
+        &mut self,
+        root: PathBuf,
+        trust: LaunchTrust,
+        location: SessionLocation,
+    ) -> ControlResult<CreateOk> {
+        debug_assert_eq!(
+            location.working_dir, root,
+            "Create.location.working_dir 必须与 root 同值"
+        );
         let n = self.counters.entry(root.clone()).or_insert(0);
         *n += 1;
         // 显示名 = `<project>/pi-N` (project name = root 末段 — spec:
@@ -295,10 +317,11 @@ impl AgentService {
             LaunchOpts {
                 root: root.clone(),
                 trust,
+                location: location.clone(),
             },
         ) {
             Ok(io) => {
-                let id = self.insert_session(name, root, io);
+                let id = self.insert_session_at(name, location, io);
                 self.active = Some(id); // spec: 新建即 active
                 self.publish(); // 注册表 + active 变化 (task 2.5)
                 Ok(CreateOk(id))
@@ -359,35 +382,32 @@ impl AgentService {
         self.sessions.iter().find(|h| h.id == id)?.io.idle()
     }
 
-    /// 会话查询（change add-handoff-to-implement design D4/D10）：registry
-    /// **直答** —— 读内存行，零 RPC 零探针，**读不扰动**（spec: The
-    /// query is read-only：不推投影、不发控制操作）。
+    /// 会话查询（change add-handoff-to-implement D4/D10；change
+    /// `iterate-handoff-forward-dialog` D1 改按会话记录归属 project）：
+    /// registry **直答** —— 读内存行，零 RPC 零探针，**读不扰动**（spec:
+    /// The query is read-only：不推投影、不发控制操作）。
     ///
-    /// - root 匹配：`project_node_id(h.root) == filter.project` **或**
-    ///   `h.root ∈ filter.worktrees`（逐字路径比较，`agent_rows_for` 同
-    ///   纪律）；两者皆空 = 不按 root 过滤；
+    /// - project 匹配：`h.location.project == filter.project`（worktree
+    ///   会话创建时已记属主 project，无需调用方传 worktree 路径）；
+    ///   `None` = 不按 project 过滤；
     /// - `idle`：`status == Running && !busy`；`None` = 不过滤；
-    /// - 载荷 = 复合 id（与书信 `from.id` 同串）+ 展示名。
+    /// - 载荷 = 复合 id（与书信 `from.id` 同串，仍用 `location.working_dir`）
+    ///   + 展示名。
     fn core_query(&self, filter: &AgentFilter) -> Vec<AgentInfo> {
         self.sessions
             .iter()
             .filter(|h| {
-                // root 约束：两个维度**各自可缺席**（缺席 = 不参与判决），
-                // 都缺席 = 不按 root 过滤；在场则 OR（同 project 根 或 其 wt）。
-                let mut root_ok = filter.project.is_none() && filter.worktrees.is_empty();
-                if let Some(node) = filter.project.as_deref() {
-                    root_ok |= project_node_id(&h.root) == node;
-                }
-                if !filter.worktrees.is_empty() {
-                    root_ok |= filter.worktrees.iter().any(|wt| *wt == h.root);
-                }
+                let project_ok = filter
+                    .project
+                    .as_deref()
+                    .is_none_or(|node| h.location.project == node);
                 let idle_ok = filter.idle.is_none_or(|want| {
                     (h.status == SessionStatus::Running && !h.busy) == want
                 });
-                root_ok && idle_ok
+                project_ok && idle_ok
             })
             .map(|h| AgentInfo {
-                id: composite_id(&h.root, &h.name),
+                id: composite_id(&h.location.working_dir, &h.name),
                 // change `add-agent-rename` D5: 有效展示名（自定义优先，否则自动名）
                 name: display_label(h.display_name.as_deref(), &h.name).to_string(),
             })
@@ -614,7 +634,7 @@ impl Message<Create> for AgentService {
         msg: Create,
         _ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
-        self.core_create(msg.root, msg.trust)
+        self.core_create(msg.root, msg.trust, msg.location)
     }
 }
 
@@ -775,6 +795,7 @@ pub(crate) fn spawn_bridged(factory: SessionFactory) -> ActorRef<AgentService> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use contracts::shared::project_node_id;
     use crate::contract::AttachReq;
     use crate::testkit::{stub_factory, StubScript, StubSession};
     use std::sync::Mutex;
@@ -839,6 +860,7 @@ mod tests {
             .ask(Create {
                 root: PathBuf::from("/p0"),
                 trust: LaunchTrust::Default,
+                location: SessionLocation::from_working_dir(PathBuf::from("/p0")),
             })
             .await
             .expect("create ask");
@@ -920,7 +942,7 @@ mod tests {
 
         // create 成功 → 新 id + 置 active + 入清单
         let created = svc
-            .core_create(PathBuf::from("/p3"), LaunchTrust::Default)
+            .core_create(PathBuf::from("/p3"), LaunchTrust::Default, SessionLocation::from_working_dir(PathBuf::from("/p3")))
             .expect("create ok")
             .0;
         assert_eq!(svc.active(), Some(created), "新建即 active");
@@ -953,7 +975,7 @@ mod tests {
 
         // 全部关完再建同 root → p3/pi-2: 名额计数不随关闭回退
         // (N 每项目起 1, 同项目内不复用 — spec)
-        svc.core_create(PathBuf::from("/p3"), LaunchTrust::Default).expect("second create ok");
+        svc.core_create(PathBuf::from("/p3"), LaunchTrust::Default, SessionLocation::from_working_dir(PathBuf::from("/p3"))).expect("second create ok");
         let view = svc.session_view();
         assert_eq!(view.sessions.len(), 1, "只剩新会话");
         assert_eq!(view.sessions[0].name, "p3/pi-2", "名额递增不复用 (spec)");
@@ -967,7 +989,7 @@ mod tests {
         let mut svc = AgentService::with_session_factory(failing);
 
         let err = svc
-            .core_create(PathBuf::from("/p"), LaunchTrust::Default)
+            .core_create(PathBuf::from("/p"), LaunchTrust::Default, SessionLocation::from_working_dir(PathBuf::from("/p")))
             .expect_err("工厂失败必须 Err");
         assert!(err.0.contains("pi missing"), "点名工厂错误: {}", err.0);
         assert!(svc.session_view().sessions.is_empty(), "失败无新行");
@@ -1007,7 +1029,7 @@ mod tests {
 
         // create → 注册表 + active 变化
         let created = svc
-            .core_create(PathBuf::from("/p2"), LaunchTrust::Default)
+            .core_create(PathBuf::from("/p2"), LaunchTrust::Default, SessionLocation::from_working_dir(PathBuf::from("/p2")))
             .expect("create ok")
             .0;
         let vs = views(&got);
@@ -1061,6 +1083,7 @@ mod tests {
             .ask(Create {
                 root: PathBuf::from("/p"),
                 trust: LaunchTrust::Default,
+                location: SessionLocation::from_working_dir(PathBuf::from("/p")),
             })
             .await
             .expect("create ask")
@@ -1388,7 +1411,6 @@ mod tests {
     fn agent_filter_and_info_round_trip_serde_and_debug() {
         let filter = AgentFilter {
             project: Some("project:///p".to_string()),
-            worktrees: Vec::new(),
             idle: Some(true),
         };
         let value = serde_json::to_value(&filter).expect("serialize");
@@ -1398,7 +1420,7 @@ mod tests {
         assert_eq!(back, filter, "serde 往返");
         assert_eq!(
             serde_json::to_value(AgentFilter::default()).expect("default"),
-            serde_json::json!({"project": null, "worktrees": [], "idle": null}),
+            serde_json::json!({"project": null, "idle": null}),
             "缺省 = 不过滤"
         );
 
@@ -1437,7 +1459,6 @@ mod tests {
         }
         let hits = svc.core_query(&AgentFilter {
             project: Some(project_node_id(std::path::Path::new("/p"))),
-            worktrees: Vec::new(),
             idle: Some(true),
         });
         assert_eq!(hits.len(), 1, "命中该 idle 会话");
@@ -1490,7 +1511,6 @@ mod tests {
 
         let hits = svc.core_query(&AgentFilter {
             project: Some(project_node_id(std::path::Path::new("/p"))),
-            worktrees: Vec::new(),
             idle: Some(true),
         });
         assert_eq!(hits.len(), 1, "只命中同 project 的 idle 会话: {hits:?}");
@@ -1503,7 +1523,7 @@ mod tests {
         assert!(
             view.sessions
                 .iter()
-                .find(|s| composite_id(&s.project_root, &s.name) == hits[0].id)
+                .find(|s| composite_id(s.working_dir(), &s.name) == hits[0].id)
                 .is_some_and(|s| s.id == idle_p),
             "像 sender id 一样路由命中"
         );
@@ -1521,14 +1541,12 @@ mod tests {
         // 只滤 project（不滤 idle）→ 同 project 全部四行。
         let all_p = svc.core_query(&AgentFilter {
             project: Some(project_node_id(std::path::Path::new("/p"))),
-            worktrees: Vec::new(),
             idle: None,
         });
         assert_eq!(all_p.len(), 4, "{all_p:?}");
         // 只滤 idle（不滤 project）→ 两个 project 的 idle 会话。
         let idle_all = svc.core_query(&AgentFilter {
             project: None,
-            worktrees: Vec::new(),
             idle: Some(true),
         });
         assert_eq!(idle_all.len(), 2, "{idle_all:?}");
@@ -1546,8 +1564,10 @@ mod tests {
     }
 
     /// change add-handoff-to-implement 3.4（design D10 / spec: Worktree
-    /// sessions of the same project match）：同 project 的 **wt 会话**也
-    /// 命中；他 project / busy 仍排除；旧口径（`worktrees` 空）不破。
+    /// sessions of the same project match）；change
+    /// `iterate-handoff-forward-dialog` D1：改为按**创建时记录的归属
+    /// project** 匹配 —— worktree 会话创建时记属主 project，查询不再带
+    /// worktree 路径；他 project / busy 仍排除。
     #[test]
     fn query_agents_includes_worktree_sessions_of_the_same_project() {
         let script = Arc::new(Mutex::new(StubScript::default()));
@@ -1560,8 +1580,27 @@ mod tests {
             )
         };
         let root_p = insert(&mut svc, "proj/pi-1", "/ws/proj");
-        let root_wt = insert(&mut svc, "feat/pi-1", "/ws/.balabala.worktrees/feat");
-        let busy_wt = insert(&mut svc, "feat/pi-2", "/ws/.balabala.worktrees/feat");
+        let wt_path = PathBuf::from("/ws/.balabala.worktrees/feat");
+        let root_wt = svc.insert_session_at(
+            "feat/pi-1".to_string(),
+            SessionLocation {
+                solution: Some("solution://s".into()),
+                project: project_node_id(std::path::Path::new("/ws/proj")),
+                worktree: Some(wt_path.clone()),
+                working_dir: wt_path.clone(),
+            },
+            Box::new(StubSession::new(Arc::clone(&script))),
+        );
+        let busy_wt = svc.insert_session_at(
+            "feat/pi-2".to_string(),
+            SessionLocation {
+                solution: Some("solution://s".into()),
+                project: project_node_id(std::path::Path::new("/ws/proj")),
+                worktree: Some(wt_path.clone()),
+                working_dir: wt_path.clone(),
+            },
+            Box::new(StubSession::new(Arc::clone(&script))),
+        );
         let other = insert(&mut svc, "other/pi-1", "/ws/other");
         let set = |svc: &mut AgentService, id, status, busy| {
             let h = svc
@@ -1577,7 +1616,6 @@ mod tests {
         set(&mut svc, busy_wt, SessionStatus::Running, true); // 忙的 wt 会话
         set(&mut svc, other, SessionStatus::Running, false); // 他 project
 
-        let wt_path = PathBuf::from("/ws/.balabala.worktrees/feat");
         let names = |filter: AgentFilter| -> Vec<String> {
             svc.core_query(&filter)
                 .into_iter()
@@ -1585,10 +1623,9 @@ mod tests {
                 .collect()
         };
 
-        // scope（project + 其 wt 集）→ 根会话 + wt 会话，忙 wt / 他 project 排除
+        // 按 project 归属 → 根会话 + wt 会话，忙 wt / 他 project 排除
         let hits = names(AgentFilter {
             project: Some(project_node_id(std::path::Path::new("/ws/proj"))),
-            worktrees: vec![wt_path.clone()],
             idle: Some(true),
         });
         assert_eq!(
@@ -1596,32 +1633,24 @@ mod tests {
             vec!["proj/pi-1".to_string(), "feat/pi-1".to_string()],
             "同 project 的 wt 会话命中, 忙 wt / 他 project 排除: {hits:?}"
         );
-        // 复合 id 仍与书信 from.id 同串（wt 会话走它自己的 root）。
+        // 复合 id 仍与书信 from.id 同串（wt 会话走它自己的工作目录）。
         let info = svc
             .core_query(&AgentFilter {
-                project: None,
-                worktrees: vec![wt_path.clone()],
+                project: Some(project_node_id(std::path::Path::new("/ws/proj"))),
                 idle: Some(true),
             })
-            .remove(0);
+            .into_iter()
+            .find(|a| a.name == "feat/pi-1")
+            .expect("wt 会话在命中集");
         assert_eq!(
             info.id,
-            composite_id(std::path::Path::new("/ws/.balabala.worktrees/feat"), "feat/pi-1"),
+            composite_id(&wt_path, "feat/pi-1"),
             "wt 会话的复合 id 用它自己的 root"
         );
 
-        // 旧口径（worktrees 空）→ 只有 project 根会话（既有行为不破）。
-        let legacy = names(AgentFilter {
-            project: Some(project_node_id(std::path::Path::new("/ws/proj"))),
-            worktrees: Vec::new(),
-            idle: Some(true),
-        });
-        assert_eq!(legacy, vec!["proj/pi-1".to_string()], "{legacy:?}");
-
-        // 两者皆空 → 不按 root 过滤（全部 idle）。
+        // 不过滤 project → 全部 idle。
         let unfiltered = names(AgentFilter {
             project: None,
-            worktrees: Vec::new(),
             idle: Some(true),
         });
         assert_eq!(unfiltered.len(), 3, "{unfiltered:?}");
@@ -1650,7 +1679,10 @@ mod tests {
         assert_eq!(view.sessions.len(), 2, "全量清单");
         assert_eq!(view.active, Some(b), "active 随快照携带");
         assert_eq!(view.sessions[0].name, "pi-1");
-        assert_eq!(view.sessions[1].project_root, PathBuf::from("/p2"));
+        assert_eq!(
+            view.sessions[1].location.working_dir,
+            PathBuf::from("/p2")
+        );
         let _ = a;
     }
 
@@ -1708,6 +1740,9 @@ mod tests {
             .ask(Create {
                 root: PathBuf::from(format!("/repos/{tag}")),
                 trust: LaunchTrust::Default,
+                location: SessionLocation::from_working_dir(PathBuf::from(format!(
+                    "/repos/{tag}"
+                ))),
             })
             .await
             .expect("create ask");
@@ -1974,8 +2009,8 @@ mod tests {
 
     /// change fix-resume-list-cwd-scope (task 1.3): 注入源与 spawn 同源 ——
     /// `core_create` 的 root 逐字下行工厂 (`LaunchOpts.root` = spawn cwd)
-    /// 且逐字发布 (`SessionInfo.project_root` = app 侧注入值), 非规范形态
-    /// 不 canon 化; 两侧与调用入参逐字相等。
+    /// 且逐字发布 (`SessionInfo.location.working_dir` = app 侧注入值), 非
+    /// 规范形态不 canon 化; 两侧与调用入参逐字相等。
     #[test]
     fn create_publishes_project_root_verbatim() {
         let raw = PathBuf::from("/a/b/../b/");
@@ -1988,7 +2023,11 @@ mod tests {
         });
         let mut svc = AgentService::with_session_factory(factory);
         let id = svc
-            .core_create(raw.clone(), LaunchTrust::Default)
+            .core_create(
+                raw.clone(),
+                LaunchTrust::Default,
+                SessionLocation::from_working_dir(raw.clone()),
+            )
             .expect("create")
             .0;
         let view = svc.session_view();
@@ -1998,13 +2037,94 @@ mod tests {
             .find(|s| s.id == id)
             .expect("投影含新会话");
         assert_eq!(
-            info.project_root, raw,
-            "投影 project_root 逐字 (不 canon)"
+            info.location.working_dir, raw,
+            "投影 location.working_dir 逐字 (不 canon)"
         );
         assert_eq!(
             seen.lock().expect("capture").as_ref(),
             Some(&raw),
             "LaunchOpts.root 逐字 (spawn cwd 同源)"
+        );
+    }
+
+    /// change iterate-handoff-forward-dialog 1.2：创建时记录的归属位置三种
+    /// 形态（project 根 / worktree / 无工作区上下文）+ 关闭即消失。
+    #[test]
+    fn create_records_location_and_close_discards_it() {
+        let script = Arc::new(Mutex::new(StubScript::default()));
+        let make = |svc: &mut AgentService, root: &str, loc: SessionLocation| {
+            let factory: SessionFactory = {
+                let script = Arc::clone(&script);
+                Arc::new(move |_name, _opts| {
+                    Ok(Box::new(StubSession::new(Arc::clone(&script))) as Box<dyn SessionIo>)
+                })
+            };
+            svc.factory = factory;
+            let info = svc
+                .core_create(PathBuf::from(root), LaunchTrust::Default, loc)
+                .expect("create")
+                .0;
+            let view = svc.session_view();
+            view.sessions
+                .iter()
+                .find(|s| s.id == info)
+                .cloned()
+                .expect("投影含新会话")
+        };
+
+        // 1) project 根（工作区上下文）
+        let mut svc = rig(Arc::clone(&script));
+        let proj = make(
+            &mut svc,
+            "/p",
+            SessionLocation {
+                solution: Some("solution://s".into()),
+                project: "project:///p".into(),
+                worktree: None,
+                working_dir: PathBuf::from("/p"),
+            },
+        );
+        assert_eq!(proj.location.solution.as_deref(), Some("solution://s"));
+        assert_eq!(proj.location.project, "project:///p");
+        assert_eq!(proj.location.worktree, None);
+        assert_eq!(proj.location.working_dir, PathBuf::from("/p"));
+
+        // 2) worktree
+        let wt = PathBuf::from("/p/.balabala.worktrees/feat");
+        let wt_info = make(
+            &mut svc,
+            wt.to_string_lossy().as_ref(),
+            SessionLocation {
+                solution: Some("solution://s".into()),
+                project: "project:///p".into(),
+                worktree: Some(wt.clone()),
+                working_dir: wt.clone(),
+            },
+        );
+        assert_eq!(wt_info.location.project, "project:///p", "归属仍是 project 根");
+        assert_eq!(wt_info.location.worktree.as_deref(), Some(wt.as_path()));
+        assert_eq!(wt_info.location.working_dir, wt);
+
+        // 3) 无工作区上下文（缺省回落 project_node_id(root)）
+        let bare = make(
+            &mut svc,
+            "/bare",
+            SessionLocation::from_working_dir(PathBuf::from("/bare")),
+        );
+        assert_eq!(bare.location.solution, None);
+        assert_eq!(bare.location.worktree, None);
+        assert_eq!(bare.location.project, "project:///bare");
+
+        // 关闭即消失（location 随会话生命周期，不复用）
+        svc.core_close(wt_info.id).expect("close");
+        let after = svc.session_view();
+        assert!(
+            !after.sessions.iter().any(|s| s.id == wt_info.id),
+            "关闭后 location 随会话消失"
+        );
+        assert!(
+            after.sessions.iter().any(|s| s.id == proj.id),
+            "其他会话不受影响"
         );
     }
 }

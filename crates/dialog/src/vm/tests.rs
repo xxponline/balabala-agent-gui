@@ -76,6 +76,7 @@ fn confirm(tag: &str) -> DialogSpec {
 
 fn notice(tag: &str) -> DialogSpec {
     DialogSpec::Notice {
+        level: crate::contract::MessageLevel::Info,
         title: format!("t-{tag}"),
         message: format!("m-{tag}"),
     }
@@ -332,4 +333,40 @@ async fn spawn_starts_usable_and_stopped_vm_fails_fast() {
         "已停 VM: 人答投递 fail-fast (返回 false)"
     );
     assert!(!dom.cancel(id), "已停 VM: 撤销投递 fail-fast (返回 false)");
+}
+
+/// 单选 dialog 取消与超时默认反馈（change `iterate-handoff-forward-dialog`
+/// 2.3）：超时无人操作与人工取消都回 `{Cancel, 无标识}`，两者不可区分。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn select_timeout_and_cancel_share_default_receipt() {
+    let dom = boot().await;
+    let select_spec = || DialogSpec::Select {
+        title: "选目标".into(),
+        message: "m".into(),
+        options: vec![crate::contract::DialogOption {
+            id: "hidden-1".into(),
+            label: "A".into(),
+        }],
+    };
+    let expected = Answer::Select {
+        decision: crate::contract::InputDecision::Cancel,
+        id: None,
+    };
+
+    // ① 超时兜底
+    let got_timeout = receipts();
+    let port = recording_port(&got_timeout);
+    show(&dom, select_spec(), Duration::from_millis(40), port);
+    let r = wait_receipts(&got_timeout, 1).await;
+    assert_eq!(r[0].answer, expected, "超时默认 = {{取消, 无标识}}");
+
+    // ② 人工取消（GUI 送 default answer 经同一回执通路）
+    let got_cancel = receipts();
+    let port = recording_port(&got_cancel);
+    let id = show(&dom, select_spec(), Duration::from_secs(60), port);
+    wait_effects(&dom, |effs| has_open(effs, id)).await;
+    assert!(dom.answer(id, expected.clone()), "取消回投");
+    let r2 = wait_receipts(&got_cancel, 1).await;
+    assert_eq!(r2[0].answer, expected, "人工取消同一默认反馈");
+    assert_eq!(r[0].answer, r2[0].answer, "取消与超时不可区分");
 }

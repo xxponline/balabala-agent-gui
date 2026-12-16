@@ -36,6 +36,11 @@ gpui-kit = "0.9.0"
 # change missive-row-context-menu D4: `ActionDesc`/`ExecutedBy` 的中立来源
 # (asset / workspace 同款) —— 零依赖, 不引入外部面。
 contracts = { path = "../contracts" }
+# change iterate-handoff-forward-dialog D4: 转发编排收口到 MissiveVM ——
+# 内嵌 DialogClient（dialog 框型）并直问 agent-service（QueryAgents/IsIdle/
+# SessionsDomain/AnswerOutbox）。两条边均无环。
+dialog = { path = "../dialog" }
+agent-service = { path = "../agent-service" }
 
 [dev-dependencies]
 # 实例态测试驱动 Service::handle 返回的 future (executor-agnostic)。

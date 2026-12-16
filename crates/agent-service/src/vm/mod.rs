@@ -26,8 +26,8 @@ use kameo::mailbox;
 use kameo::message::{Context, Message};
 
 use crate::contract::{
-    AgentFilter, AgentInfo, AgentMsg, Attach, AttachOk, AttachReq, Close, CreateOk, CtrlOp,
-    Create, IsIdle, QueryAgents, Quit, Select, SessionId, SessionView,
+    AgentFilter, AgentInfo, AgentMsg, Attach, AttachOk, AttachReq, Close, Create, CreateOk,
+    CtrlOp, IsIdle, QueryAgents, Quit, Select, SessionId, SessionLocation, SessionView,
 };
 use crate::pairing::TerminalSink;
 use crate::service::AgentService;
@@ -106,6 +106,8 @@ pub struct VmSelect(pub SessionId);
 pub struct VmCreate {
     pub root: PathBuf,
     pub trust: crate::contract::LaunchTrust,
+    /// 会话归属位置（change `iterate-handoff-forward-dialog` 1.3）。
+    pub location: SessionLocation,
 }
 /// 关闭会话。`silent` = B2 清场语义（失败只落日志 —— 旧 fire-and-forget
 /// 直发的等价, 不得新增 notice）。
@@ -371,10 +373,15 @@ impl Message<VmCreate> for SessionsVM {
         let me = self.me.clone();
         let root = msg.root;
         let trust = msg.trust;
+        let location = msg.location;
         let fut = async move {
             let result = tokio::time::timeout(
                 OP_TIMEOUT,
-                agent.ask(Create { root, trust }),
+                agent.ask(Create {
+                    root,
+                    trust,
+                    location,
+                }),
             )
             .await;
             let outcome = match result {
@@ -812,9 +819,18 @@ impl SessionsDomain {
 
     /// 创建会话（`false` = 投递即败 —— 调用方点名回显, 旧 submit fail-fast 同位）。
     /// `trust` 随入口选定（change `agent-launch-trust-menu` D4）。
-    pub fn create(&self, root: PathBuf, trust: crate::contract::LaunchTrust) -> bool {
+    pub fn create(
+        &self,
+        root: PathBuf,
+        trust: crate::contract::LaunchTrust,
+        location: SessionLocation,
+    ) -> bool {
         self.shared.c_op.fetch_add(1, Ordering::Relaxed);
-        self.send(VmCreate { root, trust })
+        self.send(VmCreate {
+            root,
+            trust,
+            location,
+        })
     }
 
     /// 关闭会话（GUI 用户操作: 失败进 notice）。
@@ -958,7 +974,7 @@ mod tests {
                     id: *id,
                     name: format!("pi-{}", id.0),
                     display_name: None,
-                    project_root: PathBuf::from("/p"),
+                    location: SessionLocation::from_working_dir(PathBuf::from("/p")),
                     status: SessionStatus::Running,
                     busy: false,
                 })
@@ -1156,6 +1172,9 @@ mod tests {
             .ask(crate::contract::Create {
                 root: std::path::PathBuf::from("/repos/rename"),
                 trust: crate::contract::LaunchTrust::Default,
+                location: SessionLocation::from_working_dir(std::path::PathBuf::from(
+                    "/repos/rename",
+                )),
             })
             .await
             .expect("create ask");
@@ -1228,7 +1247,7 @@ mod tests {
         );
 
         // create 成功 → successes + 提交集; select 成功 → pending_select 可取
-        assert!(dom.create(PathBuf::from("/p-flow"), crate::contract::LaunchTrust::Default));
+        assert!(dom.create(PathBuf::from("/p-flow"), crate::contract::LaunchTrust::Default, SessionLocation::from_working_dir(PathBuf::from("/p-flow"))));
         poll(
             &|| dom.snapshot().successes.contains(&CtrlOp::Create),
             "create 成功落账",
@@ -1272,7 +1291,7 @@ mod tests {
         };
 
         // 建会话（create 成功会落 `CtrlOp::Create`，先清干净再断言零噪音）
-        assert!(dom.create(PathBuf::from("/p-idle"), crate::contract::LaunchTrust::Default));
+        assert!(dom.create(PathBuf::from("/p-idle"), crate::contract::LaunchTrust::Default, SessionLocation::from_working_dir(PathBuf::from("/p-idle"))));
         poll(
             &|| !dom.snapshot().pending_attach_submit.is_empty(),
             "create 落账",
@@ -1394,7 +1413,7 @@ mod tests {
         };
 
         // 建会话并等投影在场
-        assert!(dom.create(PathBuf::from("/p-e2e"), crate::contract::LaunchTrust::Default));
+        assert!(dom.create(PathBuf::from("/p-e2e"), crate::contract::LaunchTrust::Default, SessionLocation::from_working_dir(PathBuf::from("/p-e2e"))));
         poll(
             &|| !dom.snapshot().pending_attach_submit.is_empty(),
             "create 落账",
@@ -1465,7 +1484,7 @@ mod tests {
 
         let root = PathBuf::from("/p-trust");
         assert!(
-            dom.create(root.clone(), crate::contract::LaunchTrust::Approve),
+            dom.create(root.clone(), crate::contract::LaunchTrust::Approve, SessionLocation::from_working_dir(root.clone())),
             "Approve create 应受理"
         );
         assert_eq!(
@@ -1474,7 +1493,11 @@ mod tests {
             "口径原样下行"
         );
         assert!(
-            dom.create(root, crate::contract::LaunchTrust::Default),
+            dom.create(
+                root.clone(),
+                crate::contract::LaunchTrust::Default,
+                SessionLocation::from_working_dir(root.clone()),
+            ),
             "Default create 应受理"
         );
         let got = recorded(2);
@@ -1535,7 +1558,7 @@ mod tests {
         };
 
         // 建会话 → 行在场
-        assert!(dom.create(PathBuf::from("/p-quit"), crate::contract::LaunchTrust::Default));
+        assert!(dom.create(PathBuf::from("/p-quit"), crate::contract::LaunchTrust::Default, SessionLocation::from_working_dir(PathBuf::from("/p-quit"))));
         poll(
             &|| !dom.snapshot().pending_attach_submit.is_empty(),
             "create 落账",

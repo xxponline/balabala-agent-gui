@@ -107,7 +107,7 @@ impl ConsoleSurface {
         let status_line = info.as_ref().map(|s| {
             format!(
                 "{} — {} [{:?}]",
-                s.project_root.display(),
+                s.working_dir().display(),
                 s.name,
                 s.status
             )

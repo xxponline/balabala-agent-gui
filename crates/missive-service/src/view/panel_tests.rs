@@ -10,7 +10,7 @@ use gpui_kit::{
     WindowOptions, px, size,
 };
 
-use super::{AgentCandidate, MissiveHost, MissivesPanel};
+use super::{MissiveHost, MissivesPanel};
 use crate::contract::{Actor, ActorType, MissiveInfo, MissiveSnapshot, MissiveType, Status, missive_actions};
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -23,12 +23,9 @@ struct FakeHost {
     closed: Mutex<usize>,
     /// 点行记录（add-missive-chain-detail task 4.1：open 意图序）。
     opens: Mutex<Vec<i64>>,
-    /// 转发候选查询记录（入参 project；change add-handoff-to-implement 5.2）。
-    queries: Mutex<Vec<Option<String>>>,
-    /// 转发候选回答卷（查询即刻回这份）。
-    candidates: Mutex<Vec<AgentCandidate>>,
-    /// 转发 dispatch 记录 `{missive_id, agent_id}`（5.3：单次 dispatch 断言）。
-    forwards: Mutex<Vec<(i64, String)>>,
+    /// 转发请求记录（change `iterate-handoff-forward-dialog` D5：只发
+    /// `missive_id`，弹框/选择/投递全在书信域）。
+    forwards: Mutex<Vec<i64>>,
 }
 
 impl FakeHost {
@@ -38,8 +35,6 @@ impl FakeHost {
             snapshot: Mutex::new(None),
             closed: Mutex::new(0),
             opens: Mutex::new(Vec::new()),
-            queries: Mutex::new(Vec::new()),
-            candidates: Mutex::new(Vec::new()),
             forwards: Mutex::new(Vec::new()),
         }
     }
@@ -48,18 +43,8 @@ impl FakeHost {
         *lock(&self.snapshot) = Some(snapshot);
     }
 
-    /// 设候选回答卷（5.2：候选列表 / 空列表）。
-    fn set_candidates(&self, candidates: Vec<AgentCandidate>) {
-        *lock(&self.candidates) = candidates;
-    }
-
-    /// 收到的候选查询（project 入参）。
-    fn queries(&self) -> Vec<Option<String>> {
-        lock(&self.queries).clone()
-    }
-
-    /// 收到的转发 dispatch。
-    fn forwards(&self) -> Vec<(i64, String)> {
+    /// 收到的转发请求（missive_id 序列）。
+    fn forwards(&self) -> Vec<i64> {
         lock(&self.forwards).clone()
     }
 }
@@ -83,21 +68,9 @@ impl MissiveHost for FakeHost {
         lock(&self.opens).push(id);
     }
 
-    /// 候选查询：记入参、即刻回当前答卷（同步通道 —— 测试无需等 RPC）。
-    fn forward_candidates(
-        &self,
-        project: Option<String>,
-        _cx: &App,
-    ) -> tokio::sync::oneshot::Receiver<Result<Vec<AgentCandidate>, String>> {
-        lock(&self.queries).push(project);
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        let _ = tx.send(Ok(lock(&self.candidates).clone()));
-        rx
-    }
-
-    /// 转发 dispatch：只记账（视图不自行送达/记录）。
-    fn forward_missive(&self, missive_id: i64, agent_id: String, _cx: &mut App) {
-        lock(&self.forwards).push((missive_id, agent_id));
+    /// 转发请求：只记账（视图不查候选、不弹框、不自行送达/记录）。
+    fn request_forward(&self, missive_id: i64, _cx: &mut App) {
+        lock(&self.forwards).push(missive_id);
     }
 }
 
@@ -602,11 +575,11 @@ fn menu_items_mirror_row_action_descriptors(cx: &mut TestAppContext) {
     );
 }
 
-/// task 5.2（spec: The forward entry opens an agent selection / No available
-/// agent lists nothing）：候选 = `QueryAgents(project = H.project, idle)`
-/// 按 name 展示；**空列表无创建入口**。
+/// change `iterate-handoff-forward-dialog` 5.1（spec: The forward entry
+/// requests a forward from the missive domain）：激活 `转发` = 恰一次请求、
+/// 面板内不渲染候选/选择 popup（弹框由 dialog 模块 overlay 呈现）。
 #[gpui_kit::test]
-fn forward_entry_lists_candidates_and_empty_offers_no_creation(cx: &mut TestAppContext) {
+fn forward_entry_requests_forward_without_in_panel_popup(cx: &mut TestAppContext) {
     use gpui_kit::test::TestWindowExt;
 
     let (handle, _panel, host) = open_panel(cx, true);
@@ -615,109 +588,57 @@ fn forward_entry_lists_candidates_and_empty_offers_no_creation(cx: &mut TestAppC
         finished: Vec::new(),
         generation: 1,
     });
-    host.set_candidates(vec![
-        AgentCandidate {
-            id: "/p\u{1f}p/pi-1".into(),
-            name: "p/pi-1".into(),
-        },
-        AgentCandidate {
-            id: "/p\u{1f}p/pi-2".into(),
-            name: "p/pi-2".into(),
-        },
-    ]);
 
     open_forward_menu(cx, handle);
-    let texts = render_texts(handle, cx);
-    for expect in ["选择目标会话", "p/pi-1", "p/pi-2"] {
-        assert!(
-            texts.iter().any(|t| t.contains(expect)),
-            "候选 {expect:?} 在场: {texts:?}"
-        );
-    }
-    assert_eq!(
-        host.queries(),
-        vec![Some("project:///p".to_string())],
-        "候选查询携带书信 project（idle 在宿主侧固定 true）"
-    );
-
-    // 关栏 → 空候选再开：空列表、无创建入口。
-    cx.update_window(handle, |_, window, cx| window.click("forward-close", cx))
-        .expect("close popup");
-    cx.run_until_parked();
-    host.set_candidates(Vec::new());
-    open_forward_menu(cx, handle);
-    let texts = render_texts(handle, cx);
-    assert!(
-        texts.iter().any(|t| t.contains("没有空闲会话")),
-        "空列表就空列表: {texts:?}"
-    );
-    cx.update_window(handle, |_, window, _| {
-        assert!(
-            window.try_find("forward-popup").is_some(),
-            "空列表仍弹层"
-        );
-        assert!(
-            window.try_find("forward-create").is_none(),
-            "空列表无创建入口"
-        );
-    })
-    .expect("no creation entry");
-    assert!(
-        !texts
-            .iter()
-            .any(|t| t.contains("新建") || t.contains("创建") || t.contains("+")),
-        "无任何创建入口文案: {texts:?}"
-    );
-}
-
-/// task 5.3（spec: Selecting a candidate submits the forward / A failed
-/// forward leaves the row forwardable）：选中 = **一次** `{missive_id,
-/// agent_id}` dispatch 并收起弹层；失败后行仍 `new`、`转发` 仍可点。
-#[gpui_kit::test]
-fn selecting_a_candidate_dispatches_once_and_stays_retryable(cx: &mut TestAppContext) {
-    use gpui_kit::test::TestWindowExt;
-
-    let (handle, _panel, host) = open_panel(cx, true);
-    host.set(MissiveSnapshot {
-        missives: vec![handoff(1, "交接任务", Status::New)],
-        finished: Vec::new(),
-        generation: 1,
-    });
-    host.set_candidates(vec![AgentCandidate {
-        id: "/p\u{1f}p/pi-1".into(),
-        name: "p/pi-1".into(),
-    }]);
-
-    open_forward_menu(cx, handle);
-    cx.update_window(handle, |_, window, cx| window.click("forward-candidate-0", cx))
-        .expect("select candidate");
-    cx.run_until_parked();
-
-    assert_eq!(
-        host.forwards(),
-        vec![(1, "/p\u{1f}p/pi-1".to_string())],
-        "恰一次 dispatch（missive_id, agent_id）"
-    );
+    assert_eq!(host.forwards(), vec![1], "恰一次转发请求（只带 missive_id）");
     cx.update_window(handle, |_, window, _| {
         assert!(
             window.try_find("forward-popup").is_none(),
-            "选中即收起弹层"
+            "面板不渲染转发选择 popup"
+        );
+        assert!(
+            window.try_find("forward-candidate-0").is_none(),
+            "面板不列候选"
+        );
+        assert!(
+            window.try_find("forward-empty").is_none(),
+            "面板不渲染空候选占位"
         );
     })
-    .expect("popup closed");
-
-    // 失败后（host 快照未变 = 行仍 `new`、描述符仍在）→ `转发` 仍可点、
-    // 可再开栏重试，且不重复 dispatch。
+    .expect("no in-panel popup");
     let texts = render_texts(handle, cx);
     assert!(
         texts.iter().any(|t| t == "new"),
-        "行仍 new: {texts:?}"
+        "转发请求不自行改行状态，仍随快照显示 new: {texts:?}"
     );
+    assert!(
+        !texts
+            .iter()
+            .any(|t| t.contains("新建") || t.contains("创建")),
+        "面板无创建入口: {texts:?}"
+    );
+}
+
+/// 失败/未完成（快照未变 = 行仍 `new`）→ `转发` 仍可再次发起。
+#[gpui_kit::test]
+fn forward_request_stays_retryable_while_row_is_new(cx: &mut TestAppContext) {
+    let (handle, _panel, host) = open_panel(cx, true);
+    host.set(MissiveSnapshot {
+        missives: vec![handoff(1, "交接任务", Status::New)],
+        finished: Vec::new(),
+        generation: 1,
+    });
+
     open_forward_menu(cx, handle);
+    open_forward_menu(cx, handle);
+    assert_eq!(
+        host.forwards(),
+        vec![1, 1],
+        "行仍 new ⇒ 转发入口仍在，可再次发起请求"
+    );
     let texts = render_texts(handle, cx);
     assert!(
-        texts.iter().any(|t| t.contains("p/pi-1")),
-        "重试时候选仍在: {texts:?}"
+        texts.iter().any(|t| t == "new"),
+        "行仍显示 new: {texts:?}"
     );
-    assert_eq!(host.forwards().len(), 1, "未重复 dispatch");
 }

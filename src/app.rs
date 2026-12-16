@@ -763,14 +763,23 @@ impl TerminalApp {
     /// 命名/active 归服务; 成功回执由 pump 切 console, 失败 notice 点名,
     /// spec: Project session creation + spec delta 场景 3)。
     /// `trust` = 入口选定的启动口径（change `agent-launch-trust-menu` D4）。
-    pub fn create_agent(&mut self, root: &Path, trust: LaunchTrust, cx: &mut Context<Self>) {
+    pub fn create_agent(
+        &mut self,
+        location: agent_service::contract::SessionLocation,
+        trust: LaunchTrust,
+        cx: &mut Context<Self>,
+    ) {
         if self.domains.workspace_of(Some(cx)).workspace.is_none() {
             return; // 无工作区 (按钮本不该渲染)
         }
         // change agent-sessions-kameo-migration D3: typed 命令直达 sessions
         // VM (VM 内 ask 服务, 回执配对结构自带); fail-fast 文案与旧 submit
-        // 同位同字。
-        if self.domains.sessions.create(root.to_path_buf(), trust) {
+        // 同位同字。change `iterate-handoff-forward-dialog` 1.3: 透传归属位置。
+        if self.domains.sessions.create(
+            location.working_dir.clone(),
+            trust,
+            location,
+        ) {
             self.kick_input_drain(cx); // 快泵: 回执尽快达
         } else {
             self.domains.with_notice_mut(Some(&mut *cx), |vm| {
@@ -1749,11 +1758,11 @@ impl TerminalApp {
         self.domains.detail.open_missive(id);
     }
 
-    /// 提交一次转发（change add-handoff-to-implement 5.3：面板选中即一次
-    /// dispatch —— 送达/记录/红条全在宿主流水线，行状态随快照回来；
-    /// fire-and-forget，视图不自行送达/记录）。
-    pub fn forward_missive(&self, id: i64, agent_id: String) {
-        self.domains.forward.submit(id, agent_id);
+    /// 触发一次转发（change `iterate-handoff-forward-dialog` D4/D5：面板
+    /// `转发` 入口只向书信域发起转发请求 —— 查有效会话、弹 dialog、二次
+    /// 校验与投递记录全在 MissiveVM；行状态随快照回来）。
+    pub fn begin_forward(&self, id: i64) {
+        self.domains.missive.begin_forward(id);
     }
 
     /// 开签口排水（detail_wake 泵调用）：队列项 → `open_tab`（唯一开签
@@ -1841,8 +1850,8 @@ impl TerminalApp {
             }
             // change `agent-launch-trust-menu` 4.1: 菜单两项共用本臂, 差别只在
             // bool → `LaunchTrust` 的翻译（视图不给口径, 口径来自声明的 id）。
-            WorkspaceOverviewEvent::NewAgent(root, trusted) => self.create_agent(
-                &root,
+            WorkspaceOverviewEvent::NewAgent(location, trusted) => self.create_agent(
+                location,
                 if trusted {
                     LaunchTrust::Approve
                 } else {
@@ -2184,7 +2193,7 @@ impl TerminalApp {
         view.sessions
             .iter()
             .find(|s| s.id == id)
-            .map(|s| s.project_root.clone())
+            .map(|s| s.location.working_dir.clone())
     }
 
     /// attach 回执的挂载 + 恢复链后半 (task 3.3, design D5)。从 async
@@ -2451,7 +2460,9 @@ pub(crate) mod tests {
                     id: SessionId(1),
                     name: "foo/pi-1".into(),
                     display_name: None,
-                    project_root: PathBuf::from("/a/b/../b/"),
+                    location: agent_service::contract::SessionLocation::from_working_dir(
+                        PathBuf::from("/a/b/../b/"),
+                    ),
                     status: SessionStatus::Running,
                     busy: false,
                 },
@@ -2459,7 +2470,9 @@ pub(crate) mod tests {
                     id: SessionId(2),
                     name: "bar/pi-1".into(),
                     display_name: None,
-                    project_root: PathBuf::from("/other"),
+                    location: agent_service::contract::SessionLocation::from_working_dir(
+                        PathBuf::from("/other"),
+                    ),
                     status: SessionStatus::Exited,
                     busy: false,
                 },
@@ -2829,7 +2842,9 @@ pub(crate) mod tests {
                     id: SessionId(7),
                     name: "row-click/pi-1".to_string(),
                     display_name: None,
-                    project_root: PathBuf::from(&path),
+                    location: agent_service::contract::SessionLocation::from_working_dir(
+                        PathBuf::from(&path),
+                    ),
                     status: SessionStatus::Running,
                     busy: false,
                 }]),
@@ -7603,7 +7618,11 @@ pub(crate) mod tests {
         fs::write(bad_root.join(".rpc_bin"), "/nonexistent/pi-binary-xyz").unwrap();
         app_entity.update(cx, |app, cx| {
             app.domains.notice.notice = None;
-            app.create_agent(&bad_root, agent_service::contract::LaunchTrust::Default, cx);
+            app.create_agent(
+                agent_service::contract::SessionLocation::from_working_dir(bad_root.clone()),
+                agent_service::contract::LaunchTrust::Default,
+                cx,
+            );
         });
         wait_notice(cx, "创建会话失败");
         let len = cx.update(|cx| {
@@ -7665,7 +7684,11 @@ pub(crate) mod tests {
                 .unwrap_or(0)
         });
         app_entity.update(cx, |app, cx| {
-            app.create_agent(&ws_path, agent_service::contract::LaunchTrust::Default, cx)
+            app.create_agent(
+                agent_service::contract::SessionLocation::from_working_dir(ws_path.clone()),
+                agent_service::contract::LaunchTrust::Default,
+                cx,
+            )
         });
 
         // 既有 failed-create 通路上浮 + 点名陈旧路径
@@ -8125,7 +8148,9 @@ pub(crate) mod tests {
                 id: SessionId(42),
                 name: name.into(),
                 display_name: None,
-                project_root: root.to_path_buf(),
+                location: agent_service::contract::SessionLocation::from_working_dir(
+                    root.to_path_buf(),
+                ),
                 status,
                 busy: false,
             }]),
@@ -8438,7 +8463,9 @@ pub(crate) mod tests {
                         id: SessionId(1),
                         name: "feat/pi-1".into(),
                         display_name: None,
-                        project_root: wt_path.clone(),
+                        location: agent_service::contract::SessionLocation::from_working_dir(
+                            wt_path.clone(),
+                        ),
                         status: SessionStatus::Running,
                         busy: false,
                     },
@@ -8446,7 +8473,9 @@ pub(crate) mod tests {
                         id: SessionId(2),
                         name: "with-wt/pi-1".into(),
                         display_name: None,
-                        project_root: with_wt.clone(),
+                        location: agent_service::contract::SessionLocation::from_working_dir(
+                            with_wt.clone(),
+                        ),
                         status: SessionStatus::Running,
                         busy: false,
                     },
@@ -8596,7 +8625,7 @@ pub(crate) mod tests {
                 app.domains.sessions_view().and_then(|v| {
                     v.sessions
                         .iter()
-                        .find(|s| s.project_root == wt_dir)
+                        .find(|s| s.location.working_dir == wt_dir)
                         .map(|s| s.id)
                 })
             });
@@ -8620,7 +8649,7 @@ pub(crate) mod tests {
                 .find(|s| s.id == id)
                 .expect("新会话在投影中");
             (
-                s.project_root == wt_dir,
+                s.location.working_dir == wt_dir,
                 v.active == Some(id),
                 s.name.clone(),
             )

@@ -23,7 +23,7 @@ use super::{
 };
 use crate::contract::{ACTION_AGENT_CREATE, ACTION_AGENT_CREATE_TRUSTED, SolutionItem, TreeSnapshot};
 use crate::vm::{AgentRow, ProjectRow, SolutionRow, WsView};
-use contracts::shared::{SessionId, SessionStatus};
+use contracts::shared::{SessionId, SessionLocation, SessionStatus};
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
@@ -129,9 +129,10 @@ fn render_texts(handle: AnyWindowHandle, cx: &mut TestAppContext) -> Vec<String>
         let (handle, view, host) = open_overview(cx);
 
         let mut activate = |id: &'static str, node: &'static str| {
+            let loc = SessionLocation::from_working_dir(PathBuf::from(node));
             cx.update_window(handle, |_, window, cx| {
                 view.update(cx, |panel, cx| {
-                    panel.activate_view_action(id, std::path::Path::new(node), window, cx);
+                    panel.activate_view_action(id, &loc, window, cx);
                 })
             })
             .expect("activate view action");
@@ -139,15 +140,37 @@ fn render_texts(handle: AnyWindowHandle, cx: &mut TestAppContext) -> Vec<String>
         activate(ACTION_AGENT_CREATE, "/ws/foo");
         assert_eq!(
             lock(&host.dispatched).as_slice(),
-            &[r#"NewAgent("/ws/foo", false)"#.to_string()],
+            &[r#"NewAgent(SessionLocation { solution: None, project: "project:///ws/foo", worktree: None, working_dir: "/ws/foo" }, false)"#.to_string()],
             "plain 入口 → 事件，口径 false"
         );
         activate(ACTION_AGENT_CREATE_TRUSTED, "/ws/.balabala.worktrees/feat");
         assert_eq!(
             lock(&host.dispatched)[1..],
-            [r#"NewAgent("/ws/.balabala.worktrees/feat", true)"#.to_string()],
+            [r#"NewAgent(SessionLocation { solution: None, project: "project:///ws/.balabala.worktrees/feat", worktree: None, working_dir: "/ws/.balabala.worktrees/feat" }, true)"#.to_string()],
             "trust 入口 → 同一事件形态, 口径 true"
         );
+        // 构造点（project 根 / worktree 行）归属正确：worktree 仍归 project 根。
+        let proj_loc = super::session_location(
+            "solution://s",
+            std::path::Path::new("/ws/foo"),
+            std::path::Path::new("/ws/foo"),
+            None,
+        );
+        assert_eq!(proj_loc.solution.as_deref(), Some("solution://s"));
+        assert_eq!(proj_loc.project, "project:///ws/foo");
+        assert_eq!(proj_loc.worktree, None);
+        assert_eq!(proj_loc.working_dir, PathBuf::from("/ws/foo"));
+        let wt = PathBuf::from("/ws/.balabala.worktrees/feat");
+        let wt_loc = super::session_location(
+            "solution://s",
+            std::path::Path::new("/ws/foo"),
+            &wt,
+            Some(wt.clone()),
+        );
+        assert_eq!(wt_loc.solution.as_deref(), Some("solution://s"));
+        assert_eq!(wt_loc.project, "project:///ws/foo", "worktree 归 project 根");
+        assert_eq!(wt_loc.worktree.as_deref(), Some(wt.as_path()));
+        assert_eq!(wt_loc.working_dir, wt);
         // 未知 id：不猜口径、不发消息、不产生事件
         activate("agent.unknown", "/ws/foo");
         assert_eq!(lock(&host.dispatched).len(), 2, "未知 id 静默不响应");

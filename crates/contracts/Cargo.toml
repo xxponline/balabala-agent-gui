@@ -2,9 +2,12 @@
 name = "contracts"
 version = "0.1.0"
 edition.workspace = true
-description = "全部服务的类型化 Message 定义 (按服务分目录; 零依赖)"
+description = "全部服务的类型化 Message 定义 (按服务分目录; 仅 serde 派生依赖)"
 
 [dependencies]
+# change iterate-handoff-forward-dialog 1.1: 共享数据词汇的序列化派生
+# （仅 derive，不引入运行时依赖；为后续会话位置持久化做准备）。
+serde = { version = "1", features = ["derive"] }
 
 # add-core-logging 3.3: 采纳 workspace print 守门
 [lints]

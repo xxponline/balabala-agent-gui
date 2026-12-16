@@ -29,6 +29,8 @@
 
 
 pub mod contract;
+// change iterate-handoff-forward-dialog D3: 注入通道（自 bin answer.rs 迁入）
+pub mod inject;
 // embed-gpui-agent-terminal task 2.2: attach 配对身份 (design D4)
 pub mod pairing;
 // change fix-agent-spawn-path: spawn 环境装配 (PATH 补全; spec agent-spawn-env)

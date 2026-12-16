@@ -252,3 +252,483 @@ async fn command_send_fails_fast_when_vm_mailbox_full() {
     assert!(waited < Duration::from_millis(200), "满即失败, 不背压等待: {waited:?}");
     assert!(dom.counters().failed_sends >= 1, "投递失败计入观测口");
 }
+// ---------------- change iterate-handoff-forward-dialog 4.3: 转发编排 ----------------
+
+mod forward_orchestration {
+    use super::*;
+    use crate::contract::{
+        Actor, ActorType, CompleteReq, CreateReq, MissiveType, OpCall, OpError, Status,
+    };
+    use agent_service::contract::{
+        Create, CreateOk, LaunchTrust, SessionId, SessionInfo, SessionLocation, SessionStatus,
+        SessionView,
+    };
+    use agent_service::inject::{AnswerOutbox, FeedbackSink};
+    use agent_service::service::AgentService;
+    use agent_service::session::{LaunchOpts, Liveness, SessionFactory, SessionIo};
+    use dialog::contract::{Answer, DialogSpec, InputDecision, MessageLevel};
+    use dialog::{DialogDomain, Effect};
+    use serde_json::Value;
+    use std::sync::{Arc, Mutex};
+    use std::time::Instant;
+
+    fn temp_ws(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "missive-vm-fwd-{tag}-{}-{}",
+            std::process::id(),
+            crate::store::now_ms()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// 装内存库的服务 actor（同 `service_with_store`，独立副本供转发组用）。
+    fn service() -> ActorRef<MissiveService> {
+        let pair = mailbox::bounded::<MissiveService>(crate::service::SERVICE_MAILBOX_BOUND);
+        let prepared = PreparedActor::new(pair);
+        let me = prepared.actor_ref().clone();
+        let mut svc = MissiveService::new().with_self_ref(me.clone());
+        svc.install_store(Box::new(SqliteStore::open_in_memory().expect("memory db")));
+        let _join = prepared.spawn(svc);
+        me
+    }
+
+    async fn op_call(
+        svc: &ActorRef<MissiveService>,
+        op: ParsedRequest,
+    ) -> Result<crate::contract::MissiveSnapshot, OpError> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        svc.tell(OpCall { op, reply: tx })
+            .try_send()
+            .expect("op tell");
+        tokio::time::timeout(Duration::from_secs(5), rx)
+            .await
+            .expect("回执在截止内")
+            .expect("回执通道在")
+    }
+
+    async fn create_handoff(svc: &ActorRef<MissiveService>, project: &str) -> i64 {
+        let req = CreateReq {
+            title: "交接：转发".into(),
+            content: "# 任务\n正文".into(),
+            missive_type: MissiveType::HandoffToImplement,
+            from_session: Some(contracts::shared::composite_id(
+                std::path::Path::new("/proj"),
+                "proj/pi-1",
+            )),
+            to_session: None,
+            from: Actor {
+                kind: ActorType::Agent,
+                id: contracts::shared::composite_id(
+                    std::path::Path::new("/proj"),
+                    "proj/pi-1",
+                ),
+            },
+            to: Actor {
+                kind: ActorType::User,
+                id: "operator".into(),
+            },
+            solution: None,
+            project: Some(project.to_string()),
+            prev: None,
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match op_call(svc, ParsedRequest::Create(req.clone())).await {
+                Ok(snap) => return snap.missives.last().expect("new 可见").id,
+                Err(OpError::NoWorkspace) if Instant::now() < deadline => {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                Err(OpError::Store(reason))
+                    if reason.contains("workspace changed") && Instant::now() < deadline =>
+                {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                Err(e) => panic!("create rejected: {e}"),
+            }
+        }
+    }
+
+    async fn all_missives(svc: &ActorRef<MissiveService>) -> Vec<crate::contract::MissiveInfo> {
+        let snap = svc.ask(crate::contract::GetState).await.expect("ask");
+        let mut all = snap.missives;
+        all.extend(snap.finished);
+        all
+    }
+
+    async fn handoff_of(
+        svc: &ActorRef<MissiveService>,
+        id: i64,
+    ) -> crate::contract::MissiveInfo {
+        all_missives(svc)
+            .await
+            .into_iter()
+            .find(|m| m.id == id)
+            .expect("交接在")
+    }
+
+    struct RecordingSink(Mutex<Vec<Value>>);
+
+    impl RecordingSink {
+        fn handle() -> Arc<Self> {
+            Arc::new(RecordingSink(Mutex::new(Vec::new())))
+        }
+        fn payloads(&self) -> Vec<Value> {
+            self.0.lock().expect("sink").clone()
+        }
+    }
+
+    impl FeedbackSink for RecordingSink {
+        fn deliver(&self, payload: Value) -> Result<(), String> {
+            self.0.lock().expect("sink").push(payload);
+            Ok(())
+        }
+    }
+
+    struct StubSession;
+
+    impl SessionIo for StubSession {
+        fn liveness(&self) -> Liveness {
+            Liveness {
+                process_alive: true,
+                saw_event: true,
+                closed: false,
+            }
+        }
+        fn shutdown(&mut self) {}
+        fn idle(&self) -> Option<bool> {
+            Some(true)
+        }
+        fn busy(&self) -> bool {
+            false
+        }
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    /// 起带桩会话工厂的 agent 服务（可在指定 root 建会话）。
+    fn spawn_agent() -> ActorRef<AgentService> {
+        let factory: SessionFactory = Arc::new(|_name, _opts: LaunchOpts| {
+            Ok(Box::new(StubSession) as Box<dyn SessionIo>)
+        });
+        agent_service::service::spawn_service_with(
+            &tokio::runtime::Handle::current(),
+            || {},
+            factory,
+            None,
+        )
+        .expect("spawn agent")
+    }
+
+    async fn create_session(agent: &ActorRef<AgentService>, root: &str) -> SessionId {
+        let CreateOk(id) = agent
+            .ask(Create {
+                root: PathBuf::from(root),
+                trust: LaunchTrust::Default,
+                location: SessionLocation::from_working_dir(PathBuf::from(root)),
+            })
+            .await
+            .expect("create ask");
+        id
+    }
+
+    async fn push_target_projection(sessions: &SessionsDomain, root: &str, name: &str) {
+        assert!(
+            sessions.push_projection(SessionView {
+                sessions: Arc::from(vec![SessionInfo {
+                    id: SessionId(1),
+                    name: name.to_string(),
+                    display_name: None,
+                    location: SessionLocation::from_working_dir(PathBuf::from(root)),
+                    status: SessionStatus::Running,
+                    busy: false,
+                }]),
+                active: None,
+            }),
+            "投影投递必达"
+        );
+        assert!(
+            wait_until(|| sessions.snapshot().sessions_view.is_some(), 5).await,
+            "投影落地"
+        );
+    }
+
+    async fn wait_dialog_open(dialog: &DialogDomain) -> (dialog::DialogId, DialogSpec) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            for e in dialog.take_effects() {
+                if let Effect::Open { id, spec } = e {
+                    return (id, spec);
+                }
+            }
+            assert!(Instant::now() < deadline, "开框效果未达");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    struct Rig {
+        dir: PathBuf,
+        svc: ActorRef<MissiveService>,
+        dialog: DialogDomain,
+        dom: MissiveDomain,
+    }
+
+    async fn rig(
+        tag: &str,
+        agent: Option<ActorRef<AgentService>>,
+        sessions: Option<SessionsDomain>,
+        outbox: Option<AnswerOutbox>,
+    ) -> Rig {
+        let dir = temp_ws(tag);
+        let svc = service();
+        let dialog = DialogDomain::spawn(&tokio::runtime::Handle::current());
+        let outbox = outbox.unwrap_or_default();
+        let dom = MissiveDomain::spawn_with_deps(
+            Some(svc.clone()),
+            MissiveVmDeps {
+                agent,
+                sessions,
+                outbox: Some(outbox.clone()),
+                dialog: Some(dialog.vm()),
+            },
+        );
+        assert!(dom.bind_workspace(dir.clone()), "绑定工作区命令受理");
+        assert!(
+            wait_until(|| dom.view().is_some(), 5).await,
+            "绑定后 VM 视图镜像就绪"
+        );
+        let _ = &outbox;
+        Rig { dir, svc, dialog, dom }
+    }
+
+    async fn wait_view_has(dom: &MissiveDomain, id: i64) {
+        assert!(
+            wait_until(
+                || dom
+                    .view()
+                    .is_some_and(|v| v.missives.iter().any(|m| m.id == id)),
+                5
+            )
+            .await,
+            "VM 镜像应收到的书信"
+        );
+    }
+
+    fn composite_proj(name: &str) -> String {
+        contracts::shared::composite_id(std::path::Path::new("/proj"), name)
+    }
+
+    /// 无有效会话 → Info 级 messagebox（无反馈），missive 保持 new。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn forward_without_idle_sessions_opens_info_notice() {
+        let agent = spawn_agent();
+        let sessions = SessionsDomain::spawn(None);
+        let rig = rig("info", Some(agent), Some(sessions), None).await;
+        let id = create_handoff(&rig.svc, "project:///proj").await;
+        wait_view_has(&rig.dom, id).await;
+
+        assert!(rig.dom.begin_forward(id), "触发受理");
+        let (dlg, spec) = wait_dialog_open(&rig.dialog).await;
+        match spec {
+            DialogSpec::Notice { level, .. } => {
+                assert_eq!(level, MessageLevel::Info, "空列表 → Info 提示");
+            }
+            other => panic!("应弹 Info 通知框: {other:?}"),
+        }
+        assert!(!spec.needs_feedback(), "通知框无反馈");
+        rig.dialog.cancel(dlg);
+        assert_eq!(handoff_of(&rig.svc, id).await.status, Status::New);
+        let _ = std::fs::remove_dir_all(&rig.dir);
+    }
+
+    /// 查询失败（agent 缺位/不可达）→ Error 级 messagebox。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn forward_query_failure_opens_error_notice() {
+        let rig = rig("err", None, None, None).await;
+        let id = create_handoff(&rig.svc, "project:///proj").await;
+        wait_view_has(&rig.dom, id).await;
+
+        assert!(rig.dom.begin_forward(id));
+        let (_dlg, spec) = wait_dialog_open(&rig.dialog).await;
+        match spec {
+            DialogSpec::Notice { level, .. } => {
+                assert_eq!(level, MessageLevel::Error, "查询失败 → Error 提示");
+            }
+            other => panic!("应弹 Error 通知框: {other:?}"),
+        }
+        assert_eq!(handoff_of(&rig.svc, id).await.status, Status::New);
+        let _ = std::fs::remove_dir_all(&rig.dir);
+    }
+
+    /// 有有效会话 → 单选 dialog（选项 = 显示名 + 隐藏复合身份）；确认 →
+    /// 注入并记录（to 目标、PhaseDone）。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn forward_select_confirm_delivers_and_records() {
+        let agent = spawn_agent();
+        let _s1 = create_session(&agent, "/proj").await;
+        let _s2 = create_session(&agent, "/proj").await;
+        let _other = create_session(&agent, "/other").await;
+        let sessions = SessionsDomain::spawn(None);
+        push_target_projection(&sessions, "/proj", "proj/pi-1").await;
+        let outbox = AnswerOutbox::new();
+        let sink = RecordingSink::handle();
+        outbox.register(composite_proj("proj/pi-1"), sink.clone());
+        let rig = rig("confirm", Some(agent), Some(sessions), Some(outbox)).await;
+        let id = create_handoff(&rig.svc, "project:///proj").await;
+        wait_view_has(&rig.dom, id).await;
+
+        assert!(rig.dom.begin_forward(id));
+        let (dlg, spec) = wait_dialog_open(&rig.dialog).await;
+        match spec {
+            DialogSpec::Select { options, .. } => {
+                let labels: Vec<&str> = options.iter().map(|o| o.label.as_str()).collect();
+                let ids: Vec<&str> = options.iter().map(|o| o.id.as_str()).collect();
+                assert_eq!(labels.len(), 2, "只列本项目 idle 会话: {labels:?}");
+                assert!(labels.contains(&"proj/pi-1") && labels.contains(&"proj/pi-2"));
+                assert!(ids.contains(&composite_proj("proj/pi-1").as_str()));
+                assert!(!ids.iter().any(|i| i.contains("/other")), "他 project 不列");
+            }
+            other => panic!("应弹单选 dialog: {other:?}"),
+        }
+
+        assert!(rig.dialog.answer(
+            dlg,
+            Answer::Select {
+                decision: InputDecision::Confirm,
+                id: Some(composite_proj("proj/pi-1")),
+            }
+        ));
+        assert!(
+            wait_until(
+                || sink.payloads().len() == 1 && {
+                    // 记录由服务快照体现，下方再读
+                    true
+                },
+                5
+            )
+            .await,
+            "注入应发生"
+        );
+        assert_eq!(
+            sink.payloads()[0],
+            crate::forward::handoff_payload(id, "# 任务\n正文"),
+            "载荷逐字"
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let h = handoff_of(&rig.svc, id).await;
+            if h.status == Status::PhaseDone && h.to.id == composite_proj("proj/pi-1") {
+                break;
+            }
+            assert!(Instant::now() < deadline, "记录应收敛: {h:?}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let _ = std::fs::remove_dir_all(&rig.dir);
+    }
+
+    /// 取消（{Cancel, None}，同超时默认反馈）→ 零动作。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn forward_select_cancel_changes_nothing() {
+        let agent = spawn_agent();
+        let _s1 = create_session(&agent, "/proj").await;
+        let sessions = SessionsDomain::spawn(None);
+        push_target_projection(&sessions, "/proj", "proj/pi-1").await;
+        let outbox = AnswerOutbox::new();
+        let sink = RecordingSink::handle();
+        outbox.register(composite_proj("proj/pi-1"), sink.clone());
+        let rig = rig("cancel", Some(agent), Some(sessions), Some(outbox)).await;
+        let id = create_handoff(&rig.svc, "project:///proj").await;
+        wait_view_has(&rig.dom, id).await;
+
+        rig.dom.begin_forward(id);
+        let (dlg, _spec) = wait_dialog_open(&rig.dialog).await;
+        assert!(rig.dialog.answer(
+            dlg,
+            Answer::Select {
+                decision: InputDecision::Cancel,
+                id: None,
+            }
+        ));
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert!(sink.payloads().is_empty(), "取消不注入");
+        let h = handoff_of(&rig.svc, id).await;
+        assert_eq!(h.status, Status::New, "取消不改状态");
+        assert_eq!(h.to.id, "operator", "取消不改收件人");
+        let _ = std::fs::remove_dir_all(&rig.dir);
+    }
+
+    /// 确认后 missive 已非 new → 零动作（不注入、不改收件人）。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn forward_confirm_when_missive_not_new_changes_nothing() {
+        let agent = spawn_agent();
+        let _s1 = create_session(&agent, "/proj").await;
+        let sessions = SessionsDomain::spawn(None);
+        push_target_projection(&sessions, "/proj", "proj/pi-1").await;
+        let outbox = AnswerOutbox::new();
+        let sink = RecordingSink::handle();
+        outbox.register(composite_proj("proj/pi-1"), sink.clone());
+        let rig = rig("notnew", Some(agent), Some(sessions), Some(outbox)).await;
+        let id = create_handoff(&rig.svc, "project:///proj").await;
+        wait_view_has(&rig.dom, id).await;
+
+        rig.dom.begin_forward(id);
+        let (dlg, _spec) = wait_dialog_open(&rig.dialog).await;
+        // 确认前把书信完成（离开 new）
+        op_call(
+            &rig.svc,
+            ParsedRequest::Complete(CompleteReq { id }),
+        )
+        .await
+        .expect("complete");
+        let before = handoff_of(&rig.svc, id).await;
+        assert_eq!(before.status, Status::PhaseDone);
+
+        assert!(rig.dialog.answer(
+            dlg,
+            Answer::Select {
+                decision: InputDecision::Confirm,
+                id: Some(composite_proj("proj/pi-1")),
+            }
+        ));
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(sink.payloads().is_empty(), "非 new 不注入");
+        let after = handoff_of(&rig.svc, id).await;
+        assert_eq!(after.to, before.to, "收件人不变");
+        assert_eq!(after.status, Status::PhaseDone, "状态不变");
+        let _ = std::fs::remove_dir_all(&rig.dir);
+    }
+
+    /// 陈旧回执（id 对不上任何在途弹框）→ 丢弃，零动作。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn forward_stale_receipt_is_dropped() {
+        let agent = spawn_agent();
+        let _s1 = create_session(&agent, "/proj").await;
+        let sessions = SessionsDomain::spawn(None);
+        push_target_projection(&sessions, "/proj", "proj/pi-1").await;
+        let outbox = AnswerOutbox::new();
+        let sink = RecordingSink::handle();
+        outbox.register(composite_proj("proj/pi-1"), sink.clone());
+        let rig = rig("stale", Some(agent), Some(sessions), Some(outbox)).await;
+        let id = create_handoff(&rig.svc, "project:///proj").await;
+        wait_view_has(&rig.dom, id).await;
+
+        rig.dom.begin_forward(id);
+        let (dlg, _spec) = wait_dialog_open(&rig.dialog).await;
+        // 先人工关闭在途弹框（DialogVM 出队），再发迟到确认回执
+        rig.dialog.cancel(dlg);
+        let stale = dialog::DialogId(dlg.0 + 1000);
+        assert!(rig.dialog.answer(
+            stale,
+            Answer::Select {
+                decision: InputDecision::Confirm,
+                id: Some(composite_proj("proj/pi-1")),
+            }
+        ));
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert!(sink.payloads().is_empty(), "陈旧回执不触发转发");
+        assert_eq!(handoff_of(&rig.svc, id).await.status, Status::New);
+        let _ = std::fs::remove_dir_all(&rig.dir);
+    }
+}

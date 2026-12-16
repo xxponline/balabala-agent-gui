@@ -7,8 +7,8 @@
 //!
 //! | 词汇 | 方向 | 形态 |
 //! |---|---|---|
-//! | [`DialogSpec`] `Confirm\|Input\|Notice` | 发起 → VM → GUI | 弹框规格（含预填文本 / 确认框默认值） |
-//! | [`Answer`] `Confirm\|Input` | 载荷 | 答复值（输入框带判决位与可选文本） |
+//! | [`DialogSpec`] `Confirm\|Input\|Select\|Notice` | 发起 → VM → GUI | 弹框规格（含预填文本 / 确认框默认值 / 单选项 / 通知级别） |
+//! | [`Answer`] `Confirm\|Input\|Select` | 载荷 | 答复值（输入框带判决位与可选文本；单选框带判决位与隐藏标识） |
 //! | [`Feedback`] `{id, answer}` | GUI → VM（人答）**与** VM → 发起方（回执），**双向同型** | 点名弹框的答复 |
 //! | [`DialogId`] | 全链路 | 进程级唯一弹框标识 |
 //! | [`Show`] / [`Cancel`] | 发起方/GUI → VM | 发起 / 撤销（无回执） |
@@ -49,11 +49,42 @@ impl std::fmt::Display for DialogId {
 
 // ---------- 规格与答复 ----------
 
+/// 通知框的消息级别（change `iterate-handoff-forward-dialog` 2.1）：
+/// 供呈现面区分信息 / 警告 / 错误；不改变无回执、无超时钟语义。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MessageLevel {
+    Info,
+    Warning,
+    Error,
+}
+
+impl MessageLevel {
+    /// 级别的词面（呈现与测试读口）：`info` / `warning` / `error`。
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            MessageLevel::Info => "info",
+            MessageLevel::Warning => "warning",
+            MessageLevel::Error => "error",
+        }
+    }
+}
+
+/// 单选弹框的选项（change `iterate-handoff-forward-dialog` 2.1）：
+/// `label` 展示、`id` 隐藏并随确认回执返回。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DialogOption {
+    /// 不显示的标识（发起方对账/业务寻址用）。
+    pub id: String,
+    /// 呈现给用户的展示文本。
+    pub label: String,
+}
+
 /// 弹框规格（呈现词汇；`Notice` = 无需反馈的通知框）。
 ///
 /// **默认反馈分散在两处**：`Confirm.default` 是发起时指定的布尔值（取消/
 /// 超时的回执值）；`Input.prefill` 只是输入框的初始文本，**不是**回执值 ——
-/// 输入框的默认反馈结构固定为 `{Cancel, None}`（见 [`DialogSpec::default_answer`]）。
+/// 输入框的默认反馈结构固定为 `{Cancel, None}`；单选框的默认反馈固定为
+/// `{Cancel, None}`（见 [`DialogSpec::default_answer`]）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DialogSpec {
     /// 确认框：明确的确认/取消两键（design D6：结构上保证必须给答案）。
@@ -70,8 +101,21 @@ pub enum DialogSpec {
         /// 输入框初始预填文本（仅呈现用，不作回执值）。
         prefill: String,
     },
-    /// 通知框：无回执、无超时钟（spec: 通知框无回执），dismiss 即出队。
-    Notice { title: String, message: String },
+    /// 单选框（change `iterate-handoff-forward-dialog` 2.1）：一列单选项
+    /// （展示 label、隐藏 id），底部确认/取消；确认 = `{Confirm, Some(id)}`
+    /// （未选中时确认不生效），取消/关闭/超时 = `{Cancel, None}`。
+    Select {
+        title: String,
+        message: String,
+        options: Vec<DialogOption>,
+    },
+    /// 通知框：带消息级别，无回执、无超时钟（spec: 通知框无回执），
+    /// dismiss 即出队。
+    Notice {
+        level: MessageLevel,
+        title: String,
+        message: String,
+    },
 }
 
 impl DialogSpec {
@@ -80,6 +124,7 @@ impl DialogSpec {
         match self {
             DialogSpec::Confirm { title, .. }
             | DialogSpec::Input { title, .. }
+            | DialogSpec::Select { title, .. }
             | DialogSpec::Notice { title, .. } => title,
         }
     }
@@ -89,7 +134,24 @@ impl DialogSpec {
         match self {
             DialogSpec::Confirm { message, .. }
             | DialogSpec::Input { message, .. }
+            | DialogSpec::Select { message, .. }
             | DialogSpec::Notice { message, .. } => message,
+        }
+    }
+
+    /// 通知框消息级别（非通知框 = `None`）。
+    pub fn level(&self) -> Option<MessageLevel> {
+        match self {
+            DialogSpec::Notice { level, .. } => Some(*level),
+            _ => None,
+        }
+    }
+
+    /// 单选框选项（非单选框 = `None`）。
+    pub fn options(&self) -> Option<&[DialogOption]> {
+        match self {
+            DialogSpec::Select { options, .. } => Some(options),
+            _ => None,
         }
     }
 
@@ -101,13 +163,18 @@ impl DialogSpec {
     /// 该框型的默认反馈（`Notice` = `None`）。
     ///
     /// 超时兜底与"取消/X"都走它 —— 两者对发起方不可区分（spec）。确认框取
-    /// 发起时指定的布尔值；输入框固定 `{Cancel, None}`（`prefill` 不是回执值）。
+    /// 发起时指定的布尔值；输入框与单选框固定 `{Cancel, None}`（`prefill`
+    /// 不是回执值）。
     pub fn default_answer(&self) -> Option<Answer> {
         match self {
             DialogSpec::Confirm { default, .. } => Some(Answer::Confirm(*default)),
             DialogSpec::Input { .. } => Some(Answer::Input {
                 decision: InputDecision::Cancel,
                 value: None,
+            }),
+            DialogSpec::Select { .. } => Some(Answer::Select {
+                decision: InputDecision::Cancel,
+                id: None,
             }),
             DialogSpec::Notice { .. } => None,
         }
@@ -123,7 +190,7 @@ pub enum InputDecision {
     Cancel,
 }
 
-/// 答复值（design D10：`Answer(Confirm|Input)`）。
+/// 答复值（design D10：`Answer(Confirm|Input|Select)`）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Answer {
     /// 确认框答复。
@@ -132,6 +199,12 @@ pub enum Answer {
     Input {
         decision: InputDecision,
         value: Option<String>,
+    },
+    /// 单选框答复（change `iterate-handoff-forward-dialog` 2.1）：判决位 +
+    /// 选中项的隐藏标识（确认必带 `Some(id)`；取消/超时 = `{Cancel, None}`）。
+    Select {
+        decision: InputDecision,
+        id: Option<String>,
     },
 }
 
@@ -227,14 +300,30 @@ mod tests {
             message: "m".into(),
             prefill: "orig".into(),
         };
+        let select = DialogSpec::Select {
+            title: "t".into(),
+            message: "m".into(),
+            options: vec![DialogOption {
+                id: "hidden-1".into(),
+                label: "选项一".into(),
+            }],
+        };
         let notice = DialogSpec::Notice {
+            level: MessageLevel::Info,
             title: "t".into(),
             message: "m".into(),
         };
 
-        // 三型齐备: needs_feedback 只有 Notice 为否。
-        assert!(confirm.needs_feedback() && input.needs_feedback());
+        // 四型齐备: needs_feedback 只有 Notice 为否。
+        assert!(confirm.needs_feedback() && input.needs_feedback() && select.needs_feedback());
         assert!(!notice.needs_feedback(), "通知框无回执无超时");
+        assert_eq!(notice.level(), Some(MessageLevel::Info), "通知级别读口");
+        assert_eq!(confirm.level(), None);
+        assert_eq!(
+            select.options().map(|o| o[0].label.as_str()),
+            Some("选项一"),
+            "单选项读口"
+        );
 
         // 默认反馈: 确认框取发起时指定; 输入框固定 {Cancel, None}（prefill 不是回执值）；通知框无。
         assert_eq!(confirm.default_answer(), Some(Answer::Confirm(false)));
@@ -246,9 +335,17 @@ mod tests {
             }),
             "输入框默认反馈是 {{取消, 无文本}}，不回传预填文本 prefill"
         );
+        assert_eq!(
+            select.default_answer(),
+            Some(Answer::Select {
+                decision: InputDecision::Cancel,
+                id: None,
+            }),
+            "单选框默认反馈是 {{取消, 无标识}}"
+        );
         assert_eq!(notice.default_answer(), None, "通知框无默认值");
 
-        // Answer 穷举 (Confirm|Input) —— 加变体在此编译失败；判决位两态。
+        // Answer 穷举 (Confirm|Input|Select) —— 加变体在此编译失败；判决位两态。
         let answers = [
             Answer::Confirm(true),
             Answer::Input {
@@ -259,10 +356,18 @@ mod tests {
                 decision: InputDecision::Cancel,
                 value: None,
             },
+            Answer::Select {
+                decision: InputDecision::Confirm,
+                id: Some("hidden-1".into()),
+            },
+            Answer::Select {
+                decision: InputDecision::Cancel,
+                id: None,
+            },
         ];
         for a in answers {
             match a {
-                Answer::Confirm(_) | Answer::Input { .. } => {}
+                Answer::Confirm(_) | Answer::Input { .. } | Answer::Select { .. } => {}
             }
         }
         for d in [InputDecision::Confirm, InputDecision::Cancel] {
@@ -274,6 +379,9 @@ mod tests {
         // 规格取词面 (GUI 渲染读口)。
         assert_eq!(confirm.title(), "t");
         assert_eq!(input.message(), "m");
+        assert_eq!(select.title(), "t");
+        assert_eq!(select.message(), "m");
+        assert_eq!(notice.level(), Some(MessageLevel::Info));
 
         // Effect 穷举 (Open|Close) —— 加变体在此编译失败。
         let effects = [

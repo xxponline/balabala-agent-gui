@@ -146,7 +146,7 @@ fn agent_rows_for(sessions: Option<&SessionView>, root: &Path) -> Vec<AgentRow> 
         .map(|v| {
             v.sessions
                 .iter()
-                .filter(|s| s.project_root == root)
+                .filter(|s| s.working_dir() == root)
                 .map(|s| AgentRow {
                     id: s.id,
                     name: s.label().to_string(),
@@ -1268,7 +1268,7 @@ mod tests {
 
     use super::*;
     use crate::contract::{ActionInvoke, GitOpFinished, ProjectDesc, RepoState, RepoStatus};
-    use contracts::shared::{SessionId, SessionInfo, SessionStatus, SessionView};
+    use contracts::shared::{SessionId, SessionInfo, SessionLocation, SessionStatus, SessionView};
 
     fn temp_ws(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("ws-vm-{name}-{}", std::process::id()));
@@ -1310,7 +1310,7 @@ mod tests {
             id: SessionId(id),
             name: name.into(),
             display_name: None,
-            project_root: root.to_path_buf(),
+            location: SessionLocation::from_working_dir(root.to_path_buf()),
             status: SessionStatus::Running,
             busy: false,
         }
@@ -1407,7 +1407,7 @@ mod tests {
                 id: SessionId(1),
                 name: "foo/pi-1".into(),
                 display_name: None,
-                project_root: proj.to_path_buf(),
+                location: SessionLocation::from_working_dir(proj.to_path_buf()),
                 status: SessionStatus::Running,
                 busy: true,
             }]),

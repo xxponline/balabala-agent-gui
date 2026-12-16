@@ -21,30 +21,6 @@ use gpui_kit::*;
 
 use crate::contract::{ACTION_FORWARD, MissiveInfo, MissiveSnapshot, Status};
 
-/// 转发候选（面板词汇；生产由 `agent_service::contract::AgentInfo` 适配 ——
-/// 面板 crate 不认识 agent 服务类型）。`id` = 复合身份（dispatch 锚），
-/// `name` = 展示名（选择栏按它列出）。
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AgentCandidate {
-    /// 复合身份（与书信 `from.id` 同串）。
-    pub id: String,
-    /// 展示名。
-    pub name: String,
-}
-
-/// 转发选择栏（change add-handoff-to-implement 5.2/5.3）：`转发` 激活
-/// 弹出，候选 = `QueryAgents(project, idle)` 回填；**空列表就空列表 ——
-/// 无创建入口**（exploration 决议 #13）。
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ForwardPopup {
-    /// 目标交接书信（dispatch 锚）。
-    pub missive_id: i64,
-    /// 候选（按 name 展示；查询回填前为空）。
-    pub candidates: Vec<AgentCandidate>,
-    /// 查询在途（首帧 loading 文案）。
-    pub loading: bool,
-}
-
 /// 面板 → GUI 宿主的**窄缝**（形态对齐 `AssetHost` / `LuaHost`）：
 /// 面板只表达语义，不触 `TerminalApp` 类型 —— 因此可以住在库 crate 里。
 pub trait MissiveHost: Send + Sync + 'static {
@@ -64,19 +40,10 @@ pub trait MissiveHost: Send + Sync + 'static {
     /// 面板只表达语义，经 app 漏斗转达 detail 域）。
     fn open_missive(&self, id: i64, cx: &mut App);
 
-    /// 转发候选查询（change add-handoff-to-implement 5.2）：
-    /// `QueryAgents(project = 书信 project, idle)` 的**异步回执** ——
-    /// 候选按 name 展示；空列表 = 无可用会话（无创建入口）。
-    /// 生产走服务 typed ask，测试桩即刻回。
-    fn forward_candidates(
-        &self,
-        project: Option<String>,
-        cx: &App,
-    ) -> tokio::sync::oneshot::Receiver<Result<Vec<AgentCandidate>, String>>;
-
-    /// 提交一次转发（5.3：`{missive_id, agent_id}` 一次 dispatch ——
-    /// 视图**不自行送达/记录**，行状态随快照回来）。
-    fn forward_missive(&self, missive_id: i64, agent_id: String, cx: &mut App);
+    /// 触发一次转发（change `iterate-handoff-forward-dialog` D5）：`转发`
+    /// 入口只向书信域发起请求；视图不查候选、不弹框、不自行送达/记录 ——
+    /// 选择/提示框由 dialog 模块 overlay 呈现，行状态随快照回来。
+    fn request_forward(&self, missive_id: i64, cx: &mut App);
 }
 
 /// 右槽书信面板实体。
@@ -93,11 +60,6 @@ pub struct MissivesPanel {
     /// 视图本地状态：默认关闭（行动面优先）；这是**可见性模式**，不是按
     /// solution/project/sender 的过滤（spec: no filtering）。
     pub show_finished: bool,
-    /// 转发选择栏（`None` = 未开；开合全在视图，spec: the forward entry
-    /// opens an agent selection）。
-    pub forward: Option<ForwardPopup>,
-    /// 候选查询任务（gpui `Task` drop 即取消 —— 开新栏前先接旧的）。
-    forward_task: Option<Task<()>>,
 }
 
 impl MissivesPanel {
@@ -109,52 +71,7 @@ impl MissivesPanel {
             last_generation: None,
             view_pulls: 0,
             show_finished: false,
-            forward: None,
-            forward_task: None,
         }
-    }
-
-    /// 打开转发选择栏（`转发` 菜单项激活；spec: Activating 转发 SHALL open
-    /// a selection popup）：候选经宿主 `QueryAgents` 异步回填 —— 面板自己
-    /// 不查服务、不送达、不记录。
-    pub fn open_forward(&mut self, missive_id: i64, cx: &mut Context<Self>) {
-        let project = self.snapshot(cx).and_then(|snap| {
-            snap.missives
-                .iter()
-                .chain(snap.finished.iter())
-                .find(|m| m.id == missive_id)
-                .and_then(|m| m.project.clone())
-        });
-        self.forward = Some(ForwardPopup {
-            missive_id,
-            candidates: Vec::new(),
-            loading: true,
-        });
-        let rx = self.host.forward_candidates(project, cx);
-        self.forward_task = Some(cx.spawn(async move |this, cx: &mut AsyncApp| {
-            let result = rx
-                .await
-                .unwrap_or_else(|_| Err("候选查询中断".to_string()))
-                .unwrap_or_default();
-            let _ = this.update(cx, |panel, cx| {
-                // 只回填仍开着的同一栏（换栏/关栏即弃旧回执）。
-                if let Some(popup) = panel.forward.as_mut()
-                    && popup.missive_id == missive_id
-                {
-                    popup.candidates = result;
-                    popup.loading = false;
-                }
-                cx.notify();
-            });
-        }));
-        cx.notify();
-    }
-
-    /// 收起转发选择栏（选中即 dispatch 后调用；也用于显式关闭）。
-    pub fn close_forward(&mut self, cx: &mut Context<Self>) {
-        self.forward = None;
-        self.forward_task = None;
-        cx.notify();
     }
 
     /// 切换"显示已完成"（header 按钮与测试共用缝）。
@@ -229,7 +146,6 @@ impl Render for MissivesPanel {
         // 渲染路径惰性补同步（隐藏期间错过的失效在重开时补齐）。
         self.sync_generation(cx);
         let host_refocus = self.host.clone();
-        let weak_self = cx.weak_entity();
         let snapshot = self.snapshot(cx).unwrap_or_default();
         let muted = cx.theme().muted_foreground;
         let danger = cx.theme().danger;
@@ -265,7 +181,7 @@ impl Render for MissivesPanel {
                         .iter()
                         .map(|missive| {
                             let host = host_rows.clone();
-                            missive_row(missive, muted, accent, host, missive.id, weak_self.clone())
+                            missive_row(missive, muted, accent, host, missive.id)
                         })
                         .collect()
                 };
@@ -290,7 +206,7 @@ impl Render for MissivesPanel {
                             .iter()
                             .map(|missive| {
                                 let host = host_rows.clone();
-                                missive_row(missive, muted, accent, host, missive.id, weak_self.clone())
+                                missive_row(missive, muted, accent, host, missive.id)
                             })
                             .collect::<Vec<_>>()
                     });
@@ -308,8 +224,7 @@ impl Render for MissivesPanel {
                     .into_any_element()
             };
 
-        let forward = self.forward.clone();
-        let host_forward = self.host.clone();
+
         div()
             .id("missives-root")
             .test_support()
@@ -402,13 +317,6 @@ impl Render for MissivesPanel {
                     ),
             )
             .child(body)
-            // 转发选择栏（spec: The forward entry opens an agent selection）：
-            // 叠层渲染；选中即 dispatch、关闭即收（行状态随快照回来）。
-            .children(
-                forward
-                    .as_ref()
-                    .map(|popup| forward_popup(popup, host_forward, weak_self.clone(), cx)),
-            )
     }
 }
 
@@ -425,7 +333,6 @@ fn missive_row(
     accent: gpui_kit::Hsla,
     host: Arc<dyn MissiveHost>,
     id: i64,
-    weak: WeakEntity<MissivesPanel>,
 ) -> AnyElement {
     let status_color = match missive.status {
         Status::New => accent,
@@ -442,8 +349,8 @@ fn missive_row(
     };
     // 右键菜单：从行携带的描述符同步构建 —— 零往返，label 归服务（D6）。
     // 描述符随快照下传 ⇒ 闭包只持有自己的 clone；`打开` 是 view-executed
-    // （点击不发服务操作），`转发` 同样 view-executed —— 激活只开面板内
-    // 的选择栏（spec: menu items come from the descriptors）。
+    // （点击不发服务操作），`转发` 同样 view-executed —— 只向书信域发起
+    // 转发请求（弹框/校验/投递在域内；change iterate-handoff-forward-dialog）。
     let actions = missive.actions.clone();
     div()
         .id(format!("missive-row-{}", missive.id))
@@ -462,15 +369,14 @@ fn missive_row(
             for desc in actions.iter() {
                 // 点击闭包拿自己的 clone（同 workspace 行形态）。
                 let host = host.clone();
-                let weak = weak.clone();
                 let open_id = id;
                 let label = desc.label.clone();
                 let is_forward = desc.id == ACTION_FORWARD;
                 menu = menu.item(
                     PopupMenuItem::new(label).on_click(move |_event, _window, cx| {
                         if is_forward {
-                            // `转发`：开选择栏（候选查询在面板内异步跑）。
-                            let _ = weak.update(cx, |panel, cx| panel.open_forward(open_id, cx));
+                            // `转发`：只向书信域发起请求（弹框/校验/投递在域内）。
+                            host.request_forward(open_id, cx);
                         } else {
                             host.open_missive(open_id, cx);
                         }
@@ -511,111 +417,6 @@ fn missive_row(
                 .text_color(muted)
                 .child(format!("{} → {}", missive.from.id, missive.to.id))
                 .test_text(format!("{} → {}", missive.from.id, missive.to.id)),
-        )
-        .into_any_element()
-}
-
-/// 转发选择栏（change add-handoff-to-implement 5.2/5.3）：按 `name` 列
-/// 候选（宿主 `QueryAgents` 异步回填）；**空列表就空列表 —— 无创建入口**
-/// （exploration 决议 #13）。选中 = 一次 `{missive_id, agent_id}` dispatch
-/// 并收起（spec: The view SHALL NOT deliver or record by itself —— 行状态
-/// 随快照回来）。
-fn forward_popup(
-    popup: &ForwardPopup,
-    host: Arc<dyn MissiveHost>,
-    weak: WeakEntity<MissivesPanel>,
-    cx: &mut Context<MissivesPanel>,
-) -> AnyElement {
-    let missive_id = popup.missive_id;
-    let mut items: Vec<AnyElement> = Vec::new();
-    if popup.loading {
-        items.push(
-            div()
-                .id("forward-loading")
-                .test_support()
-                .px_3()
-                .py_1()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child("查询中…")
-                .test_text("查询中…")
-                .into_any_element(),
-        );
-    }
-    for (ix, candidate) in popup.candidates.iter().enumerate() {
-        let host = host.clone();
-        let weak = weak.clone();
-        let agent_id = candidate.id.clone();
-        let name = candidate.name.clone();
-        items.push(
-            div()
-                .id(format!("forward-candidate-{ix}"))
-                .test_support()
-                .w_full()
-                .px_3()
-                .py_1()
-                .text_sm()
-                .cursor_pointer()
-                .child(name.clone())
-                .test_text(name)
-                .on_click(move |_event, _window, cx: &mut App| {
-                    // 一次 dispatch（spec: Selection dispatches one forward）。
-                    host.forward_missive(missive_id, agent_id.clone(), cx);
-                    let _ = weak.update(cx, |panel, cx| panel.close_forward(cx));
-                })
-                .into_any_element(),
-        );
-    }
-    if !popup.loading && popup.candidates.is_empty() {
-        items.push(
-            div()
-                .id("forward-empty")
-                .test_support()
-                .px_3()
-                .py_1()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child("没有空闲会话")
-                .test_text("没有空闲会话")
-                .into_any_element(),
-        );
-    }
-    let weak_close = weak.clone();
-    div()
-        .id("forward-popup")
-        .test_support()
-        .absolute()
-        .inset_0()
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .gap_1()
-        .px_3()
-        .bg(cx.theme().background)
-        .child(
-            div()
-                .id("forward-title")
-                .test_support()
-                .text_sm()
-                .child("选择目标会话")
-                .test_text("选择目标会话"),
-        )
-        .children(items)
-        .child(
-            div()
-                .id("forward-close")
-                .test_support()
-                .px_2()
-                .py_1()
-                .text_xs()
-                .cursor_pointer()
-                .text_color(cx.theme().muted_foreground)
-                .child("取消")
-                .test_text("取消")
-                .on_click(move |_event, _window, cx: &mut App| {
-                    let _ = weak_close.update(cx, |panel, cx| panel.close_forward(cx));
-                }),
         )
         .into_any_element()
 }

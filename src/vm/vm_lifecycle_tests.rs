@@ -142,7 +142,9 @@ fn one_projection_lands_in_both_vms_independently() {
             id: SessionId(7),
             name: "pi-1".into(),
             display_name: None,
-            project_root: std::path::PathBuf::from("/ws"),
+            location: agent_service::contract::SessionLocation::from_working_dir(
+                std::path::PathBuf::from("/ws"),
+            ),
             status: SessionStatus::Running,
             busy: false,
         }]),
@@ -159,7 +161,7 @@ fn one_projection_lands_in_both_vms_independently() {
         .snapshot()
         .sessions_view
         .as_ref()
-        .map(|v| v.sessions[0].project_root.clone())
+        .map(|v| v.sessions[0].working_dir().to_path_buf())
         .expect("workspace 域收到投影");
     let ses_cnt = ses
         .snapshot()

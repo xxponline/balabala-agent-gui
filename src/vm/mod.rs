@@ -106,14 +106,14 @@ pub use agent_service::contract::CtrlOp;
 fn spawn_pi_session(
     missive: kameo::actor::ActorRef<missive_service::service::MissiveService>,
     runtime: tokio::runtime::Handle,
-    outbox: answer::AnswerOutbox,
+    outbox: agent_service::inject::AnswerOutbox,
     settings: settings::SettingsHandle,
-    owner: ask_tool::OwnerSlot,
     name: String,
     opts: agent_service::session::LaunchOpts,
 ) -> Result<Box<dyn agent_service::session::SessionIo>, String> {
     let root = opts.root;
     let trust = opts.trust;
+    let project = opts.location.project;
     // 每 spawn 重读共享句柄 (D4 晚绑定) → 解析 (D3 优先序 + 硬失败)。
     let bin = {
         let s = settings.read().expect("settings handle poisoned");
@@ -129,9 +129,7 @@ fn spawn_pi_session(
         missive,
         ask_timeout: missive_service::vm::VM_ASK_TIMEOUT,
         runtime,
-        // D10 归属解析口（晚绑定：bootstrap 建好 workspace 域后装填）；
-        // 未装填 → None → 执行器退回 `project_node_id(root)` 现口径。
-        owner: owner.get().cloned(),
+        project,
     };
     let injection = pi_shell_rs::rpc::ToolInjection {
         tools: vec![ask_tool::ask_user_spec(), ask_tool::handoff_spec()],
@@ -151,7 +149,7 @@ fn spawn_pi_session(
     if let Some(ok) = io.attach_handles() {
         outbox.register(
             composite,
-            Arc::new(answer::CommanderSink::new(ok.commander)),
+            Arc::new(agent_service::inject::CommanderSink::new(ok.commander)),
         );
     }
     Ok(Box::new(io))
@@ -172,9 +170,6 @@ pub mod ask_tool;
 // 回答回路宿主侧 (change add-agent-ask-tool): 送达编排 (D6 修订: 工厂期
 // outbox) + [反馈] 载荷 —— 记录三连与红条随 task 3.3。
 pub mod answer;
-// 转发交付流水线 (change add-handoff-to-implement D5/D6): 送达先行、
-// 记录第二 + IDLE 二次闸（与 answer.rs 并列同构）。
-pub mod handoff;
 // 主题偏好纯状态半边 (change vm-view-restructure D7; IO/apply 半边在
 // `crate::host::theme_preference`)
 pub mod theme_pref;
@@ -191,9 +186,8 @@ pub mod settings;
 fn agent_session_factory(
     missive: kameo::actor::ActorRef<missive_service::service::MissiveService>,
     runtime: tokio::runtime::Handle,
-    outbox: answer::AnswerOutbox,
+    outbox: agent_service::inject::AnswerOutbox,
     settings: settings::SettingsHandle,
-    owner: ask_tool::OwnerSlot,
 ) -> agent_service::session::SessionFactory {
     std::sync::Arc::new(move |name, opts| {
         spawn_pi_session(
@@ -201,7 +195,6 @@ fn agent_session_factory(
             runtime.clone(),
             outbox.clone(),
             settings.clone(),
-            owner.clone(),
             name,
             opts,
         )
@@ -222,9 +215,8 @@ pub(crate) mod test_sessions;
 fn agent_session_factory(
     _missive: kameo::actor::ActorRef<missive_service::service::MissiveService>,
     _runtime: tokio::runtime::Handle,
-    outbox: answer::AnswerOutbox,
+    outbox: agent_service::inject::AnswerOutbox,
     settings: settings::SettingsHandle,
-    _owner: ask_tool::OwnerSlot,
 ) -> agent_service::session::SessionFactory {
     // change add-handoff-to-implement 7.1: 测试会话同样登记注入通道
     // (生产 = CommanderSink 同位) —— 转发送达面在测试构建成立。
@@ -332,10 +324,6 @@ pub struct Domains {
     /// 未送达红条入站队列（change add-agent-ask-tool D9：answer port
     /// 后台入队，`dispatch` 出队回灌 notice 域 —— Entity 只能主线程改）。
     pub answer_notices: answer::AnswerNotices,
-    /// 转发交付流水线（change add-handoff-to-implement D5/D6）：面板
-    /// `转发` 选中即 fire-and-forget 提交，送达/记录/红条全在宿主侧；
-    /// 两态同型（kameo 句柄无 gpui）。
-    pub forward: Arc<handoff::HostForwardPort>,
     /// metrics 域（debug/console 采样快照 + 脏门，design D14/D6）。
     #[cfg(all(not(test), debug_assertions))]
     pub metrics: Entity<MetricsVM>,
@@ -411,7 +399,7 @@ impl Domains {
         let canon = crate::host::canonicalize_or_self;
         view.sessions
             .iter()
-            .map(|s| (s.name.clone(), canon(&s.project_root)))
+            .map(|s| (s.name.clone(), canon(s.working_dir())))
             .collect()
     }
 
@@ -663,7 +651,7 @@ impl Domains {
         // outbox = 工厂登记的注入通道（D6 修订：Attach 是挂载期一次性，
         // 活配对拒二次，查询拿不到句柄）；未送达队列 = port 后台入队、
         // dispatch 出队回灌 notice 域。
-        let answer_outbox = answer::AnswerOutbox::new();
+        let answer_outbox = agent_service::inject::AnswerOutbox::new();
         let answer_notices = answer::AnswerNotices::default();
         // change add-global-settings D4: 全局设置共享句柄 —— **先于** agent
         // 工厂建（工厂捕获 clone, 每 spawn 重读 = 晚绑定）；启动回灌由
@@ -671,10 +659,6 @@ impl Domains {
         // 进 VM, bootstrap 不自行读盘）。
         let settings: settings::SettingsHandle =
             Arc::new(RwLock::new(settings::AppSettings::default()));
-        // change add-handoff-to-implement D3/D10: 归属解析口的**晚绑定槽**
-        // —— agent 工厂先于 workspace 域建, 槽先立、workspace 域就绪后装填
-        // 一次 (会话创建必然晚于 bootstrap 收尾, 读时必已装填)。
-        let owner_slot: ask_tool::OwnerSlot = Arc::new(std::sync::OnceLock::new());
         // change add-dialog-module task 4.1 (design D9) + change
         // align-dialog-crate D4: 纯内存域起法 —— **先于 agent**（agent 的
         // `DialogClient` 要 `ActorRef<DialogVM>`）；无 IO/不落盘 ⇒ 不登记
@@ -700,7 +684,6 @@ impl Domains {
                 handle.clone(),
                 answer_outbox.clone(),
                 settings.clone(),
-                owner_slot.clone(),
             ),
             // change add-dialog-module task 4.2: dialog 域句柄注入 ——
             // agent 内嵌 `DialogClient<DlgKey>` (首个使用方)。
@@ -740,23 +723,20 @@ impl Domains {
             sessions: sessions.clone(),
         });
         let workspace = WorkspaceDomain::spawn(Some(workspace_actor), Some(close_port));
-        // change add-handoff-to-implement D3/D10: 归属解析口装填 —— 会话
-        // root → 属主 project 节点 id (handoff 造信的 project 归一)。读口
-        // 与 `Domains::tree_view` 同优先级 (override 优先); 解析不到 = None
-        // → 执行器退回 `project_node_id(root)` 现口径 (不静默扩范围)。
-        let owner_resolver: ask_tool::OwnerResolver = {
-            let workspace = workspace.clone();
-            Arc::new(move |root: &std::path::Path| {
-                let snap = workspace.snapshot();
-                let tree = snap.tree_view_override.as_ref().or(snap.tree_view.as_ref())?;
-                workspace_service::contract::project_scope(tree, root).map(|s| s.project)
-            })
-        };
-        let _ = owner_slot.set(owner_resolver);
         let asset = AssetDomain::spawn(Some(asset_actor.clone()));
         let lua = LuaDomain::spawn(Some(lua_actor));
         let cpp = CppDomain::spawn(Some(cpp_actor));
-        let missive = MissiveDomain::spawn(Some(missive_actor.clone()));
+        // change iterate-handoff-forward-dialog D4: 转发编排收口到 MissiveVM ——
+        // 注入会话服务/投影/注入通道/dialog 句柄（outbox 与工厂登记同一份）。
+        let missive = MissiveDomain::spawn_with_deps(
+            Some(missive_actor.clone()),
+            missive_service::vm::MissiveVmDeps {
+                agent: Some(agent_actor.clone()),
+                sessions: Some(sessions.clone()),
+                outbox: Some(answer_outbox.clone()),
+                dialog: Some(dialog.vm()),
+            },
+        );
         // detail-content 域（D9）: 内容数据主权住 VM；开签口 = 排队
         // （VM 线程无 window, app 的 detail_wake 泵出队）。missive 句柄
         // 同注（add-missive-chain-detail D7：链读面）。
@@ -767,14 +747,6 @@ impl Domains {
         let answer_port = Arc::new(answer::HostAnswerPort::new(
             answer_outbox.clone(),
             sessions.clone(),
-            missive_actor.clone(),
-            answer_notices.clone(),
-            handle.clone(),
-        ));
-        let forward_port = Arc::new(handoff::HostForwardPort::new(
-            answer_outbox,
-            sessions.clone(),
-            agent_actor.clone(),
             missive_actor.clone(),
             answer_notices.clone(),
             handle.clone(),
@@ -849,7 +821,6 @@ impl Domains {
             #[cfg(test)]
             notice: NoticeVM::default(),
             answer_notices: answer_notices.clone(),
-            forward: forward_port,
             #[cfg(all(not(test), debug_assertions))]
             metrics: cx.new(|_| MetricsVM::default()),
             #[cfg(test)]

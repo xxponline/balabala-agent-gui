@@ -50,6 +50,7 @@ mod tests {
         Effect::Open {
             id: DialogId(id),
             spec: DialogSpec::Notice {
+                level: crate::contract::MessageLevel::Info,
                 title: "t".into(),
                 message: "m".into(),
             },

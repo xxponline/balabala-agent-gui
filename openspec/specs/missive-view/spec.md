@@ -178,41 +178,17 @@ operation — matching the guarantees already held by row activation.
 - **THEN** the open intent is submitted exactly as before, with no menu
   involved
 
-### Requirement: The forward entry opens an agent selection
+### Requirement: The forward entry requests a forward from the missive domain
+Activating `转发` SHALL submit a forward request naming that missive to the missive domain. The view SHALL NOT query agents, list candidates, or present any in-panel selection popup; any selection or notification dialog SHALL be presented by the dialog module overlay. The view SHALL NOT deliver or record by itself; the resulting row state arrives through the published snapshots.
 
-Activating `转发` SHALL open a selection popup listing the candidates the
-agent query returns for the missive's project — the idle sessions of that
-project, shown by display name. When no candidate exists the popup SHALL
-list nothing and SHALL offer no session-creation entry.
+#### Scenario: Activation submits one forward request
+- **WHEN** the user activates `转发` on a `handoff_to_implement` row in `new`
+- **THEN** one forward request naming that missive is submitted and no in-panel popup is opened
 
-#### Scenario: The popup lists the idle agents of the project
+#### Scenario: No candidate list in the panel
+- **WHEN** the user activates `转发` while the project holds two idle sessions
+- **THEN** the panel itself lists no candidates and offers no session-creation entry
 
-- **WHEN** the user activates `转发` on a handoff row whose project holds
-  two idle sessions
-- **THEN** a popup lists exactly those two sessions by display name
-
-#### Scenario: No available agent lists nothing
-
-- **WHEN** the user activates `转发` while the project holds no idle
-  session
-- **THEN** the popup lists no candidates and offers no creation entry
-
-### Requirement: Selecting a candidate submits the forward
-
-Selecting a candidate SHALL dispatch the forward of that handoff missive to
-the chosen session and close the popup. The view SHALL NOT deliver or
-record by itself; the resulting row state — retryable `new`, or
-`PhaseDone` with the chosen recipient — arrives through the published
-snapshots like every other status change.
-
-#### Scenario: Selection dispatches one forward
-
-- **WHEN** the user selects a candidate in the popup
-- **THEN** one forward dispatch naming the missive and the chosen session
-  is submitted and the popup closes
-
-#### Scenario: A failed forward leaves the row forwardable
-
-- **WHEN** a dispatched forward fails to deliver
-- **THEN** the row still shows the handoff in `new` and `转发` remains
-  available for retry
+#### Scenario: A failed or cancelled forward leaves the row forwardable
+- **WHEN** a requested forward ends without delivery
+- **THEN** the row still shows the handoff in `new` and `转发` remains available for retry

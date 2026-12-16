@@ -33,6 +33,9 @@
 //! `service → contract (+ store/ops)`，service 不认识 vm。
 
 pub mod contract;
+/// 转发交付流水线（change `iterate-handoff-forward-dialog` D4：自 bin
+/// `handoff.rs` 迁入 missive-service）。
+pub mod forward;
 pub mod content;
 pub mod ops;
 pub mod service;
@@ -42,7 +45,7 @@ pub mod view;
 
 // 旧读口路径保持（types 门面纪律）：`missive::panel::*` 经 view 块转口。
 pub use view::panel;
-pub use view::{AgentCandidate, ForwardPopup, MissiveHost, MissivesPanel};
+pub use view::{MissiveHost, MissivesPanel};
 #[cfg(debug_assertions)]
 pub use view::{MissivesDebugHost, MissivesDebugView};
 

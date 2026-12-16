@@ -1091,7 +1091,9 @@ fn removal_gate_blocks_configure_and_names_the_session(cx: &mut TestAppContext) 
                 id: SessionId(7),
                 name: "ghost/pi-1".into(),
                 display_name: None,
-                project_root: drop.clone(),
+                location: agent_service::contract::SessionLocation::from_working_dir(
+                    drop.clone(),
+                ),
                 status: SessionStatus::Exited,
                 busy: false,
             }]),

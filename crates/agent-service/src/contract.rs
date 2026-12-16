@@ -27,7 +27,7 @@ pub struct AgentContract;
 // 七件跨域共享词汇迁 `contracts::shared`（change workspace-kameo-migration
 // D7，ActionDesc 先例）：workspace 域 VM 双订阅/清场消费它们，共享类型
 // 不住单一服务。原路径 re-export，全仓既有 use 零改写。
-pub use contracts::shared::{SessionId, SessionInfo, SessionStatus, SessionView};
+pub use contracts::shared::{SessionId, SessionInfo, SessionLocation, SessionStatus, SessionView};
 
 // ---------- 控制（GUI → 服务，typed ask，D3） ----------
 //
@@ -102,10 +102,14 @@ pub enum LaunchTrust {
 }
 
 /// 创建会话（ask → `ControlResult<CreateOk>`；名额/命名在服务侧，D8；
-/// `trust` = 启动口径，change `agent-launch-trust-menu` D4）。
+/// `trust` = 启动口径，change `agent-launch-trust-menu` D4；
+/// `location` = 会话归属位置，change `iterate-handoff-forward-dialog` D1：
+/// `location.working_dir` 与 `root` 同值，归属 project/worktree/solution
+/// 由拥有工作区树的调用方在创建时确定，服务只负责保存与投影）。
 pub struct Create {
     pub root: PathBuf,
     pub trust: LaunchTrust,
+    pub location: SessionLocation,
 }
 
 /// 关闭会话（ask → `ControlResult<CloseOk>`；清场 typed 化 D6 的载具）。
@@ -130,16 +134,14 @@ pub struct IsIdle(pub SessionId);
 // ---------- 会话查询（change add-handoff-to-implement design D4） ----------
 
 /// 会话查询过滤：形态可携带、**当前只消费 project + idle**（后续维度
-/// 零破坏地加进来）。两个条件都是「重建比较」：project 比节点 id、
-/// idle 比 `Running && !busy`。
+/// 零破坏地加进来）。两个条件都是「重建比较」：project 比会话记录的
+/// 归属 project（change `iterate-handoff-forward-dialog` D1：不再需要调用
+/// 方传 worktree 路径，worktree 会话创建时就记属主 project）、idle 比
+/// `Running && !busy`。
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct AgentFilter {
     /// project 节点 id（`project://<path>`）；`None` = 不按 project 过滤。
     pub project: Option<String>,
-    /// 同 project 的 worktree 路径集（design D10：wt 会话的 root 是 wt
-    /// 路径，与 project 根平级归属）—— 匹配 = root 命中其中任一条；
-    /// 空 = 不按 worktree 过滤。归属解析在**调用方**（服务没有树）。
-    pub worktrees: Vec<std::path::PathBuf>,
     /// idle 位：`Some(true)` = 只要 idle、`Some(false)` = 只要非 idle；
     /// `None` = 不过滤。
     pub idle: Option<bool>,
