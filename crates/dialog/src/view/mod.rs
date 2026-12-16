@@ -11,8 +11,9 @@
 //!   wake 同款：**无回调跨线程**、测试 `advance_clock` 按拍）—— 服务侧零
 //!   面板触碰（spec: 服务侧 SHALL NOT 触碰面板实体）；
 //! - 答复通路（task 5.3）：确认/提交/取消三键 → `DialogDomain::answer`
-//!   （取消送 **default 值经同一回执**，design D6）；通知框 dismiss →
-//!   `DialogDomain::cancel`（无回执，spec「通知框无回执」）。
+//!   （取消送**该框型的默认反馈经同一回执**，design D6；输入框提交带
+//!   `InputDecision::Confirm`）；通知框 dismiss → `DialogDomain::cancel`
+//!   （无回执，spec「通知框无回执」）。
 //!
 //! 呈现走 `deferred(anchored(...))`（gpui-base `Dialog` 同款）—— 盖在
 //! 整窗之上、不参与父级 flex 布局。
@@ -25,14 +26,14 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, Window, anchored, deferred, div, point, px,
 };
 
-use crate::{Answer, DialogDomain, DialogId, DialogSpec};
+use crate::{Answer, DialogDomain, DialogId, DialogSpec, InputDecision};
 
 /// 当前呈现的弹框（单槽；`DialogVM` 保证同时至多一个 `Open` 在途）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct DialogFrame {
     /// 弹框标识（答复/关闭都按它点名）。
     pub id: DialogId,
-    /// 规格（含 `Input` 预填默认值与取消回执值）。
+    /// 规格（含 `Input` 预填文本；取消回执值见 [`DialogSpec::default_answer`]）。
     pub spec: DialogSpec,
 }
 
@@ -96,8 +97,8 @@ impl DialogView {
         self.dialog.answer(frame.id, Answer::Confirm(true));
     }
 
-    /// 反馈框「取消」/ 关闭键：**送发起时指定的 default 值经同一回执**
-    /// （design D6 —— 与超时兜底不可区分）；通知框 → dismiss（无回执）。
+    /// 反馈框「取消」/ 关闭键：**送该框型的默认反馈经同一回执**
+    /// （design D6 —— 与超时兜底不可区分；输入框得 `{Cancel, None}`）；通知框 → dismiss（无回执）。
     pub fn cancel(&mut self, _cx: &mut Context<Self>) {
         let Some(frame) = self.frame.clone() else {
             return;
@@ -113,7 +114,7 @@ impl DialogView {
         }
     }
 
-    /// 输入框「确定」：提交当前文本。
+    /// 输入框「确定」：提交当前文本（原始文本不折空，规范化归发起方）。
     pub fn submit(&mut self, cx: &mut Context<Self>) {
         let Some(frame) = self.frame.clone() else {
             return;
@@ -122,7 +123,13 @@ impl DialogView {
             return;
         };
         let text = input.read(cx).value().to_string();
-        self.dialog.answer(frame.id, Answer::Input(text));
+        self.dialog.answer(
+            frame.id,
+            Answer::Input {
+                decision: InputDecision::Confirm,
+                value: Some(text),
+            },
+        );
     }
 
     /// 注入输入文本（测试缝；`set_value` 要 window —— `update_window` 驱动）。
@@ -139,7 +146,7 @@ impl DialogView {
             .map(|i| i.read(cx).value().to_string())
     }
 
-    /// 首帧建输入 + 按 `default` 预填（`InputState::new` 要 window ——
+    /// 首帧建输入 + 按 `prefill` 预填（`InputState::new` 要 window ——
     /// `GeneralSettingsView::ensure_input` 同款）。
     fn ensure_input(&mut self, frame: &DialogFrame, window: &mut Window, cx: &mut Context<Self>) {
         if !matches!(frame.spec, DialogSpec::Input { .. }) {
@@ -150,10 +157,10 @@ impl DialogView {
             return;
         }
         let input = cx.new(|cx| InputState::new(window, cx));
-        if let DialogSpec::Input { default, .. } = &frame.spec
-            && !default.is_empty()
+        if let DialogSpec::Input { prefill, .. } = &frame.spec
+            && !prefill.is_empty()
         {
-            input.update(cx, |state, cx| state.set_value(default.as_str(), window, cx));
+            input.update(cx, |state, cx| state.set_value(prefill.as_str(), window, cx));
         }
         self.input = Some(input);
     }

@@ -128,7 +128,8 @@ pub struct WorktreeRow {
 pub struct AgentRow {
     /// 稳定身份（服务分配 SessionId）。
     pub id: SessionId,
-    /// 显示名（如 "foo/pi-1"）。
+    /// 有效展示名（自定义显示名优先，否则自动名如 "foo/pi-1"；
+    /// change `add-agent-rename` D4/D5）。
     pub name: String,
     pub status: SessionStatus,
     /// 活动位（change `activity-badge-and-quit-intent` design D1 两轴）：
@@ -148,7 +149,7 @@ fn agent_rows_for(sessions: Option<&SessionView>, root: &Path) -> Vec<AgentRow> 
                 .filter(|s| s.project_root == root)
                 .map(|s| AgentRow {
                     id: s.id,
-                    name: s.name.clone(),
+                    name: s.label().to_string(),
                     status: s.status,
                     busy: s.busy,
                     is_active: v.active == Some(s.id),
@@ -1308,6 +1309,7 @@ mod tests {
         SessionInfo {
             id: SessionId(id),
             name: name.into(),
+            display_name: None,
             project_root: root.to_path_buf(),
             status: SessionStatus::Running,
             busy: false,
@@ -1358,6 +1360,33 @@ mod tests {
         assert!(row.agents.is_empty() && row.worktrees.is_empty());
     }
 
+    /// change `add-agent-rename` D4/D5: agent 行显示有效展示名（自定义优先，
+    /// 未设置回落自动名）；身份 `id` 不变。
+    #[test]
+    fn agent_row_shows_custom_display_name_else_auto_name() {
+        let proj = std::path::Path::new("/ws/foo");
+        let ws = Workspace::new(std::path::PathBuf::from("/ws"));
+        let p = ProjectNode {
+            desc: ProjectDesc {
+                name: "foo".into(),
+                root: proj.to_path_buf(),
+                is_git: false,
+            },
+            worktrees: std::sync::Arc::from(Vec::new()),
+            actions: crate::contract::project_actions(&[]),
+        };
+        let mut renamed = mk_session(1, "foo/pi-1", proj);
+        renamed.display_name = Some("后端重构".into());
+        let sessions = Some(&SessionView {
+            sessions: std::sync::Arc::from(vec![renamed, mk_session(2, "foo/pi-2", proj)]),
+            active: None,
+        });
+        let row = project_row(&p, &ws, sessions);
+        assert_eq!(row.agents[0].name, "后端重构", "自定义显示名优先");
+        assert_eq!(row.agents[0].id, SessionId(1), "显示名不改身份");
+        assert_eq!(row.agents[1].name, "foo/pi-2", "未设置回落自动名");
+    }
+
     /// change `activity-badge-and-quit-intent` task 3.1：会话的活动位
     /// （`SessionInfo.busy`）随投影落进 `AgentRow`——徽章黄/绿的数据源。
     #[test]
@@ -1377,6 +1406,7 @@ mod tests {
             sessions: std::sync::Arc::from(vec![SessionInfo {
                 id: SessionId(1),
                 name: "foo/pi-1".into(),
+                display_name: None,
                 project_root: proj.to_path_buf(),
                 status: SessionStatus::Running,
                 busy: true,

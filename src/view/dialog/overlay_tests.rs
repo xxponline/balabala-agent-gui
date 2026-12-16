@@ -6,10 +6,13 @@
 //! 锚点 + 共享效果队列 + 回执记录器；泵拍用 `advance_clock` 确定性驱动
 //! （asset wake 同款模板 —— 真实线程上的 actor 落效果另给墙钟）。
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use dialog::{Answer, DialogClient, DialogId, DialogSpec, Feedback, ReplyPort, Show};
+use dialog::{
+    Answer, DialogClient, DialogId, DialogSpec, Feedback, InputDecision, ReplyPort, Show,
+};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{AnyWindowHandle, App, AppContext, Entity, TestAppContext};
 use kameo::actor::{Actor, ActorRef, PreparedActor};
@@ -17,6 +20,7 @@ use kameo::error::Infallible;
 use kameo::mailbox;
 use kameo::message::{Context, Message};
 
+use agent_service::contract::SessionId;
 use crate::app::{DIALOG_WAKE_INTERVAL_MS, TerminalApp};
 use crate::view::test_kit::open_app;
 
@@ -126,11 +130,11 @@ fn confirm_spec(tag: &str) -> DialogSpec {
     }
 }
 
-fn input_spec(tag: &str, default: &str) -> DialogSpec {
+fn input_spec(tag: &str, prefill: &str) -> DialogSpec {
     DialogSpec::Input {
         title: format!("输入-{tag}"),
         message: format!("正文-{tag}"),
-        default: default.to_string(),
+        prefill: prefill.to_string(),
     }
 }
 
@@ -167,7 +171,7 @@ fn confirm_overlay_renders_and_confirm_button_delivers(cx: &mut TestAppContext) 
     assert_eq!(r[0].answer, Answer::Confirm(true), "确认 = Confirm(true)");
 }
 
-/// Input 型：`default` 预填；注入文本后「确定」提交原文。
+/// Input 型：`prefill` 预填；注入文本后「确定」发 `{Confirm, Some(原文)}`。
 #[gpui_kit::test]
 fn input_overlay_prefills_and_submit_delivers_text(cx: &mut TestAppContext) {
     let (handle, app) = open_app(cx);
@@ -182,12 +186,12 @@ fn input_overlay_prefills_and_submit_delivers_text(cx: &mut TestAppContext) {
         );
     }
 
-    // default 预填
+    // prefill 预填
     let view = view_of(cx, &app);
     assert_eq!(
         cx.update(|c| view.read(c).input_value(c)).as_deref(),
         Some("orig"),
-        "default 预填输入框"
+        "prefill 预填输入框"
     );
 
     // 输入注入 + 提交
@@ -205,7 +209,14 @@ fn input_overlay_prefills_and_submit_delivers_text(cx: &mut TestAppContext) {
 
     let r = wait_receipts(&got, 1);
     assert_eq!(r[0].id, id);
-    assert_eq!(r[0].answer, Answer::Input("fresh".into()), "提交当前文本");
+    assert_eq!(
+        r[0].answer,
+        Answer::Input {
+            decision: InputDecision::Confirm,
+            value: Some("fresh".into()),
+        },
+        "提交 = {{Confirm, Some(当前文本)}}"
+    );
 }
 
 /// Notice 型：只有「关闭」；dismiss = **无回执** + 关框出队（spec「通知框
@@ -239,7 +250,7 @@ fn notice_overlay_dismiss_dequeues_without_receipt(cx: &mut TestAppContext) {
     assert!(recorded(&got).is_empty(), "通知框 dismiss 全程零回执");
 }
 
-/// 反馈框「取消」= **发起时指定的 default 值经同一回执**（design D6 ——
+/// 反馈框「取消」= **该框型的默认反馈经同一回执**（design D6 ——
 /// 与超时兜底不可区分）。
 #[gpui_kit::test]
 fn cancel_button_delivers_default_answer(cx: &mut TestAppContext) {
@@ -255,7 +266,29 @@ fn cancel_button_delivers_default_answer(cx: &mut TestAppContext) {
     assert_eq!(
         r[0].answer,
         Answer::Confirm(false),
-        "取消送 default 值 (spec: 取消即默认反馈)"
+        "取消送确认框默认值 (spec: 取消即默认反馈)"
+    );
+}
+
+/// 输入框「取消」= `{Cancel, None}` —— 预填文本不是回执值。
+#[gpui_kit::test]
+fn input_cancel_button_delivers_cancel_none(cx: &mut TestAppContext) {
+    let (_handle, app) = open_app(cx);
+    let (id, got) = show(cx, &app, input_spec("cx", "orig"), Duration::from_secs(60));
+    drive(cx, |c| overlay_open(&app, c));
+
+    let view = view_of(cx, &app);
+    cx.update(|c| view.update(c, |v, cx| v.cancel(cx)));
+
+    let r = wait_receipts(&got, 1);
+    assert_eq!(r[0].id, id);
+    assert_eq!(
+        r[0].answer,
+        Answer::Input {
+            decision: InputDecision::Cancel,
+            value: None,
+        },
+        "取消 = {{Cancel, None}}，不回传预填文本"
     );
 }
 
@@ -386,4 +419,151 @@ fn spawn_echo(
     let me = prepared.actor_ref().clone();
     let _join = handle.spawn(prepared.run(got.clone()));
     (me, got)
+}
+
+// ---------------- change `add-agent-rename` 5.1: rename 端到端 ----------------
+
+/// 端到端（测试构建、零原生窗口）：`RenameAgent` 事件 → sessions 域 →
+/// agent-service Input 框 → 泵开 overlay（预填当前展示名）→ 注入新名并确认
+/// → 泵关框 → 会话投影 + 侧栏 workspace `AgentRow` 显示新名；取消路径断言
+/// 显示名不变（spec `agent-service` / `workspace-overview` / `dialog`）。
+#[gpui_kit::test]
+fn rename_agent_end_to_end_from_event_to_sidebar_and_cancel(cx: &mut TestAppContext) {
+    use agent_service::contract::LaunchTrust;
+
+    let (handle, app) = open_app(cx);
+    // 注入最小工作区 + 项目树（会话 root 落在该 workspace → 侧栏有 agent 行）
+    let root = PathBuf::from(cx.update(|c| {
+        let mut full = String::new();
+        app.update(c, |app, _| {
+            full = crate::app::tests::inject_test_workspace(app, "rename-e2e");
+        });
+        full
+    }));
+
+    // 经 sessions 域真建一会话（测试会话工厂）
+    cx.update(|c| {
+        app.update(c, |app, _cx| {
+            assert!(
+                app.domains.sessions.create(root.clone(), LaunchTrust::Default),
+                "create 受理"
+            );
+        });
+    });
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let (id, auto) = loop {
+        cx.run_until_parked();
+        let found = cx.update(|c| {
+            let snap = app.read(c).domains.sessions.snapshot();
+            snap.sessions_view.as_ref().and_then(|v| {
+                v.sessions
+                    .first()
+                    .map(|s| (s.id, s.label().to_string()))
+            })
+        });
+        if let Some(x) = found {
+            break x;
+        }
+        assert!(Instant::now() < deadline, "会话未落投影");
+        std::thread::sleep(Duration::from_millis(3));
+    };
+
+    // 事件入口：RenameAgent → sessions.rename_prompt → BeginRename
+    cx.update_window(handle, |_, window, cx| {
+        app.update(cx, |app, cx| {
+            app.on_workspace_overview_event(
+                workspace_service::view::WorkspaceOverviewEvent::RenameAgent(id),
+                window,
+                cx,
+            );
+        });
+    })
+    .expect("dispatch RenameAgent");
+
+    // 泵拍开 overlay（Input 框，预填当前展示名）
+    drive(cx, |c| overlay_open(&app, c));
+    let texts = render_texts(handle, cx);
+    assert!(
+        texts.iter().any(|t| t.contains("重命名会话")),
+        "重命名 overlay 上屏: {texts:?}"
+    );
+    let view = view_of(cx, &app);
+    assert_eq!(
+        cx.update(|c| view.read(c).input_value(c)).as_deref(),
+        Some(auto.as_str()),
+        "预填 = 当前有效展示名 {auto:?}"
+    );
+
+    // 注入新名并确认 → 泵关框
+    cx.update_window(handle, |_, window, cx| {
+        view.update(cx, |v, cx| v.set_input("后端重构", window, cx));
+    })
+    .expect("set input");
+    cx.run_until_parked();
+    cx.update(|c| view.update(c, |v, cx| v.submit(cx)));
+    drive(cx, |c| !overlay_open(&app, c));
+
+    // 投影 + 侧栏 AgentRow 均显示新名；身份不变
+    let row_name =
+        |cx: &mut TestAppContext| -> (Option<String>, Option<SessionId>, Option<String>) {
+            cx.update(|c| {
+                let sessions = app.read(c).domains.sessions.snapshot();
+                let (label, got_id) = sessions
+                    .sessions_view
+                    .as_ref()
+                    .and_then(|v| v.sessions.first())
+                    .map(|s| (Some(s.label().to_string()), Some(s.id)))
+                    .unwrap_or((None, None));
+                let ws = app.read(c).domains.workspace.snapshot();
+                let agent_row = ws.ws_view().and_then(|view| {
+                    view.solutions
+                        .first()
+                        .and_then(|s| s.projects.first())
+                        .and_then(|p| p.agents.first())
+                        .map(|a| a.name.clone())
+                });
+                (label, got_id, agent_row)
+            })
+        };
+    loop {
+        cx.run_until_parked();
+        let (label, got_id, row) = row_name(cx);
+        if label.as_deref() == Some("后端重构") && row.as_deref() == Some("后端重构") {
+            assert_eq!(got_id, Some(id), "身份不变");
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "投影/侧栏未更新: label={label:?}, row={row:?}"
+        );
+        std::thread::sleep(Duration::from_millis(3));
+    }
+
+    // 取消路径：再次发起（预填已是新名）→ overlay 取消 → 显示名不变
+    cx.update_window(handle, |_, window, cx| {
+        app.update(cx, |app, cx| {
+            app.on_workspace_overview_event(
+                workspace_service::view::WorkspaceOverviewEvent::RenameAgent(id),
+                window,
+                cx,
+            );
+        });
+    })
+    .expect("dispatch RenameAgent again");
+    drive(cx, |c| overlay_open(&app, c));
+    let view = view_of(cx, &app);
+    assert_eq!(
+        cx.update(|c| view.read(c).input_value(c)).as_deref(),
+        Some("后端重构"),
+        "再次发起预填当前自定义显示名"
+    );
+    cx.update(|c| view.update(c, |v, cx| v.cancel(cx)));
+    drive(cx, |c| !overlay_open(&app, c));
+    std::thread::sleep(Duration::from_millis(150));
+    cx.run_until_parked();
+    let (label, got_id, row) = row_name(cx);
+    assert_eq!(label.as_deref(), Some("后端重构"), "取消后显示名不变");
+    assert_eq!(got_id, Some(id), "取消后身份不变");
+    assert_eq!(row.as_deref(), Some("后端重构"), "取消后侧栏不变");
 }

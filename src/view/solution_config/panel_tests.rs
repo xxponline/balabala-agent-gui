@@ -1090,6 +1090,7 @@ fn removal_gate_blocks_configure_and_names_the_session(cx: &mut TestAppContext) 
             sessions: std::sync::Arc::from(vec![SessionInfo {
                 id: SessionId(7),
                 name: "ghost/pi-1".into(),
+                display_name: None,
                 project_root: drop.clone(),
                 status: SessionStatus::Exited,
                 busy: false,

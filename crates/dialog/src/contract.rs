@@ -7,17 +7,18 @@
 //!
 //! | 词汇 | 方向 | 形态 |
 //! |---|---|---|
-//! | [`DialogSpec`] `Confirm\|Input\|Notice` | 发起 → VM → GUI | 弹框规格（含发起时指定的默认值） |
-//! | [`Answer`] `Confirm\|Input` | 载荷 | 答复值 |
+//! | [`DialogSpec`] `Confirm\|Input\|Notice` | 发起 → VM → GUI | 弹框规格（含预填文本 / 确认框默认值） |
+//! | [`Answer`] `Confirm\|Input` | 载荷 | 答复值（输入框带判决位与可选文本） |
 //! | [`Feedback`] `{id, answer}` | GUI → VM（人答）**与** VM → 发起方（回执），**双向同型** | 点名弹框的答复 |
 //! | [`DialogId`] | 全链路 | 进程级唯一弹框标识 |
 //! | [`Show`] / [`Cancel`] | 发起方/GUI → VM | 发起 / 撤销（无回执） |
 //! | [`Effect`] `Open\|Close` | VM → GUI（共享效果队列） | 开框 / 关框 |
 //!
-//! **双向同型注记**：[`Feedback`] 既是 GUI 投给 VM 的人答（含"取消 = 发起时
-//! 指定的默认值"，design D6），也是 VM 经回执口投给发起方的回执（design
-//! D1）。两者同型让"取消与超时不可区分"（spec: 与人工选择默认值 SHALL
-//! 不可区分）在类型层面就成立 —— 发起方只见 `Answer`，无"被取消"分支。
+//! **双向同型注记**：[`Feedback`] 既是 GUI 投给 VM 的人答，也是 VM 经回执口
+//! 投给发起方的回执（design D1）。「取消/关框/超时 = 该框型的默认反馈」走
+//! 同一 `default_answer()` 通路 —— 「取消与超时不可区分」在类型层面成立；但
+//! 输入框的回执带判决位（[`InputDecision`]），发起方能区分「确认」与「取消」，
+//! 只是分不清「人工取消」与「超时」。
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -50,9 +51,9 @@ impl std::fmt::Display for DialogId {
 
 /// 弹框规格（呈现词汇；`Notice` = 无需反馈的通知框）。
 ///
-/// **发起时指定的默认值内嵌在规格里**：`Confirm.default` / `Input.default`
-/// 既是超时兜底与"取消/X"的回执值（spec: 以发起时指定的默认值产生回执），
-/// 也是 `Input` 框的预填文本。
+/// **默认反馈分散在两处**：`Confirm.default` 是发起时指定的布尔值（取消/
+/// 超时的回执值）；`Input.prefill` 只是输入框的初始文本，**不是**回执值 ——
+/// 输入框的默认反馈结构固定为 `{Cancel, None}`（见 [`DialogSpec::default_answer`]）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DialogSpec {
     /// 确认框：明确的确认/取消两键（design D6：结构上保证必须给答案）。
@@ -62,12 +63,12 @@ pub enum DialogSpec {
         /// 取消 / 超时的默认回执值。
         default: bool,
     },
-    /// 输入框：提交 = 当前文本，取消 = `default`（预填同值）。
+    /// 输入框：提交 = `{Confirm, Some(文本)}`，取消/超时 = `{Cancel, None}`。
     Input {
         title: String,
         message: String,
-        /// 预填文本 + 取消 / 超时的默认回执值。
-        default: String,
+        /// 输入框初始预填文本（仅呈现用，不作回执值）。
+        prefill: String,
     },
     /// 通知框：无回执、无超时钟（spec: 通知框无回执），dismiss 即出队。
     Notice { title: String, message: String },
@@ -97,16 +98,29 @@ impl DialogSpec {
         !matches!(self, DialogSpec::Notice { .. })
     }
 
-    /// 发起时指定的默认值（`Notice` = `None`）。
+    /// 该框型的默认反馈（`Notice` = `None`）。
     ///
-    /// 超时兜底与"取消/X"都走它 —— 两者对发起方不可区分（spec）。
+    /// 超时兜底与"取消/X"都走它 —— 两者对发起方不可区分（spec）。确认框取
+    /// 发起时指定的布尔值；输入框固定 `{Cancel, None}`（`prefill` 不是回执值）。
     pub fn default_answer(&self) -> Option<Answer> {
         match self {
             DialogSpec::Confirm { default, .. } => Some(Answer::Confirm(*default)),
-            DialogSpec::Input { default, .. } => Some(Answer::Input(default.clone())),
+            DialogSpec::Input { .. } => Some(Answer::Input {
+                decision: InputDecision::Cancel,
+                value: None,
+            }),
             DialogSpec::Notice { .. } => None,
         }
     }
+}
+
+/// 输入框回执的判决位（spec: 回执携带判决位与可选文本）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InputDecision {
+    /// 用户点了确认（可能提交空文本 = `value: None`）。
+    Confirm,
+    /// 用户点了取消/关框，或超时兜底。
+    Cancel,
 }
 
 /// 答复值（design D10：`Answer(Confirm|Input)`）。
@@ -114,8 +128,11 @@ impl DialogSpec {
 pub enum Answer {
     /// 确认框答复。
     Confirm(bool),
-    /// 输入框答复。
-    Input(String),
+    /// 输入框答复：判决位 + 可选文本（空提交/取消为 `None`）。
+    Input {
+        decision: InputDecision,
+        value: Option<String>,
+    },
 }
 
 /// 点名某个弹框的答复 —— **双向同型**（见模块文档）。
@@ -208,7 +225,7 @@ mod tests {
         let input = DialogSpec::Input {
             title: "t".into(),
             message: "m".into(),
-            default: "orig".into(),
+            prefill: "orig".into(),
         };
         let notice = DialogSpec::Notice {
             title: "t".into(),
@@ -219,16 +236,38 @@ mod tests {
         assert!(confirm.needs_feedback() && input.needs_feedback());
         assert!(!notice.needs_feedback(), "通知框无回执无超时");
 
-        // 默认值: 发起时指定 (D6 取消 = default 值); 通知框无。
+        // 默认反馈: 确认框取发起时指定; 输入框固定 {Cancel, None}（prefill 不是回执值）；通知框无。
         assert_eq!(confirm.default_answer(), Some(Answer::Confirm(false)));
-        assert_eq!(input.default_answer(), Some(Answer::Input("orig".into())));
+        assert_eq!(
+            input.default_answer(),
+            Some(Answer::Input {
+                decision: InputDecision::Cancel,
+                value: None,
+            }),
+            "输入框默认反馈是 {{取消, 无文本}}，不回传预填文本 prefill"
+        );
         assert_eq!(notice.default_answer(), None, "通知框无默认值");
 
-        // Answer 穷举 (Confirm|Input) —— 加变体在此编译失败。
-        let answers = [Answer::Confirm(true), Answer::Input("x".into())];
+        // Answer 穷举 (Confirm|Input) —— 加变体在此编译失败；判决位两态。
+        let answers = [
+            Answer::Confirm(true),
+            Answer::Input {
+                decision: InputDecision::Confirm,
+                value: Some("x".into()),
+            },
+            Answer::Input {
+                decision: InputDecision::Cancel,
+                value: None,
+            },
+        ];
         for a in answers {
             match a {
-                Answer::Confirm(_) | Answer::Input(_) => {}
+                Answer::Confirm(_) | Answer::Input { .. } => {}
+            }
+        }
+        for d in [InputDecision::Confirm, InputDecision::Cancel] {
+            match d {
+                InputDecision::Confirm | InputDecision::Cancel => {}
             }
         }
 
@@ -272,7 +311,10 @@ mod tests {
         });
         port(Feedback {
             id: DialogId(3),
-            answer: Answer::Input("v".into()),
+            answer: Answer::Input {
+                decision: InputDecision::Confirm,
+                value: Some("v".into()),
+            },
         });
         assert_eq!(*hits.lock().expect("port"), 1, "回执口可调用");
     }

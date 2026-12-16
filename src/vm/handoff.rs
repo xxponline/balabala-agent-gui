@@ -77,11 +77,11 @@ pub async fn deliver_first(
     };
     if target.status == SessionStatus::Exited {
         return Delivery::Dead {
-            session: target.name.clone(),
+            session: target.label().to_string(),
         };
     }
     let session_id = target.id;
-    let name = target.name.clone();
+    let name = target.label().to_string();
 
     // 3) IDLE 二次闸（spec: fresh evidence / not idle ⇒ fail before any
     //    record change）：新鲜投影复查 —— 消失或已退出 = 不再活（Dead）；
@@ -99,13 +99,13 @@ pub async fn deliver_first(
     };
     if fresh.status == SessionStatus::Exited {
         return Delivery::Dead {
-            session: fresh.name.clone(),
+            session: fresh.label().to_string(),
         };
     }
     if fresh.status != SessionStatus::Running || fresh.busy {
         return Delivery::Failed(format!(
             "会话 {} 非空闲（{}），转发未投递",
-            fresh.name,
+            fresh.label(),
             if fresh.busy { "busy" } else { "not running" }
         ));
     }
@@ -509,6 +509,7 @@ mod tests {
             sessions: std::sync::Arc::from(vec![SessionInfo {
                 id: SessionId(1),
                 name: NAME.to_string(),
+                display_name: None,
                 project_root: PathBuf::from(ROOT),
                 status,
                 busy,

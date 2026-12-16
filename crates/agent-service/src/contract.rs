@@ -203,10 +203,14 @@ impl std::fmt::Debug for AttachOk {
 /// `wrap: fn(Feedback) -> AgentMsg`。
 ///
 /// 同臂携带发起入口 [`AgentMsg::BeginCloseConfirm`]（示例落点：GUI 侧
-/// 关闭确认仍走原生 `host::dialogs`，本 change 不迁移既有路径）。
+/// 关闭确认仍走原生 `host::dialogs`，本 change 不迁移既有路径）与
+/// [`AgentMsg::BeginRename`]（change `add-agent-rename`：会话重命名输入框）。
 pub enum AgentMsg {
     /// dialog 回执（脚手架 `received` 对账后执行业务）。
     DialogFb(dialog::contract::Feedback),
     /// 发起「关闭会话」确认框（首个使用方示例落点）。
     BeginCloseConfirm(SessionId),
+    /// 发起「重命名会话」输入框（change `add-agent-rename` D3：预填当前
+    /// 有效展示名，回执经 [`AgentMsg::DialogFb`] 对账）。
+    BeginRename(SessionId),
 }

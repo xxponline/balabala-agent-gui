@@ -141,6 +141,7 @@ fn one_projection_lands_in_both_vms_independently() {
         sessions: std::sync::Arc::from(vec![SessionInfo {
             id: SessionId(7),
             name: "pi-1".into(),
+            display_name: None,
             project_root: std::path::PathBuf::from("/ws"),
             status: SessionStatus::Running,
             busy: false,

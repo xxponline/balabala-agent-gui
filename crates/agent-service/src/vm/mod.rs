@@ -26,8 +26,8 @@ use kameo::mailbox;
 use kameo::message::{Context, Message};
 
 use crate::contract::{
-    AgentFilter, AgentInfo, Attach, AttachOk, AttachReq, Close, CreateOk, CtrlOp, Create, IsIdle,
-    QueryAgents, Quit, Select, SessionId, SessionView,
+    AgentFilter, AgentInfo, AgentMsg, Attach, AttachOk, AttachReq, Close, CreateOk, CtrlOp,
+    Create, IsIdle, QueryAgents, Quit, Select, SessionId, SessionView,
 };
 use crate::pairing::TerminalSink;
 use crate::service::AgentService;
@@ -118,6 +118,12 @@ pub struct VmClose {
 /// 与 [`VmClose`] 的分野——不摘行，退出经 liveness 链转 `exited`）。
 #[derive(Clone)]
 pub struct VmQuit {
+    pub id: SessionId,
+}
+/// 发起会话重命名弹框（change `add-agent-rename` D3/D4）：经本域 tell 转
+/// `AgentMsg::BeginRename` —— tell 即可，回执由 dialog 走服务侧 `DialogFb`。
+#[derive(Clone)]
+pub struct VmRename {
     pub id: SessionId,
 }
 /// 查询会话是否 idle（关闭前判定是否需征求中断同意；design D5）。
@@ -462,6 +468,22 @@ impl Message<VmQuit> for SessionsVM {
         };
         let _guard = vm_runtime().enter();
         tokio::spawn(fut);
+    }
+}
+
+impl Message<VmRename> for SessionsVM {
+    type Reply = ();
+    async fn handle(&mut self, msg: VmRename, _ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        let Some(agent) = self.agent.clone() else {
+            log::warn!("重命名发起失败: agent 服务未装配");
+            return;
+        };
+        if let Err(err) = agent
+            .tell(AgentMsg::BeginRename(msg.id))
+            .try_send()
+        {
+            log::warn!("重命名发起失败: 服务信箱不可达: {err}");
+        }
     }
 }
 
@@ -816,6 +838,12 @@ impl SessionsDomain {
         self.send(VmQuit { id })
     }
 
+    /// 发起会话重命名弹框（change `add-agent-rename` D4）：tell 转发
+    /// `AgentMsg::BeginRename`；服务缺位只留日志（不产生红条）。
+    pub fn rename_prompt(&self, id: SessionId) -> bool {
+        self.send(VmRename { id })
+    }
+
     /// 关闭前查 idle（design D5；tell —— 回执经 [`Self::take_idle_for_close`]
     /// 拉取，**不经 notice/成功回执**，避免误触失败红条）。
     pub fn ask_idle(&self, id: SessionId) -> bool {
@@ -929,6 +957,7 @@ mod tests {
                 .map(|id| crate::contract::SessionInfo {
                     id: *id,
                     name: format!("pi-{}", id.0),
+                    display_name: None,
                     project_root: PathBuf::from("/p"),
                     status: SessionStatus::Running,
                     busy: false,
@@ -1102,6 +1131,66 @@ mod tests {
                 VmEffect::Notice(None, t) if t.contains("关闭会话失败"))),
             "GUI close 失败点名: {effects:?}"
         );
+    }
+
+    /// 4.1 (change `add-agent-rename`): `rename_prompt` 经 VM 转
+    /// `AgentMsg::BeginRename` 到服务 → dialog 落 Input 框 Open 效果
+    /// （prefill = 自动展示名）。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn rename_prompt_forwards_begin_rename_to_service() {
+        let script = Arc::new(Mutex::new(crate::testkit::StubScript::default()));
+        let handle = tokio::runtime::Handle::current();
+        let dialog = dialog::DialogDomain::spawn(&handle);
+        let agent = crate::service::spawn_service_with(
+            &handle,
+            || {},
+            crate::testkit::stub_factory(script),
+            Some(dialog.vm()),
+        )
+        .expect("直起 agent");
+        let dom = SessionsDomain::spawn(Some(agent.clone()));
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+
+        // 先经服务建一个会话（拿到服务认识的 SessionId）
+        let crate::contract::CreateOk(id) = agent
+            .ask(crate::contract::Create {
+                root: std::path::PathBuf::from("/repos/rename"),
+                trust: crate::contract::LaunchTrust::Default,
+            })
+            .await
+            .expect("create ask");
+
+        assert!(dom.rename_prompt(id), "重命名命令受理");
+        loop {
+            for e in dialog.take_effects() {
+                if let dialog::Effect::Open {
+                    spec: dialog::DialogSpec::Input { title, prefill, .. },
+                    ..
+                } = e
+                {
+                    assert_eq!(title, "重命名会话");
+                    assert_eq!(prefill, "rename/pi-1", "prefill = 自动展示名");
+                    return;
+                }
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "重命名弹框 Open 效果未达"
+            );
+            tokio::time::sleep(Duration::from_millis(3)).await;
+        }
+    }
+
+    /// 4.1: 服务缺位时 `rename_prompt` 只留日志、不 panic，后续消息照常处理。
+    #[test]
+    fn rename_prompt_without_agent_is_silent() {
+        let dom = SessionsDomain::spawn(None);
+        assert!(dom.rename_prompt(sid(1)), "tell 受理");
+        // 顺序屏障：后续命令照常被处理（前一条 handler 未 panic）。
+        assert!(dom.set_sessions_for_test(SessionView {
+            sessions: std::sync::Arc::from([]),
+            active: None,
+        }));
     }
 
     /// select 全链（VM ↔ 服务对, D3 集成钉）: 未知 id → 受理钉

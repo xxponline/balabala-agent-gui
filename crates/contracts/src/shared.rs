@@ -159,10 +159,68 @@ pub fn parse_project_node(node: Option<&str>) -> Option<std::path::PathBuf> {
 pub struct SessionInfo {
     pub id: SessionId,
     pub name: String,
+    /// 自定义显示名（纯展示，不参与复合身份 `id` 也不改变 `name`）；
+    /// `None` = 未设置（展示回落 [`SessionInfo::label`] 的自动名）。
+    pub display_name: Option<String>,
     pub project_root: std::path::PathBuf,
     pub status: SessionStatus,
     /// 忙闲位：`true` = agent 执行中（流式/工具/压缩），`false` = 等待用户输入。
     pub busy: bool,
+}
+
+impl SessionInfo {
+    /// 有效展示名（change `add-agent-rename` D1）：`display_name` trim 后非空则
+    /// 优先，否则回落自动名 `name`（如 `foo/pi-1`）。展示面与点名文案均匀用它，
+    /// 路由永远走 `id`。
+    pub fn label(&self) -> &str {
+        display_label(self.display_name.as_deref(), &self.name)
+    }
+}
+
+/// 有效展示名纯函数：`display_name` trim 后非空优先，否则回落 `name`。
+pub fn display_label<'a>(display_name: Option<&'a str>, name: &'a str) -> &'a str {
+    match display_name.map(str::trim) {
+        Some(trimmed) if !trimmed.is_empty() => trimmed,
+        _ => name,
+    }
+}
+
+#[cfg(test)]
+mod display_label_tests {
+    use super::*;
+
+    #[test]
+    fn label_prefers_non_empty_display_name() {
+        assert_eq!(display_label(Some("后端重构"), "foo/pi-1"), "后端重构");
+    }
+
+    #[test]
+    fn label_trims_and_falls_back_to_auto_name() {
+        assert_eq!(display_label(None, "foo/pi-1"), "foo/pi-1");
+        assert_eq!(display_label(Some(""), "foo/pi-1"), "foo/pi-1");
+        assert_eq!(display_label(Some("   "), "foo/pi-1"), "foo/pi-1");
+        assert_eq!(display_label(Some("  后端 "), "foo/pi-1"), "后端");
+    }
+
+    #[test]
+    fn session_info_label_uses_display_name_else_name() {
+        let base = SessionInfo {
+            id: SessionId(1),
+            name: "pi-1".into(),
+            display_name: None,
+            project_root: "/p".into(),
+            status: SessionStatus::Starting,
+            busy: false,
+        };
+        assert_eq!(base.label(), "pi-1");
+        let renamed = SessionInfo {
+            display_name: Some("后端重构".into()),
+            ..base.clone()
+        };
+        assert_eq!(renamed.label(), "后端重构");
+        assert_eq!(renamed.id, base.id, "显示名不参与身份");
+        assert_eq!(renamed.name, base.name, "显示名不改自动名");
+    }
 }
 
 /// 全量会话投影（`sessions_changed` 事件载荷 = 快照，零回程，D10）。

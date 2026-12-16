@@ -251,6 +251,9 @@ pub const ACTION_SYNC_PROJECT_FROM_WORKTREE: &str = "project.sync_from_worktree"
 /// 参数位，而单 id 会把“两口径Z差异”逼回视图硬编码。
 pub const ACTION_AGENT_CREATE: &str = "agent.create";
 pub const ACTION_AGENT_CREATE_TRUSTED: &str = "agent.create_trusted";
+/// agent 行右键「重命名…」（change `add-agent-rename` D4）：`ExecutedBy::View`
+/// —— 点击发 `WorkspaceOverviewEvent::RenameAgent(id)`，本服务零 invoke。
+pub const ACTION_AGENT_RENAME: &str = "agent.rename";
 
 /// solution 节点声明的可用操作（change solution-config-panel D3）：
 /// 唯一一条「配置…」, `ExecutedBy::View` —— 点击开 SolutionConfig tab、
@@ -287,6 +290,19 @@ fn agent_launch_actions() -> Vec<ActionDesc> {
         children: Arc::from([]),
     })
     .collect()
+}
+
+/// agent 行声明的可用操作（change `add-agent-rename` D4）：唯一一条
+/// 「重命名…」，`ExecutedBy::View` —— 视图把激活折成
+/// `WorkspaceOverviewEvent::RenameAgent(id)`，零 invoke。
+pub fn agent_actions() -> Arc<[ActionDesc]> {
+    Arc::from(vec![ActionDesc {
+        id: ACTION_AGENT_RENAME.to_string(),
+        label: "重命名…".to_string(),
+        checked: None,
+        execution: ExecutedBy::View,
+        children: Arc::from([]),
+    }])
 }
 
 /// project 节点声明的可用操作（恒声明, design D5 方案 b）：
@@ -391,6 +407,7 @@ pub fn action_label(action_id: &str) -> Option<&'static str> {
         // id 点名（node-actions: view-executed 失败按 id 路由）。
         ACTION_AGENT_CREATE => Some("+ agent"),
         ACTION_AGENT_CREATE_TRUSTED => Some("+ agent (trust)"),
+        ACTION_AGENT_RENAME => Some("重命名…"),
         _ => None,
     }
 }

@@ -10,7 +10,7 @@
 //! ## 分工
 //!
 //! - [`contract`] — **跨边界词汇最小集**（design D10）：`DialogSpec /
-//!   Answer / Feedback / DialogId / Show / Cancel / Effect`。业务键
+//!   Answer（含 `InputDecision`）/ Feedback / DialogId / Show / Cancel / Effect`。业务键
 //!   （`DlgKey`）与执行逻辑**永不进本 crate**；
 //! - [`client`] — 发起方内嵌脚手架 [`DialogClient`]：`show / received /
 //!   cancel` 三个调用面（design D2：P1 无泵纯封装）；
@@ -42,7 +42,9 @@ pub mod vm;
 pub mod view;
 
 pub use client::DialogClient;
-pub use contract::{Answer, Cancel, DialogId, DialogSpec, Effect, Feedback, ReplyPort, Show};
+pub use contract::{
+    Answer, Cancel, DialogId, DialogSpec, Effect, Feedback, InputDecision, ReplyPort, Show,
+};
 pub use view::DialogView;
 pub use vm::{DialogDomain, DialogVM, VM_MAILBOX_BOUND};
 

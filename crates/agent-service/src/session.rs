@@ -129,6 +129,9 @@ pub type SessionFactory =
 pub struct SessionHandle {
     pub id: SessionId,
     pub name: String,
+    /// 自定义显示名（change `add-agent-rename` D1）：纯展示，不改 `name` /
+    /// 复合身份；`None` = 用自动名。随会话生命周期（不落盘）。
+    pub display_name: Option<String>,
     pub root: PathBuf,
     pub status: crate::contract::SessionStatus,
     /// 活动位快照（change `activity-badge-and-quit-intent` design D2，

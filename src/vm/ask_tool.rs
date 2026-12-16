@@ -401,6 +401,7 @@ mod tests {
         SessionInfo {
             id: SessionId(1),
             name: name.to_string(),
+            display_name: None,
             project_root: Path::new(root).to_path_buf(),
             status: SessionStatus::Running,
             busy: false,

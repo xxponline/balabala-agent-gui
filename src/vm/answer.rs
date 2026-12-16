@@ -148,13 +148,13 @@ pub async fn deliver(
     };
     if target.status == SessionStatus::Exited {
         return Delivery::Dead {
-            session: target.name.clone(),
+            session: target.label().to_string(),
         };
     }
 
     // 3) 工厂期登记的通道（投影把关之后，陈旧条目到不了这里）
     let Some(sink) = outbox.get(&from.id) else {
-        return Delivery::Failed(format!("会话 {} 注入通道缺失", target.name));
+        return Delivery::Failed(format!("会话 {} 注入通道缺失", target.label()));
     };
 
     // 4) 注入（失败零记录，框留文本可重试）
@@ -537,6 +537,7 @@ mod tests {
             sessions: std::sync::Arc::from(vec![SessionInfo {
                 id: SessionId(7),
                 name: NAME.to_string(),
+                display_name: None,
                 project_root: std::path::Path::new(ROOT).to_path_buf(),
                 status,
                 busy: false,

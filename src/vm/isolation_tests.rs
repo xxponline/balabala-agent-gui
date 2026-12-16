@@ -28,6 +28,7 @@ mod tests {
                 .map(|n| SessionInfo {
                     id: SessionId(*n),
                     name: format!("pi-{n}"),
+                    display_name: None,
                     project_root: std::path::PathBuf::from("/ws"),
                     status: SessionStatus::Running,
                     busy: false,

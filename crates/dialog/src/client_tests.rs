@@ -55,11 +55,11 @@ fn confirm(tag: &str) -> DialogSpec {
     }
 }
 
-fn input(tag: &str, default: &str) -> DialogSpec {
+fn input(tag: &str, prefill: &str) -> DialogSpec {
     DialogSpec::Input {
         title: format!("t-{tag}"),
         message: format!("m-{tag}"),
-        default: default.to_string(),
+        prefill: prefill.to_string(),
     }
 }
 

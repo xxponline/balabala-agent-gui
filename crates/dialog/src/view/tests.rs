@@ -2,8 +2,8 @@
 //! 先例）：**以 `DialogView` 为根开窗，不需要 `TerminalApp`** —— 证明面板
 //! 离开 bin 可活（构造期注入 `DialogDomain`，效果由测试直取直送，零泵）。
 //!
-//! 覆盖三型渲染锚点（Confirm/Input/Notice）与答复通路（确认/取消=默认值/
-//! 提交文本/通知框 dismiss 无回执），全程零原生窗口。
+//! 覆盖三型渲染锚点（Confirm/Input/Notice）与答复通路（确认/取消=默认反馈/
+//! 输入框提交带 Confirm 判决/通知框 dismiss 无回执），全程零原生窗口。
 
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -15,7 +15,7 @@ use gpui_kit::{
 };
 
 use super::DialogView;
-use crate::contract::{Answer, DialogId, DialogSpec, Effect, Feedback, ReplyPort, Show};
+use crate::contract::{Answer, DialogId, DialogSpec, Effect, Feedback, InputDecision, ReplyPort, Show};
 use crate::vm::DialogDomain;
 
 // ---------------- 样板 ----------------
@@ -162,7 +162,7 @@ fn confirm_view_renders_and_confirm_delivers(cx: &mut TestAppContext) {
     assert_eq!(r[0].answer, Answer::Confirm(true), "确认 = Confirm(true)");
 }
 
-/// 取消 = 发起时指定的默认值经同一回执（与超时不可区分）。
+/// 取消 = 该框型默认反馈经同一回执（与超时不可区分）。
 #[gpui_kit::test]
 fn cancel_sends_spec_default_receipt(cx: &mut TestAppContext) {
     let dom = test_domain();
@@ -183,7 +183,7 @@ fn cancel_sends_spec_default_receipt(cx: &mut TestAppContext) {
     assert_eq!(r[0].answer, Answer::Confirm(true), "取消 = 发起时默认值");
 }
 
-/// Input 型：`default` 预填；注入文本后「确定」提交原文。
+/// Input 型：`prefill` 仅预填（非回执值）；「确定」发 `{Confirm, Some(原文)}`。
 #[gpui_kit::test]
 fn input_view_prefills_and_submit_delivers_text(cx: &mut TestAppContext) {
     let dom = test_domain();
@@ -192,7 +192,7 @@ fn input_view_prefills_and_submit_delivers_text(cx: &mut TestAppContext) {
     let spec = DialogSpec::Input {
         title: "输入-i".into(),
         message: "正文-i".into(),
-        default: "orig".into(),
+        prefill: "orig".into(),
     };
     let id = show(&dom, spec, Duration::from_secs(60), &got);
     let spec = take_open(&dom, id);
@@ -208,7 +208,7 @@ fn input_view_prefills_and_submit_delivers_text(cx: &mut TestAppContext) {
     assert_eq!(
         cx.update(|c| view.read(c).input_value(c)).as_deref(),
         Some("orig"),
-        "default 预填输入框"
+        "prefill 预填输入框"
     );
 
     cx.update_window(handle, |_, window, cx| {
@@ -224,7 +224,75 @@ fn input_view_prefills_and_submit_delivers_text(cx: &mut TestAppContext) {
 
     cx.update(|c| view.update(c, |v, cx| v.submit(cx)));
     let r = wait_receipts(&got, 1);
-    assert_eq!(r[0].answer, Answer::Input("fresh".into()), "提交 = 当前文本");
+    assert_eq!(
+        r[0].answer,
+        Answer::Input {
+            decision: InputDecision::Confirm,
+            value: Some("fresh".into()),
+        },
+        "确定 = {{Confirm, Some(当前文本)}}"
+    );
+}
+
+/// Input 型：取消得 `{Cancel, None}` —— 不回传预填文本。
+#[gpui_kit::test]
+fn input_cancel_delivers_cancel_without_prefill(cx: &mut TestAppContext) {
+    let dom = test_domain();
+    let got = receipts();
+    let (handle, view) = open_view(cx, dom.clone());
+    let spec = DialogSpec::Input {
+        title: "输入-c".into(),
+        message: "正文-c".into(),
+        prefill: "orig".into(),
+    };
+    let id = show(&dom, spec, Duration::from_secs(60), &got);
+    let spec = take_open(&dom, id);
+    cx.update(|c| view.update(c, |v, cx| v.open(id, spec, cx)));
+    render_texts(handle, cx);
+
+    cx.update(|c| view.update(c, |v, cx| v.cancel(cx)));
+    let r = wait_receipts(&got, 1);
+    assert_eq!(
+        r[0].answer,
+        Answer::Input {
+            decision: InputDecision::Cancel,
+            value: None,
+        },
+        "取消 = {{Cancel, None}}，不是预填文本 orig"
+    );
+}
+
+/// Input 型：清空后「确定」原样发 `{Confirm, Some("")}`（折 None 归发起方）。
+#[gpui_kit::test]
+fn input_empty_confirm_passes_raw_empty_text(cx: &mut TestAppContext) {
+    let dom = test_domain();
+    let got = receipts();
+    let (handle, view) = open_view(cx, dom.clone());
+    let spec = DialogSpec::Input {
+        title: "输入-e".into(),
+        message: "正文-e".into(),
+        prefill: "orig".into(),
+    };
+    let id = show(&dom, spec, Duration::from_secs(60), &got);
+    let spec = take_open(&dom, id);
+    cx.update(|c| view.update(c, |v, cx| v.open(id, spec, cx)));
+    render_texts(handle, cx);
+
+    cx.update_window(handle, |_, window, cx| {
+        view.update(cx, |v, cx| v.set_input("", window, cx));
+    })
+    .expect("clear input");
+    cx.run_until_parked();
+    cx.update(|c| view.update(c, |v, cx| v.submit(cx)));
+    let r = wait_receipts(&got, 1);
+    assert_eq!(
+        r[0].answer,
+        Answer::Input {
+            decision: InputDecision::Confirm,
+            value: Some(String::new()),
+        },
+        "空提交仍带 Confirm 判决，原文交给发起方规范化"
+    );
 }
 
 /// Notice 型：只有关闭键（无取消/确认）；dismiss 无回执、出队开下一框。

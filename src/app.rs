@@ -1864,6 +1864,13 @@ impl TerminalApp {
                 }
             }
             WorkspaceOverviewEvent::CloseAgent(id) => self.close_agent(id, cx),
+            WorkspaceOverviewEvent::RenameAgent(id) => {
+                // 重命名请求 → sessions 域转 agent-service `BeginRename`
+                // （弹框与回执全在服务侧，app 只发一次 tell）。
+                if !self.domains.sessions.rename_prompt(id) {
+                    log::warn!("重命名发起失败: sessions 域信箱不可达");
+                }
+            }
         }
         cx.notify();
         self.notify_panels(cx);
@@ -2443,6 +2450,7 @@ pub(crate) mod tests {
                 SessionInfo {
                     id: SessionId(1),
                     name: "foo/pi-1".into(),
+                    display_name: None,
                     project_root: PathBuf::from("/a/b/../b/"),
                     status: SessionStatus::Running,
                     busy: false,
@@ -2450,6 +2458,7 @@ pub(crate) mod tests {
                 SessionInfo {
                     id: SessionId(2),
                     name: "bar/pi-1".into(),
+                    display_name: None,
                     project_root: PathBuf::from("/other"),
                     status: SessionStatus::Exited,
                     busy: false,
@@ -2819,6 +2828,7 @@ pub(crate) mod tests {
                 sessions: std::sync::Arc::from(vec![SessionInfo {
                     id: SessionId(7),
                     name: "row-click/pi-1".to_string(),
+                    display_name: None,
                     project_root: PathBuf::from(&path),
                     status: SessionStatus::Running,
                     busy: false,
@@ -8114,6 +8124,7 @@ pub(crate) mod tests {
             sessions: std::sync::Arc::from(vec![SessionInfo {
                 id: SessionId(42),
                 name: name.into(),
+                display_name: None,
                 project_root: root.to_path_buf(),
                 status,
                 busy: false,
@@ -8426,6 +8437,7 @@ pub(crate) mod tests {
                     SessionInfo {
                         id: SessionId(1),
                         name: "feat/pi-1".into(),
+                        display_name: None,
                         project_root: wt_path.clone(),
                         status: SessionStatus::Running,
                         busy: false,
@@ -8433,6 +8445,7 @@ pub(crate) mod tests {
                     SessionInfo {
                         id: SessionId(2),
                         name: "with-wt/pi-1".into(),
+                        display_name: None,
                         project_root: with_wt.clone(),
                         status: SessionStatus::Running,
                         busy: false,

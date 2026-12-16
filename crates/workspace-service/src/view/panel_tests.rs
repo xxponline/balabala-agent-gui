@@ -286,6 +286,83 @@ fn agent_badge_three_colors_follow_liveness_then_activity(cx: &mut TestAppContex
     }
 }
 
+/// change `add-agent-rename` 4.2：agent 行右键菜单 = 服务声明的
+/// [`crate::contract::agent_actions`]（唯一「重命名…」, view-executed）；
+/// 激活 → `RenameAgent(id)` 经窄缝到达、零 invoke、不触发选中。
+#[gpui_kit::test]
+fn agent_row_rename_entry_dispatches_event_without_invoke_or_select(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::Role;
+    use gpui_kit::test::{TestQueryExt, TestWindowExt};
+
+    let (handle, _view, host) = open_overview(cx);
+    host.set_snapshot(SidebarSnapshot {
+        save_error: None,
+        notice: None,
+        ws: Some(WsView {
+            solutions: vec![SolutionRow {
+                id: "solution://ws".into(),
+                label: "ws · simple".into(),
+                tooltip: "/ws".into(),
+                collapsed: false,
+                actions: vec![],
+                projects: vec![ProjectRow {
+                    root: "/ws/foo".into(),
+                    name: "foo".into(),
+                    collapsed: false,
+                    agents: vec![AgentRow {
+                        id: SessionId(7),
+                        name: "后端重构".into(),
+                        status: SessionStatus::Running,
+                        busy: false,
+                        is_active: false,
+                    }],
+                    worktrees: vec![],
+                    actions: vec![],
+                    badge: None,
+                }],
+            }],
+            show_add_solution: false,
+        }),
+    });
+    // 渲染一帧确认行在
+    let _ = render_texts(handle, cx);
+
+    // 右键行内名字锚点
+    let row_id = "agent-name-7".to_string();
+    cx.update_window(handle, |_, window, cx| window.right_click(row_id, cx))
+        .expect("right click agent row");
+    cx.run_until_parked();
+    let item_id = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let items = window.find_all_by_role(Role::MenuItem);
+            assert_eq!(items.len(), 1, "agent 行菜单唯一项");
+            assert_eq!(items[0].label(), Some("重命名…"), "label 归服务声明");
+            items[0].path().last().expect("菜单项路径").clone()
+        })
+        .expect("menu items");
+    cx.update_window(handle, |_, window, cx| {
+        let mut menu = window.within("popup-menu");
+        menu.click(item_id, cx);
+    })
+    .expect("click 重命名…");
+    cx.run_until_parked();
+
+    let dispatched = lock(&host.dispatched).clone();
+    assert_eq!(
+        dispatched,
+        vec![format!("RenameAgent({:?})", SessionId(7))],
+        "只发 RenameAgent（不触发 SelectAgent/CloseAgent）: {dispatched:?}"
+    );
+    assert!(
+        lock(&host.invoked).is_empty(),
+        "view-executed 项零 invoke: {:?}",
+        lock(&host.invoked)
+    );
+}
+
 // ---------- 桩宿主: solution-config (5.2) ----------
 /// 测试用宿主：树镜像/行内错误内存态 + 记录提交载荷
 /// （change solution-multi-project D7: create 带 name + 整表 paths,

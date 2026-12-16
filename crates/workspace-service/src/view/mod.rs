@@ -52,8 +52,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::contract::{
-    ACTION_AGENT_CREATE, ACTION_AGENT_CREATE_TRUSTED, ExecutedBy, RepoState, badge_key,
-    project_node_id,
+    ACTION_AGENT_CREATE, ACTION_AGENT_CREATE_TRUSTED, ACTION_AGENT_RENAME, ExecutedBy, RepoState,
+    agent_actions, badge_key, project_node_id,
 };
 use crate::vm::{AgentRow, ProjectRow, SolutionRow, WsView, WorktreeRow};
 use contracts::shared::{SessionId, SessionStatus};
@@ -125,6 +125,9 @@ pub enum WorkspaceOverviewEvent {
     NewAgent(PathBuf, bool),
     SelectAgent(SessionId),
     CloseAgent(SessionId),
+    /// agent 行右键「重命名…」（change `add-agent-rename` D4）：翻译成
+    /// `SessionsDomain::rename_prompt` 的活留在 app 胶水层。
+    RenameAgent(SessionId),
 }
 
 /// 左 dock 面板。
@@ -704,8 +707,13 @@ fn build_worktree_row(
         })
 }
 
-/// 构建一个 agent 行: 状态点 + 名字 (active 高亮) + hover 显隐 ×。
-fn build_agent_row(agent: &AgentRow, cx: &mut Context<WorkspaceOverviewPanel>) -> Stateful<Div> {
+/// 构建一个 agent 行: 状态点 + 名字 (active 高亮) + hover 显隐 ×；
+/// 右键菜单 = 服务声明的 [`agent_actions`]（change `add-agent-rename` D4，
+/// 「重命名…」→ `RenameAgent(id)`，不触发选中）。
+fn build_agent_row(
+    agent: &AgentRow,
+    cx: &mut Context<WorkspaceOverviewPanel>,
+) -> ContextMenu<Stateful<Div>> {
     let id = agent.id;
     let group = format!("agent-{id}");
 
@@ -793,6 +801,42 @@ fn build_agent_row(agent: &AgentRow, cx: &mut Context<WorkspaceOverviewPanel>) -
                 .child(name),
         )
         .child(close)
+        // 右键菜单: 从服务声明的 agent_actions 构建（同 worktree 行形态）
+        .context_menu({
+            let weak = cx.entity().downgrade();
+            let actions = agent_actions();
+            move |menu, _window, _cx| {
+                let mut menu = menu;
+                for desc in actions.iter() {
+                    assert!(
+                        matches!(desc.execution, ExecutedBy::View),
+                        "agent 行动作必须视图执行: {}",
+                        desc.id
+                    );
+                    let act_id = desc.id.clone();
+                    let weak = weak.clone();
+                    let item = PopupMenuItem::new(desc.label.clone()).on_click(
+                        move |_, window, cx| {
+                            weak.update(cx, |panel, cx| {
+                                if act_id == ACTION_AGENT_RENAME {
+                                    let host = panel.host.clone();
+                                    host.dispatch(
+                                        WorkspaceOverviewEvent::RenameAgent(id),
+                                        window,
+                                        cx,
+                                    );
+                                } else {
+                                    log::debug!("agent 行动作未实现: {act_id}");
+                                }
+                            })
+                            .ok();
+                        },
+                    );
+                    menu = menu.item(item);
+                }
+                menu
+            }
+        })
 }
 
 /// 零 project 工作区的 "+ add solution" 动作 (spec: Solution creation

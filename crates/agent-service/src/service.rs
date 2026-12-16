@@ -24,11 +24,11 @@ use crate::contract::{
 // change add-dialog-module task 4.2: dialog 模块首个使用方 —— 内嵌
 // `DialogClient<DlgKey>` (design D2 形态 1: 回执 tell 回本 actor mailbox)。
 use dialog::client::DialogClient;
-use dialog::contract::{Answer, DialogSpec, Feedback};
+use dialog::contract::{Answer, DialogSpec, Feedback, InputDecision};
 use dialog::DialogVM;
 use crate::session::{LaunchOpts, SessionFactory, QUIT_TIMEOUT, SessionHandle, SessionIo};
 use arc_swap::ArcSwap;
-use contracts::shared::{composite_id, project_node_id};
+use contracts::shared::{composite_id, display_label, project_node_id};
 use kameo::actor::{Actor, ActorRef, PreparedActor};
 use kameo::error::{ActorStopReason, Infallible, SendError};
 use kameo::mailbox;
@@ -52,12 +52,17 @@ pub const SERVICE_MAILBOX_BOUND: usize = 64;
 /// 「关闭会话」确认框超时（task 4.2 示例落点：开框起钟, design D4）。
 const CLOSE_CONFIRM_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// 「重命名会话」输入框超时（change `add-agent-rename`；口径同关闭确认）。
+const RENAME_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// dialog 业务键（change add-dialog-module design D10：**永不出本 crate**
 /// —— dialog crate 只认 `DialogId` 与 `DialogSpec`）。
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum DlgKey {
     /// 关闭会话确认框（`SessionId` 点名目标会话）。
     Close(SessionId),
+    /// 重命名会话输入框（change `add-agent-rename` D3）。
+    Rename(SessionId),
 }
 
 /// 进程级丢帧累计 (task 3.1, design D8 通路 1): 出口满被拒的帧数。
@@ -181,6 +186,7 @@ impl AgentService {
         self.sessions.push(SessionHandle {
             id,
             name,
+            display_name: None,
             root,
             status,
             busy,
@@ -208,6 +214,7 @@ impl AgentService {
                 .map(|h| SessionInfo {
                     id: h.id,
                     name: h.name.clone(),
+                    display_name: h.display_name.clone(),
                     project_root: h.root.clone(),
                     status: h.status,
                     // 两轴：生命周期 × 活动位（design D1/D2）。
@@ -381,7 +388,8 @@ impl AgentService {
             })
             .map(|h| AgentInfo {
                 id: composite_id(&h.root, &h.name),
-                name: h.name.clone(),
+                // change `add-agent-rename` D5: 有效展示名（自定义优先，否则自动名）
+                name: display_label(h.display_name.as_deref(), &h.name).to_string(),
             })
             .collect()
     }
@@ -437,7 +445,7 @@ impl AgentService {
             .sessions
             .iter()
             .find(|h| h.id == id)
-            .map(|h| h.name.clone())
+            .map(|h| display_label(h.display_name.as_deref(), &h.name).to_string())
         else {
             log::warn!("dialog: 关闭确认发起失败: no such session {id}");
             return false;
@@ -454,6 +462,48 @@ impl AgentService {
         client
             .show(DlgKey::Close(id), spec, CLOSE_CONFIRM_TIMEOUT)
             .is_some()
+    }
+
+    /// 发起「重命名会话」输入框（change `add-agent-rename` D3）：预填当前
+    /// 有效展示名；取消/超时回 `{Cancel, None}`，零动作。未知会话 → 拒绝且
+    /// 不发起弹框（spec: Unknown session is rejected）。
+    pub fn begin_rename(&mut self, id: SessionId) -> bool {
+        let Some(prefill) = self
+            .sessions
+            .iter()
+            .find(|h| h.id == id)
+            .map(|h| display_label(h.display_name.as_deref(), &h.name).to_string())
+        else {
+            log::warn!("dialog: 重命名发起失败: no such session {id}");
+            return false;
+        };
+        let Some(client) = self.dialog.as_mut() else {
+            log::warn!("dialog: 重命名发起失败: dialog 未装配");
+            return false;
+        };
+        let spec = DialogSpec::Input {
+            title: "重命名会话".to_string(),
+            message: format!("为 {prefill} 输入新的显示名（留空清除自定义名）"),
+            prefill,
+        };
+        client.show(DlgKey::Rename(id), spec, RENAME_TIMEOUT).is_some()
+    }
+
+    /// 改会话显示名（change `add-agent-rename` D6）：trim 后非空写
+    /// `Some(trimmed)`，空/`None` 清回 `None`（回落自动名）；未知会话只留日志
+    /// 零动作（不 publish 脏数据）。
+    fn core_rename(&mut self, id: SessionId, value: Option<String>) -> ControlResult<()> {
+        let Some(h) = self.sessions.iter_mut().find(|h| h.id == id) else {
+            return Err(ControlErr(format!("no such session: {}", id.0)));
+        };
+        let next = value
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        h.display_name = next;
+        self.publish();
+        Ok(())
     }
 
     /// dialog 回执臂（design D1 形态 1）：对账命中 → 执行业务；
@@ -479,6 +529,14 @@ impl AgentService {
             }
             // 取消 / 超时兜底 (default = false) → 不关, 零动作
             (DlgKey::Close(_), _) => {}
+            // 重命名：只有确认才改显示名；空文本=清回默认名
+            (DlgKey::Rename(id), Answer::Input { decision: InputDecision::Confirm, value }) => {
+                if let Err(err) = self.core_rename(id, value) {
+                    log::warn!("dialog: 重命名执行失败: {}", err.0);
+                }
+            }
+            // 取消 / 超时兜底 ({Cancel, None}) → 零动作
+            (DlgKey::Rename(_), _) => {}
         }
     }
 }
@@ -643,6 +701,9 @@ impl Message<AgentMsg> for AgentService {
             AgentMsg::DialogFb(fb) => self.on_dialog_fb(fb),
             AgentMsg::BeginCloseConfirm(id) => {
                 self.begin_close_confirm(id);
+            }
+            AgentMsg::BeginRename(id) => {
+                self.begin_rename(id);
             }
         }
     }
@@ -1357,6 +1418,37 @@ mod tests {
     /// Starting / Exited / 他 project 全排除），载荷 = 复合 id + 展示名，
     /// 且**读不扰动**（零投影推送、零控制操作）。
     #[test]
+    /// change `add-agent-rename` D5: `QueryAgents` 报有效展示名（自定义优先，
+    /// 未设置回落自动名），复合身份逐字不变。
+    #[test]
+    fn query_agents_reports_custom_display_name() {
+        let script = Arc::new(Mutex::new(StubScript::default()));
+        let mut svc = rig(Arc::clone(&script));
+        let id = svc.insert_session(
+            "p/pi-1".to_string(),
+            PathBuf::from("/p"),
+            Box::new(StubSession::new(Arc::clone(&script))),
+        );
+        {
+            let h = svc.sessions.iter_mut().find(|h| h.id == id).expect("行在");
+            h.status = SessionStatus::Running;
+            h.busy = false;
+            h.display_name = Some("后端重构".into());
+        }
+        let hits = svc.core_query(&AgentFilter {
+            project: Some(project_node_id(std::path::Path::new("/p"))),
+            worktrees: Vec::new(),
+            idle: Some(true),
+        });
+        assert_eq!(hits.len(), 1, "命中该 idle 会话");
+        assert_eq!(hits[0].name, "后端重构", "自定义显示名优先");
+        assert_eq!(
+            hits[0].id,
+            composite_id(std::path::Path::new("/p"), "p/pi-1"),
+            "复合身份逐字不变"
+        );
+    }
+
     fn query_agents_matches_only_idle_sessions_of_the_named_project() {
         let script = Arc::new(Mutex::new(StubScript::default()));
         let mut svc = rig(Arc::clone(&script));
@@ -1700,6 +1792,184 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(3)).await;
         }
         assert!(closed, "裁决必落 Close 效果");
+    }
+
+    // ---------------- change add-agent-rename: 重命名动词 + 输入框回执 ----------------
+
+    /// 3.1：`begin_rename` 发起 Input 框，prefill = 当前有效展示名；未知会话
+    /// 不发框（spec: Unknown session is rejected）。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn begin_rename_opens_input_prefilled_with_current_display_name() {
+        let (dialog, agent, id) = dialog_rig("rename-open").await;
+        let current = session_names(&agent).await.remove(0);
+
+        agent
+            .tell(AgentMsg::BeginRename(id))
+            .try_send()
+            .expect("tell 受理");
+        let (dlg, spec) = wait_dialog_open(&dialog).await;
+        match &spec {
+            dialog::DialogSpec::Input {
+                title, prefill, ..
+            } => {
+                assert_eq!(title, "重命名会话");
+                assert_eq!(prefill, &current, "prefill = 当前有效展示名");
+            }
+            other => panic!("应为 Input 框: {other:?}"),
+        }
+
+        // 未知会话：不发起任何弹框
+        agent
+            .tell(AgentMsg::BeginRename(SessionId(999)))
+            .try_send()
+            .expect("tell 受理");
+        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+        let effs = dialog.take_effects();
+        assert!(
+            !effs
+                .iter()
+                .any(|e| matches!(e, dialog::Effect::Open { .. })),
+            "未知会话不发框: {effs:?}"
+        );
+
+        // 收尾：取消当前框
+        assert!(dialog.answer(
+            dlg,
+            dialog::Answer::Input {
+                decision: InputDecision::Cancel,
+                value: None,
+            }
+        ));
+    }
+
+    /// 3.2：确认（trim 非空）写显示名并发布投影；复合身份不变；再次发起
+    /// prefill 已是新名；取消零动作（spec: Confirming sets the display name /
+    /// Cancelling or timing out leaves the name unchanged）。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn rename_confirm_sets_display_name_and_cancel_is_noop() {
+        let (dialog, agent, id) = dialog_rig("rename-confirm").await;
+        let before = agent
+            .ask(QueryAgents(AgentFilter::default()))
+            .await
+            .expect("query ask");
+
+        agent
+            .tell(AgentMsg::BeginRename(id))
+            .try_send()
+            .expect("tell 受理");
+        let (dlg, _spec) = wait_dialog_open(&dialog).await;
+        assert!(dialog.answer(
+            dlg,
+            dialog::Answer::Input {
+                decision: InputDecision::Confirm,
+                value: Some("  后端重构  ".into()),
+            }
+        ));
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            if session_names(&agent).await == vec!["后端重构".to_string()] {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "确认后显示名应更新（trim）"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(3)).await;
+        }
+        let after = agent
+            .ask(QueryAgents(AgentFilter::default()))
+            .await
+            .expect("query ask");
+        assert_eq!(after[0].id, before[0].id, "复合身份逐字不变");
+
+        // 再次发起：prefill 已是新名；取消回 {Cancel, None} 零动作
+        agent
+            .tell(AgentMsg::BeginRename(id))
+            .try_send()
+            .expect("tell 受理");
+        let (dlg, spec) = wait_dialog_open(&dialog).await;
+        match &spec {
+            dialog::DialogSpec::Input { prefill, .. } => {
+                assert_eq!(prefill, "后端重构", "prefill = 当前自定义显示名");
+            }
+            other => panic!("应为 Input 框: {other:?}"),
+        }
+        assert!(dialog.answer(
+            dlg,
+            dialog::Answer::Input {
+                decision: InputDecision::Cancel,
+                value: None,
+            }
+        ));
+        tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+        assert_eq!(
+            session_names(&agent).await,
+            vec!["后端重构".to_string()],
+            "取消零动作, 显示名不变"
+        );
+    }
+
+    /// 3.2：确认空文本（空白）→ 清除自定义显示名，回落自动名（spec:
+    /// Confirming an empty text clears the custom name）。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn rename_empty_confirm_clears_display_name_to_auto_name() {
+        let (dialog, agent, id) = dialog_rig("rename-clear").await;
+        let auto = session_names(&agent).await.remove(0);
+
+        agent
+            .tell(AgentMsg::BeginRename(id))
+            .try_send()
+            .expect("tell 受理");
+        let (dlg, _spec) = wait_dialog_open(&dialog).await;
+        assert!(dialog.answer(
+            dlg,
+            dialog::Answer::Input {
+                decision: InputDecision::Confirm,
+                value: Some("自定义名".into()),
+            }
+        ));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            if session_names(&agent).await == vec!["自定义名".to_string()] {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "自定义名应生效");
+            tokio::time::sleep(std::time::Duration::from_millis(3)).await;
+        }
+
+        agent
+            .tell(AgentMsg::BeginRename(id))
+            .try_send()
+            .expect("tell 受理");
+        let (dlg, _spec) = wait_dialog_open(&dialog).await;
+        assert!(dialog.answer(
+            dlg,
+            dialog::Answer::Input {
+                decision: InputDecision::Confirm,
+                value: Some("   ".into()),
+            }
+        ));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            if session_names(&agent).await == vec![auto.clone()] {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "空确认应清回自动名 {auto:?}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(3)).await;
+        }
+    }
+
+    /// 3.2：对未知会话执行改名只报错、零动作（不发布脏数据）。
+    #[test]
+    fn core_rename_unknown_session_is_zero_action() {
+        let script = Arc::new(Mutex::new(StubScript::default()));
+        let mut svc = rig(Arc::clone(&script));
+        assert!(svc.core_rename(SessionId(99), Some("x".into())).is_err());
+        assert!(svc.session_view().sessions.is_empty(), "零状态变化");
     }
 
     /// change fix-resume-list-cwd-scope (task 1.3): 注入源与 spawn 同源 ——
