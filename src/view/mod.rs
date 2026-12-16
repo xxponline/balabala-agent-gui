@@ -5,6 +5,9 @@
 
 pub mod shell;
 pub mod center;
+// dialog overlay 三型组件 (change add-dialog-module task 5.1: 同窗口
+// overlay, 单槽渲染 —— 无原生窗口)
+pub mod dialog;
 // 门控在模块文件内 (#![cfg(debug_assertions)]): release 下模块为空壳,
 // 注册表/section 代码不进二进制 (design D5)
 pub mod debug;

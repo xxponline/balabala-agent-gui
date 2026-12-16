@@ -17,10 +17,15 @@
 //! 在 driver 任务内重放 panic → 既有 monitor JoinErr 上报 supervisor。
 
 use crate::contract::{
-    AgentFilter, AgentInfo, Attach, AttachOk, Close, CloseOk, ControlErr, ControlResult, Create,
-    CreateOk, IsIdle, LaunchTrust, QueryAgents, Quit, QuitOk, Select, SelectOk, SessionId,
+    AgentFilter, AgentInfo, AgentMsg, Attach, AttachOk, Close, CloseOk, ControlErr, ControlResult,
+    Create, CreateOk, IsIdle, LaunchTrust, QueryAgents, Quit, QuitOk, Select, SelectOk, SessionId,
     SessionInfo, SessionStatus, SessionView, StatusTick, Watch,
 };
+// change add-dialog-module task 4.2: dialog 模块首个使用方 —— 内嵌
+// `DialogClient<DlgKey>` (design D2 形态 1: 回执 tell 回本 actor mailbox)。
+use dialog_service::client::DialogClient;
+use dialog_service::contract::{Answer, DialogSpec, Feedback};
+use dialog_service::DialogVM;
 use crate::session::{LaunchOpts, SessionFactory, QUIT_TIMEOUT, SessionHandle, SessionIo};
 use arc_swap::ArcSwap;
 use contracts::shared::{composite_id, project_node_id};
@@ -43,6 +48,17 @@ const STATUS_INTERVAL_MS: u64 = 25;
 
 /// actor 信箱容量（design D4：容量即失败边界 —— 满即 fail-fast, 不背压）。
 pub const SERVICE_MAILBOX_BOUND: usize = 64;
+
+/// 「关闭会话」确认框超时（task 4.2 示例落点：开框起钟, design D4）。
+const CLOSE_CONFIRM_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// dialog 业务键（change add-dialog-module design D10：**永不出本 crate**
+/// —— dialog-service 只认 `DialogId` 与 `DialogSpec`）。
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub enum DlgKey {
+    /// 关闭会话确认框（`SessionId` 点名目标会话）。
+    Close(SessionId),
+}
 
 /// 进程级丢帧累计 (task 3.1, design D8 通路 1): 出口满被拒的帧数。
 /// 服务实例在 manager 内部构造, GUI 够不着实例 —— 计数挂进程全局,
@@ -125,6 +141,10 @@ pub struct AgentService {
     attachments: crate::pairing::PairingTable,
     /// 投影出口（D5）。
     push: Arc<PushCore>,
+    /// dialog 脚手架（change add-dialog-module task 4.2）：`None` = 直构
+    /// 测试面（无 dialog 装配）；actor 面在 `on_start` 用注入的
+    /// `ActorRef<DialogVM>` + 自身 `me` 铸回执口。
+    dialog: Option<DialogClient<DlgKey>>,
 }
 
 impl AgentService {
@@ -138,6 +158,7 @@ impl AgentService {
             counters: HashMap::new(),
             attachments: crate::pairing::PairingTable::new(),
             push: Arc::new(PushCore::new(empty_view())),
+            dialog: None,
         }
     }
 
@@ -397,6 +418,69 @@ impl AgentService {
         }
         Ok(handles)
     }
+
+    // ---------- dialog 通路（change add-dialog-module task 4.2） ----------
+
+    /// 发起「关闭会话」确认框（**首个使用方示例落点**）。
+    ///
+    /// - 一行发起：业务键 [`DlgKey::Close`] + [`DialogSpec::Confirm`]
+    ///   （default = `false` —— 超时/取消都按"不关"兜底，design D6）+
+    ///   30s 超时（开框才起钟，design D4）；
+    /// - 脚手架内部分配 `DialogId`、登记待答簿记、同键覆盖撤旧；
+    /// - `dialog` 未装配（直构测试面）/ 会话不存在 → 留日志 + `false`，
+    ///   不 panic 不阻塞。
+    ///
+    /// 注：GUI 侧既有的关闭/退出确认仍走原生 `host::dialogs`（本 change
+    /// 不迁移既有路径，design Non-Goals）；本入口是 dialog 模块的用法样例。
+    pub fn begin_close_confirm(&mut self, id: SessionId) -> bool {
+        let Some(name) = self
+            .sessions
+            .iter()
+            .find(|h| h.id == id)
+            .map(|h| h.name.clone())
+        else {
+            log::warn!("dialog: 关闭确认发起失败: no such session {id}");
+            return false;
+        };
+        let Some(client) = self.dialog.as_mut() else {
+            log::warn!("dialog: 关闭确认发起失败: dialog 未装配");
+            return false;
+        };
+        let spec = DialogSpec::Confirm {
+            title: "关闭会话".to_string(),
+            message: format!("关闭 {name}？会话进程将退出。"),
+            default: false,
+        };
+        client
+            .show(DlgKey::Close(id), spec, CLOSE_CONFIRM_TIMEOUT)
+            .is_some()
+    }
+
+    /// dialog 回执臂（design D1 形态 1）：对账命中 → 执行业务；
+    /// 陈旧/撤销框的回执对账落空 → 零动作（spec「陈旧回执」）。
+    ///
+    /// 取消 / 超时兜底都送 `default` 值经同一回执 —— 本臂只见 `Answer`，
+    /// 无"被取消"分支（design D6）；`Confirm(false)` = 不关，零动作。
+    pub fn on_dialog_fb(&mut self, fb: Feedback) {
+        let Some(client) = self.dialog.as_mut() else {
+            return;
+        };
+        // 先对账后执行: `client` 借用到此为止 (NLL), 下面才能再借 self。
+        let reconciled = client.received(&fb);
+        let Some((key, answer)) = reconciled else {
+            log::debug!("dialog: 陈旧回执丢弃: {}", fb.id);
+            return;
+        };
+        match (key, answer) {
+            (DlgKey::Close(id), Answer::Confirm(true)) => {
+                if let Err(err) = self.core_close(id) {
+                    log::warn!("dialog: 确认关闭执行失败: {}", err.0);
+                }
+            }
+            // 取消 / 超时兜底 (default = false) → 不关, 零动作
+            (DlgKey::Close(_), _) => {}
+        }
+    }
 }
 
 /// 空投影（推口首版快照 —— 读者 spawn 即可读，不等第一帧）。
@@ -414,11 +498,19 @@ fn default_factory() -> SessionFactory {
 }
 
 impl Actor for AgentService {
-    type Args = SessionFactory;
+    /// (会话工厂, dialog 域句柄) —— 后者在 `on_start` 铸进
+    /// [`DialogClient`]（回执口要 `me`，只能在拿到自身引用时建）。
+    type Args = (SessionFactory, Option<ActorRef<DialogVM>>);
     type Error = Infallible;
 
-    async fn on_start(factory: SessionFactory, me: ActorRef<Self>) -> Result<Self, Self::Error> {
-        let svc = Self::with_session_factory(factory);
+    async fn on_start(
+        (factory, dialog): Self::Args,
+        me: ActorRef<Self>,
+    ) -> Result<Self, Self::Error> {
+        let mut svc = Self::with_session_factory(factory);
+        // change add-dialog-module task 4.2: 回执口 = "包一个 tell" ——
+        // wrap = `AgentMsg::DialogFb`（消息构造器，design D2）。
+        svc.dialog = dialog.map(|vm| DialogClient::new(vm, me.clone(), AgentMsg::DialogFb));
         // 状态轮询：25ms **typed 自投**（D4 —— 自寻址信封 → 自消息；
         // 首拍跳过与旧 start() 同：此刻尚未转 available，自投会被拒）。
         // 轮询面：进程存活位由上游事件泵线程置/清 —— 无轮询则后台退出
@@ -543,6 +635,19 @@ impl Message<StatusTick> for AgentService {
     }
 }
 
+/// dialog 统一消息臂（change add-dialog-module task 4.2）：回执 + 发起入口。
+impl Message<AgentMsg> for AgentService {
+    type Reply = ();
+    async fn handle(&mut self, msg: AgentMsg, _ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        match msg {
+            AgentMsg::DialogFb(fb) => self.on_dialog_fb(fb),
+            AgentMsg::BeginCloseConfirm(id) => {
+                self.begin_close_confirm(id);
+            }
+        }
+    }
+}
+
 
 
 
@@ -552,7 +657,7 @@ pub fn spawn_service(
     handle: &tokio::runtime::Handle,
     on_crash: impl FnOnce() + Send + 'static,
 ) -> Result<ActorRef<AgentService>, String> {
-    spawn_service_with(handle, on_crash, default_factory())
+    spawn_service_with(handle, on_crash, default_factory(), None)
 }
 
 /// 直起（带会话工厂）：原 `agent_service_factory_with` 的直起等价位 ——
@@ -570,12 +675,13 @@ pub fn spawn_service_with(
     handle: &tokio::runtime::Handle,
     on_crash: impl FnOnce() + Send + 'static,
     factory: SessionFactory,
+    dialog: Option<ActorRef<DialogVM>>,
 ) -> Result<ActorRef<AgentService>, String> {
     let pair = mailbox::bounded::<AgentService>(SERVICE_MAILBOX_BOUND);
     let prepared = PreparedActor::new(pair);
     let actor_ref = prepared.actor_ref().clone();
     handle.spawn(async move {
-        let outcome = match prepared.run(factory).await {
+        let outcome = match prepared.run((factory, dialog)).await {
             Ok((_, ActorStopReason::Panicked(err))) => Some(err),
             Err(err) if err.is_panic() => Some(err),
             _ => None, // 正常停 (kill/stop) / 运行时取消 (关窗) —— 零动作
@@ -601,7 +707,7 @@ pub(crate) fn spawn_bridged(factory: SessionFactory) -> ActorRef<AgentService> {
     let pair = mailbox::bounded::<AgentService>(SERVICE_MAILBOX_BOUND);
     let prepared = PreparedActor::new(pair);
     let me = prepared.actor_ref().clone();
-    let _join = prepared.spawn(factory);
+    let _join = prepared.spawn((factory, None));
     me
 }
 
@@ -1454,5 +1560,145 @@ mod tests {
         assert_eq!(view.sessions[0].name, "pi-1");
         assert_eq!(view.sessions[1].project_root, PathBuf::from("/p2"));
         let _ = a;
+    }
+
+    // ---------------- change add-dialog-module task 4.2: dialog 首个使用方 ----------------
+
+    /// 取第一个 `Open` 效果（"发起一行"的观测面）。
+    async fn wait_dialog_open(
+        dialog: &dialog_service::DialogDomain,
+    ) -> (dialog_service::DialogId, dialog_service::DialogSpec) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            for e in dialog.take_effects() {
+                if let dialog_service::Effect::Open { id, spec } = e {
+                    return (id, spec);
+                }
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "开框效果未达 (发起一行失败?)"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(3)).await;
+        }
+    }
+
+    /// 当前会话展示名清单（投影读口）。
+    async fn session_names(agent: &ActorRef<AgentService>) -> Vec<String> {
+        agent
+            .ask(QueryAgents(AgentFilter::default()))
+            .await
+            .expect("query ask")
+            .into_iter()
+            .map(|a| a.name)
+            .collect()
+    }
+
+    /// 起 dialog 域 + 带 dialog 句柄的 agent + 一个会话。
+    async fn dialog_rig(
+        tag: &str,
+    ) -> (
+        dialog_service::DialogDomain,
+        ActorRef<AgentService>,
+        SessionId,
+    ) {
+        let handle = tokio::runtime::Handle::current();
+        let dialog = dialog_service::spawn_service(&handle, || {}).expect("直起 dialog");
+        let script = Arc::new(Mutex::new(StubScript::default()));
+        let agent = spawn_service_with(
+            &handle,
+            || {},
+            stub_factory(Arc::clone(&script)),
+            Some(dialog.vm()),
+        )
+        .expect("直起 agent");
+        let CreateOk(id) = agent
+            .ask(Create {
+                root: PathBuf::from(format!("/repos/{tag}")),
+                trust: LaunchTrust::Default,
+            })
+            .await
+            .expect("create ask");
+        (dialog, agent, id)
+    }
+
+    /// task 4.2 验证：发起一行（Confirm 框, default = `false`）→ 人工确认
+    /// → 回执臂对账命中 → `core_close` 执行（投影摘行）。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn begin_close_confirm_then_feedback_closes_session() {
+        let (dialog, agent, id) = dialog_rig("confirm").await;
+        assert_eq!(session_names(&agent).await.len(), 1, "起点一会话");
+
+        // 发起一行 (design D2: 业务键 + 规格, 簿记/送达全在脚手架内)
+        agent
+            .tell(AgentMsg::BeginCloseConfirm(id))
+            .try_send()
+            .expect("tell 受理");
+        let (dlg, spec) = wait_dialog_open(&dialog).await;
+        match &spec {
+            dialog_service::DialogSpec::Confirm {
+                default, title, ..
+            } => {
+                assert_eq!(*default, false, "default = 不关 (取消/超时兜底同值)");
+                assert_eq!(title, "关闭会话");
+            }
+            other => panic!("应为 Confirm 框: {other:?}"),
+        }
+
+        // 人工确认 → 对账 → 执行
+        assert!(
+            dialog.answer(dlg, dialog_service::Answer::Confirm(true)),
+            "答复受理"
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            if session_names(&agent).await.is_empty() {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "确认关闭后会话应摘行"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(3)).await;
+        }
+    }
+
+    /// task 4.2 验证（取消臂）：`Confirm(false)` —— 用户点取消与超时兜底
+    /// **同值同通路**（design D6）—— 对账命中但零动作，会话原样在册。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cancel_or_timeout_confirm_keeps_session() {
+        let (dialog, agent, id) = dialog_rig("cancel").await;
+        agent
+            .tell(AgentMsg::BeginCloseConfirm(id))
+            .try_send()
+            .expect("tell 受理");
+        let (dlg, _spec) = wait_dialog_open(&dialog).await;
+
+        // 取消 = default 值经同一回执
+        assert!(
+            dialog.answer(dlg, dialog_service::Answer::Confirm(false)),
+            "答复受理"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+        assert_eq!(
+            session_names(&agent).await.len(),
+            1,
+            "default 回执零动作, 会话原样在册"
+        );
+
+        // 关框效果已落 (弹框已关)
+        let mut closed = false;
+        for _ in 0..200 {
+            if dialog
+                .take_effects()
+                .iter()
+                .any(|e| matches!(e, dialog_service::Effect::Close { id: x } if *x == dlg))
+            {
+                closed = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(3)).await;
+        }
+        assert!(closed, "裁决必落 Close 效果");
     }
 }

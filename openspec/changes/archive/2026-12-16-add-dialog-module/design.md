@@ -4,7 +4,8 @@
 
 - 仓库已有六个 kameo 域，线程模型定型：自建 1-worker tokio 运行时（`src/vm/runtime.rs`，thread_name `service-layer`），有界信箱 + 裸 `handle.spawn`（无 supervision、crash 只上报不拉起），actor→GUI 一律 effect 队列 + `cx.spawn` 前台泵（asset wake 同款，无回调跨线程、测试可按拍驱动）。
 - 现有弹框手段：原生 rfd（`host::dialogs`，`no-native-dialogs-in-tests` 门控；`MessageDialog` 无文本输入能力）与 `app.rs` 的 `dialog_op` 单槽（fatal/quit 路径专用，与 `IdleOp` 硬编码耦合）。
-- 动机与范围见 proposal.md。首个使用方：AgentService 的 Rename 弹框。
+- 动机与范围见 proposal.md。首个使用方：AgentService 的**关闭会话确认框**（`DialogSpec::Confirm`，default = `false` —— 取消/超时都按"不关"兜底）。
+  - 原计划的 Rename 弹框改作 Confirm（操作者拍板 C）：改会话名会打断既有书信的复合身份路由（`composite_id(root, name)` 在 spawn 时固化），身份稳定不在本 change 边界；`Input` 三型能力保留给 overlay 与后续使用方。
 
 ## Goals / Non-Goals
 
@@ -41,7 +42,7 @@
 
 ### D5 呈现形态：同窗口 overlay（已拍板）
 - 备选 A（弃）：独立 `gpui_kit::open_window`——launcher 有先例，但窗口焦点/层级/关窗联动是额外负担，且测试观测要走窗口句柄。
-- 备选 B（弃）：继续 rfd 原生——`MessageDialog` 无文本输入，Rename 框做不出来；且原生框在测试里是 no-op，观测面要旁路。
+- 备选 B（弃）：继续 rfd 原生——`MessageDialog` 无文本输入，带输入的框做不出来；且原生框在测试里是 no-op，观测面要旁路。
 - overlay 走 effect 队列 + `dialog_wake` 泵（app.rs 第 7 个前台泵），in-app 可直接断言。原生 `host::dialogs` 原样保留（fatal/exit 低频框）。
 
 ### D6 取消/X = 默认值经同一回执

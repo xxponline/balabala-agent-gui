@@ -194,3 +194,19 @@ impl std::fmt::Debug for AttachOk {
             .finish()
     }
 }
+
+// ---------- dialog 回执通路（change add-dialog-module task 4.2） ----------
+
+/// agent 侧统一消息臂（design D1 形态 1）：回执由 DialogVM 经回执口
+/// `tell` 回**本 actor 的 mailbox** —— [`AgentMsg::DialogFb`] 就是
+/// `DialogClient::new(vm, me, AgentMsg::DialogFb)` 里的消息构造器
+/// `wrap: fn(Feedback) -> AgentMsg`。
+///
+/// 同臂携带发起入口 [`AgentMsg::BeginCloseConfirm`]（示例落点：GUI 侧
+/// 关闭确认仍走原生 `host::dialogs`，本 change 不迁移既有路径）。
+pub enum AgentMsg {
+    /// dialog 回执（脚手架 `received` 对账后执行业务）。
+    DialogFb(dialog_service::contract::Feedback),
+    /// 发起「关闭会话」确认框（首个使用方示例落点）。
+    BeginCloseConfirm(SessionId),
+}

@@ -128,6 +128,12 @@ pub struct TerminalApp {
     /// change clean-batch-actor-migration: cpp 域效果取件前台任务
     /// (注入/配置失败红条; 视图重绘由其自身 1s tick 驱动; drop 即停)。
     _cpp_wake: Task<()>,
+    /// change add-dialog-module task 5.1: dialog overlay 实体 (单槽三型,
+    /// 常驻渲染 —— 无框时零尺寸占位, 有框时盖在整窗之上)。
+    pub dialog_view: Entity<crate::view::dialog::DialogView>,
+    /// change add-dialog-module task 5.2: dialog 效果取件前台泵 (asset wake
+    /// 同款; Open→开 overlay / Close→关 overlay; drop 即停)。
+    _dialog_wake: Task<()>,
 
     /// 输入触发的快速 drain burst (design D7): 8ms×4 拍取到帧即停,
     /// 新输入 drop 旧 task 重置; 消除 50ms 主循环的相位抖动卡顿
@@ -231,6 +237,11 @@ pub(crate) const LUA_WAKE_INTERVAL_MS: u64 = 16;
 
 /// cpp 域效果取件间隔 (clean-batch; 注入/配置失败红条)。
 pub(crate) const CPP_WAKE_INTERVAL_MS: u64 = 16;
+
+/// change add-dialog-module task 5.2 (design D5/Risks): dialog 效果取件
+/// 间隔 —— overlay 开/关的相位上界。人交互秒级, 50ms 无感 (同 D5 注记);
+/// 测试 `advance_clock` 按拍驱动 (asset wake 同款)。
+pub(crate) const DIALOG_WAKE_INTERVAL_MS: u64 = 50;
 
 /// 测试缝（change solution-multi-project D2）: 项目根 → solution 节点 id ——
 /// 身份键是 `name`, fixture 的 name 由根末段推导（同 loader）。
@@ -584,6 +595,33 @@ impl TerminalApp {
                 }
             })
         };
+        // ---- change add-dialog-module task 5.2 (design D5): dialog 泵 ----
+        // 共享效果队列取件: Open → 开 overlay / Close → 关 overlay。asset
+        // wake 同款: 定时器走 gpui 前台执行器 (测试 advance_clock 确定性
+        // 驱动), **无回调跨线程** —— 服务侧零面板触碰。
+        let dialog_view =
+            cx.new(|_cx| crate::view::dialog::DialogView::new(domains.dialog.clone()));
+        let dialog_wake = {
+            let dialog = domains.dialog.clone();
+            let view = dialog_view.clone();
+            cx.spawn(async move |_this, cx: &mut AsyncApp| {
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(DIALOG_WAKE_INTERVAL_MS))
+                        .await;
+                    for effect in dialog.take_effects() {
+                        match effect {
+                            dialog_service::Effect::Open { id, spec } => {
+                                let _ = view.update(cx, |v, cx| v.open(id, spec, cx));
+                            }
+                            dialog_service::Effect::Close { id } => {
+                                let _ = view.update(cx, |v, cx| v.close(id, cx));
+                            }
+                        }
+                    }
+                }
+            })
+        };
         let mut app = Self {
             last_handoff: None,
             // asset 域 wake 前台任务 (drop 即停; design D6)
@@ -597,6 +635,9 @@ impl TerminalApp {
             _lua_wake: lua_wake,
             // cpp 域效果取件任务 (drop 即停; clean-batch)
             _cpp_wake: cpp_wake,
+            // change add-dialog-module task 5.1/5.2: overlay 实体 + 前台泵
+            dialog_view,
+            _dialog_wake: dialog_wake,
             history_path,
             handles,
             theme_preference_path,
@@ -2330,6 +2371,9 @@ impl Render for TerminalApp {
                     .test_support()
                     .child(self.dock_area.clone()),
             )
+            // change add-dialog-module task 5.1: 同窗口 overlay —— 常驻子
+            // 节点 (无框 = 零尺寸占位), 有框时盖在菜单栏/dock 之上。
+            .child(self.dialog_view.clone())
     }
 }
 

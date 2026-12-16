@@ -288,6 +288,10 @@ pub struct Domains {
     /// worker 线程的 VM actor, 本字段是唯一出入口 —— 两态同型, 实体壳
     /// 对该域退役。
     pub asset: asset_service::vm::AssetDomain,
+    /// dialog 域 handle（change add-dialog-module task 4.1, design D9）：
+    /// 弹框排队/超时裁决住 `DialogVM` actor，本字段是 GUI 唯一入口
+    /// （效果取件 + 答复回投）—— kameo 句柄无 gpui，两态同型。
+    pub dialog: dialog_service::DialogDomain,
     /// detail-content 域 handle（change detail-content-file-service D9）：
     /// 文件内容数据主权住 `DetailContentVM` actor，本字段是 GUI 唯一入口
     /// （版本化快照读 / open·reload·close 命令出口）—— kameo 句柄无 gpui，
@@ -670,6 +674,12 @@ impl Domains {
         // —— agent 工厂先于 workspace 域建, 槽先立、workspace 域就绪后装填
         // 一次 (会话创建必然晚于 bootstrap 收尾, 读时必已装填)。
         let owner_slot: ask_tool::OwnerSlot = Arc::new(std::sync::OnceLock::new());
+        // change add-dialog-module task 4.1 (design D9): 第 7 域直起 ——
+        // **先于 agent**：agent 的 `DialogClient` 要 `ActorRef<DialogVM>`。
+        // 同域范本：有界信箱 + 裸 spawn, crash 挂 on_crash_hook (只上报不拉起)。
+        let dialog = dialog_service::spawn_service(&handle, on_crash_hook(registry.clone(), "dialog"))
+            .map_err(|e| format!("直起 dialog: {e}"))?;
+        registry.mark_available("dialog");
         // change add-agent-ask-tool D3: missive **先于** agent —— 会话工厂
         // 要捕获 missive 句柄（ask_user 执行器, task 2.3 接线）；两服务在
         // 装配期互不依赖，纯移动。
@@ -691,6 +701,9 @@ impl Domains {
                 settings.clone(),
                 owner_slot.clone(),
             ),
+            // change add-dialog-module task 4.2: dialog 域句柄注入 ——
+            // agent 内嵌 `DialogClient<DlgKey>` (首个使用方)。
+            Some(dialog.vm()),
         )
         .map_err(|e| format!("直起 agent: {e}"))?;
         registry.mark_available("agent");
@@ -813,6 +826,8 @@ impl Domains {
             },
             sessions,
             asset,
+            // change add-dialog-module task 4.1: dialog 域 handle (第 7 域)
+            dialog,
             #[cfg(test)]
             asset_ref: Some(asset_actor),
             #[cfg(test)]
@@ -1275,7 +1290,16 @@ mod tests {
     fn bootstrap_direct_starts_all_services() {
         let layer = Domains::bootstrap(None).expect("bootstrap");
         let snap = layer.registry.snapshot();
-        for name in ["agent", "solution", "asset", "lua", "cpp", "missive", "file"] {
+        for name in [
+            "agent",
+            "solution",
+            "asset",
+            "lua",
+            "cpp",
+            "missive",
+            "file",
+            "dialog",
+        ] {
             assert_eq!(
                 snap.get(name),
                 Some(&RegistryState::Available),
@@ -1284,8 +1308,8 @@ mod tests {
         }
         assert_eq!(
             snap.len(),
-            7,
-            "登记恰七服务 (file 随 detail-content-file-service D9 直起)"
+            8,
+            "登记恰八服务 (file 随 detail-content-file-service D9; dialog 随 add-dialog-module 4.1)"
         );
         assert!(layer.watch.agent_watch_sent, "agent PushPort 双直订在场");
         assert!(layer.watch.agent_ready, "注册即接上 (app 补推主题同位)");

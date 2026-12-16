@@ -116,6 +116,7 @@ dependencies = [
  "arc-swap",
  "contracts",
  "crossterm",
+ "dialog-service",
  "gpui-kit",
  "indexmap 2.14.2",
  "kameo",
@@ -636,6 +637,7 @@ dependencies = [
  "cpp-language-service",
  "crossterm",
  "detail-content",
+ "dialog-service",
  "directories",
  "file-service",
  "futures",
@@ -1708,6 +1710,15 @@ dependencies = [
  "kameo",
  "log",
  "missive-service",
+ "tokio",
+]
+
+[[package]]
+name = "dialog-service"
+version = "0.1.0"
+dependencies = [
+ "kameo",
+ "log",
  "tokio",
 ]
 

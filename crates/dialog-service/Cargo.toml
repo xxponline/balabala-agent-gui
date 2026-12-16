@@ -1,0 +1,17 @@
+[package]
+name = "dialog-service"
+version = "0.1.0"
+edition.workspace = true
+
+[dependencies]
+# change add-dialog-module design D9: 装配同域范本 —— 依赖 kameo/tokio/log
+# 与既有六域**同源同特性** (同一 workspace 构建、同一编译单元, TypeId 纪律);
+# proposal Impact: 不引入新第三方库。
+kameo = "0.22.2"
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"] }
+# add-core-logging task 3.1: 生产输出迁移的分级宏 facade
+log = "0.4"
+
+# add-core-logging 3.3: 采纳 workspace print 守门
+[lints]
+workspace = true

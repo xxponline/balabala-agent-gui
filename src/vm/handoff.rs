@@ -483,6 +483,7 @@ mod tests {
             &tokio::runtime::Handle::current(),
             || {},
             factory,
+            None, // dialog 域不在本用例装配 (handoff 链不碰弹框)
         )
         .expect("spawn agent");
         let created = agent
