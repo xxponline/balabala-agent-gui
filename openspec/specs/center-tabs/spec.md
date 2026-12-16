@@ -132,8 +132,9 @@ paths and section ids. While a SolutionConfig tab is open, activating the
 entry SHALL select it instead of opening a second one; the tab SHALL be
 closable and SHALL reopen fresh after closing. The solution row's
 configuration entry SHALL open the same tab family with the solution node
-as its dedup identity: re-entering for the same solution SHALL select its
-tab, and entries for different solutions SHALL coexist as separate tabs.
+as its dedup identity — the solution's name, not any path —: re-entering for
+the same solution SHALL select its tab, and entries for different solutions
+SHALL coexist as separate tabs.
 
 #### Scenario: Entry opens the form as a center tab
 
@@ -171,11 +172,10 @@ tab, and entries for different solutions SHALL coexist as separate tabs.
 
 #### Scenario: Solution tab identity does not collide with other families
 
-- **WHEN** a solution configuration tab is open for a path that is also an
-  open file tab's path
+- **WHEN** a solution configuration tab is open for a solution whose project
+  path is also an open file tab's path
 - **THEN** both tabs remain distinct, since the solution form's identity
-  lives in its own namespace
-
+  lives in its own namespace and carries no path
 ### Requirement: Log viewer tab opens through its own entry point
 
 The system SHALL provide a center-tab entry point for the log viewer,
