@@ -1,0 +1,303 @@
+//! view 块自足冒烟（change `align-dialog-crate` task 3.3；cpp/detail-content
+//! 先例）：**以 `DialogView` 为根开窗，不需要 `TerminalApp`** —— 证明面板
+//! 离开 bin 可活（构造期注入 `DialogDomain`，效果由测试直取直送，零泵）。
+//!
+//! 覆盖三型渲染锚点（Confirm/Input/Notice）与答复通路（确认/取消=默认值/
+//! 提交文本/通知框 dismiss 无回执），全程零原生窗口。
+
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use gpui_kit::test::TestWindowExt;
+use gpui_kit::{
+    AnyWindowHandle, AppContext, Bounds, Entity, Point, TestAppContext, WindowBounds,
+    WindowOptions, px, size,
+};
+
+use super::DialogView;
+use crate::contract::{Answer, DialogId, DialogSpec, Effect, Feedback, ReplyPort, Show};
+use crate::vm::DialogDomain;
+
+// ---------------- 样板 ----------------
+
+/// 测试静态 runtime（GUI 测试线程不在 tokio 上下文；detail-content view
+/// 测试同款惰性自持）。
+fn test_domain() -> DialogDomain {
+    static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+    let rt = RT.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .thread_name("dialog-view-test")
+            .build()
+            .expect("dialog view test runtime")
+    });
+    DialogDomain::spawn(rt.handle())
+}
+
+type Receipts = Arc<Mutex<Vec<Feedback>>>;
+
+fn receipts() -> Receipts {
+    Arc::new(Mutex::new(Vec::new()))
+}
+
+fn recorded(got: &Receipts) -> Vec<Feedback> {
+    got.lock().expect("receipts poisoned").clone()
+}
+
+/// 直投 `Show`（回执落记录器）。
+fn show(
+    dom: &DialogDomain,
+    spec: DialogSpec,
+    timeout: Duration,
+    got: &Receipts,
+) -> DialogId {
+    let id = DialogId::next();
+    let got = got.clone();
+    let port: ReplyPort = Arc::new(move |fb: Feedback| {
+        got.lock().expect("receipts poisoned").push(fb);
+    });
+    dom.vm()
+        .tell(Show {
+            id,
+            spec,
+            timeout,
+            reply: port,
+        })
+        .try_send()
+        .expect("show 受理");
+    id
+}
+
+/// 等回执条数达标（真实线程投递 —— 墙钟轮询）。
+fn wait_receipts(got: &Receipts, n: usize) -> Vec<Feedback> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let r = recorded(got);
+        if r.len() >= n {
+            return r;
+        }
+        assert!(Instant::now() < deadline, "回执未达 {n} 条: {r:?}");
+        std::thread::sleep(Duration::from_millis(3));
+    }
+}
+
+/// 以 view 为根开窗。
+fn open_view(cx: &mut TestAppContext, dom: DialogDomain) -> (AnyWindowHandle, Entity<DialogView>) {
+    cx.update(gpui_kit::init);
+    let (handle, view) = cx.update(|cx| {
+        gpui_kit::open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds {
+                    origin: Point::default(),
+                    size: size(px(800.), px(600.)),
+                })),
+                ..Default::default()
+            },
+            cx,
+            |_window, cx| cx.new(|_cx| DialogView::new(dom)),
+        )
+        .expect("open dialog view window")
+    });
+    cx.run_until_parked();
+    (handle, view)
+}
+
+/// 取队列里的 `Open` 效果（测试即泵：直取直送 view）。
+fn take_open(dom: &DialogDomain, id: DialogId) -> DialogSpec {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        for e in dom.take_effects() {
+            if let Effect::Open { id: got, spec } = e
+                && got == id
+            {
+                return spec;
+            }
+        }
+        assert!(Instant::now() < deadline, "Open 效果未达: {id}");
+        std::thread::sleep(Duration::from_millis(3));
+    }
+}
+
+/// 渲染一帧并取全部 `test_text`。
+fn render_texts(handle: AnyWindowHandle, cx: &mut TestAppContext) -> Vec<String> {
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        gpui_kit::base::test_support::texts(window)
+            .iter()
+            .map(|t| t.text().to_string())
+            .collect()
+    })
+    .expect("render frame")
+}
+
+// ---------------- 三型渲染 + 答复通路 ----------------
+
+/// Confirm 型：标题/正文/取消·确认两键上屏；「确认」→ `Confirm(true)`。
+#[gpui_kit::test]
+fn confirm_view_renders_and_confirm_delivers(cx: &mut TestAppContext) {
+    let dom = test_domain();
+    let got = receipts();
+    let (handle, view) = open_view(cx, dom.clone());
+    let spec = DialogSpec::Confirm {
+        title: "确认-c".into(),
+        message: "正文-c".into(),
+        default: false,
+    };
+    let id = show(&dom, spec, Duration::from_secs(60), &got);
+    let spec = take_open(&dom, id);
+    cx.update(|c| view.update(c, |v, cx| v.open(id, spec, cx)));
+
+    let texts = render_texts(handle, cx);
+    for want in ["确认-c", "正文-c", "取消", "确认"] {
+        assert!(
+            texts.iter().any(|t| t == want || t.contains(want)),
+            "Confirm 要素缺 {want:?}: {texts:?}"
+        );
+    }
+
+    cx.update(|c| view.update(c, |v, cx| v.confirm(cx)));
+    let r = wait_receipts(&got, 1);
+    assert_eq!(r[0].id, id, "回执点名本框");
+    assert_eq!(r[0].answer, Answer::Confirm(true), "确认 = Confirm(true)");
+}
+
+/// 取消 = 发起时指定的默认值经同一回执（与超时不可区分）。
+#[gpui_kit::test]
+fn cancel_sends_spec_default_receipt(cx: &mut TestAppContext) {
+    let dom = test_domain();
+    let got = receipts();
+    let (handle, view) = open_view(cx, dom.clone());
+    let spec = DialogSpec::Confirm {
+        title: "确认-d".into(),
+        message: "正文-d".into(),
+        default: true,
+    };
+    let id = show(&dom, spec, Duration::from_secs(60), &got);
+    let spec = take_open(&dom, id);
+    cx.update(|c| view.update(c, |v, cx| v.open(id, spec, cx)));
+    render_texts(handle, cx);
+
+    cx.update(|c| view.update(c, |v, cx| v.cancel(cx)));
+    let r = wait_receipts(&got, 1);
+    assert_eq!(r[0].answer, Answer::Confirm(true), "取消 = 发起时默认值");
+}
+
+/// Input 型：`default` 预填；注入文本后「确定」提交原文。
+#[gpui_kit::test]
+fn input_view_prefills_and_submit_delivers_text(cx: &mut TestAppContext) {
+    let dom = test_domain();
+    let got = receipts();
+    let (handle, view) = open_view(cx, dom.clone());
+    let spec = DialogSpec::Input {
+        title: "输入-i".into(),
+        message: "正文-i".into(),
+        default: "orig".into(),
+    };
+    let id = show(&dom, spec, Duration::from_secs(60), &got);
+    let spec = take_open(&dom, id);
+    cx.update(|c| view.update(c, |v, cx| v.open(id, spec, cx)));
+
+    let texts = render_texts(handle, cx);
+    for want in ["输入-i", "正文-i", "确定"] {
+        assert!(
+            texts.iter().any(|t| t.contains(want)),
+            "Input 要素缺 {want:?}: {texts:?}"
+        );
+    }
+    assert_eq!(
+        cx.update(|c| view.read(c).input_value(c)).as_deref(),
+        Some("orig"),
+        "default 预填输入框"
+    );
+
+    cx.update_window(handle, |_, window, cx| {
+        view.update(cx, |v, cx| v.set_input("fresh", window, cx));
+    })
+    .expect("set input");
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|c| view.read(c).input_value(c)).as_deref(),
+        Some("fresh"),
+        "注入文本生效"
+    );
+
+    cx.update(|c| view.update(c, |v, cx| v.submit(cx)));
+    let r = wait_receipts(&got, 1);
+    assert_eq!(r[0].answer, Answer::Input("fresh".into()), "提交 = 当前文本");
+}
+
+/// Notice 型：只有关闭键（无取消/确认）；dismiss 无回执、出队开下一框。
+#[gpui_kit::test]
+fn notice_view_dismisses_without_receipt(cx: &mut TestAppContext) {
+    let dom = test_domain();
+    let got = receipts();
+    let (handle, view) = open_view(cx, dom.clone());
+    let spec = DialogSpec::Notice {
+        title: "通知-n".into(),
+        message: "正文-n".into(),
+    };
+    let id = show(&dom, spec, Duration::from_secs(60), &got);
+    let spec = take_open(&dom, id);
+    cx.update(|c| view.update(c, |v, cx| v.open(id, spec, cx)));
+
+    let texts = render_texts(handle, cx);
+    for want in ["通知-n", "正文-n", "关闭"] {
+        assert!(
+            texts.iter().any(|t| t.contains(want)),
+            "Notice 要素缺 {want:?}: {texts:?}"
+        );
+    }
+    assert!(
+        !texts.iter().any(|t| t == "取消" || t == "确定" || t == "确认"),
+        "通知框不该有反馈键: {texts:?}"
+    );
+
+    cx.update(|c| view.update(c, |v, cx| v.cancel(cx)));
+    // 无回执：Close 效果落地 + view 关框（按 id 匹配）
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let effs = dom.take_effects();
+        if effs
+            .iter()
+            .any(|e| matches!(e, Effect::Close { id: c } if *c == id))
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "Close 效果未达");
+        std::thread::sleep(Duration::from_millis(3));
+    }
+    cx.update(|c| view.update(c, |v, cx| v.close(id, cx)));
+    cx.run_until_parked();
+    assert!(recorded(&got).is_empty(), "通知框 dismiss 不产生回执");
+    assert!(!cx.update(|c| view.read(c).is_open()), "关框后 view 空");
+}
+
+/// 迟到 `Close`（id 对不上）不误关当前框（view 侧按 id 匹配契约）。
+#[gpui_kit::test]
+fn stale_close_does_not_dismiss_newer_frame(cx: &mut TestAppContext) {
+    let dom = test_domain();
+    let got = receipts();
+    let (_handle, view) = open_view(cx, dom.clone());
+    let spec = DialogSpec::Notice {
+        title: "通知-s".into(),
+        message: "正文-s".into(),
+    };
+    let id = show(&dom, spec, Duration::from_secs(60), &got);
+    let spec = take_open(&dom, id);
+    cx.update(|c| view.update(c, |v, cx| v.open(id, spec, cx)));
+
+    let stale = DialogId(id.0 + 999);
+    cx.update(|c| view.update(c, |v, cx| v.close(stale, cx)));
+    assert!(
+        cx.update(|c| view.read(c).is_open()),
+        "迟到 Close 不得误关当前框"
+    );
+
+    // 真的关闭该 id 才生效
+    cx.update(|c| view.update(c, |v, cx| v.close(id, cx)));
+    assert!(
+        !cx.update(|c| view.read(c).is_open()),
+        "id 匹配关闭生效"
+    );
+}

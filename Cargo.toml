@@ -63,9 +63,9 @@ missive-service = { path = "crates/missive-service" }
 # + 只读 viewer）与文件读路纯服务 —— bootstrap 直起（六服务同款纪律）。
 detail-content = { path = "crates/detail-content" }
 file-service = { path = "crates/file-service" }
-# change add-dialog-module task 4.1: 第 7 域直起（design D9: 同域范本
-# mailbox::bounded + PreparedActor + 裸 spawn, crash 只上报不拉起）。
-dialog-service = { path = "crates/dialog-service" }
+# change align-dialog-crate: 弹框域 = 纯内存域（无 IO / 不落盘 / 不登记
+# ServiceRegistry）—— vm + view 两块，对齐 detail-content 形态。
+dialog = { path = "crates/dialog" }
 # change retire-router-vml D2: bootstrap 直持 `ActorRef` (直起注入 VM) 与
 # WatchLedger 的 actor 身份 —— kameo 类型首次进主 crate 命名面 (仅
 # view-model 角色持有; 视图仍只持不透明柄, spec R1 角色边界不变)。

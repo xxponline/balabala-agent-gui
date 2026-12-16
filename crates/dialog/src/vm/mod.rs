@@ -18,26 +18,31 @@
 //! 由口内 `try_send` 即弃 + 日志，**绝不阻塞队列**（Risks [1]：1-worker
 //! 运行时内禁止同步等待 / `block_on`）。
 //!
-//! 装配同域范本（D9）：`mailbox::bounded` + `PreparedActor` + 裸
-//! `handle.spawn`（无 supervision 链），crash → `log::error` + `on_crash`
-//! **只上报不拉起**。
+//! 起法（change `align-dialog-crate` D4/D5）：纯内存域不登记
+//! ServiceRegistry、无 crash 上报 —— `mailbox::bounded` + `PreparedActor` +
+//! bin 共享 `handle.spawn`（无 supervision 链）；崩溃后句柄 `try_send` 即败
+//! （发起方静默失败 + 留日志，spec「DialogVM 不可达」）。
 
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
 
 use kameo::actor::{Actor, ActorRef, PreparedActor};
-use kameo::error::{ActorStopReason, Infallible, SendError};
+use kameo::error::{Infallible, SendError};
 use kameo::mailbox;
 use kameo::message::{Context, Message};
 
 use crate::contract::{
     Answer, Cancel, DialogId, DialogSpec, Effect, Feedback, ReplyPort, Show,
 };
-use crate::shared::Shared;
+use crate::vm::shared::Shared;
 
-/// VM 信箱容量（有界 fail-fast，与既有域同口径）。
-pub const SERVICE_MAILBOX_BOUND: usize = 64;
+/// 共享效果队列（actor 写、GUI 前台泵拉；VM 句柄内部输出通道）。
+pub mod shared;
+
+/// VM 信箱容量（有界 fail-fast，与既有域同口径；change
+/// `align-dialog-crate` 1.3 对齐 asset/detail-content `VM_MAILBOX_BOUND`）。
+pub const VM_MAILBOX_BOUND: usize = 64;
 
 /// 队列中的一格（开框或排队中）。
 struct Entry {
@@ -219,7 +224,7 @@ impl Message<Cancel> for DialogVM {
     }
 }
 
-// ---------------- 直起面 (design D9) ----------------
+// ---------------- 域句柄 + 起法 (align-dialog-crate D4/D5) ----------------
 
 /// GUI 侧唯一入口（克隆廉价；装配期注入）：效果取件 + 答复回投。
 #[derive(Clone)]
@@ -229,6 +234,29 @@ pub struct DialogDomain {
 }
 
 impl DialogDomain {
+    /// 起域 actor（唯一启动面；change `align-dialog-crate` D4/D5）：纯内存
+    /// 域不登记 ServiceRegistry、无 crash 上报。
+    ///
+    /// 有界信箱 `PreparedActor` + bin 共享 `&handle` 裸 spawn（无
+    /// supervision 链 ⇒ 自动 restart 结构上不存在；不建私有 runtime）。崩溃
+    /// 后句柄 `try_send` 即败 → 发起方静默失败 + 留日志（spec「DialogVM
+    /// 不可达」）。
+    pub fn spawn(handle: &tokio::runtime::Handle) -> Self {
+        let shared = Arc::new(Shared::default());
+        let pair = mailbox::bounded::<DialogVM>(VM_MAILBOX_BOUND);
+        let prepared = PreparedActor::new(pair);
+        let actor_ref = prepared.actor_ref().clone();
+        let run_shared = shared.clone();
+        handle.spawn(async move {
+            // 崩溃随任务寿命终止（无登记件上报 —— 纯内存域）
+            let _ = prepared.run(run_shared).await;
+        });
+        DialogDomain {
+            vm: actor_ref,
+            shared,
+        }
+    }
+
     /// VM 句柄（脚手架 `DialogClient::new` 要它；测试直投消息也用它）。
     pub fn vm(&self) -> ActorRef<DialogVM> {
         self.vm.clone()
@@ -256,56 +284,6 @@ impl DialogDomain {
     }
 }
 
-/// 直起（design D9）：唯一起动面。
-///
-/// - 有界信箱 `PreparedActor` + 裸 `handle.spawn`（无 supervision 链 ⇒
-///   自动 restart 结构上不存在，与既有六域同款纪律）；
-/// - **crash 监视随 spawn 走**：`Panicked`/任务级 panic → `log::error`
-///   留痕 + `on_crash()`（登记件落 `error` —— **只上报不拉起**）；
-/// - 正常停止（kill/stop）与运行时取消（关窗）零动作。
-pub fn spawn_service(
-    handle: &tokio::runtime::Handle,
-    on_crash: impl FnOnce() + Send + 'static,
-) -> Result<DialogDomain, String> {
-    let shared = Arc::new(Shared::default());
-    let pair = mailbox::bounded::<DialogVM>(SERVICE_MAILBOX_BOUND);
-    let prepared = PreparedActor::new(pair);
-    let actor_ref = prepared.actor_ref().clone();
-    let run_shared = shared.clone();
-    handle.spawn(async move {
-        let outcome = match prepared.run(run_shared).await {
-            Ok((_, ActorStopReason::Panicked(err))) => Some(err),
-            Err(err) if err.is_panic() => Some(err),
-            _ => None, // 正常停 (kill/stop) / 运行时取消 (关窗) —— 零动作
-        };
-        if let Some(err) = outcome {
-            let detail = err
-                .with_str(str::to_string)
-                .unwrap_or_else(|| format!("actor stopped: {:?}", err.reason()));
-            log::error!("dialog actor 异常终止: {detail}"); // 日志留痕 (spec: Crash)
-            on_crash(); // 登记件落 error —— 只上报不拉起 (D9)
-        }
-    });
-    Ok(DialogDomain { vm: actor_ref, shared })
-}
-
-/// 崩溃注入钉（task 2.5）：往 actor 执行流投一条**必炸**消息 —— panic 在
-/// actor 任务内发生，验证直起壳只上报不拉起。仅测试编译，正常边零生产表面。
 #[cfg(test)]
-pub(crate) struct CrashProbe;
-
-#[cfg(test)]
-impl Message<CrashProbe> for DialogVM {
-    type Reply = ();
-    async fn handle(
-        &mut self,
-        _msg: CrashProbe,
-        _ctx: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
-        panic!("dialog actor crash injection (task 2.5)");
-    }
-}
-
-#[cfg(test)]
-#[path = "service_tests.rs"]
+#[path = "tests.rs"]
 mod tests;

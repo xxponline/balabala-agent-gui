@@ -206,7 +206,7 @@ impl std::fmt::Debug for AttachOk {
 /// 关闭确认仍走原生 `host::dialogs`，本 change 不迁移既有路径）。
 pub enum AgentMsg {
     /// dialog 回执（脚手架 `received` 对账后执行业务）。
-    DialogFb(dialog_service::contract::Feedback),
+    DialogFb(dialog::contract::Feedback),
     /// 发起「关闭会话」确认框（首个使用方示例落点）。
     BeginCloseConfirm(SessionId),
 }

@@ -32,8 +32,9 @@ serde = { version = "1", features = ["derive"] }
 kameo = "0.22.2"
 # change add-dialog-module task 4.2: dialog 模块首个使用方 —— AgentService
 # 内嵌 `DialogClient<DlgKey>` (design D2 形态 1: 回执 tell 回本 actor mailbox)。
-# 依赖方向 agent-service → dialog-service (dialog 侧零业务键, 无环)。
-dialog-service = { path = "../dialog-service" }
+# 依赖方向 agent-service → dialog (dialog 侧零业务键, 无环); crate 名随
+# align-dialog-crate 去 -service 后缀（纯内存域口径）。
+dialog = { path = "../dialog" }
 # change agent-sessions-kameo-migration (D5): 投影推口 arc-swap 快照
 arc-swap = "1"
 # change agent-sessions-kameo-migration (D1/D3): VM 挂载集 IndexSet/IndexMap (vml 同款)

@@ -611,10 +611,10 @@ impl TerminalApp {
                         .await;
                     for effect in dialog.take_effects() {
                         match effect {
-                            dialog_service::Effect::Open { id, spec } => {
+                            dialog::Effect::Open { id, spec } => {
                                 let _ = view.update(cx, |v, cx| v.open(id, spec, cx));
                             }
-                            dialog_service::Effect::Close { id } => {
+                            dialog::Effect::Close { id } => {
                                 let _ = view.update(cx, |v, cx| v.close(id, cx));
                             }
                         }

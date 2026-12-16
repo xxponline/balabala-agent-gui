@@ -9,7 +9,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use dialog_service::{Answer, DialogClient, DialogId, DialogSpec, Feedback, ReplyPort, Show};
+use dialog::{Answer, DialogClient, DialogId, DialogSpec, Feedback, ReplyPort, Show};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{AnyWindowHandle, App, AppContext, Entity, TestAppContext};
 use kameo::actor::{Actor, ActorRef, PreparedActor};

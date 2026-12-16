@@ -21,7 +21,7 @@ use kameo::actor::ActorRef;
 use kameo::message::Message;
 
 use crate::contract::{Answer, Cancel, DialogId, DialogSpec, Feedback, ReplyPort, Show};
-use crate::service::DialogVM;
+use crate::vm::DialogVM;
 
 /// 发起方内嵌的对话脚手架（`K` = 发起方业务键，**永不跨边界**）。
 pub struct DialogClient<K> {

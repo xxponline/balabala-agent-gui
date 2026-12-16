@@ -1,6 +1,6 @@
-//! `DialogVM` 行为验收（change `add-dialog-module` tasks 2.1–2.5）：
-//! 排队串行 / 开框才起钟 / 单赢家裁决 / 撤旧·通知 dismiss·回执失败 /
-//! 直起面 crash 纪律。
+//! `DialogVM` 行为验收（change `add-dialog-module` tasks 2.1–2.4 + change
+//! `align-dialog-crate`）：排队串行 / 开框才起钟 / 单赢家裁决 / 撤旧·通知
+//! dismiss·回执失败 / 起法（无 crash 上报，崩溃后句柄 fail-fast）。
 //!
 //! 全程零原生窗口：观察面 = 共享效果队列 + 回执记录器（spec
 //! 「测试中不依赖原生对话框」）。
@@ -17,7 +17,7 @@ use crate::testkit::{
 
 async fn boot() -> DialogDomain {
     let handle = tokio::runtime::Handle::current();
-    spawn_service(&handle, || {}).expect("直起 dialog")
+    DialogDomain::spawn(&handle)
 }
 
 /// 直投一条 `Show`（不经脚手架 —— 本组测 VM 行为）。
@@ -314,45 +314,22 @@ async fn receipt_delivery_failure_does_not_block_queue() {
     );
 }
 
-// ---------------- task 2.5: 直起面 ----------------
+// ---------------- 起法 (align-dialog-crate D4/D5) ----------------
 
-/// task 2.5：直起成功句柄可用、正常运行/正常停止零动作；崩溃注入 →
-/// `on_crash` 必达 + 终态不复活（只上报不拉起, design D9）。
+/// 起法验收：句柄可用（消息往返）、正常停后**无回执投递** fail-fast
+/// （`answer/cancel` 返回 `false`）—— 纯内存域无 crash 上报面，崩溃与正常
+/// 停在发起方看来同为"不可达"（client 侧静默失败 + 留日志）。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn spawn_service_reports_crash_and_normal_stop() {
+async fn spawn_starts_usable_and_stopped_vm_fails_fast() {
     let handle = tokio::runtime::Handle::current();
-
-    // (1) 正常运行 + 正常停 (kill) → 零动作
-    let (tx, mut rx) = tokio::sync::oneshot::channel::<()>();
-    let dom = spawn_service(&handle, move || {
-        let _ = tx.send(());
-    })
-    .expect("直起成功");
-    assert!(rx.try_recv().is_err(), "正常运行不得触发 on_crash");
+    let dom = DialogDomain::spawn(&handle);
     let id = show(&dom, confirm("X"), Duration::from_secs(60), recording_port(&receipts()));
     wait_effects(&dom, |e| has_open(e, id)).await; // 句柄可用: 消息往返
     dom.vm().kill();
     settle(Duration::from_millis(80)).await;
-    assert!(rx.try_recv().is_err(), "正常停止不得触发 on_crash");
-
-    // (2) 崩溃注入 → on_crash 必达 + 不复活
-    let (tx2, rx2) = tokio::sync::oneshot::channel::<()>();
-    let dom2 = spawn_service(&handle, move || {
-        let _ = tx2.send(());
-    })
-    .expect("直起成功");
-    dom2
-        .vm()
-        .tell(CrashProbe)
-        .try_send()
-        .expect("崩溃注入受理");
-    tokio::time::timeout(Duration::from_secs(2), rx2)
-        .await
-        .expect("崩溃 → on_crash 必达")
-        .expect("回调已发");
-    settle(Duration::from_millis(60)).await;
     assert!(
-        !dom2.vm().is_alive(),
-        "崩溃即终态, 无自动复活 (Supervisor-only recovery)"
+        !dom.answer(id, Answer::Confirm(true)),
+        "已停 VM: 人答投递 fail-fast (返回 false)"
     );
+    assert!(!dom.cancel(id), "已停 VM: 撤销投递 fail-fast (返回 false)");
 }

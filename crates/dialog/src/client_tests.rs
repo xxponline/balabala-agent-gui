@@ -8,14 +8,14 @@ use std::time::{Duration, Instant};
 
 use super::*;
 use crate::contract::{DialogSpec, Effect};
-use crate::service::{DialogDomain, spawn_service};
+use crate::vm::DialogDomain;
 use crate::testkit::{K, Receipts, recorded, spawn_probe, wrap};
 
 // ---------------- 样板 ----------------
 
 async fn boot() -> DialogDomain {
     let handle = tokio::runtime::Handle::current();
-    spawn_service(&handle, || {}).expect("直起 dialog")
+    DialogDomain::spawn(&handle)
 }
 
 async fn settle(d: Duration) {

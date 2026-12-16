@@ -23,9 +23,9 @@ use crate::contract::{
 };
 // change add-dialog-module task 4.2: dialog 模块首个使用方 —— 内嵌
 // `DialogClient<DlgKey>` (design D2 形态 1: 回执 tell 回本 actor mailbox)。
-use dialog_service::client::DialogClient;
-use dialog_service::contract::{Answer, DialogSpec, Feedback};
-use dialog_service::DialogVM;
+use dialog::client::DialogClient;
+use dialog::contract::{Answer, DialogSpec, Feedback};
+use dialog::DialogVM;
 use crate::session::{LaunchOpts, SessionFactory, QUIT_TIMEOUT, SessionHandle, SessionIo};
 use arc_swap::ArcSwap;
 use contracts::shared::{composite_id, project_node_id};
@@ -53,7 +53,7 @@ pub const SERVICE_MAILBOX_BOUND: usize = 64;
 const CLOSE_CONFIRM_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// dialog 业务键（change add-dialog-module design D10：**永不出本 crate**
-/// —— dialog-service 只认 `DialogId` 与 `DialogSpec`）。
+/// —— dialog crate 只认 `DialogId` 与 `DialogSpec`）。
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum DlgKey {
     /// 关闭会话确认框（`SessionId` 点名目标会话）。
@@ -1566,12 +1566,12 @@ mod tests {
 
     /// 取第一个 `Open` 效果（"发起一行"的观测面）。
     async fn wait_dialog_open(
-        dialog: &dialog_service::DialogDomain,
-    ) -> (dialog_service::DialogId, dialog_service::DialogSpec) {
+        dialog: &dialog::DialogDomain,
+    ) -> (dialog::DialogId, dialog::DialogSpec) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
             for e in dialog.take_effects() {
-                if let dialog_service::Effect::Open { id, spec } = e {
+                if let dialog::Effect::Open { id, spec } = e {
                     return (id, spec);
                 }
             }
@@ -1598,12 +1598,12 @@ mod tests {
     async fn dialog_rig(
         tag: &str,
     ) -> (
-        dialog_service::DialogDomain,
+        dialog::DialogDomain,
         ActorRef<AgentService>,
         SessionId,
     ) {
         let handle = tokio::runtime::Handle::current();
-        let dialog = dialog_service::spawn_service(&handle, || {}).expect("直起 dialog");
+        let dialog = dialog::DialogDomain::spawn(&handle);
         let script = Arc::new(Mutex::new(StubScript::default()));
         let agent = spawn_service_with(
             &handle,
@@ -1636,7 +1636,7 @@ mod tests {
             .expect("tell 受理");
         let (dlg, spec) = wait_dialog_open(&dialog).await;
         match &spec {
-            dialog_service::DialogSpec::Confirm {
+            dialog::DialogSpec::Confirm {
                 default, title, ..
             } => {
                 assert_eq!(*default, false, "default = 不关 (取消/超时兜底同值)");
@@ -1647,7 +1647,7 @@ mod tests {
 
         // 人工确认 → 对账 → 执行
         assert!(
-            dialog.answer(dlg, dialog_service::Answer::Confirm(true)),
+            dialog.answer(dlg, dialog::Answer::Confirm(true)),
             "答复受理"
         );
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -1676,7 +1676,7 @@ mod tests {
 
         // 取消 = default 值经同一回执
         assert!(
-            dialog.answer(dlg, dialog_service::Answer::Confirm(false)),
+            dialog.answer(dlg, dialog::Answer::Confirm(false)),
             "答复受理"
         );
         tokio::time::sleep(std::time::Duration::from_millis(120)).await;
@@ -1692,7 +1692,7 @@ mod tests {
             if dialog
                 .take_effects()
                 .iter()
-                .any(|e| matches!(e, dialog_service::Effect::Close { id: x } if *x == dlg))
+                .any(|e| matches!(e, dialog::Effect::Close { id: x } if *x == dlg))
             {
                 closed = true;
                 break;
