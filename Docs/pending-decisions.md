@@ -15,7 +15,7 @@
 runner 排队 15 分钟会 `cancelled`（不是 clippy 红）的先例；② "clippy 豁免
 看编译单元不看文件名"的双条件真值表。需要时重查 `git log -S` 或上游文档。
 
-文件只留**真正待决**的 16 节。
+文件只留**真正待决**的 18 节。
 
 最近一次对齐: 2026-11-30 (change `embed-gpui-agent-terminal` 落地后) ——
 渲染层换代波及节逐节重写/改述, 受影响条款对照 `openspec/specs/agent-shell`。
@@ -584,3 +584,34 @@ a39907a) 构造 —— `pi 探活失败 (get_state): transport: stdout closed`,
 - 本仓自行 spawn 替代上游 Transport: 改动面大, 且与"会话所有权在上游"的
   结构相悖
 - 本仓自行 drain stderr 旁路取证: 会与上游读取端抢通道, 双读者丢数据
+
+## 打包形态 panic 完全不可见 (无提示闪退)
+
+**状态**: 待立项 (2026-12-17, change `fix-packaged-bundle-identifier` 排障时
+发现; **非该 change 引入**, 自首次打包起即如此)。
+
+**现象**: 打包 release 形态下任何 panic 都无迹可循 —— 无控制台, 而
+`InitOptions.production()` 的 `console` 只在 `cfg!(debug_assertions)` 开,
+JSONL 漏斗也只收 log 宏、不收 panic 文本。用户侧观感就是"应用无任何提示
+消失"。本次"打包后 Launcher / solution config 原生弹框一弹出即崩"的真死因
+(`+[NSOpenPanel openPanel]` 返 NULL → objc2 `none_fail` 主线程 panic → abort)
+是靠翻 `~/Library/Logs/DiagnosticReports/*.ips` 的符号栈才捞到的; 若系统没写
+崩溃报告 (或 panic 走 unwind 不产生 `.ips`), 这类排障无从下手。
+
+**当前选择**: 不修, 取证靠系统崩溃报告 (`.ips` 符号栈 + `asi`)。
+
+**未来需要重新评估的信号**:
+- 再出现一次"无提示退出"要靠翻 `.ips` 才能定位 (两次即值得立项)
+- 对外分发后用户报"闪退"而本机无 `.ips` 可查
+
+**要做的事 (择一, 待立项)**:
+- A: `std::panic::set_hook` 在进程首行 (与 `logging::init` 同处) 把 panic
+  文本经既有漏斗落 JSONL —— 与"日志初始化先于一切子系统"的 spec 同向, 打包
+  形态 panic 有档可查
+- B: 固定文件直写 (绕开漏斗, 但成第二真相, 且要自己管轮转)
+- C: 维持现状, 依赖系统崩溃报告 (当前选择)
+
+**备选方案 (未采用的理由)**:
+- `catch_unwind` 兜住再展示: 主线程 panic 多发生在 FFI/回调里, 兜不住也
+  改不了 abort 语义
+- 只在 release 开 console: 无控制台进程没有 stderr 去处, 等于没开
