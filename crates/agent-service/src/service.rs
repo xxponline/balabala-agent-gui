@@ -1190,4 +1190,40 @@ mod tests {
         assert_eq!(view.sessions[1].project_root, PathBuf::from("/p2"));
         let _ = a;
     }
+
+    /// change fix-resume-list-cwd-scope (task 1.3): 注入源与 spawn 同源 ——
+    /// `core_create` 的 root 逐字下行工厂 (`LaunchOpts.root` = spawn cwd)
+    /// 且逐字发布 (`SessionInfo.project_root` = app 侧注入值), 非规范形态
+    /// 不 canon 化; 两侧与调用入参逐字相等。
+    #[test]
+    fn create_publishes_project_root_verbatim() {
+        let raw = PathBuf::from("/a/b/../b/");
+        let seen: Arc<Mutex<Option<PathBuf>>> = Arc::new(Mutex::new(None));
+        let script = Arc::new(Mutex::new(StubScript::default()));
+        let capture = Arc::clone(&seen);
+        let factory: SessionFactory = Arc::new(move |_name, opts| {
+            *capture.lock().expect("capture") = Some(opts.root.clone());
+            Ok(Box::new(StubSession::new(Arc::clone(&script))) as Box<dyn SessionIo>)
+        });
+        let mut svc = AgentService::with_session_factory(factory);
+        let id = svc
+            .core_create(raw.clone(), LaunchTrust::Default)
+            .expect("create")
+            .0;
+        let view = svc.session_view();
+        let info = view
+            .sessions
+            .iter()
+            .find(|s| s.id == id)
+            .expect("投影含新会话");
+        assert_eq!(
+            info.project_root, raw,
+            "投影 project_root 逐字 (不 canon)"
+        );
+        assert_eq!(
+            seen.lock().expect("capture").as_ref(),
+            Some(&raw),
+            "LaunchOpts.root 逐字 (spawn cwd 同源)"
+        );
+    }
 }

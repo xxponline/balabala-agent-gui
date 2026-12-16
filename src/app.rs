@@ -1994,6 +1994,21 @@ impl TerminalApp {
         changed
     }
 
+    /// change fix-resume-list-cwd-scope (design D2): 按会话 id 取会话
+    /// 工作目录 (project root / worktree 路径)。投影值与 spawn 的
+    /// `LaunchOpts.root` 同源 (`insert_session(name, root, …)` 原样发布,
+    /// 不 canon)。查不到 → `None` (调用方不注入锚点 = 回退进程 cwd,
+    /// 即今日行为), 不阻断挂载。
+    fn project_root_of(
+        view: &agent_service::contract::SessionView,
+        id: SessionId,
+    ) -> Option<PathBuf> {
+        view.sessions
+            .iter()
+            .find(|s| s.id == id)
+            .map(|s| s.project_root.clone())
+    }
+
     /// attach 回执的挂载 + 恢复链后半 (task 3.3, design D5)。从 async
     /// update 回主线程执行, 全程走 defer: 本方法持 TerminalApp 外层租约,
     /// with_window 内改自身 = double-lease (close_solution_config_tab
@@ -2010,6 +2025,13 @@ impl TerminalApp {
         already_swapped: bool,
         cx: &mut Context<Self>,
     ) {
+        // change fix-resume-list-cwd-scope (design D2): 挂载时取会话
+        // 工作目录 (投影与 LaunchOpts.root 同源); 查不到 → 不注入
+        // (锚点 None = 回退进程 cwd, 今日行为), 挂载不受影响。
+        let session_root = self
+            .domains
+            .sessions_view()
+            .and_then(|v| Self::project_root_of(&v, id));
         let this = cx.entity();
         cx.defer(move |cx| {
             // with_window: 建组件 + 一步焦点 + (首次) dock 换底 —— dock
@@ -2036,6 +2058,13 @@ impl TerminalApp {
                         cx,
                     )
                 });
+                // change fix-resume-list-cwd-scope (design D1): 锚点注入
+                // —— /resume 列表锚到会话工作目录, 不再吃进程 cwd (打包
+                // 启动 cwd=/ 时恒空的根因)。首帧前调用 (上游"不刷帧"口径);
+                // 首挂与 stale-binding 重挂共用本注入点 (D4)。
+                if let Some(root) = session_root.clone() {
+                    comp.update(cx, |term, _| term.set_session_cwd(Some(root)));
+                }
                 // 一步焦点 (D10: selection grants keyboard and IME focus
                 // in one step — IME 归属随焦点)
                 comp.read(cx).input_focus().focus(window, cx);
@@ -2226,6 +2255,51 @@ pub(crate) mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+    /// change fix-resume-list-cwd-scope (task 1.1): 挂载链取根 —— 命中
+    /// 返回该会话的 project_root (逐字, 非规范形态不改写), 按 id 分域
+    /// 不串项目; 未命中返回 `None` (调用方不注入锚点 = 回退进程 cwd,
+    /// 即今日行为)。
+    #[test]
+    fn project_root_of_scopes_by_session_id() {
+        use agent_service::contract::{SessionInfo, SessionStatus, SessionView};
+        use agent_service::contract::SessionId;
+        let view = SessionView {
+            sessions: vec![
+                SessionInfo {
+                    id: SessionId(1),
+                    name: "foo/pi-1".into(),
+                    project_root: PathBuf::from("/a/b/../b/"),
+                    status: SessionStatus::Running,
+                    busy: false,
+                },
+                SessionInfo {
+                    id: SessionId(2),
+                    name: "bar/pi-1".into(),
+                    project_root: PathBuf::from("/other"),
+                    status: SessionStatus::Exited,
+                    busy: false,
+                },
+            ]
+            .into(),
+            active: Some(SessionId(1)),
+        };
+        assert_eq!(
+            TerminalApp::project_root_of(&view, SessionId(1)),
+            Some(PathBuf::from("/a/b/../b/")),
+            "命中: 逐字返回该会话根 (不 canon)"
+        );
+        assert_eq!(
+            TerminalApp::project_root_of(&view, SessionId(2)),
+            Some(PathBuf::from("/other")),
+            "按 id 分域: 各会话只取自己的根"
+        );
+        assert_eq!(
+            TerminalApp::project_root_of(&view, SessionId(99)),
+            None,
+            "未命中: None → 不注入锚点"
+        );
+    }
 
     /// hermetic: 注入测试专用 workspace (仅内存, 不写盘) — 让测试不依赖
     /// 全局历史/仓库根遗留配置 (2026-11-09 冒烟清空该文件后 4 个
