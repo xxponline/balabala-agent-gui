@@ -25,7 +25,8 @@ pub struct SolutionContract;
 
 /// 配置项缺省 = enabled（spec: legacy item without flags loads with
 /// unchanged behavior — 旧文件缺字段时行为与迁移前一致）。
-fn enabled_by_default() -> bool {
+/// `pub(crate)`：loader 的 raw DTO 同用一份缺省（两侧不漂移）。
+pub(crate) fn enabled_by_default() -> bool {
     true
 }
 
@@ -33,13 +34,19 @@ fn enabled_by_default() -> bool {
 /// configuration file）。
 ///
 /// 未知 `type` 在解析阶段被拒（spec: Solution load failures —— 归
-/// [`LoadError::UnknownType`]）。
+/// [`LoadError::UnknownType`]）。**legacy 形态不进本类型**：单值 `path`
+/// 与缺 `name` 由 `loader::parse_item` 的 raw DTO 吸收（design D1），
+/// 落盘一律写本形态（文件懒收敛）。
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum SolutionItem {
-    /// v1 唯一类型: 一个目录路径 → 一个 Project。
+    /// v1 唯一类型: 一个 `name`（solution 身份） + N 个目录路径（每路径
+    /// 一个 Project，change solution-multi-project design D1）。
     Simple {
-        path: PathBuf,
+        /// solution 的身份键（唯一; 重复归 [`LoadError::DuplicateName`]）。
+        name: String,
+        /// project 根目录列表（顺序 = 树内 project 行顺序）。
+        paths: Vec<PathBuf>,
         /// 是否把该 solution 的 project 注册到资产侧（缺失 = true）。
         #[serde(default = "enabled_by_default")]
         register_to_asset_manager: bool,
@@ -50,10 +57,25 @@ pub enum SolutionItem {
 }
 
 impl SolutionItem {
-    /// item 的解决方案根目录（v1 simple 的 path；多类型后是身份键）。
-    pub fn path(&self) -> &Path {
+    /// solution 的身份（文件键 + `solution://<name>` 节点 id 的源）——
+    /// change solution-multi-project D2：path 退为成员资格, 不再是身份。
+    pub fn name(&self) -> &str {
         match self {
-            SolutionItem::Simple { path, .. } => path,
+            SolutionItem::Simple { name, .. } => name,
+        }
+    }
+
+    /// 该 solution 的 project 根目录列表（顺序即树内顺序）。
+    pub fn paths(&self) -> &[PathBuf] {
+        match self {
+            SolutionItem::Simple { paths, .. } => paths,
+        }
+    }
+
+    /// 整表替换成员列表（configure 的 `Some(list)` 臂, design D5）。
+    pub fn set_paths(&mut self, new_paths: Vec<PathBuf>) {
+        match self {
+            SolutionItem::Simple { paths, .. } => *paths = new_paths,
         }
     }
 
@@ -374,38 +396,32 @@ pub fn action_label(action_id: &str) -> Option<&'static str> {
 }
 
 /// solution 节点 id 前缀 — 与 asset 树 `project_id()` 同构的命名空间方案
-/// （change solution-overview D2）：v1 的 solution path 与 project root
-/// **是同一目录**, 裸路径会让两行撞 id（展开集/右键查找/观测锚点全坏）。
+/// （change solution-overview D2）：solution 行的身份是 `name`, project
+/// 行的身份是 root 全路径 —— 两者天然不同名, 同名显示也不撞 id
+/// （change solution-multi-project D2）。
 pub const SOLUTION_NODE_PREFIX: &str = "solution://";
 
 /// 构造 solution 节点 id（视图渲染与服务回指同一函数, 保证往返一致）。
-pub fn solution_node_id(path: &Path) -> String {
-    format!("{SOLUTION_NODE_PREFIX}{}", path.display())
+///
+/// 键 = solution 的 `name`（change solution-multi-project D2: 原
+/// `solution://<path>` 退役 —— path 是成员资格, 不是身份）。
+pub fn solution_node_id(name: &str) -> String {
+    format!("{SOLUTION_NODE_PREFIX}{name}")
 }
 
-/// 解析 solution 节点 id → 目标 path。
+/// 解析 solution 节点 id → 目标 solution 名。
 ///
 /// `None` = id 缺失或前缀不对 → **接收方契约 bug**, 调用方 `reject` 落
 /// 死信（design D4; 与 `Payload::downcast` 失败的 `TypeMismatch` 同类）。
 /// 前缀对但 solution 不存在, 由调用方转 `OpError::NoSuch`（用户可见红条）。
-pub fn parse_solution_node(node: Option<&str>) -> Option<PathBuf> {
-    node?.strip_prefix(SOLUTION_NODE_PREFIX).map(PathBuf::from)
+pub fn parse_solution_node(node: Option<&str>) -> Option<String> {
+    node?.strip_prefix(SOLUTION_NODE_PREFIX).map(str::to_string)
 }
 
-/// project 层节点 id 前缀 — 与 asset 树 `project_id()` 同构
-/// （change solution-overview D2: 复用 `project://<path>`）。
-pub const PROJECT_NODE_PREFIX: &str = "project://";
-
-/// 构造 project 节点 id（视图渲染与服务回指同一函数）。
-pub fn project_node_id(root: &Path) -> String {
-    format!("{PROJECT_NODE_PREFIX}{}", root.display())
-}
-
-/// 解析 project 节点 id → 目标 root；语义同 [`parse_solution_node`]
-/// （None = 契约 bug → reject；前缀对但无此 project → `OpError::NoSuch`）。
-pub fn parse_project_node(node: Option<&str>) -> Option<PathBuf> {
-    node?.strip_prefix(PROJECT_NODE_PREFIX).map(PathBuf::from)
-}
+/// project 层节点 id 前缀与构造/解析（change add-handoff-to-implement
+/// design D4：agent-service 的 `QueryAgents` 也要按它重建比较会话归属
+/// ⇒ 构造点迁中立命名空间, 本路径 re-export 保既有 use 零改写）。
+pub use contracts::shared::{PROJECT_NODE_PREFIX, parse_project_node, project_node_id};
 
 /// project 层节点（hierarchy 第二层）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -450,6 +466,12 @@ pub enum LoadError {
     UnknownType(String),
     /// item 的 path 在磁盘上不存在。
     MissingPath(PathBuf),
+    /// 两个 item 共用一个 `name`（spec: Duplicate solution names rejected）——
+    /// 携带重复值, 回复与对话框点名（design D4）。
+    DuplicateName(String),
+    /// 项目 path 重复（同一 item 的列表内 / 跨 item; spec: Duplicate
+    /// project paths rejected）—— 携带重复值。
+    DuplicatePath(PathBuf),
     /// 项目依赖 / 模块引用成环（spec: DAG constraint；v1 展开无边，骨架在位）。
     Cycle(String),
 }
@@ -461,6 +483,10 @@ impl std::fmt::Display for LoadError {
             LoadError::UnknownType(t) => write!(f, "unknown solution type: {t}"),
             LoadError::MissingPath(p) => {
                 write!(f, "solution path does not exist: {}", p.display())
+            }
+            LoadError::DuplicateName(n) => write!(f, "duplicate solution name: {n}"),
+            LoadError::DuplicatePath(p) => {
+                write!(f, "duplicate project path: {}", p.display())
             }
             LoadError::Cycle(m) => write!(f, "dependency cycle: {m}"),
         }
@@ -480,17 +506,19 @@ pub struct LoadReq {
 /// 取当前项目树快照（镜像补拉；无状态变更）。
 pub struct GetTreeReq;
 
-/// 创建 solution（append 一个 simple item 并落盘；幂等——同 path 已存在
+/// 创建 solution（append 一个 simple item 并落盘；幂等——同 `name` 已存在
 /// 则原样返回，spec: Create and configure operations are idempotent）。
 ///
 /// 不带 `workspace_dir` — 落盘目标由服务持有的绑定决定（design D5），
 /// 而非每个请求重申一遍。
 ///
-/// 两个 `Option<bool>` 与 [`ConfigureReq`] 同形（change solution-create-flags
-/// design D1）：`None` = 未指定 → 服务端按 enabled 落地（与文件缺省口径
-/// 一致），显式值原样写入 item。
+/// `name` + `paths`（change solution-multi-project D1）：一个 item 解出
+/// 每 path 一个 project。两个 `Option<bool>` 与 [`ConfigureReq`] 同形
+/// （change solution-create-flags design D1）：`None` = 未指定 → 服务端按
+/// enabled 落地（与文件缺省口径一致），显式值原样写入 item。
 pub struct CreateReq {
-    pub path: PathBuf,
+    pub name: String,
+    pub paths: Vec<PathBuf>,
     pub register_to_asset_manager: Option<bool>,
     pub git_enabled: Option<bool>,
 }
@@ -498,9 +526,14 @@ pub struct CreateReq {
 /// 配置 solution（`None` 字段 = 不改；同值重放 = no-op，spec: idempotent）。
 ///
 /// 不带 `workspace_dir` — 同 [`CreateReq`]，目标目录单源在服务侧（D5）。
+///
+/// `paths: Some(list)` = **整表按值替换**（listed order; `None` = 成员
+/// 不动，change solution-multi-project design D5）—— 一次 invoke 携带
+/// 全部成员增删。
 pub struct ConfigureReq {
     pub register_to_asset_manager: Option<bool>,
     pub git_enabled: Option<bool>,
+    pub paths: Option<Vec<PathBuf>>,
 }
 
 /// 创建 worktree 的参数（change solution-git-worktree 4.1）：`name` =
@@ -522,7 +555,7 @@ pub const WORKTREES_DIR: &str = ".balabala.worktrees";
 /// `Payload::downcast` 失败的 `TypeMismatch` 同语义。
 #[derive(Debug, Clone)]
 pub struct ActionInvoke {
-    /// 目标节点 id（`solution://<path>`）; `None` = workspace 级动作
+    /// 目标节点 id（`solution://<name>`）; `None` = workspace 级动作
     /// （如 create — 无目标节点, 且服务已持有绑定目录, design D4）。
     pub node: Option<String>,
     /// 动作 id — 服务端 `match` 的分派键, 同时是回执路由键（design D7）。
@@ -583,6 +616,48 @@ impl TreeSnapshot {
                 .into(),
         }
     }
+}
+
+/// project 归属范围（change add-handoff-to-implement design D10）：一个
+/// 根路径所属的 project 节点 id + 该 project 注册的全部 worktree 路径。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectScope {
+    /// 属主 project 节点 id（`project://<根路径>`）。
+    pub project: String,
+    /// 该 project 的全部 worktree 路径（入参是 wt 时含入参本身）。
+    pub worktrees: Vec<PathBuf>,
+}
+
+/// 解析根路径 → 属主 project 归属范围（change add-handoff-to-implement
+/// D10；`worktree_gate` 同纪律：**纯路径比较、零 IO**，比较键由调用方
+/// 传入、不 canonicalize）。
+///
+/// 入参可以是 project 根路径，也可以是该 project 下某个 worktree 的
+/// 路径（会话 root / `project://` 键解析结果）—— 两种都命中属主 project
+/// （session 的所属是扁平路径归属, worktree↔project 的边只活在树里,
+/// 本函数就是那条边的读口）。都命中不了（树里没有 / 游离 wt）→ `None`
+/// （调用方退回现口径, 不静默扩范围）。
+///
+/// 输入: tree — 项目树快照; root — 待归属的根路径
+/// 输出: `Some(scope)` 或 `None`
+pub fn project_scope(tree: &TreeSnapshot, root: &Path) -> Option<ProjectScope> {
+    for solution in tree.hierarchy.iter() {
+        for project in solution.projects.iter() {
+            let owned = project.desc.root == root
+                || project.worktrees.iter().any(|w| w.path == root);
+            if owned {
+                return Some(ProjectScope {
+                    project: project_node_id(&project.desc.root),
+                    worktrees: project
+                        .worktrees
+                        .iter()
+                        .map(|w| w.path.clone())
+                        .collect(),
+                });
+            }
+        }
+    }
+    None
 }
 
 /// 操作失败（统一回执的错误侧）。
@@ -772,20 +847,40 @@ pub struct GitOpFinished {
 mod tests {
     use super::*;
 
+    /// 单 path item（多数用例只需一个 project 的形态）。
+    fn simple(name: &str, path: &str) -> SolutionItem {
+        SolutionItem::Simple {
+            name: name.to_string(),
+            paths: vec![PathBuf::from(path)],
+            register_to_asset_manager: true,
+            git_enabled: true,
+        }
+    }
+
     /// DTO serde 往返（task 1.1）：带配置字段的 item 编解码不丢字段。
     #[test]
     fn solution_item_serde_round_trip() {
         let item = SolutionItem::Simple {
-            path: PathBuf::from("/a/foo"),
+            name: "foo".into(),
+            paths: vec![PathBuf::from("/a/foo"), PathBuf::from("/b/foo")],
             register_to_asset_manager: false,
             git_enabled: true,
         };
         let json = serde_json::to_string(&item).unwrap();
         let back: SolutionItem = serde_json::from_str(&json).unwrap();
         assert_eq!(back, item, "serde 往返等值");
-        assert_eq!(back.path(), Path::new("/a/foo"));
+        assert_eq!(back.name(), "foo", "name 是身份");
+        assert_eq!(
+            back.paths(),
+            [Path::new("/a/foo"), Path::new("/b/foo")],
+            "paths 保序"
+        );
         assert!(!back.register_to_asset_manager());
         assert!(back.git_enabled());
+        // 落盘形态 = name + paths（spec: Saves SHALL write the current shape）
+        assert!(json.contains("\"name\":\"foo\""), "{json}");
+        assert!(json.contains("\"paths\""), "{json}");
+        assert!(!json.contains("\"path\":"), "不再写单值 path: {json}");
     }
 
     /// ProjectDesc/ProjectTree 快照克隆等值（交树载荷形态）。
@@ -813,6 +908,16 @@ mod tests {
             LoadError::MissingPath(PathBuf::from("/gone")).to_string(),
             "solution path does not exist: /gone"
         );
+        // 重复项携带重复值（spec: the load reply carries the duplicate's
+        // name or path）
+        assert_eq!(
+            LoadError::DuplicateName("foo".into()).to_string(),
+            "duplicate solution name: foo"
+        );
+        assert_eq!(
+            LoadError::DuplicatePath(PathBuf::from("/a/foo")).to_string(),
+            "duplicate project path: /a/foo"
+        );
     }
 
     /// 1.1: `tree()` 派生 = 原平表（展平全部 project，含注册关闭的）。
@@ -821,13 +926,10 @@ mod tests {
     /// 单源后这两份必须由派生复现同一结果（change solution-overview D1）。
     #[test]
     fn tree_derives_the_old_flat_table() {
-        let on = SolutionItem::Simple {
-            path: PathBuf::from("/a/on"),
-            register_to_asset_manager: true,
-            git_enabled: true,
-        };
+        let on = simple("on", "/a/on");
         let off = SolutionItem::Simple {
-            path: PathBuf::from("/a/off"),
+            name: "off".into(),
+            paths: vec![PathBuf::from("/a/off")],
             register_to_asset_manager: false,
             git_enabled: true,
         };
@@ -840,7 +942,8 @@ mod tests {
             .map(|p| p.root.clone())
             .collect();
         // 原平表语义: 每个 item 一个 project, 顺序 = items 顺序, 不论注册开关
-        let old_flat = vec![on.path().to_path_buf(), off.path().to_path_buf()];
+        let old_flat: Vec<PathBuf> =
+            vec![on.paths()[0].clone(), off.paths()[0].clone()];
         assert_eq!(derived, old_flat, "tree() 与原平表等价");
     }
 
@@ -849,13 +952,10 @@ mod tests {
     #[test]
     fn handoff_derives_the_gated_projection() {
         let snap = snapshot_of(vec![
+            simple("on", "/a/on"),
             SolutionItem::Simple {
-                path: PathBuf::from("/a/on"),
-                register_to_asset_manager: true,
-                git_enabled: true,
-            },
-            SolutionItem::Simple {
-                path: PathBuf::from("/a/off"),
+                name: "off".into(),
+                paths: vec![PathBuf::from("/a/off")],
                 register_to_asset_manager: false,
                 git_enabled: true,
             },
@@ -880,7 +980,8 @@ mod tests {
     #[test]
     fn solution_actions_describe_the_two_config_toggles() {
         let on = SolutionItem::Simple {
-            path: PathBuf::from("/a/foo"),
+            name: "foo".into(),
+            paths: vec![PathBuf::from("/a/foo")],
             register_to_asset_manager: true,
             git_enabled: false,
         };
@@ -897,11 +998,7 @@ mod tests {
     /// 的 `compile_fail` doctest）。
     #[test]
     fn solution_actions_declare_service_execution() {
-        let item = SolutionItem::Simple {
-            path: PathBuf::from("/a/foo"),
-            register_to_asset_manager: true,
-            git_enabled: true,
-        };
+        let item = simple("foo", "/a/foo");
         let acts = solution_actions(&item);
         assert_eq!(acts.len(), 1);
         for a in acts.iter() {
@@ -918,11 +1015,7 @@ mod tests {
     /// 2.2: 快照节点携带描述符（含 label）— 右键菜单零往返的来源。
     #[test]
     fn snapshot_nodes_carry_action_descriptors() {
-        let snap = snapshot_of(vec![SolutionItem::Simple {
-            path: PathBuf::from("/a/foo"),
-            register_to_asset_manager: true,
-            git_enabled: true,
-        }]);
+        let snap = snapshot_of(vec![simple("foo", "/a/foo")]);
         let root = &snap.hierarchy[0];
         let ids: Vec<&str> = root.actions.iter().map(|a| a.id.as_str()).collect();
         assert_eq!(
@@ -951,10 +1044,11 @@ mod tests {
             "project 节点恒声明 pull/push/create-worktree + 会话两入口 (design D5 恒声明)"
         );
         assert_eq!(
-            root.item.path(),
-            std::path::Path::new("/a/foo"),
+            root.item.name(),
+            "foo",
             "item 原样保留在节点上"
         );
+        assert_eq!(root.item.paths(), [Path::new("/a/foo")]);
     }
 
     /// change solution-git-sync (D5): 完成事件 notice 的 id → label 静态表 ——
@@ -1288,25 +1382,30 @@ mod tests {
         );
     }
 
-    /// 由 item 列表搭一份 hierarchy（与 `snapshot()` 同构）。
+    /// 由 item 列表搭一份 hierarchy（与 `snapshot()` 同构；每 path 一个
+    /// project, 顺序 = paths 顺序 —— change solution-multi-project D3）。
     fn snapshot_of(items: Vec<SolutionItem>) -> TreeSnapshot {
         let hierarchy: Arc<[SolutionNode]> = items
             .iter()
             .map(|item| SolutionNode {
                 item: item.clone(),
-                projects: Arc::from(vec![ProjectNode {
-                    desc: ProjectDesc {
-                        name: item
-                            .path()
-                            .file_name()
-                            .map(|s| s.to_string_lossy().into_owned())
-                            .unwrap_or_default(),
-                        root: item.path().to_path_buf(),
-                        is_git: false,
-                    },
-                    worktrees: Arc::from([]),
-                    actions: project_actions(&[]),
-                }]),
+                projects: item
+                    .paths()
+                    .iter()
+                    .map(|root| ProjectNode {
+                        desc: ProjectDesc {
+                            name: root
+                                .file_name()
+                                .map(|s| s.to_string_lossy().into_owned())
+                                .unwrap_or_default(),
+                            root: root.clone(),
+                            is_git: false,
+                        },
+                        worktrees: Arc::from([]),
+                        actions: project_actions(&[]),
+                    })
+                    .collect::<Vec<_>>()
+                    .into(),
                 actions: solution_actions(item),
             })
             .collect::<Vec<_>>()
@@ -1315,5 +1414,72 @@ mod tests {
             solutions: items.into(),
             hierarchy,
         }
+    }
+
+    /// change add-handoff-to-implement 3.3（design D10）：`project_scope`
+    /// 纯函数四路 —— project 根路径、该 project 下的 wt 路径（两者同解到
+    /// 属主）、无 wt 的另一个 project、未知键（→ None，调用方退回现口径）。
+    #[test]
+    fn project_scope_resolves_owner_from_root_or_worktree_path() {
+        let p_root = std::path::PathBuf::from("/ws/proj");
+        let wt = std::path::PathBuf::from("/ws/.balabala.worktrees/feat");
+        let q_root = std::path::PathBuf::from("/ws/other");
+        let item = SolutionItem::Simple {
+            name: "sol".into(),
+            paths: vec![std::path::PathBuf::from("/ws/sol")],
+            register_to_asset_manager: true,
+            git_enabled: true,
+        };
+        let tree = TreeSnapshot {
+            solutions: Arc::from(vec![item.clone()]),
+            hierarchy: Arc::from(vec![SolutionNode {
+                item,
+                projects: Arc::from(vec![
+                    ProjectNode {
+                        desc: ProjectDesc {
+                            name: "proj".into(),
+                            root: p_root.clone(),
+                            is_git: true,
+                        },
+                        worktrees: Arc::from(vec![WorktreeNode {
+                            path: wt.clone(),
+                            branch: Some("feat".into()),
+                            actions: worktree_actions(),
+                        }]),
+                        actions: project_actions(&[]),
+                    },
+                    ProjectNode {
+                        desc: ProjectDesc {
+                            name: "other".into(),
+                            root: q_root.clone(),
+                            is_git: false,
+                        },
+                        worktrees: Arc::from([]),
+                        actions: project_actions(&[]),
+                    },
+                ]),
+                actions: Arc::from([]),
+            }]),
+        };
+
+        // project 根路径 → 自己 + 其 wt 集
+        let scope = project_scope(&tree, &p_root).expect("根路径命中");
+        assert_eq!(scope.project, project_node_id(&p_root));
+        assert_eq!(scope.worktrees, vec![wt.clone()], "wt 集随属主带出");
+
+        // wt 路径 → **属主** project（D10 核心：wt 会话归到属主）
+        let scope = project_scope(&tree, &wt).expect("wt 路径命中");
+        assert_eq!(scope.project, project_node_id(&p_root), "归到属主");
+        assert_eq!(scope.worktrees, vec![wt.clone()]);
+
+        // 无 wt 的另一个 project → 空集（不串门）
+        let scope = project_scope(&tree, &q_root).expect("另一个 project");
+        assert_eq!(scope.project, project_node_id(&q_root));
+        assert!(scope.worktrees.is_empty(), "无 wt 集为空");
+
+        // 未知键 → None（调用方退回现口径, 不静默扩范围）
+        assert!(project_scope(&tree, std::path::Path::new("/stray")).is_none());
+        // 空树 → None（工作区刚开、树未落地）
+        assert!(project_scope(&TreeSnapshot::default(), &p_root).is_none());
     }
 }

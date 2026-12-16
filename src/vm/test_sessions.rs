@@ -24,6 +24,9 @@ pub struct TestSession {
     /// 本次 create 抵达工厂的启动口径（change `agent-launch-trust-menu`
     /// task 1.5）：入口选定的值在测试里可直接回读。
     pub launch_trust: agent_service::contract::LaunchTrust,
+    /// idle 应答（change add-handoff-to-implement 7.1：转发的 IDLE 二次闸
+    /// 要 `Some(true)` 才放行；默认 `None` = 不可答 —— 既有口径不变）。
+    pub idle: Option<bool>,
 }
 
 impl TestSession {
@@ -83,8 +86,51 @@ impl SessionIo for SharedIo {
     fn shutdown(&mut self) {
         self.0.lock().expect("test session").shutdowns += 1;
     }
+    /// idle 透传（默认 `None` = 不可答；e2e 置 `Some(true)` 放行转发）。
+    fn idle(&self) -> Option<bool> {
+        self.0.lock().expect("test session").idle
+    }
     fn as_any(&self) -> &dyn Any {
         self
+    }
+}
+
+// ---------- change add-handoff-to-implement 7.1：测试注入通道 ----------
+
+/// 全局注入记录（`(composite, payload)` 序；与 outbox 登记的记录型通道
+/// 共享 —— 测试据此断言「内容真的进了目标会话」，生产同位是
+/// `CommanderSink` 的 pi RPC 注入）。
+fn delivered() -> &'static Mutex<Vec<(String, serde_json::Value)>> {
+    static DELIVERED: OnceLock<Mutex<Vec<(String, serde_json::Value)>>> = OnceLock::new();
+    DELIVERED.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// 读全部注入记录（(composite, payload) 序）。
+pub fn delivered_payloads() -> Vec<(String, serde_json::Value)> {
+    delivered()
+        .lock()
+        .expect("delivered payloads")
+        .clone()
+}
+
+/// 清空注入记录（用例前置）。
+pub fn clear_delivered() {
+    delivered()
+        .lock()
+        .expect("delivered payloads")
+        .clear();
+}
+
+/// 记录型注入通道（`answer::FeedbackSink` 实现；登记到 outbox 的测试等价位）。
+struct RecordingSink(String);
+
+impl crate::vm::answer::FeedbackSink for RecordingSink {
+    fn deliver(&self, payload: serde_json::Value) -> Result<(), String> {
+        delivered()
+            .lock()
+            .expect("delivered payloads")
+            .push((self.0.clone(), payload));
+        Ok(())
     }
 }
 
@@ -101,7 +147,17 @@ impl SessionIo for SharedIo {
 /// visibly, 测试构建同样成立）；有效配置 → 用它真实 spawn（与 `.rpc_bin`
 /// 同机制, 无桥）。配置为空 → 走标记/桩语义（不读 `PI_BIN`, 测试确定性）。
 pub fn factory(settings: crate::vm::settings::SettingsHandle) -> SessionFactory {
-    Arc::new(move |_name, opts| {
+    factory_with_outbox(settings, None)
+}
+
+/// 带注入通道的测试工厂（change add-handoff-to-implement 7.1）：与生产
+/// `spawn_pi_session` **同位** —— 平桩会话登记一条记录型通道到 outbox，
+/// 转发/回答的送达面在测试构建同样成立（生产登记的是 `CommanderSink`）。
+pub fn factory_with_outbox(
+    settings: crate::vm::settings::SettingsHandle,
+    outbox: Option<crate::vm::answer::AnswerOutbox>,
+) -> SessionFactory {
+    Arc::new(move |name, opts| {
         let root = opts.root;
         let trust = opts.trust;
         // add-global-settings D3 硬失败/优先序闸 (与生产 spawn_pi_session
@@ -137,9 +193,18 @@ pub fn factory(settings: crate::vm::settings::SettingsHandle) -> SessionFactory 
         registry()
             .lock()
             .expect("test session registry")
-            .entry(root)
+            .entry(root.clone())
             .or_default()
             .push(Arc::clone(&session));
+        // 注入通道登记（生产同位 = `attach_handles()` 后的 CommanderSink）。
+        if let Some(outbox) = &outbox {
+            outbox.register(
+                crate::vm::ask_tool::composite_id(&root, &name),
+                Arc::new(RecordingSink(
+                    crate::vm::ask_tool::composite_id(&root, &name),
+                )),
+            );
+        }
         Ok(Box::new(SharedIo(session)) as Box<dyn SessionIo>)
     })
 }

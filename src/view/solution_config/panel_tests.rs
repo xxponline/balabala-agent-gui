@@ -176,6 +176,9 @@ fn open_entry_in(cx: &mut TestAppContext, handle: AnyWindowHandle, app: &Entity<
 }
 
 /// 灌 path（测试缝 set_path; 需 window — update_window 内直调）。
+///
+/// change solution-multi-project D7: create 还要 name —— 这里顺手按根末段
+/// 填 name（同 loader 的推导口径），调用点零改写。
 fn set_path_in(
     cx: &mut TestAppContext,
     handle: AnyWindowHandle,
@@ -191,7 +194,14 @@ fn set_path_in(
                 cx,
             )
             .expect("表单签在场");
-        panel.update(cx, |panel, cx| panel.set_path(&path.to_string_lossy(), window, cx));
+        let name = path
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        panel.update(cx, |panel, cx| {
+            panel.set_name(&name, window, cx);
+            panel.set_path(&path.to_string_lossy(), window, cx);
+        });
     })
     .expect("update window");
     cx.run_until_parked();
@@ -449,9 +459,12 @@ fn submit_success_closes_tab_and_appends(cx: &mut TestAppContext) {
     // 裸 contains 在 Windows 恒假（Unix 的 / 无转义，历史上掩盖了这点）
     let items: Vec<serde_json::Value> =
         serde_json::from_str(&json).unwrap_or_else(|e| panic!("文件应是合法 JSON: {e}: {json}"));
+    // 落盘写新形态 (`name` + `paths`) —— 从 paths 列表里取根
     let paths: Vec<&str> = items
         .iter()
-        .filter_map(|v| v.get("path").and_then(|p| p.as_str()))
+        .filter_map(|v| v.get("paths").and_then(|p| p.as_array()))
+        .flatten()
+        .filter_map(|p| p.as_str())
         .collect();
     // 落盘侧经服务 canonicalize（macOS /var → /private/var 符号链接、
     // Windows 盘符形态同理）—— 断言侧同口径归一后再比，两形态都认。
@@ -475,7 +488,7 @@ fn duplicate_root_blocks_second_submit(cx: &mut TestAppContext) {
     let root = temp_dir("dup-root");
 
     // 先经既有缝建一次 (项目在树)
-    app.update(cx, |app, cx| app.request_create_solution(root.clone(), true, true, cx));
+    app.update(cx, |app, cx| app.request_create_solution_at(root.clone(), true, true, cx));
     wait_for(
         cx,
         &app,
@@ -519,10 +532,17 @@ fn duplicate_root_blocks_second_submit(cx: &mut TestAppContext) {
         serde_json::from_str(&json).unwrap_or_else(|e| panic!("文件应是合法 JSON: {e}: {json}"));
     assert_eq!(items.len(), 1, "文件仅一条 item: {json}");
     let p = items[0]
-        .get("path")
+        .get("paths")
+        .and_then(|v| v.as_array())
+        .and_then(|a| a.first())
         .and_then(|v| v.as_str())
         .unwrap_or_default();
     assert_eq!(Path::new(p), root.as_path(), "唯一条目应是该 root: {json}");
+    assert_eq!(
+        items[0].get("name").and_then(|v| v.as_str()),
+        root.file_name().map(|s| s.to_string_lossy()).as_deref(),
+        "name 由根末段推导: {json}"
+    );
 }
 
 // ---------- change solution-create-flags 3.2: 提交透传勾选值 ----------
@@ -650,7 +670,7 @@ fn unchecking_registration_keeps_project_out_of_asset_tree(cx: &mut TestAppConte
             window.render_frame(cx);
             (
                 window
-                    .try_find(format!("solution-name-solution://{}", canon.display()))
+                    .try_find(format!("solution-name-{}", crate::app::sol_node_id(&canon)))
                     .is_some(),
                 window
                     .try_find(format!("project-name-{}", canon.display()))
@@ -679,7 +699,7 @@ fn unchecking_registration_keeps_project_out_of_asset_tree(cx: &mut TestAppConte
     // 正对照: 默认勾选创建的第二项照常注册 → 管道通, 上面的空态非空洞
     let root2 = temp_dir("e2e-reg-root");
     app.update(cx, |app, cx| {
-        app.request_create_solution(root2.clone(), true, true, cx)
+        app.request_create_solution_at(root2.clone(), true, true, cx)
     });
     wait_for(
         cx,
@@ -886,7 +906,7 @@ fn two_solutions_yield_two_form_tabs_and_reentry_selects(cx: &mut TestAppContext
     fs::create_dir_all(&a).unwrap();
     fs::create_dir_all(&b).unwrap();
     app.update(cx, |app, cx| {
-        app.request_create_solution(a.clone(), true, true, cx);
+        app.request_create_solution_at(a.clone(), true, true, cx);
     });
     wait_for(
         cx,
@@ -895,7 +915,7 @@ fn two_solutions_yield_two_form_tabs_and_reentry_selects(cx: &mut TestAppContext
         "create alpha",
     );
     app.update(cx, |app, cx| {
-        app.request_create_solution(b.clone(), true, true, cx);
+        app.request_create_solution_at(b.clone(), true, true, cx);
     });
     wait_for(
         cx,
@@ -904,8 +924,8 @@ fn two_solutions_yield_two_form_tabs_and_reentry_selects(cx: &mut TestAppContext
         "create beta",
     );
 
-    let node_a = workspace_service::contract::solution_node_id(&a);
-    let node_b = workspace_service::contract::solution_node_id(&b);
+    let node_a = crate::app::sol_node_id(&a);
+    let node_b = crate::app::sol_node_id(&b);
 
     // 经账本开 A 的 edit 签 (真实入口, 非菜单)
     let open_edit = |cx: &mut TestAppContext, node: String| {
@@ -982,7 +1002,7 @@ fn builder_resolves_edit_mode_from_key_alone(cx: &mut TestAppContext) {
     let p = ws.join("mixed");
     fs::create_dir_all(&p).unwrap();
     app.update(cx, |app, cx| {
-        app.request_create_solution(p.clone(), true, false, cx);
+        app.request_create_solution_at(p.clone(), true, false, cx);
     });
     wait_for(
         cx,
@@ -991,7 +1011,7 @@ fn builder_resolves_edit_mode_from_key_alone(cx: &mut TestAppContext) {
         "create mixed",
     );
 
-    let node = workspace_service::contract::solution_node_id(&p);
+    let node = crate::app::sol_node_id(&p);
     cx.update_window(handle, |_, window, cx| {
         app.update(cx, |app, cx| app.open_solution_config_tab(Some(node.clone()), window, cx));
     })
@@ -1026,4 +1046,145 @@ fn builder_resolves_edit_mode_from_key_alone(cx: &mut TestAppContext) {
     }
 
     std::fs::remove_dir_all(&ws).ok();
+}
+
+// ---------- change solution-multi-project D6: 摘除会话门 ----------
+
+/// D6（与 delete-worktree 的 `worktree_gate` 同纪律）：被摘 root 下有
+/// **任意状态**（含 `Exited`）的会话 → 提交**不发 invoke**、notice 点名
+/// 占住它的会话、存储成员一字不动；清掉会话后同一表单再提交即落地。
+#[gpui_kit::test]
+fn removal_gate_blocks_configure_and_names_the_session(cx: &mut TestAppContext) {
+    use agent_service::contract::{SessionId, SessionInfo, SessionStatus, SessionView};
+
+    let (handle, app) = open_app(cx);
+    cx.run_until_parked();
+    let _ws = seed_and_open(cx, &app, "rm-gate");
+    let keep = temp_dir("rm-keep");
+    let drop = temp_dir("rm-drop");
+
+    // 一个 solution 两个成员
+    app.update(cx, |app, cx| {
+        app.request_create_solution(
+            "web".into(),
+            vec![keep.clone(), drop.clone()],
+            true,
+            true,
+            cx,
+        );
+    });
+    wait_for(
+        cx,
+        &app,
+        |a, _| {
+            a.domains
+                .tree_view(None, )
+                .is_some_and(|t| t.tree().projects.len() == 2)
+        },
+        "两成员落定",
+    );
+
+    // 被摘 root 下挂一个 **Exited** 会话（严格口径: 任意状态都拦）
+    app.update(cx, |app, _cx| {
+        app.domains.set_sessions_view_for_test(SessionView {
+            sessions: std::sync::Arc::from(vec![SessionInfo {
+                id: SessionId(7),
+                name: "ghost/pi-1".into(),
+                project_root: drop.clone(),
+                status: SessionStatus::Exited,
+                busy: false,
+            }]),
+            active: None,
+        });
+        app.domains.notice.notice = None;
+    });
+
+    // edit 签: 摘掉 drop 行 → 提交
+    let node = workspace_service::contract::solution_node_id("web");
+    cx.update_window(handle, |_, window, cx| {
+        app.update(cx, |app, cx| app.open_solution_config_tab(Some(node.clone()), window, cx));
+    })
+    .expect("open edit tab");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        let panel = app
+            .read(cx)
+            .tab_entity::<SolutionConfigPanel>(TabKind::SolutionForm, &node, cx)
+            .expect("edit 签在场");
+        panel.update(cx, |panel, cx| {
+            panel.set_paths(&[keep.to_string_lossy().to_string()], window, cx);
+        });
+    })
+    .expect("set paths");
+    cx.run_until_parked();
+
+    // 门命中: notice 点名会话, **零 invoke**（成员不变）
+    cx.update_window(handle, |_, _window, cx| {
+        let panel = app
+            .read(cx)
+            .tab_entity::<SolutionConfigPanel>(TabKind::SolutionForm, &node, cx)
+            .expect("edit 签在场");
+        panel.update(cx, |panel, cx| panel.submit(cx));
+    })
+    .expect("submit");
+    wait_for(
+        cx,
+        &app,
+        |a, _| a.domains.notice.notice.is_some(),
+        "拦下时出 notice",
+    );
+    cx.update(|cx| {
+        let a = app.read(cx);
+        let notice = a.domains.notice.notice.clone().expect("notice 在场");
+        assert!(
+            notice.contains("ghost/pi-1"),
+            "notice 点名占住它的会话: {notice}"
+        );
+        assert!(
+            notice.contains("drop") || notice.contains("rm-drop"),
+            "notice 点名被摘的 project: {notice}"
+        );
+        let t = a.domains.tree_view(None, ).expect("镜像在场");
+        assert_eq!(
+            t.solutions[0].paths().len(),
+            2,
+            "拒绝的提交什么也不改 (零 invoke)"
+        );
+        assert_eq!(t.tree().projects.len(), 2, "两行 project 都在");
+    });
+
+    // 清掉会话 → 同一表单再提交 → 落地（摘除生效）
+    app.update(cx, |app, _cx| {
+        app.domains.set_sessions_view_for_test(SessionView {
+            sessions: std::sync::Arc::from(vec![]),
+            active: None,
+        });
+        app.domains.notice.notice = None;
+    });
+    cx.update_window(handle, |_, _window, cx| {
+        let panel = app
+            .read(cx)
+            .tab_entity::<SolutionConfigPanel>(TabKind::SolutionForm, &node, cx)
+            .expect("edit 签在场");
+        panel.update(cx, |panel, cx| panel.submit(cx));
+    })
+    .expect("submit after gate clears");
+    wait_for(
+        cx,
+        &app,
+        |a, _| {
+            a.domains
+                .tree_view(None, )
+                .is_some_and(|t| t.tree().projects.len() == 1)
+        },
+        "清场后摘除落地",
+    );
+    cx.update(|cx| {
+        let a = app.read(cx);
+        let t = a.domains.tree_view(None, ).expect("镜像在场");
+        // 落盘经归一（symlink 写法两种都认）—— 断言侧同口径
+        let keep_canon = std::fs::canonicalize(&keep).unwrap_or_else(|_| keep.clone());
+        assert_eq!(t.solutions[0].paths(), [keep_canon.as_path()], "只剩 keep");
+        assert!(a.domains.notice.notice.is_none(), "成功无 notice");
+    });
 }

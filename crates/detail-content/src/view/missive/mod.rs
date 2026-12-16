@@ -351,6 +351,9 @@ fn node(m: &MissiveInfo, cx: &Context<'_, MissiveChainView>, form: Option<&AskFo
 }
 
 /// 正文分派（design D8：每体裁一个分支文件，default 兜底）。
+///
+/// change add-handoff-to-implement D9：`handoff_to_implement` 无专属渲染
+/// 分支 —— 平铺 md 正文自动落 `default` 分支（raw text as markdown）。
 fn node_body(
     m: &MissiveInfo,
     cx: &Context<'_, MissiveChainView>,
@@ -359,7 +362,7 @@ fn node_body(
     match m.missive_type {
         MissiveType::AskQuestions => ask_questions::body(m, cx, form),
         MissiveType::AckQuestions => ack_questions::body(m, cx),
-        MissiveType::Default => default::body(m, cx),
+        MissiveType::Default | MissiveType::HandoffToImplement => default::body(m, cx),
     }
 }
 
@@ -433,6 +436,18 @@ impl Render for MissiveChainView {
                         .find(|m| m.id == id && m.missive_type == MissiveType::AskQuestions)
                         .map(|_| id)
                 });
+                // change add-handoff-to-implement D9 (spec: An unanswered
+                // handoff gets no answer box)：`handoff_to_implement` 待答
+                // 成员**不渲染回答面** —— 它的动作面是书信面板的 `转发`；
+                // 无回答面即连底部答案框一并不出。
+                let handoff_target = target.and_then(|id| {
+                    chain
+                        .iter()
+                        .find(|m| {
+                            m.id == id && m.missive_type == MissiveType::HandoffToImplement
+                        })
+                        .map(|_| id)
+                });
                 if form_target != self.last_form_target {
                     self.last_form_target = form_target;
                     self.form_inputs.clear(); // 换目标即重建（防跨问残留）
@@ -497,7 +512,7 @@ impl Render for MissiveChainView {
                     }))
                     .children(
                         target
-                            .filter(|id| form_target != Some(*id))
+                            .filter(|id| form_target != Some(*id) && handoff_target != Some(*id))
                             .map(|id| self.answer_box(id, answer, window, cx)),
                     )
                     .into_any_element()

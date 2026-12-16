@@ -9,7 +9,8 @@
 //!   [`parse_ask`] 结构校验，字段路径点名到 `questions[i].title`；
 //! - `ack_questions`：content = 平铺对账文本（格式由 [`compose_ack`] 定义，
 //!   校验是文本扫描 —— 它不是 JSON，不走 op_schema 的 JSON 通路）；
-//! - `default`：裸文本，永不校验（v1 老数据零迁移兼容）。
+//! - `default` / `handoff_to_implement`：裸文本，永不校验（v1 老数据零迁移
+//!   兼容；change add-handoff-to-implement D1 与 `default` 同列）。
 //!
 //! 已知格式约束（平铺文本的固有歧义）：答案文本若独占一行且形如
 //! `[<index>] <title>` 题头，会被对账扫描视作下一题的题头 —— 表单侧的
@@ -67,15 +68,18 @@ pub fn content_spec(missive_type: MissiveType) -> Option<OpSpec> {
             schema: Value::String("flat text".into()),
         }),
         MissiveType::Default => None,
+        // 平铺裸文本，无规格 = 不校验（change add-handoff-to-implement D1）。
+        MissiveType::HandoffToImplement => None,
     }
 }
 
-/// 按体裁校验 content（服务写路径收口；`default` 永不校验）。
+/// 按体裁校验 content（服务写路径收口；`default` / `handoff_to_implement`
+/// 永不校验）。
 ///
 /// 输出：`Ok(())` 或**全部**字段级错误（路径点名到具体条目，非首个即停）。
 pub fn validate(missive_type: MissiveType, content: &str) -> Result<(), Vec<FieldError>> {
     match missive_type {
-        MissiveType::Default => Ok(()),
+        MissiveType::Default | MissiveType::HandoffToImplement => Ok(()),
         MissiveType::AskQuestions => parse_ask(content).map(|_| ()),
         MissiveType::AckQuestions => validate_ack(content),
     }
@@ -289,6 +293,19 @@ mod tests {
         assert!(validate(MissiveType::Default, "任意\n文本 [1] 似题头").is_ok());
     }
 
+    /// change add-handoff-to-implement 1.1（spec: Handoff content is stored
+    /// verbatim）：handoff 正文是平铺 md 裸文本，与 `default` 同列 ——
+    /// 任意文本（含空串、题头样文本）原样通过、无规格。
+    #[test]
+    fn handoff_content_is_plain_text_and_never_validates() {
+        assert!(content_spec(MissiveType::HandoffToImplement).is_none(), "无规格");
+        assert!(validate(MissiveType::HandoffToImplement, "").is_ok());
+        let md = "# 任务\n\n- [ ] 第一步\n任意 [1] 似题头";
+        assert!(validate(MissiveType::HandoffToImplement, md).is_ok());
+        // 对照：typed 体裁仍走各自校验器（分派不被新词破坏）。
+        assert!(validate(MissiveType::AskQuestions, "{}").is_err());
+    }
+
     /// 1.3: 按体裁分派校验器。
     #[test]
     fn validate_dispatches_by_type() {
@@ -349,7 +366,7 @@ mod tests {
         assert!(preamble[0].message.contains("before the first header"), "{preamble:?}");
     }
 
-    /// 1.3: content_spec 覆盖两个 typed 体裁，default 无规格。
+    /// 1.3: content_spec 覆盖两个 typed 体裁，default / handoff 无规格。
     #[test]
     fn content_specs_cover_typed_missives() {
         let ask = content_spec(MissiveType::AskQuestions).expect("ask spec");
@@ -358,5 +375,9 @@ mod tests {
         let ack = content_spec(MissiveType::AckQuestions).expect("ack spec");
         assert_eq!(ack.op, "content.ack_questions");
         assert!(content_spec(MissiveType::Default).is_none(), "default 不校验");
+        assert!(
+            content_spec(MissiveType::HandoffToImplement).is_none(),
+            "handoff 不校验"
+        );
     }
 }

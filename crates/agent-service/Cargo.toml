@@ -24,6 +24,10 @@ crossterm = "0.29.0"
 pi-shell-rs = { git = "https://github.com/xxponline/pi-shell-rs.git", rev = "a39907acad10e92ccb9ee1ed07cc1fb50f63c9fb", features = ["gpui-support"] }
 # attach 回执 probe = get_state 原始返回 (serde_json::Value, design D4)
 serde_json = "1"
+# change add-handoff-to-implement 3.1: `AgentFilter`/`AgentInfo` 的
+# serde 面 (契约载荷与 missive 侧类型同款 derive; 进程内 typed ask 不走
+# wire, derive 只为规格/调试面)
+serde = { version = "1", features = ["derive"] }
 # pairing::TerminalSink = kameo Actor (task 2.2; 与 workspace 同版本同 features)
 kameo = "0.22.2"
 # change agent-sessions-kameo-migration (D5): 投影推口 arc-swap 快照

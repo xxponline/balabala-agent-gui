@@ -343,6 +343,7 @@ fn type_to_db(missive_type: MissiveType) -> &'static str {
         MissiveType::Default => "default",
         MissiveType::AskQuestions => "ask_questions",
         MissiveType::AckQuestions => "ack_questions",
+        MissiveType::HandoffToImplement => "handoff_to_implement",
     }
 }
 
@@ -351,6 +352,7 @@ fn type_from_db(text: &str) -> rusqlite::Result<MissiveType> {
         "default" => Ok(MissiveType::Default),
         "ask_questions" => Ok(MissiveType::AskQuestions),
         "ack_questions" => Ok(MissiveType::AckQuestions),
+        "handoff_to_implement" => Ok(MissiveType::HandoffToImplement),
         other => Err(rusqlite::Error::InvalidParameterName(format!(
             "unknown missive type: {other}"
         ))),
@@ -423,6 +425,44 @@ mod tests {
         let mut reopened = SqliteStore::open(&path).expect("reopen");
         let missive = reopened.get(id).expect("get").expect("present");
         assert_eq!(missive.title, "persisted");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// change add-handoff-to-implement 1.3（spec: A handoff record
+    /// round-trips its type and raw content）：`handoff_to_implement` 落库/
+    /// 读回**零 schema 改动**（`type` 列是文本扩词），平铺 md 正文原样
+    /// 存取；重开文件库仍在（持久化真值）。
+    #[test]
+    fn handoff_record_round_trips_without_schema_change() {
+        // 内存库：新建即 v2 schema（SCHEMA_VERSION 未动 —— 断言版本号）
+        let mut store = SqliteStore::open_in_memory().expect("open");
+        assert_eq!(SCHEMA_VERSION, 2, "零 schema 改动（只有文本扩词）");
+        let md = "# 交接\n\n- [ ] 第一步\n正文原样 [1] 非题头";
+        let mut req = new_missive("handoff", None);
+        req.missive_type = MissiveType::HandoffToImplement;
+        req.content = md.to_string();
+        req.project = Some("project:///tmp/p".into());
+        req.from_session = Some("/tmp/p\u{1f}p/pi-1".into());
+        let created = store.create(req).expect("create");
+        assert_eq!(created.missive_type, MissiveType::HandoffToImplement);
+        assert_eq!(created.content, md, "平铺 md 正文原样存取");
+        let read = store.get(created.id).expect("get").expect("present");
+        assert_eq!(read, created, "type + raw content survive round trip");
+
+        // 文件库重开（持久化 + 列表读回）。
+        let path = temp_db("handoff");
+        let id = {
+            let mut file_store = SqliteStore::open(&path).expect("open file");
+            let mut req = new_missive("persisted handoff", None);
+            req.missive_type = MissiveType::HandoffToImplement;
+            req.content = md.to_string();
+            file_store.create(req).expect("create").id
+        };
+        let mut reopened = SqliteStore::open(&path).expect("reopen");
+        let row = reopened.get(id).expect("get").expect("present");
+        assert_eq!(row.missive_type, MissiveType::HandoffToImplement);
+        assert_eq!(row.content, md);
+        assert_eq!(row.status, Status::New);
         let _ = std::fs::remove_file(&path);
     }
 

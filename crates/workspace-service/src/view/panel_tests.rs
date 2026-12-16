@@ -287,13 +287,15 @@ fn agent_badge_three_colors_follow_liveness_then_activity(cx: &mut TestAppContex
 }
 
 // ---------- 桩宿主: solution-config (5.2) ----------
-/// 测试用宿主：树镜像/行内错误内存态 + 记录提交载荷。
+/// 测试用宿主：树镜像/行内错误内存态 + 记录提交载荷
+/// （change solution-multi-project D7: create 带 name + 整表 paths,
+/// configure 带整表 paths）。
 #[derive(Default)]
 struct StubSolutionHost {
     tree: Mutex<Option<TreeSnapshot>>,
     error: Mutex<Option<String>>,
-    submitted: Mutex<Vec<(PathBuf, bool, bool)>>,
-    configured: Mutex<Vec<(String, bool, bool)>>,
+    submitted: Mutex<Vec<(String, Vec<PathBuf>, bool, bool)>>,
+    configured: Mutex<Vec<(String, bool, bool, Vec<PathBuf>)>>,
 }
 
 impl StubSolutionHost {
@@ -319,14 +321,45 @@ impl SolutionConfigHost for StubSolutionHost {
         lock(&self.error).clone()
     }
 
-    fn create_solution(&self, path: PathBuf, register: bool, git: bool, _cx: &mut App) {
-        lock(&self.submitted).push((path, register, git));
+    fn create_solution(
+        &self,
+        name: String,
+        paths: Vec<PathBuf>,
+        register: bool,
+        git: bool,
+        _cx: &mut App,
+    ) {
+        lock(&self.submitted).push((name, paths, register, git));
     }
 
-    fn configure_solution(&self, node: &str, register: bool, git: bool, _cx: &mut App) {
+    fn configure_solution(
+        &self,
+        node: &str,
+        register: bool,
+        git: bool,
+        paths: Vec<PathBuf>,
+        _cx: &mut App,
+    ) {
         lock(&self.configured)
-            .push((node.to_string(), register, git));
+            .push((node.to_string(), register, git, paths));
     }
+}
+
+/// 临时目录（存在的目录 = 预检 `existing dir` 的通过面）。
+fn temp_path(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("sc-{tag}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("mk temp dir");
+    dir
+}
+
+/// 项目根 → solution 节点 id（身份 = `name` = 根末段, 同 loader 推导）。
+fn node_of(p: &std::path::Path) -> String {
+    crate::contract::solution_node_id(
+        p.file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .as_deref()
+            .unwrap_or(""),
+    )
 }
 
 /// 以表单面板为根开窗（无需 TerminalApp — 视图自持窄缝）。
@@ -354,7 +387,22 @@ fn open_solution(
     (handle, view, host)
 }
 
-/// 灌 path（测试缝 set_path；需 window — update_window 内直调）。
+/// 灌 name（测试缝 set_name；需 window — update_window 内直调）。
+fn set_name(
+    handle: AnyWindowHandle,
+    view: &Entity<SolutionConfigPanel>,
+    text: &str,
+    cx: &mut TestAppContext,
+) {
+    let text = text.to_string();
+    cx.update_window(handle, |_, window, cx| {
+        view.update(cx, |panel, cx| panel.set_name(&text, window, cx));
+    })
+    .expect("set name");
+    cx.run_until_parked();
+}
+
+/// 灌第 0 行 path（测试缝 set_path；需 window — update_window 内直调）。
 fn set_path(handle: AnyWindowHandle, view: &Entity<SolutionConfigPanel>, text: &str, cx: &mut TestAppContext) {
     let text = text.to_string();
     cx.update_window(handle, |_, window, cx| {
@@ -364,18 +412,51 @@ fn set_path(handle: AnyWindowHandle, view: &Entity<SolutionConfigPanel>, text: &
     cx.run_until_parked();
 }
 
-/// 5.2：表单面板离开 TerminalApp 可活 — 控件/预检三行渲染、三预检经桩
-/// 树镜像驱动、门控零发出、过门提交经窄缝、行内错误经窄缝可见。
+/// 整表灌行（多行编辑面）。
+fn set_paths(handle: AnyWindowHandle, view: &Entity<SolutionConfigPanel>, paths: &[&str], cx: &mut TestAppContext) {
+    let paths: Vec<String> = paths.iter().map(|s| s.to_string()).collect();
+    cx.update_window(handle, |_, window, cx| {
+        view.update(cx, |panel, cx| panel.set_paths(&paths, window, cx));
+    })
+    .expect("set paths");
+    cx.run_until_parked();
+}
+
+/// 加一行（task 3.1 加行面）。
+fn add_row(handle: AnyWindowHandle, view: &Entity<SolutionConfigPanel>, cx: &mut TestAppContext) {
+    cx.update_window(handle, |_, window, cx| {
+        view.update(cx, |panel, cx| panel.add_path_row(window, cx));
+    })
+    .expect("add row");
+    cx.run_until_parked();
+}
+
+/// 删第 ix 行（task 3.1 删行面）。
+fn remove_row(handle: AnyWindowHandle, view: &Entity<SolutionConfigPanel>, ix: usize, cx: &mut TestAppContext) {
+    cx.update_window(handle, |_, _window, cx| {
+        view.update(cx, |panel, cx| panel.remove_path_row(ix, cx));
+    })
+    .expect("remove row");
+    cx.run_until_parked();
+}
+
+/// 5.2：表单面板离开 TerminalApp 可活 — name 输入 + path 列表骨架渲染、
+/// 预检经桩树镜像驱动、门控零发出、过门提交经窄缝（name + 整表 paths）、
+/// 行内错误经窄缝可见。
 #[gpui_kit::test]
 fn solution_config_panel_opens_without_terminal_app(cx: &mut TestAppContext) {
     let (handle, view, host) = open_solution(cx);
 
-    // 首帧：空输入 → 三预检全 fail + 控件在场
+    // 首帧：name 空 + 一行空 path → 预检全 fail + 控件在场
     let texts = render_texts(handle, cx);
     for expect in [
-        "project path",
+        "solution name",
+        "project paths",
         "browse…",
+        "+ add path",
         "add solution",
+        "name not empty: fail",
+        "unique name: fail",
         "path not empty: fail",
         "unique solution: fail",
         "existing directory: fail",
@@ -386,38 +467,63 @@ fn solution_config_panel_opens_without_terminal_app(cx: &mut TestAppContext) {
         );
     }
 
-    // 合法临时目录 + 空树 → 三预检全过 → 门开
-    let dir = std::env::temp_dir().join(format!("sc-smoke-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("mk temp dir");
+    // 合法临时目录 + 空树 → 预检全过 → 门开
+    let dir = temp_path("smoke");
+    set_name(handle, &view, "smoke", cx);
     set_path(handle, &view, dir.to_str().expect("utf8 dir"), cx);
     let open = cx.update(|cx| view.read(cx).can_submit(cx));
-    assert!(open, "合法目录 + 空树 → 三预检全过");
+    assert!(open, "合法目录 + 空树 → 预检全过");
 
-    // 重名 → unique fail → 门关 → submit 零发出（spec: failing precheck blocks）
+    // 重名 name → unique_name fail → 门关 → submit 零发出
     host.set_tree(TreeSnapshot {
         solutions: Arc::from([SolutionItem::Simple {
-            path: dir.clone(),
+            name: "smoke".into(),
+            paths: vec![PathBuf::from("/elsewhere/smoke")],
             register_to_asset_manager: true,
             git_enabled: true,
         }]),
         ..Default::default()
     });
     let closed = cx.update(|cx| view.read(cx).can_submit(cx));
-    assert!(!closed, "重名 → 门关");
+    assert!(!closed, "重名 name → 门关");
     view.update(cx, |panel, cx| panel.submit(cx));
     assert!(
         lock(&host.submitted).is_empty(),
         "预检失败 → submit 经窄缝零发出"
     );
 
-    // 清树 → 过门 → submit → 窄缝收到 canonicalized 目录 + 两 flag 默认值
+    // 重 path（被别的 solution 占用）→ unique_path fail → 门关
+    host.set_tree(TreeSnapshot {
+        solutions: Arc::from([SolutionItem::Simple {
+            name: "other".into(),
+            paths: vec![dir.clone()],
+            register_to_asset_manager: true,
+            git_enabled: true,
+        }]),
+        ..Default::default()
+    });
+    set_name(handle, &view, "fresh", cx);
+    assert!(
+        !cx.update(|cx| view.read(cx).can_submit(cx)),
+        "重 path → 门关 (spec: duplicate against existing solution root)"
+    );
+    let texts = render_texts(handle, cx);
+    assert!(
+        texts.iter().any(|t| t.contains("unique solution: fail")),
+        "重 path 失败行可见: {texts:?}"
+    );
+
+    // 清树 → 过门 → submit → 窄缝收到 (name, [path], 两 flag 默认值)
     host.clear_tree();
+    set_name(handle, &view, "smoke", cx);
     view.update(cx, |panel, cx| panel.submit(cx));
     let subs = lock(&host.submitted).clone();
     assert_eq!(subs.len(), 1, "预检过 → submit 经窄缝恰一条");
-    assert!(subs[0].1, "register 默认勾选原样透传");
-    assert!(subs[0].2, "git 默认勾选原样透传");
-    assert!(subs[0].0.is_dir(), "canonicalize 后仍是目录: {:?}", subs[0].0);
+    assert_eq!(subs[0].0, "smoke", "name 随提交透传");
+    assert_eq!(subs[0].1.len(), 1, "一行 → 一个 path");
+    assert!(subs[0].1[0].is_dir(), "canonicalize 后仍是目录: {:?}", subs[0].1[0]);
+    assert!(subs[0].2, "register 默认勾选原样透传");
+    assert!(subs[0].3, "git 默认勾选原样透传");
 
     // 行内错误经窄缝渲染（观测锚点: 按文案可见性断言）
     host.set_error("boom-does-not-exist".into());
@@ -430,7 +536,130 @@ fn solution_config_panel_opens_without_terminal_app(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-// ---------- edit 模式 (change solution-config-panel 2.1–2.5) ----------
+// ---------- task 3.1: 行编辑器 — 加行 / 删行 / 每项预检翻门 ----------
+
+#[gpui_kit::test]
+fn path_rows_add_remove_and_each_precheck_gates_the_submit(cx: &mut TestAppContext) {
+    let (handle, view, host) = open_solution(cx);
+    let a = temp_path("rows-a");
+    let b = temp_path("rows-b");
+    set_name(handle, &view, "web", cx);
+
+    // 加行 → 两行; 两行都空 → 门关
+    add_row(handle, &view, cx);
+    assert_eq!(
+        cx.update(|cx| view.read(cx).path_rows.len()),
+        2,
+        "加行 → 两行"
+    );
+    assert!(
+        !cx.update(|cx| view.read(cx).can_submit(cx)),
+        "空行在场 → paths_not_empty fail → 门关"
+    );
+
+    // 一行合法、一行幽灵 → existing_dir fail → 门关（行内状态点名）
+    set_paths(handle, &view, &[a.to_str().unwrap(), "/no/such/dir"], cx);
+    assert!(
+        !cx.update(|cx| view.read(cx).can_submit(cx)),
+        "幽灵行 → existing_dir fail → 门关"
+    );
+    let texts = render_texts(handle, cx);
+    assert!(
+        texts.iter().any(|t| t.contains("existing directory: fail")),
+        "聚合失败行可见: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t.contains("path 2: not a directory")),
+        "行内预检点名第 2 行: {texts:?}"
+    );
+
+    // 两行都合法 → 全过 → 门开
+    set_paths(handle, &view, &[a.to_str().unwrap(), b.to_str().unwrap()], cx);
+    assert!(cx.update(|cx| view.read(cx).can_submit(cx)), "全过 → 门开");
+
+    // 行内重复 → unique fail → 门关（duplicate within the item）
+    set_paths(handle, &view, &[a.to_str().unwrap(), a.to_str().unwrap()], cx);
+    assert!(
+        !cx.update(|cx| view.read(cx).can_submit(cx)),
+        "行内重复 → unique_path fail → 门关"
+    );
+    let texts = render_texts(handle, cx);
+    assert!(
+        texts.iter().any(|t| t.contains("unique solution: fail")),
+        "重复失败行可见: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t.contains("path 2: duplicate")),
+        "行内预检点名重复行: {texts:?}"
+    );
+
+    // 删行 → 单行且合法 → 门开（task 3.1 删行面）
+    remove_row(handle, &view, 1, cx);
+    assert_eq!(cx.update(|cx| view.read(cx).path_rows.len()), 1, "删行");
+    assert!(cx.update(|cx| view.read(cx).can_submit(cx)), "删掉重复行 → 门开");
+
+    // 与既有 project 根撞（spec: against any existing solution or project root）
+    host.set_tree(TreeSnapshot {
+        solutions: Arc::from([SolutionItem::Simple {
+            name: "taken".into(),
+            paths: vec![a.clone()],
+            register_to_asset_manager: true,
+            git_enabled: true,
+        }]),
+        ..Default::default()
+    });
+    set_paths(handle, &view, &[a.to_str().unwrap()], cx);
+    assert!(
+        !cx.update(|cx| view.read(cx).can_submit(cx)),
+        "撞既有 solution 根 → 门关"
+    );
+
+    std::fs::remove_dir_all(&a).ok();
+    std::fs::remove_dir_all(&b).ok();
+}
+
+// ---------- task 3.2: create 一次提交带 name + 整表 paths（行序） ----------
+
+#[gpui_kit::test]
+fn create_submission_carries_name_and_all_paths_in_row_order(cx: &mut TestAppContext) {
+    let (handle, view, host) = open_solution(cx);
+    let ui = temp_path("order-ui");
+    let kit = temp_path("order-kit");
+
+    set_name(handle, &view, "web", cx);
+    set_paths(handle, &view, &[ui.to_str().unwrap()], cx);
+    add_row(handle, &view, cx);
+    set_paths(
+        handle,
+        &view,
+        &[ui.to_str().unwrap(), kit.to_str().unwrap()],
+        cx,
+    );
+
+    // 两行都在 → 门开 → 一次提交
+    assert!(cx.update(|cx| view.read(cx).can_submit(cx)), "两行全过");
+    view.update(cx, |panel, cx| panel.submit(cx));
+    cx.run_until_parked();
+
+    let subs = lock(&host.submitted).clone();
+    assert_eq!(subs.len(), 1, "一次提交一条");
+    assert_eq!(subs[0].0, "web", "name 随行提交");
+    assert_eq!(subs[0].1.len(), 2, "两个 path");
+    assert_eq!(
+        subs[0].1,
+        vec![
+            std::fs::canonicalize(&ui).unwrap_or_else(|_| ui.clone()),
+            std::fs::canonicalize(&kit).unwrap_or_else(|_| kit.clone())
+        ],
+        "顺序 = 行序 (spec: in the row order entered)"
+    );
+
+    std::fs::remove_dir_all(&ui).ok();
+    std::fs::remove_dir_all(&kit).ok();
+}
+
+// ---------- edit 模式 (change solution-config-panel 2.1–2.5 +
+// solution-multi-project 3.3) ----------
 
 /// 以 **edit 模式** 面板为根开窗（design D1: `new_for_solution`）。
 fn open_solution_edit(
@@ -470,9 +699,20 @@ fn open_solution_edit(
 
 /// 单 solution 快照（mixed 值: 注册开 / git 关 — 2.2 断言源）。
 fn sol_tree(path: &std::path::Path, register: bool, git: bool) -> TreeSnapshot {
+    sol_tree_multi(&[path], register, git)
+}
+
+/// 多 path 单 solution 快照（D7 成员列表预填源）。
+fn sol_tree_multi(paths: &[&std::path::Path], register: bool, git: bool) -> TreeSnapshot {
+    let name = paths
+        .first()
+        .and_then(|p| p.file_name())
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
     TreeSnapshot {
         solutions: Arc::from([SolutionItem::Simple {
-            path: path.to_path_buf(),
+            name,
+            paths: paths.iter().map(|p| p.to_path_buf()).collect(),
             register_to_asset_manager: register,
             git_enabled: git,
         }]),
@@ -483,12 +723,9 @@ fn sol_tree(path: &std::path::Path, register: bool, git: bool) -> TreeSnapshot {
 /// 2.1：edit 面板从快照解自己的 solution；节点缺席 → `None`（2.5 门关的判据）。
 #[gpui_kit::test]
 fn edit_panel_resolves_solution_from_snapshot(cx: &mut TestAppContext) {
-    let dir = std::env::temp_dir().join(format!("sc-edit-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("mk temp dir");
-    let node = crate::contract::solution_node_id(&dir);
-    let missing = crate::contract::solution_node_id(
-        &std::env::temp_dir().join("never-existed-solution"),
-    );
+    let dir = temp_path("edit-resolve");
+    let node = node_of(&dir);
+    let missing = crate::contract::solution_node_id("never-existed-solution");
 
     // 快照在场 → 解出该 solution 的镜像对
     let (_handle, view, host) = open_solution_edit(cx, &node);
@@ -504,12 +741,12 @@ fn edit_panel_resolves_solution_from_snapshot(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// 2.2：edit 渲染 — 只读 path 行 + 两 flag 镜像预填 + 三预检行隐藏。
+/// 3.3：edit 渲染 — 只读 name 行 + 两 flag 镜像预填 + path 列表预填
+/// （带加/删行与行内预检）+ 聚合预检行隐藏（design D5 后果）。
 #[gpui_kit::test]
-fn edit_mode_renders_prefilled_flags_without_prechecks(cx: &mut TestAppContext) {
-    let dir = std::env::temp_dir().join(format!("sc-edit-r-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("mk temp dir");
-    let node = crate::contract::solution_node_id(&dir);
+fn edit_mode_renders_prefilled_flags_and_path_list(cx: &mut TestAppContext) {
+    let dir = temp_path("edit-render");
+    let node = node_of(&dir);
 
     let (handle, view, host) = open_solution_edit(cx, &node);
     host.set_tree(sol_tree(&dir, true, false));
@@ -524,20 +761,33 @@ fn edit_mode_renders_prefilled_flags_without_prechecks(cx: &mut TestAppContext) 
             "缺 {expect:?}: {texts:?}"
         );
     }
-    // 只读 path 行 (无 Input/browse), 三预检行隐藏 (design D5 后果)
+    // 只读 name 行（身份）+ path 列表预填（成员）
     assert!(
-        texts.iter().any(|t| t.contains(dir.to_str().unwrap())),
-        "只读 path 行展示 solution path: {texts:?}"
+        texts.iter().any(|t| t.contains("solution name")),
+        "name 标签在场: {texts:?}"
     );
-    for absent in [
-        "browse…",
-        "path not empty",
-        "unique solution",
-        "existing directory",
-    ] {
+    assert!(
+        texts.iter().any(|t| t.contains(dir.file_name().unwrap().to_str().unwrap())),
+        "只读 name 行展示身份: {texts:?}"
+    );
+    let prefilled = cx.update(|cx| view.read(cx).row_values(cx));
+    assert_eq!(
+        prefilled,
+        vec![dir.display().to_string()],
+        "path 列表按镜像预填成员"
+    );
+    // 行编辑器在场（design D7: create/edit 共用）
+    for present in ["browse…", "+ add path", "project paths"] {
+        assert!(
+            texts.iter().any(|t| t.contains(present)),
+            "edit 应有 {present:?}: {texts:?}"
+        );
+    }
+    // create 专属聚合行/提交钮不出现
+    for absent in ["name not empty", "path not empty", "unique solution", "add solution"] {
         assert!(
             !texts.iter().any(|t| t.contains(absent)),
-            "edit 模式不得出现 {absent:?}: {texts:?}"
+            "edit 签不得出现 {absent:?}: {texts:?}"
         );
     }
     // 提交钮 = save (design D1 表)
@@ -549,13 +799,13 @@ fn edit_mode_renders_prefilled_flags_without_prechecks(cx: &mut TestAppContext) 
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// 2.3：脏门 — 开净 Save 关 / 翻一格 Save 开 / 提交后镜像追平 → Save 关
-/// 且签不自关 / 未提交关闭零发出。
+/// 3.3：脏门 — 开净 Save 关 / 翻一格或改列表 Save 开 / 提交后镜像追平
+/// → Save 关 且签不自关 / 未提交关闭零发出。
 #[gpui_kit::test]
 fn edit_mode_dirty_gate_and_no_self_close(cx: &mut TestAppContext) {
-    let dir = std::env::temp_dir().join(format!("sc-edit-g-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("mk temp dir");
-    let node = crate::contract::solution_node_id(&dir);
+    let dir = temp_path("edit-gate");
+    let extra = temp_path("edit-gate-extra");
+    let node = node_of(&dir);
 
     let (handle, view, host) = open_solution_edit(cx, &node);
     host.set_tree(sol_tree(&dir, true, false));
@@ -575,7 +825,7 @@ fn edit_mode_dirty_gate_and_no_self_close(cx: &mut TestAppContext) {
     let dirty = cx.update(|cx| view.read(cx).can_submit(cx));
     assert!(dirty, "翻一格 → 面板 != 镜像 → Save 开");
 
-    // 提交 → 窄缝恰一条 (node + 两面值), 不自关 (spec: stay open)
+    // 提交 → 窄缝恰一条 (node + 两面值 + 整表), 不自关 (spec: stay open)
     view.update(cx, |panel, cx| panel.submit(cx));
     cx.run_until_parked();
     let cfgs = lock(&host.configured).clone();
@@ -583,18 +833,43 @@ fn edit_mode_dirty_gate_and_no_self_close(cx: &mut TestAppContext) {
     assert_eq!(cfgs[0].0, node, "目标 = 节点 id");
     assert!(cfgs[0].1, "register 面值透传");
     assert!(cfgs[0].2, "git 面值透传");
+    assert_eq!(
+        cfgs[0].3,
+        vec![std::fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone())],
+        "整表成员随提交"
+    );
     let texts = render_texts(handle, cx);
     assert!(
         texts.iter().any(|t| t.contains("save")),
         "提交后签仍在 (不自关): {texts:?}"
     );
 
-    // 镜像追平提交值 → Save 关 (dirty 自关, design D5)
-    host.set_tree(sol_tree(&dir, true, true));
+    // 镜像追平提交值 → Save 关 (dirty 自关, design D5)。服务落盘的是
+    // canonicalize 后的成员, 镜像回读同形 —— 这里按真实链路喂镜像。
+    let canon_dir = std::fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
+    host.set_tree(sol_tree(&canon_dir, true, true));
     view.update(cx, |_, cx| cx.notify());
     cx.run_until_parked();
     let settled = cx.update(|cx| view.read(cx).can_submit(cx));
     assert!(!settled, "镜像追平 → Save 关");
+
+    // 列表编辑（加一行）→ Save 开；提交携带整表两行（3.3）
+    add_row(handle, &view, cx);
+    set_paths(handle, &view, &[dir.to_str().unwrap(), extra.to_str().unwrap()], cx);
+    assert!(
+        cx.update(|cx| view.read(cx).can_submit(cx)),
+        "改成员列表 → 脏 → Save 开"
+    );
+    view.update(cx, |panel, cx| panel.submit(cx));
+    cx.run_until_parked();
+    let cfgs = lock(&host.configured).clone();
+    assert_eq!(cfgs.len(), 2, "第二次提交");
+    assert_eq!(
+        cfgs[1].3.len(),
+        2,
+        "提交携带全量列表: {:?}",
+        cfgs[1].3
+    );
 
     // 未提交关闭零发出: 拆窗 (面板亡) → configured 不再增长
     cx.update_window(handle, |_, window, _| window.remove_window())
@@ -602,20 +877,71 @@ fn edit_mode_dirty_gate_and_no_self_close(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(
         lock(&host.configured).len(),
-        1,
+        2,
         "关闭 (无提交) 不发 configure"
     );
 
     std::fs::remove_dir_all(&dir).ok();
+    std::fs::remove_dir_all(&extra).ok();
+}
+
+/// 3.3：edit 成员预检 — 预填行不算重复（自己既有成员被 exclude）,
+/// 撞别的 solution 才 fail。
+#[gpui_kit::test]
+fn edit_prefilled_paths_are_not_duplicates(cx: &mut TestAppContext) {
+    let dir = temp_path("edit-uniq");
+    let other = temp_path("edit-uniq-other");
+    let node = node_of(&dir);
+
+    let (handle, view, host) = open_solution_edit(cx, &node);
+    host.set_tree(TreeSnapshot {
+        solutions: Arc::from([
+            SolutionItem::Simple {
+                name: dir
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned(),
+                paths: vec![dir.clone()],
+                register_to_asset_manager: true,
+                git_enabled: true,
+            },
+            SolutionItem::Simple {
+                name: "other".into(),
+                paths: vec![other.clone()],
+                register_to_asset_manager: true,
+                git_enabled: true,
+            },
+        ]),
+        ..Default::default()
+    });
+    render_texts(handle, cx);
+
+    // 预填 = 自己的既有成员 → unique_path 过, 门只看脏
+    assert!(
+        !cx.update(|cx| view.read(cx).can_submit(cx)),
+        "预填无编辑 → 不脏 → Save 关 (预填不误判重复)"
+    );
+    let pre = cx.update(|cx| view.read(cx).prechecks(cx));
+    assert!(pre.unique_path, "自己的既有成员被 exclude 掉");
+
+    // 换成别的 solution 的成员 → 预检 fail → Save 关
+    set_paths(handle, &view, &[other.to_str().unwrap()], cx);
+    assert!(
+        !cx.update(|cx| view.read(cx).can_submit(cx)),
+        "撞别的 solution 成员 → 预检拦下"
+    );
+
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::remove_dir_all(&other).ok();
 }
 
 /// 2.4：镜像跟随的 1s tick — 镜像在面板背后变化, 一拍后 Save 关,
 /// 且用户未提交的编辑不被镜像踩掉 (design D6/D7)。
 #[gpui_kit::test]
 fn edit_mode_tick_follows_mirror_and_preserves_user_edit(cx: &mut TestAppContext) {
-    let dir = std::env::temp_dir().join(format!("sc-edit-t-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("mk temp dir");
-    let node = crate::contract::solution_node_id(&dir);
+    let dir = temp_path("edit-tick");
+    let node = node_of(&dir);
 
     let (handle, view, host) = open_solution_edit(cx, &node);
     host.set_tree(sol_tree(&dir, true, false));
@@ -671,9 +997,8 @@ fn edit_mode_tick_follows_mirror_and_preserves_user_edit(cx: &mut TestAppContext
 /// disappears from the snapshot)。
 #[gpui_kit::test]
 fn edit_mode_unavailable_solution_disables_save(cx: &mut TestAppContext) {
-    let dir = std::env::temp_dir().join(format!("sc-edit-u-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("mk temp dir");
-    let node = crate::contract::solution_node_id(&dir);
+    let dir = temp_path("edit-unavail");
+    let node = node_of(&dir);
 
     let (handle, view, host) = open_solution_edit(cx, &node);
     // 快照里没有该 solution
@@ -702,7 +1027,7 @@ fn solution_row_config_entry_dispatches_event_without_invoke(cx: &mut TestAppCon
     use gpui_kit::test::{TestQueryExt, TestWindowExt};
 
     let (handle, _view, host) = open_overview(cx);
-    let sol_id = "solution://ws/proj".to_string();
+    let sol_id = "solution://ws".to_string();
     // 服务声明的唯一一条: view-executed 「配置…」(1.2 同源)
     let desc = crate::contract::ActionDesc {
         id: crate::contract::ACTION_CONFIGURE_OPEN.to_string(),
@@ -717,8 +1042,8 @@ fn solution_row_config_entry_dispatches_event_without_invoke(cx: &mut TestAppCon
         ws: Some(WsView {
             solutions: vec![SolutionRow {
                 id: sol_id.clone(),
-                label: "proj · simple".into(),
-                tooltip: "/ws/proj".into(),
+                label: "ws · simple".into(),
+                tooltip: "/ws".into(),
                 collapsed: false,
                 actions: vec![desc],
                 projects: vec![],

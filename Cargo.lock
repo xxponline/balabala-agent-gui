@@ -121,6 +121,7 @@ dependencies = [
  "kameo",
  "log",
  "pi-shell-rs",
+ "serde",
  "serde_json",
  "tokio",
  "vt100",

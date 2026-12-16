@@ -244,7 +244,7 @@ fn success_clears_errors_and_shows_published_view(cx: &mut TestAppContext) {
             prev: None,
             created_at: 1,
             updated_at: 1,
-            actions: missive_actions(),
+            actions: missive_actions(Default::default(), Status::New),
         }],
         finished: Vec::new(),
         generation: 1,

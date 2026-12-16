@@ -108,6 +108,7 @@ fn spawn_pi_session(
     runtime: tokio::runtime::Handle,
     outbox: answer::AnswerOutbox,
     settings: settings::SettingsHandle,
+    owner: ask_tool::OwnerSlot,
     name: String,
     opts: agent_service::session::LaunchOpts,
 ) -> Result<Box<dyn agent_service::session::SessionIo>, String> {
@@ -128,10 +129,13 @@ fn spawn_pi_session(
         missive,
         ask_timeout: missive_service::vm::VM_ASK_TIMEOUT,
         runtime,
+        // D10 归属解析口（晚绑定：bootstrap 建好 workspace 域后装填）；
+        // 未装填 → None → 执行器退回 `project_node_id(root)` 现口径。
+        owner: owner.get().cloned(),
     };
     let injection = pi_shell_rs::rpc::ToolInjection {
-        tools: vec![ask_tool::ask_user_spec()],
-        executor: ask_tool::ask_user_executor(ctx),
+        tools: vec![ask_tool::ask_user_spec(), ask_tool::handoff_spec()],
+        executor: ask_tool::session_tool_executor(ctx),
     };
     // 解析结果直接进显式二进制入口 (task 2.1: spawn_with_bridge 内联的
     // resolve_binary 换成上面按设置解析出的 bin; trust 随 LaunchOpts 传
@@ -168,6 +172,9 @@ pub mod ask_tool;
 // 回答回路宿主侧 (change add-agent-ask-tool): 送达编排 (D6 修订: 工厂期
 // outbox) + [反馈] 载荷 —— 记录三连与红条随 task 3.3。
 pub mod answer;
+// 转发交付流水线 (change add-handoff-to-implement D5/D6): 送达先行、
+// 记录第二 + IDLE 二次闸（与 answer.rs 并列同构）。
+pub mod handoff;
 // 主题偏好纯状态半边 (change vm-view-restructure D7; IO/apply 半边在
 // `crate::host::theme_preference`)
 pub mod theme_pref;
@@ -186,6 +193,7 @@ fn agent_session_factory(
     runtime: tokio::runtime::Handle,
     outbox: answer::AnswerOutbox,
     settings: settings::SettingsHandle,
+    owner: ask_tool::OwnerSlot,
 ) -> agent_service::session::SessionFactory {
     std::sync::Arc::new(move |name, opts| {
         spawn_pi_session(
@@ -193,6 +201,7 @@ fn agent_session_factory(
             runtime.clone(),
             outbox.clone(),
             settings.clone(),
+            owner.clone(),
             name,
             opts,
         )
@@ -213,10 +222,13 @@ pub(crate) mod test_sessions;
 fn agent_session_factory(
     _missive: kameo::actor::ActorRef<missive_service::service::MissiveService>,
     _runtime: tokio::runtime::Handle,
-    _outbox: answer::AnswerOutbox,
+    outbox: answer::AnswerOutbox,
     settings: settings::SettingsHandle,
+    _owner: ask_tool::OwnerSlot,
 ) -> agent_service::session::SessionFactory {
-    test_sessions::factory(settings)
+    // change add-handoff-to-implement 7.1: 测试会话同样登记注入通道
+    // (生产 = CommanderSink 同位) —— 转发送达面在测试构建成立。
+    test_sessions::factory_with_outbox(settings, Some(outbox))
 }
 
 /// GUI 参与者的服务层 —— **view-model 角色的装配与观测面**
@@ -243,6 +255,11 @@ pub struct Domains {
     /// 故障注入的直起等价 —— kill 后 VM 持旧句柄 ⇒ ask 即时失败)。
     #[cfg(test)]
     asset_ref: Option<kameo::actor::ActorRef<asset_service::service::AssetService>>,
+    /// 测试缝: missive 服务 actor 强引用 (change add-handoff-to-implement
+    /// 7.1: 端到端要走**真工具执行器**造书信 —— `AskContext` 需要服务句柄,
+    /// 与 `asset_ref` 同款直起等价; pub = bin 侧集成测试读)。
+    #[cfg(test)]
+    pub missive_ref: Option<kameo::actor::ActorRef<missive_service::service::MissiveService>>,
     /// (change asset-kameo-actor-pilot: asset 受理计数移
     /// `asset_service::vm::AssetCounters` —— 见 `asset_register_sends()` 等
     /// 方法; 旧 cfg(test) 字段随实体壳退役。)
@@ -310,6 +327,10 @@ pub struct Domains {
     /// 未送达红条入站队列（change add-agent-ask-tool D9：answer port
     /// 后台入队，`dispatch` 出队回灌 notice 域 —— Entity 只能主线程改）。
     pub answer_notices: answer::AnswerNotices,
+    /// 转发交付流水线（change add-handoff-to-implement D5/D6）：面板
+    /// `转发` 选中即 fire-and-forget 提交，送达/记录/红条全在宿主侧；
+    /// 两态同型（kameo 句柄无 gpui）。
+    pub forward: Arc<handoff::HostForwardPort>,
     /// metrics 域（debug/console 采样快照 + 脏门，design D14/D6）。
     #[cfg(all(not(test), debug_assertions))]
     pub metrics: Entity<MetricsVM>,
@@ -645,6 +666,10 @@ impl Domains {
         // 进 VM, bootstrap 不自行读盘）。
         let settings: settings::SettingsHandle =
             Arc::new(RwLock::new(settings::AppSettings::default()));
+        // change add-handoff-to-implement D3/D10: 归属解析口的**晚绑定槽**
+        // —— agent 工厂先于 workspace 域建, 槽先立、workspace 域就绪后装填
+        // 一次 (会话创建必然晚于 bootstrap 收尾, 读时必已装填)。
+        let owner_slot: ask_tool::OwnerSlot = Arc::new(std::sync::OnceLock::new());
         // change add-agent-ask-tool D3: missive **先于** agent —— 会话工厂
         // 要捕获 missive 句柄（ask_user 执行器, task 2.3 接线）；两服务在
         // 装配期互不依赖，纯移动。
@@ -664,6 +689,7 @@ impl Domains {
                 handle.clone(),
                 answer_outbox.clone(),
                 settings.clone(),
+                owner_slot.clone(),
             ),
         )
         .map_err(|e| format!("直起 agent: {e}"))?;
@@ -700,6 +726,19 @@ impl Domains {
             sessions: sessions.clone(),
         });
         let workspace = WorkspaceDomain::spawn(Some(workspace_actor), Some(close_port));
+        // change add-handoff-to-implement D3/D10: 归属解析口装填 —— 会话
+        // root → 属主 project 节点 id (handoff 造信的 project 归一)。读口
+        // 与 `Domains::tree_view` 同优先级 (override 优先); 解析不到 = None
+        // → 执行器退回 `project_node_id(root)` 现口径 (不静默扩范围)。
+        let owner_resolver: ask_tool::OwnerResolver = {
+            let workspace = workspace.clone();
+            Arc::new(move |root: &std::path::Path| {
+                let snap = workspace.snapshot();
+                let tree = snap.tree_view_override.as_ref().or(snap.tree_view.as_ref())?;
+                workspace_service::contract::project_scope(tree, root).map(|s| s.project)
+            })
+        };
+        let _ = owner_slot.set(owner_resolver);
         let asset = AssetDomain::spawn(Some(asset_actor.clone()));
         let lua = LuaDomain::spawn(Some(lua_actor));
         let cpp = CppDomain::spawn(Some(cpp_actor));
@@ -709,13 +748,26 @@ impl Domains {
         // 同注（add-missive-chain-detail D7：链读面）。
         let detail_opener = Arc::new(detail_content::QueueOpener::new());
         // add-agent-ask-tool D6: 宿主回答口（送达 → 记录 → 死路红条）。
+        // add-handoff-to-implement D5/D6: 转发口同构（outbox 同一份 ——
+        // 工厂登记的注入通道两流共用；agent 句柄直持供 IDLE 二次闸精查）。
         let answer_port = Arc::new(answer::HostAnswerPort::new(
-            answer_outbox,
+            answer_outbox.clone(),
             sessions.clone(),
             missive_actor.clone(),
             answer_notices.clone(),
             handle.clone(),
         ));
+        let forward_port = Arc::new(handoff::HostForwardPort::new(
+            answer_outbox,
+            sessions.clone(),
+            agent_actor.clone(),
+            missive_actor.clone(),
+            answer_notices.clone(),
+            handle.clone(),
+        ));
+        // 测试缝: missive 服务句柄（真工具执行器造书信, add-handoff 7.1）。
+        #[cfg(test)]
+        let missive_ref = Some(missive_actor.clone());
         let detail = detail_content::DetailDomain::spawn(
             Some(file_actor),
             Some(missive_actor),
@@ -763,6 +815,8 @@ impl Domains {
             asset,
             #[cfg(test)]
             asset_ref: Some(asset_actor),
+            #[cfg(test)]
+            missive_ref,
             lua,
             cpp,
             missive,
@@ -779,6 +833,7 @@ impl Domains {
             #[cfg(test)]
             notice: NoticeVM::default(),
             answer_notices: answer_notices.clone(),
+            forward: forward_port,
             #[cfg(all(not(test), debug_assertions))]
             metrics: cx.new(|_| MetricsVM::default()),
             #[cfg(test)]
@@ -1176,7 +1231,8 @@ mod tests {
             solutions: std::sync::Arc::from(vec![]),
             hierarchy: std::sync::Arc::from(vec![SolutionNode {
                 item: SolutionItem::Simple {
-                    path: raw_root.clone(),
+                    name: (raw_root.clone()).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
+                    paths: vec![raw_root.clone()],
                     register_to_asset_manager: false,
                     git_enabled: false,
                 },
@@ -1472,7 +1528,11 @@ mod tests {
                     node: None,
                     action_id: ACTION_CREATE.to_string(),
                     args: Some(contracts::payload::Payload::new(CreateReq {
-                        path: proj.clone(),
+                        name: proj
+                            .file_name()
+                            .map(|s| s.to_string_lossy().into_owned())
+                            .unwrap_or_default(),
+                        paths: vec![proj.clone()],
                         register_to_asset_manager: None,
                         git_enabled: None,
                     })),
@@ -1504,11 +1564,12 @@ mod tests {
             layer.workspace.op(
                 workspace_service::ActionInvoke {
                     // 目标单源 = node (design D4); 两面值在 args (D4)
-                    node: Some(workspace_service::solution_node_id(&proj)),
+                    node: Some(crate::app::sol_node_id(&proj)),
                     action_id: ACTION_CONFIGURE.to_string(),
                     args: Some(contracts::payload::Payload::new(ConfigureReq {
                         register_to_asset_manager: Some(false),
                         git_enabled: Some(false),
+                        paths: None,
                     })),
                 },
                 "配置 solution".to_string(),
@@ -1638,9 +1699,7 @@ mod tests {
         assert!(
             layer.workspace.op(
                 workspace_service::ActionInvoke {
-                    node: Some(workspace_service::solution_node_id(
-                        std::path::Path::new("/gone/proj"),
-                    )),
+                    node: Some(workspace_service::solution_node_id("gone-proj")),
                     action_id: ACTION_PULL.to_string(),
                     args: None,
                 },
@@ -1685,9 +1744,7 @@ mod tests {
         assert!(
             layer.workspace.op(
                 workspace_service::ActionInvoke {
-                    node: Some(workspace_service::solution_node_id(
-                        std::path::Path::new("/gone/proj"),
-                    )),
+                    node: Some(workspace_service::solution_node_id("gone-proj")),
                     action_id: ACTION_PULL.to_string(),
                     args: None,
                 },

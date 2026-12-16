@@ -42,7 +42,7 @@ pub mod view;
 
 // 旧读口路径保持（types 门面纪律）：`missive::panel::*` 经 view 块转口。
 pub use view::panel;
-pub use view::{MissiveHost, MissivesPanel};
+pub use view::{AgentCandidate, ForwardPopup, MissiveHost, MissivesPanel};
 #[cfg(debug_assertions)]
 pub use view::{MissivesDebugHost, MissivesDebugView};
 

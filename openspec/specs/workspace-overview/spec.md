@@ -193,7 +193,8 @@ the active tab, and SHALL NOT steal keyboard focus from the current pane.
 
 Each solution SHALL render as a row above its projects in the
 solution-overview, and rows SHALL be ordered by their position in the
-solution configuration.
+solution configuration. Within a solution, project rows SHALL follow the
+order of the solution's path list.
 
 #### Scenario: Solution row sits above its project
 
@@ -206,30 +207,40 @@ solution configuration.
 - **WHEN** the solutions file lists two solutions
 - **THEN** their rows appear in the same order as the file lists them
 
+#### Scenario: Projects follow the path list order
+
+- **WHEN** a solution lists its project paths in the order `ui`, `ui-kit`,
+  `api`
+- **THEN** its project rows render in that same order beneath the solution
+  row
 
 ### Requirement: Solution row identity and label
 
 A solution row SHALL be labelled with the solution's name and its type
-marker, so it is distinguishable from the project row beneath it — v1
-`simple` solutions resolve to a project rooted at the solution's own path,
-so the two rows otherwise carry the same directory name. Its identity SHALL
-use a namespace distinct from any path-based row identity, so a solution
-and its project never collide as tree entries.
+marker — `name · simple` — and its identity SHALL be the solution's name in
+a namespace distinct from any path-based row identity, so a solution and its
+projects never collide as tree entries. A solution and a project may carry
+the same display text without colliding.
 
 #### Scenario: Type marker distinguishes the twin rows
 
-- **WHEN** a `simple` solution at `/Users/me/code/foo` and its project `foo`
-  are both rendered
-- **THEN** the solution row's label carries a type marker the project row
-  does not
+- **WHEN** a solution named `web` with projects `ui` and `ui-kit` is
+  rendered
+- **THEN** the solution row's label `web · simple` carries a type marker the
+  project rows do not, while the project rows read `ui` and `ui-kit`
+
+#### Scenario: Label carries the solution name
+
+- **WHEN** a `simple` solution named `web` resolving to projects `ui` and
+  `ui-kit` is rendered
+- **THEN** the solution row's label is derived from `web`, not from any of
+  the project paths
 
 #### Scenario: Solution and project rows are distinct entries
 
-- **WHEN** the solution and its project are both present
+- **WHEN** a solution named `foo` and its project `foo` are both rendered
 - **THEN** they occupy separate rows with distinct identities, and neither
   shadows the other's selection, expansion, or menu
-
-
 ### Requirement: Solution row collapse toggle
 
 Each solution row SHALL toggle the visibility of its projects (and their
@@ -290,5 +301,3 @@ default-open behavior on left click beyond the collapse toggle.
 - **WHEN** the user left-clicks a solution row
 - **THEN** its collapse state toggles and no tab, viewer, or external
   program is opened
-
-
