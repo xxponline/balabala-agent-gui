@@ -46,7 +46,7 @@
 | **11 实体** | 六服务域(Sessions/Solution/Asset/Missive/Lua/Cpp)+ 五 GUI 域(Workspace/Config/Tabs/ThemePref/BusHealth) | crate ↔ 能力一对一是本仓既有形状 |
 | **五件套** | 实例 id / watch 握手守卫 / 镜像 / corr 台账 / 回执队列 | 每域一套,原本平铺在 `ServiceLayer` |
 | **薄壳 / Entity 壳** | `Entity<DomainModel>` newtype 包纯 VM,负责 notify | VM 本体零 gpui,壳在主 crate |
-| **入站回执队列** | `take_created` / `take_attach_results` / `take_load_result` / `take_notices` 等 | 属**五件套**,是 VM 状态。**不是**被废除的"界面对工单" |
+| **入站回执队列** | `take_effects` / `take_successes` / `take_pending_select` 等 | 属**五件套**,是 VM 状态。**不是**被废除的"界面对工单" |
 
 ## 三、对齐(取代"effects 工单制")
 
