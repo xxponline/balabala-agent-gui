@@ -74,6 +74,9 @@ file-service = { path = "crates/file-service" }
 # change align-dialog-crate: 弹框域 = 纯内存域（无 IO / 不落盘 / 不登记
 # ServiceRegistry）—— vm + view 两块，对齐 detail-content 形态。
 dialog = { path = "crates/dialog" }
+# change add-notice-module task 5.1: 提示条域 = 纯内存域（同 dialog 口径：
+# 无 IO / 不落盘 / 不登记服务注册表）—— contract + vm + client + view 四块。
+notice = { path = "crates/notice" }
 # change retire-router-vml D2: bootstrap 直持 `ActorRef` (直起注入 VM) 与
 # WatchLedger 的 actor 身份 —— kameo 类型首次进主 crate 命名面 (仅
 # view-model 角色持有; 视图仍只持不透明柄, spec R1 角色边界不变)。

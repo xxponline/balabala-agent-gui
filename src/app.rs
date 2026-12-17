@@ -132,6 +132,12 @@ pub struct TerminalApp {
     /// change add-dialog-module task 5.2: dialog 效果取件前台泵 (asset wake
     /// 同款; Open→开 overlay / Close→关 overlay; drop 即停)。
     _dialog_wake: Task<()>,
+    /// change add-notice-module task 5.2: notice overlay 实体 (右下角堆叠,
+    /// 常驻渲染 —— 无条时零尺寸占位, 有条时贴窗口右下、不遮挡居中弹框)。
+    pub notice_view: Entity<crate::view::notice::NoticeView>,
+    /// change add-notice-module task 5.2: notice 效果取件前台泵 (dialog wake
+    /// 同款; Show→上屏 / Close→出槽; drop 即停)。
+    _notice_wake: Task<()>,
 
     /// 输入触发的快速 drain burst (design D7): 8ms×4 拍取到帧即停,
     /// 新输入 drop 旧 task 重置; 消除 50ms 主循环的相位抖动卡顿
@@ -240,6 +246,11 @@ pub(crate) const CPP_WAKE_INTERVAL_MS: u64 = 16;
 /// 间隔 —— overlay 开/关的相位上界。人交互秒级, 50ms 无感 (同 D5 注记);
 /// 测试 `advance_clock` 按拍驱动 (asset wake 同款)。
 pub(crate) const DIALOG_WAKE_INTERVAL_MS: u64 = 50;
+
+/// change add-notice-module task 5.2 (design D5): notice 效果取件间隔 ——
+/// 提示条上屏/出槽的相位上界（dialog 同款 50ms；测试 `advance_clock` 按拍
+/// 驱动）。
+pub(crate) const NOTICE_WAKE_INTERVAL_MS: u64 = 50;
 
 /// 测试缝（change solution-multi-project D2）: 项目根 → solution 节点 id ——
 /// 身份键是 `name`, fixture 的 name 由根末段推导（同 loader）。
@@ -612,6 +623,33 @@ impl TerminalApp {
                 }
             })
         };
+        // ---- change add-notice-module task 5.2 (design D5): notice 泵 ----
+        // 共享效果队列取件: Show → 上屏 / Close → 出槽。dialog_wake 同款:
+        // 定时器走 gpui 前台执行器 (测试 advance_clock 确定性驱动), **无回调
+        // 跨线程** —— 服务侧零面板触碰。
+        let notice_view =
+            cx.new(|_cx| crate::view::notice::NoticeView::new(domains.notice.clone()));
+        let notice_wake = {
+            let notice = domains.notice.clone();
+            let view = notice_view.clone();
+            cx.spawn(async move |_this, cx: &mut AsyncApp| {
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(NOTICE_WAKE_INTERVAL_MS))
+                        .await;
+                    for effect in notice.take_effects() {
+                        match effect {
+                            notice::Effect::Show { id, spec } => {
+                                let _ = view.update(cx, |v, cx| v.show(id, spec, cx));
+                            }
+                            notice::Effect::Close { id } => {
+                                let _ = view.update(cx, |v, cx| v.close(id, cx));
+                            }
+                        }
+                    }
+                }
+            })
+        };
         let mut app = Self {
             last_handoff: None,
             // asset 域 wake 前台任务 (drop 即停; design D6)
@@ -628,6 +666,9 @@ impl TerminalApp {
             // change add-dialog-module task 5.1/5.2: overlay 实体 + 前台泵
             dialog_view,
             _dialog_wake: dialog_wake,
+            // change add-notice-module task 5.2: 提示条 overlay 实体 + 前台泵
+            notice_view,
+            _notice_wake: notice_wake,
             history_path,
             handles,
             theme_preference_path,
@@ -2370,6 +2411,10 @@ impl Render for TerminalApp {
             // change add-dialog-module task 5.1: 同窗口 overlay —— 常驻子
             // 节点 (无框 = 零尺寸占位), 有框时盖在菜单栏/dock 之上。
             .child(self.dialog_view.clone())
+            // change add-notice-module task 5.2 (design D5): 提示条 overlay
+            // 紧随 dialog overlay 挂载 —— 两者分层: dialog 居中、notice 右下,
+            // 同屏并存互不遮挡 (spec「与弹框同屏并存」)。
+            .child(self.notice_view.clone())
     }
 }
 

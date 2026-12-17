@@ -281,6 +281,10 @@ pub struct Domains {
     /// 裁决住 `DialogVM` actor，本字段是 GUI 唯一入口（效果取件 + 答复
     /// 回投）—— kameo 句柄无 gpui，两态同型。
     pub dialog: dialog::DialogDomain,
+    /// 提示条域 handle（change add-notice-module task 5.1, design D6）：
+    /// 双通道队列/上屏起算的超时裁决住 `NoticeVM` actor，本字段是 GUI 唯一
+    /// 入口（效果取件 + 点击回投）—— kameo 句柄无 gpui，两态同型。
+    pub notice: notice::NoticeDomain,
     /// detail-content 域 handle（change detail-content-file-service D9）：
     /// 文件内容数据主权住 `DetailContentVM` actor，本字段是 GUI 唯一入口
     /// （版本化快照读 / open·reload·close 命令出口）—— kameo 句柄无 gpui，
@@ -639,6 +643,10 @@ impl Domains {
         // ServiceRegistry、无 on_crash 上报（detail-content 同口径），用 bin
         // 共享 handle 起（不建私有 runtime）。
         let dialog = dialog::DialogDomain::spawn(&handle);
+        // change add-notice-module task 5.1 (design D6): 提示条域起法 ——
+        // dialog 同口径：共享 bin runtime handle、不登记服务注册表、无
+        // on_crash 上报（纯内存域）；两域互不引用，先于/后于 dialog 均可。
+        let notice = notice::NoticeDomain::spawn(&handle);
         // change add-agent-ask-tool D3: missive **先于** agent —— 会话工厂
         // 要捕获 missive 句柄（ask_user 执行器, task 2.3 接线）；两服务在
         // 装配期互不依赖，纯移动。
@@ -777,6 +785,8 @@ impl Domains {
             asset,
             // change add-dialog-module task 4.1: dialog 域 handle (第 7 域)
             dialog,
+            // change add-notice-module task 5.1: notice 域 handle (第 8 域)
+            notice,
             #[cfg(test)]
             asset_ref: Some(asset_actor),
             #[cfg(test)]
@@ -1255,6 +1265,41 @@ mod tests {
         assert!(layer.watch.agent_watch_sent, "agent PushPort 双直订在场");
         assert!(layer.watch.agent_ready, "注册即接上 (app 补推主题同位)");
         assert!(layer.watch.agent_actor.is_some(), "actor 身份登记在场");
+    }
+
+    /// change add-notice-module task 5.1 (design D6): bootstrap 起
+    /// `NoticeDomain` —— 共享 bin runtime handle、纯内存域不登记服务注册表
+    /// （dialog 同口径）；读口可用：起点零积压、投递 `Show` 后效果落队可取。
+    #[test]
+    fn bootstrap_spawns_usable_notice_domain() {
+        let layer = Domains::bootstrap(None).expect("bootstrap");
+        assert_eq!(
+            layer.notice.pending_effects(),
+            0,
+            "起点零积压 (pending_effects 读口在场)"
+        );
+
+        let id = notice::NoticeId::next();
+        layer
+            .notice
+            .vm()
+            .tell(notice::Show {
+                id,
+                spec: notice::NoticeSpec::new(notice::NoticeLevel::Info, "装配冒烟"),
+                reply: Arc::new(|_| {}),
+            })
+            .try_send()
+            .expect("Show 受理");
+        assert!(
+            wait_until(|| layer.notice.pending_effects() == 1, Duration::from_secs(3)),
+            "Show 效果落队 (域可用)"
+        );
+        let effs = layer.notice.take_effects();
+        assert!(
+            matches!(effs.as_slice(), [notice::Effect::Show { id: x, .. }] if *x == id),
+            "取件拿到上屏效果: {effs:?}"
+        );
+        assert_eq!(layer.notice.pending_effects(), 0, "取空");
     }
 
     /// change add-missive-service task 4.2（clean-batch 改 actor 链路）:

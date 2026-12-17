@@ -8,6 +8,9 @@ pub mod center;
 // dialog overlay 三型组件薄壳 (面板本体已迁 dialog crate view 块 —
 // change align-dialog-crate D3; bin 留 re-export + 集成测试挂载)
 pub mod dialog;
+// notice 提示条 overlay 薄壳 (面板本体在 notice crate view 块 — change
+// add-notice-module D5; bin 留 re-export + 集成测试挂载)
+pub mod notice;
 // 门控在模块文件内 (#![cfg(debug_assertions)]): release 下模块为空壳,
 // 注册表/section 代码不进二进制 (design D5)
 pub mod debug;
