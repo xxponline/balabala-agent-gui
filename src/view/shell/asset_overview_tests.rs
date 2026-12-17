@@ -849,7 +849,8 @@
     }
 
     /// change asset-kameo-actor-pilot task 5.1 (D9): actor 路故障不留暗账 —
-    /// 服务实例 unload 后 ⟳: **效果消息点名回显** (红条) + 投递/ask 失败
+    /// 服务实例 unload 后 ⟳: **效果消息点名回显** (change
+    /// `retire-notice-merge-dialog` 后 = dialog 通知框) + 投递/ask 失败
     /// 计数进 MetricsVM 采样 (debug 签总线健康语义等价、来源换位)。
     #[gpui_kit::test]
     fn actor_failures_surface_in_notice_and_health(cx: &mut TestAppContext) {
@@ -872,30 +873,13 @@
 
         // ⟳ → VM ask 失败 → 效果消息
         app.update(cx, |app, cx| app.refresh_assets(cx));
-        // wake 拍取件 (前台任务 drain 效果 → notice 红条)
-        let t0 = std::time::Instant::now();
-        loop {
-            let notice = cx.update(|cx| {
-                app.read(cx)
-                    .domains
-                    .notice_of(None)
-                    .notice
-                    .clone()
-            });
-            if let Some(text) = notice {
-                assert!(
-                    text.contains("刷新资产失败"),
-                    "红条须点名操作, 实为 {text}"
-                );
-                break;
-            }
-            assert!(t0.elapsed() < std::time::Duration::from_secs(5), "效果消息须达红条");
-            cx.executor().advance_clock(std::time::Duration::from_millis(
-                crate::app::ASSET_WAKE_INTERVAL_MS + 5,
-            ));
-            cx.run_until_parked();
-            std::thread::sleep(std::time::Duration::from_millis(2));
-        }
+        // wake 拍取件 (前台任务 drain 效果 → dialog 通知框)
+        crate::view::test_kit::wait_notice(
+            cx,
+            &app,
+            |text| text.contains("刷新资产失败"),
+            "效果消息须达通知框 (点名操作)",
+        );
         // 观测口: ask 失败计数进 MetricsVM 采样 (泵拍)
         let fails0 = cx.update(|cx| app.read(cx).domains.asset.counters().failed_sends);
         assert!(fails0 >= 1, "投递/ask 失败计入薄观测口");

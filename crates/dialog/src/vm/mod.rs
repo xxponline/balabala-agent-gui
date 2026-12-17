@@ -13,6 +13,11 @@
 //! 收到一个从未见过的框的默认反馈（spec: 弹框在队列中等待期间 SHALL NOT
 //! 启动超时时钟）。
 //!
+//! **通知框同样起钟**（change `retire-notice-merge-dialog` D4）：呈现即
+//! 起 `Show.timeout`，超时触发关框出队、**不铸回执**（`Notice::default_answer`
+//! 恒 `None`）；队列推进条件 = 产生回执 **或** 通知出队（`resolve` 无差别
+//! `open_next`）。用户关闭与超时出队对发起方不可区分（本就无回执口）。
+//!
 //! **回执 = 回执口**（D1 形态 1）：[`Show`] 携带发起方铸好的
 //! [`ReplyPort`](crate::contract::ReplyPort)，VM 裁决后调用它 —— 投递失败
 //! 由口内 `try_send` 即弃 + 日志，**绝不阻塞队列**（Risks [1]：1-worker
@@ -86,36 +91,37 @@ impl Actor for DialogVM {
 
 impl DialogVM {
     /// 开框：落 `Open` 效果 + **此刻** arm 超时钟（design D4/D7）。
+    ///
+    /// 通知框照常起钟（change `retire-notice-merge-dialog` D4）：钟走完 →
+    /// `Timeout` 消息 → `default_answer() = None` → `resolve` 只关框出队。
     fn open_now(&mut self, entry: Entry) {
         self.shared.push(Effect::Open {
             id: entry.id,
             spec: entry.spec.clone(),
         });
-        if entry.spec.needs_feedback() {
-            // design D3: spawn(sleep(timeout) → self.tell(Timeout{id}))。
-            // 起在**开框时**而非发起时 —— 排队期间不计时。
-            let me = self.me.clone();
-            let id = entry.id;
-            let timeout = entry.timeout;
-            tokio::spawn(async move {
-                tokio::time::sleep(timeout).await;
-                // `try_send` + 有界重投，**不走 `send()`**：有界信箱上的
-                // 自投会触发 kameo 的自死锁告警（误报 —— 本任务不是 actor
-                // 执行流），且 Risks [1] 禁止在 1-worker 运行时里同步等待。
-                // 信箱瞬时满 → 短暂重投；actor 已停 → 静默终止（不重试）。
-                let mut retries = 0u32;
-                loop {
-                    match me.tell(Timeout(id)).try_send() {
-                        Ok(()) => break,
-                        Err(SendError::MailboxFull(_)) if retries < 400 => {
-                            retries += 1;
-                            tokio::time::sleep(Duration::from_millis(5)).await;
-                        }
-                        Err(_) => break, // actor 已停: 自投随寿命终止
+        // design D3: spawn(sleep(timeout) → self.tell(Timeout{id}))。
+        // 起在**开框时**而非发起时 —— 排队期间不计时。
+        let me = self.me.clone();
+        let id = entry.id;
+        let timeout = entry.timeout;
+        tokio::spawn(async move {
+            tokio::time::sleep(timeout).await;
+            // `try_send` + 有界重投，**不走 `send()`**：有界信箱上的
+            // 自投会触发 kameo 的自死锁告警（误报 —— 本任务不是 actor
+            // 执行流），且 Risks [1] 禁止在 1-worker 运行时里同步等待。
+            // 信箱瞬时满 → 短暂重投；actor 已停 → 静默终止（不重试）。
+            let mut retries = 0u32;
+            loop {
+                match me.tell(Timeout(id)).try_send() {
+                    Ok(()) => break,
+                    Err(SendError::MailboxFull(_)) if retries < 400 => {
+                        retries += 1;
+                        tokio::time::sleep(Duration::from_millis(5)).await;
                     }
+                    Err(_) => break, // actor 已停: 自投随寿命终止
                 }
-            });
-        }
+            }
+        });
         self.open = Some(entry);
     }
 
@@ -143,7 +149,8 @@ impl DialogVM {
 
     /// 裁决单赢家：Close 效果 + 回执（可无）+ 出队开下一框。
     ///
-    /// `answer = None` 表示无回执（通知框 dismiss / 撤旧）。
+    /// `answer = None` 表示无回执（通知框 dismiss / 撤旧 / **通知超时**
+    /// —— 后者同走本臂：推进条件 = 产生回执**或**通知出队）。
     fn resolve(&mut self, id: DialogId, answer: Option<Answer>) {
         let Some(entry) = self.take_open(id) else {
             return; // 输家/迟到: 查表落空, 静默丢弃 (spec)
@@ -195,6 +202,8 @@ impl Message<Timeout> for DialogVM {
     type Reply = ();
     async fn handle(&mut self, msg: Timeout, _ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
         // 超时兜底按**发起时指定的默认值**回执 —— 与人工选默认值不可区分。
+        // 通知框 `default_answer()` 恒 `None` → `resolve` 只关框出队、
+        // 不铸回执 (change retire-notice-merge-dialog D4)。
         let answer = self
             .open
             .as_ref()
@@ -270,6 +279,13 @@ impl DialogDomain {
     /// 积压条数（测试/诊断：断言"已入队、泵未走"的相位）。
     pub fn pending_effects(&self) -> usize {
         self.shared.pending()
+    }
+
+    /// 窥视效果队列（测试读口，**非破坏**）：与 [`Self::take_effects`] 同源
+    /// 但不取走 —— 泵照常消费（change `retire-notice-merge-dialog` 的失败
+    /// 反馈断言面：多场景测试要读"最新一条"而不打断 `dialog_wake`）。
+    pub fn peek_effects(&self) -> Vec<Effect> {
+        self.shared.peek()
     }
 
     /// 人答回投（overlay 确认/提交/**取消**键 —— 取消送 default 值,

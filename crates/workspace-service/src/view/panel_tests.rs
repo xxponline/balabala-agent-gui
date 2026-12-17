@@ -73,7 +73,6 @@ impl WorkspaceOverviewHost for StubOverviewHost {
 fn empty_ws_snap() -> SidebarSnapshot {
     SidebarSnapshot {
         save_error: None,
-        notice: None,
         ws: Some(WsView {
             solutions: Vec::new(),
             show_add_solution: true,
@@ -236,7 +235,6 @@ fn agent_badge_three_colors_follow_liveness_then_activity(cx: &mut TestAppContex
     };
     host.set_snapshot(SidebarSnapshot {
         save_error: None,
-        notice: None,
         ws: Some(WsView {
             solutions: vec![SolutionRow {
                 id: "solution://ws".into(),
@@ -322,7 +320,6 @@ fn agent_row_rename_entry_dispatches_event_without_invoke_or_select(
     let (handle, _view, host) = open_overview(cx);
     host.set_snapshot(SidebarSnapshot {
         save_error: None,
-        notice: None,
         ws: Some(WsView {
             solutions: vec![SolutionRow {
                 id: "solution://ws".into(),
@@ -1138,7 +1135,6 @@ fn solution_row_config_entry_dispatches_event_without_invoke(cx: &mut TestAppCon
     };
     host.set_snapshot(SidebarSnapshot {
         save_error: None,
-        notice: None,
         ws: Some(WsView {
             solutions: vec![SolutionRow {
                 id: sol_id.clone(),

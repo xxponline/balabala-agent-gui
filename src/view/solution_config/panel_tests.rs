@@ -761,7 +761,12 @@ fn write_failure_shows_inline_and_tab_stays(cx: &mut TestAppContext) {
     });
     panel.update(cx, |panel, cx| panel.submit(cx));
 
-    wait_for(cx, &app, |a, _| a.domains.notice.notice.is_some(), "写失败 notice");
+    wait_for(
+        cx,
+        &app,
+        |a, cx| crate::view::test_kit::notice_text(a, cx).is_some(),
+        "写失败 notice",
+    );
     cx.update(|cx| {
         let a = app.read(cx);
         // 路由按 action_id (design D7) — 落签即证明, 不再匹配文案
@@ -814,13 +819,18 @@ fn failure_reply_after_close_still_surfaces_notice(cx: &mut TestAppContext) {
     // 回执到达前关签 (kick 的 8ms 快泵尚未让时 — 关在先, 回执晚到)
     close_tab_user_style(cx, handle, &app);
 
-    wait_for(cx, &app, |a, _| a.domains.notice.notice.is_some(), "关签后失败回执仍落 notice");
+    wait_for(
+        cx,
+        &app,
+        |a, cx| crate::view::test_kit::notice_text(a, cx).is_some(),
+        "关签后失败回执仍落 notice",
+    );
     cx.update(|cx| {
         let a = app.read(cx);
+        let notice = crate::view::test_kit::notice_text(a, cx).expect("通知框在场");
         assert!(
-            a.domains.notice.notice.is_some(),
-            "关签后 notice 不丢: {:?}",
-            a.domains.notice.notice
+            !notice.is_empty(),
+            "关签后通知框不丢: {notice}"
         );
         // 路由按 action_id (design D7): 签虽已关, 行内错误仍按 id 落定
         assert!(
@@ -1099,8 +1109,9 @@ fn removal_gate_blocks_configure_and_names_the_session(cx: &mut TestAppContext) 
             }]),
             active: None,
         });
-        app.domains.notice.notice = None;
     });
+    // 换场清场: 上一条通知框已关 (retire-notice-merge-dialog)
+    crate::view::test_kit::dismiss_notices(cx, &app);
 
     // edit 签: 摘掉 drop 行 → 提交
     let node = workspace_service::contract::solution_node_id("web");
@@ -1133,12 +1144,12 @@ fn removal_gate_blocks_configure_and_names_the_session(cx: &mut TestAppContext) 
     wait_for(
         cx,
         &app,
-        |a, _| a.domains.notice.notice.is_some(),
-        "拦下时出 notice",
+        |a, cx| crate::view::test_kit::notice_text(a, cx).is_some(),
+        "拦下时出通知框",
     );
     cx.update(|cx| {
         let a = app.read(cx);
-        let notice = a.domains.notice.notice.clone().expect("notice 在场");
+        let notice = crate::view::test_kit::notice_text(a, cx).expect("通知框在场");
         assert!(
             notice.contains("ghost/pi-1"),
             "notice 点名占住它的会话: {notice}"
@@ -1162,8 +1173,9 @@ fn removal_gate_blocks_configure_and_names_the_session(cx: &mut TestAppContext) 
             sessions: std::sync::Arc::from(vec![]),
             active: None,
         });
-        app.domains.notice.notice = None;
     });
+    // 换场清场: 拦下的那条通知框得先关掉 (串行单槽, 不关则后续不呈现)
+    crate::view::test_kit::dismiss_notices(cx, &app);
     cx.update_window(handle, |_, _window, cx| {
         let panel = app
             .read(cx)
@@ -1188,6 +1200,9 @@ fn removal_gate_blocks_configure_and_names_the_session(cx: &mut TestAppContext) 
         // 落盘经归一（symlink 写法两种都认）—— 断言侧同口径
         let keep_canon = std::fs::canonicalize(&keep).unwrap_or_else(|_| keep.clone());
         assert_eq!(t.solutions[0].paths(), [keep_canon.as_path()], "只剩 keep");
-        assert!(a.domains.notice.notice.is_none(), "成功无 notice");
+        assert!(
+            crate::view::test_kit::notice_text(a, cx).is_none(),
+            "成功无通知框"
+        );
     });
 }

@@ -39,6 +39,14 @@ impl Shared {
     pub fn pending(&self) -> usize {
         self.effects.lock().expect("dialog effects poisoned").len()
     }
+
+    /// 窥视（测试读口，非破坏）：克隆当前队列，不取走。
+    pub fn peek(&self) -> Vec<Effect> {
+        self.effects
+            .lock()
+            .expect("dialog effects poisoned")
+            .clone()
+    }
 }
 
 #[cfg(test)]

@@ -240,7 +240,6 @@ impl Focusable for WorkspaceOverviewPanel {
 #[derive(Clone)]
 pub struct SidebarSnapshot {
     pub save_error: Option<String>,
-    pub notice: Option<String>,
     pub ws: Option<WsView>,
 }
 
@@ -274,7 +273,6 @@ impl Render for WorkspaceOverviewPanel {
         };
         // 语义 token 快照 (Hsla: Copy) — 闭包捕获值而非 &cx (design D3)
         let theme_danger = cx.theme().danger;
-        let theme_warning = cx.theme().warning;
         let theme_muted = cx.theme().muted_foreground;
 
         // 统一装进 AnyElement: `.context_menu()` 会把 solution/project 行的
@@ -333,13 +331,6 @@ impl Render for WorkspaceOverviewPanel {
                     .text_xs()
                     .text_color(theme_danger)
                     .child(format!("save error: {err}"))
-            }))
-            .children(snap.notice.map(|msg| {
-                div()
-                    .id("workspace-notice")
-                    .text_xs()
-                    .text_color(theme_warning)
-                    .child(msg)
             }))
             // 零 project: add-solution 动作 (spec: Solution creation path picker)
             .children(snap.ws.as_ref().and_then(|ws| {

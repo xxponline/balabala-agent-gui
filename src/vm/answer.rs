@@ -18,7 +18,6 @@ use missive_service::ops::ParsedRequest;
 use missive_service::service::MissiveService;
 use serde_json::{Value, json};
 use agent_service::inject::AnswerOutbox;
-use std::sync::{Arc, Mutex};
 
 /// 注入载荷（spec: The reply is injected as correlated feedback）：
 /// `[反馈 <问题id>] 正文` + `followUp`。纯函数 —— 测试钉精确 JSON。
@@ -216,38 +215,17 @@ pub async fn record_answer(
     Ok(())
 }
 
-/// 未送达红条的入站队列（`QueueOpener` 同款传送带：answer port 的后台
-/// 任务入队，app 泵拍 [`crate::vm::Domains::dispatch`] 出队回灌 notice
-/// 域 —— `Entity` 只能主线程改，design D9）。
-#[derive(Clone, Default)]
-pub struct AnswerNotices {
-    queue: Arc<Mutex<Vec<crate::view::shell::notices::Notice>>>,
-}
-
-impl AnswerNotices {
-    /// 入队（后台线程安全）。
-    pub fn push(&self, text: String) {
-        self.queue
-            .lock()
-            .expect("answer notices poisoned")
-            .push((None, text));
-    }
-
-    /// 排水（泵拍调用；空队零成本）。
-    pub fn take(&self) -> Vec<crate::view::shell::notices::Notice> {
-        std::mem::take(&mut *self.queue.lock().expect("answer notices poisoned"))
-    }
-}
-
 /// 宿主回答口（`detail_content::AnswerPort` 实现；bootstrap 注入 detail 域）：
-/// 送达 → 记录 → 死路红条（design D6 全序）。`submit` 立即回 receiver，
-/// 流水线在自有运行时上跑 —— 域信箱永不挂等待。
+/// 送达 → 记录 → 死路点名通知框（design D6 全序；change
+/// `retire-notice-merge-dialog` 2.4：直投 `DialogDomain`，后台入队的
+/// 传送带退役）。`submit` 立即回 receiver，流水线在自有运行时上跑 ——
+/// 域信箱永不挂等待。
 #[derive(Clone)]
 pub struct HostAnswerPort {
     outbox: AnswerOutbox,
     sessions: SessionsDomain,
     missive: ActorRef<MissiveService>,
-    notices: AnswerNotices,
+    dialog: dialog::DialogDomain,
     runtime: tokio::runtime::Handle,
 }
 
@@ -256,14 +234,14 @@ impl HostAnswerPort {
         outbox: AnswerOutbox,
         sessions: SessionsDomain,
         missive: ActorRef<MissiveService>,
-        notices: AnswerNotices,
+        dialog: dialog::DialogDomain,
         runtime: tokio::runtime::Handle,
     ) -> Self {
         Self {
             outbox,
             sessions,
             missive,
-            notices,
+            dialog,
             runtime,
         }
     }
@@ -273,11 +251,14 @@ impl HostAnswerPort {
         match deliver(&self.outbox, &self.sessions, &self.missive, id, text).await {
             Delivery::Delivered => record_answer(&self.missive, id, text).await,
             Delivery::Dead { session } => {
-                // 死路：照记（记录是承诺）→ 红条点名未送达（送达是尽力）。
+                // 死路：照记（记录是承诺）→ 通知框点名未送达（送达是尽力）。
+                // kameo `tell` 线程安全 —— 后台流水线直投，传送带退役
+                // (change retire-notice-merge-dialog D3)。
                 record_answer(&self.missive, id, text).await?;
-                self.notices.push(format!(
-                    "书信 #{id} 的答案已记录，但会话 {session} 已关闭 — 未送达"
-                ));
+                crate::vm::tell_notice(
+                    &self.dialog,
+                    format!("书信 #{id} 的答案已记录，但会话 {session} 已关闭 — 未送达"),
+                );
                 Ok(())
             }
             Delivery::Failed(reason) => Err(reason),
@@ -312,6 +293,7 @@ mod tests {
     use missive_service::contract::{Actor, CreateReq, OpCall, SetWorkspaceReq, Status};
     use missive_service::ops::ParsedRequest;
     use std::sync::Mutex;
+    use std::sync::Arc;
     use std::time::Instant;
 
     /// 记录型通道：捕获注入载荷。
@@ -344,6 +326,22 @@ mod tests {
 
     const ROOT: &str = "/repos/a/foo";
     const NAME: &str = "foo/pi-1";
+
+    /// 等 dialog 通知框效果落地（`DialogVM` 异步受理）并取回文案。
+    async fn wait_notice_text(dialog: &dialog::DialogDomain) -> String {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            for e in dialog.take_effects() {
+                if let dialog::Effect::Open { spec, .. } = e
+                    && !spec.needs_feedback()
+                {
+                    return spec.message().to_string();
+                }
+            }
+            assert!(Instant::now() < deadline, "通知框效果未落地");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
 
     fn composite() -> String {
         crate::vm::ask_tool::composite_id(std::path::Path::new(ROOT), NAME)
@@ -734,12 +732,12 @@ mod tests {
         let recording = RecordingSink::handle();
         let outbox = AnswerOutbox::new();
         outbox.register(composite(), recording.clone());
-        let notices = AnswerNotices::default();
+        let dialog = dialog::DialogDomain::spawn(&tokio::runtime::Handle::current());
         let port = HostAnswerPort::new(
             outbox,
             sessions,
             svc.clone(),
-            notices.clone(),
+            dialog.clone(),
             tokio::runtime::Handle::current(),
         );
 
@@ -750,9 +748,7 @@ mod tests {
         assert_eq!(outcome, Ok(()), "{outcome:?}");
         assert!(recording.payloads().is_empty(), "死路不触通道");
 
-        let taken = notices.take();
-        assert_eq!(taken.len(), 1, "恰好一条红条: {taken:?}");
-        let text = &taken[0].1;
+        let text = wait_notice_text(&dialog).await;
         assert!(text.contains(NAME), "点名会话: {text}");
         assert!(text.contains("未送达"), "点明未送达: {text}");
         assert!(text.contains(&format!("#{q}")), "点名书信: {text}");
@@ -765,7 +761,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// 送达路径全链：注入一次、无红条、Q+A 成对落账。
+    /// 送达路径全链：注入一次、零通知框、Q+A 成对落账。
     #[tokio::test]
     async fn delivered_flow_records_without_notice() {
         let (svc, dir) = bound_missive().await;
@@ -776,12 +772,12 @@ mod tests {
         let recording = RecordingSink::handle();
         let outbox = AnswerOutbox::new();
         outbox.register(composite(), recording.clone());
-        let notices = AnswerNotices::default();
+        let dialog = dialog::DialogDomain::spawn(&tokio::runtime::Handle::current());
         let port = HostAnswerPort::new(
             outbox,
             sessions,
             svc.clone(),
-            notices.clone(),
+            dialog.clone(),
             tokio::runtime::Handle::current(),
         );
 
@@ -791,7 +787,9 @@ mod tests {
             .expect("回执通道在");
         assert_eq!(outcome, Ok(()), "{outcome:?}");
         assert_eq!(recording.payloads().len(), 1, "送达恰好一次");
-        assert!(notices.take().is_empty(), "送达不产生红条");
+        // 送达不留反馈 (让时给通知框若误投也来得及入队)
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        assert!(dialog.take_effects().is_empty(), "送达不产生通知框");
 
         let all = all_missives(&svc).await;
         assert_eq!(all.len(), 2, "Q + A: {all:?}");
@@ -893,12 +891,12 @@ mod tests {
         let recording = RecordingSink::handle();
         let outbox = AnswerOutbox::new();
         outbox.register(composite(), recording.clone());
-        let notices = AnswerNotices::default();
+        let dialog = dialog::DialogDomain::spawn(&tokio::runtime::Handle::current());
         let port = HostAnswerPort::new(
             outbox,
             sessions,
             svc.clone(),
-            notices.clone(),
+            dialog.clone(),
             tokio::runtime::Handle::current(),
         );
         let outcome = port
@@ -926,11 +924,12 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
 
-        // 4) 送达恰一次、载荷精确、零红条
+        // 4) 送达恰一次、载荷精确、零通知框
         let payloads = recording.payloads();
         assert_eq!(payloads.len(), 1, "送达恰一次: {payloads:?}");
         assert_eq!(payloads[0], feedback_payload(q, &flat), "载荷精确");
-        assert!(notices.take().is_empty(), "送达不产红条");
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        assert!(dialog.take_effects().is_empty(), "送达不产通知框");
 
         // 5) 链读含答案成员（head→tail: Q → A）
         let chain = chain_of(&svc, q).await.expect("链读");

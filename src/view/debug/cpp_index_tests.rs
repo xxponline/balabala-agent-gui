@@ -180,8 +180,10 @@ fn cpp_index_section_open_configure_inject_and_render(cx: &mut TestAppContext) {
         snap.diagnostics[0]
     );
     assert_eq!(snap.diagnostics[0].message, "stub diagnostic");
-    let notices = app.update(cx, |app, _| app.domains.take_notices(None));
-    assert!(notices.is_empty(), "成功路径零噪音: {notices:?}");
+    assert!(
+        cx.update(|cx| crate::view::test_kit::notice_text(app.read(cx), cx)).is_none(),
+        "成功路径零噪音 (无通知框)"
+    );
 
     // ---- 1s tick → 视图重发查询 → 回执落 hits 镜像 → 重渲染 ----
     let render_deadline = Instant::now() + Duration::from_secs(10);

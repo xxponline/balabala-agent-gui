@@ -50,10 +50,6 @@ pub struct DomainHandles {
     /// 传 `domains.settings.clone()`**（`..Default::default()` 会给一份脱钩的
     /// 新句柄, 面板写它工厂读不到）。
     pub settings: crate::vm::settings::SettingsHandle,
-    /// notice 域句柄（红条显示位读口；change vm-view-restructure D3 拆自
-    /// 原 `bus_health`—— metrics 采样不经本句柄，threads-pipeline 直读
-    /// `Domains::metrics_of`）。
-    pub notice: Option<Entity<crate::vm::notice::NoticeVM>>,
 }
 
 impl DomainHandles {
@@ -285,29 +281,6 @@ impl DomainHandles {
         {
             let _ = (self, _cx);
             app.domains.workspace_of(None).ws_view()
-        }
-    }
-
-    /// 应用级红条文案（`SidebarSnapshot.notice` 每帧折算）。
-    pub fn notice_text(
-        &self,
-        app: &TerminalApp,
-        _cx: &gpui_kit::App,
-    ) -> Option<String> {
-        #[cfg(not(test))]
-        {
-            let _ = app;
-            self.notice
-                .as_ref()
-                .expect("生产装配须注入 NoticeVM 句柄")
-                .read(_cx)
-                .notice
-                .clone()
-        }
-        #[cfg(test)]
-        {
-            let _ = (self, _cx);
-            app.domains.notice_of(None).notice.clone()
         }
     }
 

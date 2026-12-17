@@ -24,6 +24,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+/// 通知框默认超时时长（change `retire-notice-merge-dialog` design D5：
+/// 失败连发时串行弹框不得堆积待关 —— 呈现即起钟、超时关框出队）。
+///
+/// 8s 取「可读完两行文案的下限余量」：发起点无人认领回执，过长 = 遮挡、
+/// 过短 = 看不清文案。**可被发起点覆盖**（`Show.timeout` 是逐次指定的
+/// 时限，本常量只是统一默认值）；失败文案同步 `log::info!` 镜像留档。
+/// spec 层不锁死时限（时限 = 发起时指定）。
+pub const NOTICE_TIMEOUT: Duration = Duration::from_secs(8);
+
 // ---------- 身份 ----------
 
 /// 弹框标识（design D8：进程级 `AtomicU64` 分配 —— 多发起方 client 共享
@@ -50,7 +59,7 @@ impl std::fmt::Display for DialogId {
 // ---------- 规格与答复 ----------
 
 /// 通知框的消息级别（change `iterate-handoff-forward-dialog` 2.1）：
-/// 供呈现面区分信息 / 警告 / 错误；不改变无回执、无超时钟语义。
+/// 供呈现面区分信息 / 警告 / 错误；不改变无回执与超时自动关闭语义。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MessageLevel {
     Info,
@@ -109,8 +118,9 @@ pub enum DialogSpec {
         message: String,
         options: Vec<DialogOption>,
     },
-    /// 通知框：带消息级别，无回执、无超时钟（spec: 通知框无回执），
-    /// dismiss 即出队。
+    /// 通知框：带消息级别，**无回执**；呈现时起超时钟，超时关框出队、
+    /// 不铸回执（spec: 通知框无回执 —— 用户关闭与超时出队不可区分），
+    /// 出队后立即呈现下一个。
     Notice {
         level: MessageLevel,
         title: String,
@@ -155,7 +165,8 @@ impl DialogSpec {
         }
     }
 
-    /// 是否需要反馈（`Notice` = 否 —— 无回执、不起超时钟）。
+    /// 是否需要反馈（`Notice` = 否 —— 无回执；超时对它同样生效，
+    /// 但只关框出队、不铸回执）。
     pub fn needs_feedback(&self) -> bool {
         !matches!(self, DialogSpec::Notice { .. })
     }
@@ -237,7 +248,11 @@ pub struct Show {
     pub id: DialogId,
     /// 规格（含默认值）。
     pub spec: DialogSpec,
-    /// 呈现时起钟的超时时长（design D4：**排队不计时**；`Notice` 忽略）。
+    /// 呈现时起钟的超时时长（design D4：**排队不计时**）。
+    ///
+    /// 通知框同样生效（change `retire-notice-merge-dialog` D4/D5）：
+    /// 超时触发 = 关框出队、不铸回执；发起点可用 [`NOTICE_TIMEOUT`] 作
+    /// 统一默认值，也可逐次覆盖。
     pub timeout: Duration,
     /// 回执口（裁决时调用；`Notice` 忽略 —— 通知框无回执）。
     pub reply: ReplyPort,

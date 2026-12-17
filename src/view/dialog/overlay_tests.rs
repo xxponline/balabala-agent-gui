@@ -225,7 +225,8 @@ fn input_overlay_prefills_and_submit_delivers_text(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn notice_overlay_dismiss_dequeues_without_receipt(cx: &mut TestAppContext) {
     let (handle, app) = open_app(cx);
-    let (_id, got) = show(cx, &app, notice_spec("n"), Duration::ZERO);
+    // 长超时 —— 本测盯人工 dismiss, 不被超时钟抢先 (超时臂在 vm 测)
+    let (_id, got) = show(cx, &app, notice_spec("n"), Duration::from_secs(60));
     drive(cx, |c| overlay_open(&app, c));
 
     let texts = render_texts(handle, cx);

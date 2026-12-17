@@ -73,8 +73,6 @@ pub struct TerminalApp {
     /// 变了但交树没变时不该触发全量资产重枚举；同时省掉整份快照的两次
     /// clone。
     last_handoff: Option<(PathBuf, ProjectTree)>,
-    // task 3.8 (D6): 红条显示位归 `domains.notice.notice`
-    // (状态不归窗口根; 写入点照常 cx.notify)。
     /// 历史文件路径 (测试缝: `new_inner` 注入; 正式 = 全局应用数据目录)
     pub history_path: PathBuf,
     /// 构造期域句柄 (task 5.3/5.4) —— 面板/宿主/表单经它读写域状态,
@@ -328,7 +326,6 @@ impl TerminalApp {
             cpp: Some(domains.cpp.clone()),
             workspace: Some(domains.workspace.clone()),
             theme_pref: Some(domains.theme_pref.clone()),
-            notice: Some(domains.notice.clone()),
             // add-global-settings: 必须显式传域里的句柄 (Default 会脱钩)
             settings: domains.settings.clone(),
         };
@@ -444,16 +441,13 @@ impl TerminalApp {
                     cx.background_executor()
                         .timer(std::time::Duration::from_millis(ASSET_WAKE_INTERVAL_MS))
                         .await;
-                    // 效果消息: 失败点名回显落 notice 红条 (旧 notice 通道)
+                    // 效果消息: 失败点名回显 → dialog 通知框 (retire-notice-merge-dialog D1)
                     for effect in asset.take_effects() {
                         match effect {
                             asset_service::vm::VmEffect::Notice(text) => {
-                                // 红条落 notice 域 (两态: 生产实体 / 测试纯值
-                                // 同走 with_notice_mut) + 根重绘。
+                                // 转发口 (kameo tell 线程安全) + 根重绘。
                                 let _ = this.update(cx, |app, cx| {
-                                    app.domains.with_notice_mut(Some(cx), |vm| {
-                                        vm.notice = Some(text);
-                                    });
+                                    app.domains.notify_dialog(None, text);
                                     cx.notify();
                                 });
                             }
@@ -559,9 +553,7 @@ impl TerminalApp {
                         match effect {
                             lua_language_service::vm::LuaEffect::Notice(text) => {
                                 let _ = this.update(cx, |app, cx| {
-                                    app.domains.with_notice_mut(Some(cx), |vm| {
-                                        vm.notice = Some(text);
-                                    });
+                                    app.domains.notify_dialog(None, text);
                                     cx.notify();
                                 });
                             }
@@ -584,9 +576,7 @@ impl TerminalApp {
                         match effect {
                             cpp_language_service::vm::CppEffect::Notice(text) => {
                                 let _ = this.update(cx, |app, cx| {
-                                    app.domains.with_notice_mut(Some(cx), |vm| {
-                                        vm.notice = Some(text);
-                                    });
+                                    app.domains.notify_dialog(None, text);
                                     cx.notify();
                                 });
                             }
@@ -782,9 +772,8 @@ impl TerminalApp {
         ) {
             self.kick_input_drain(cx); // 快泵: 回执尽快达
         } else {
-            self.domains.with_notice_mut(Some(&mut *cx), |vm| {
-                vm.notice = Some("创建会话失败: route: target not available".to_string())
-            });
+            self.domains
+                .notify_dialog(None, "创建会话失败: route: target not available".to_string());
         }
     }
 
@@ -817,9 +806,9 @@ impl TerminalApp {
             // 单槽同序同覆盖）。
             self.pending_idle_op = Some((id, IdleOp::Close));
         } else {
-            self.domains.with_notice_mut(Some(&mut *cx), |vm| {
-                vm.notice = Some("关闭会话失败: route: target not available".to_string())
-            });
+            self.domains
+                .notify_dialog(None, "关闭会话失败: route: target not available".to_string());
+            cx.notify();
         }
     }
 
@@ -831,9 +820,9 @@ impl TerminalApp {
         if self.domains.sessions.ask_idle(id) {
             self.pending_idle_op = Some((id, IdleOp::Quit));
         } else {
-            self.domains.with_notice_mut(Some(&mut *cx), |vm| {
-                vm.notice = Some("退出会话失败: route: target not available".to_string())
-            });
+            self.domains
+                .notify_dialog(None, "退出会话失败: route: target not available".to_string());
+            cx.notify();
         }
     }
 
@@ -877,9 +866,8 @@ impl TerminalApp {
         if self.domains.sessions.close(id) {
             self.kick_input_drain(cx);
         } else {
-            self.domains.with_notice_mut(Some(&mut *cx), |vm| {
-                vm.notice = Some("关闭会话失败: route: target not available".to_string())
-            });
+            self.domains
+                .notify_dialog(None, "关闭会话失败: route: target not available".to_string());
         }
     }
 
@@ -890,9 +878,8 @@ impl TerminalApp {
         if self.domains.sessions.quit(id) {
             self.kick_input_drain(cx);
         } else {
-            self.domains.with_notice_mut(Some(&mut *cx), |vm| {
-                vm.notice = Some("退出会话失败: route: target not available".to_string())
-            });
+            self.domains
+                .notify_dialog(None, "退出会话失败: route: target not available".to_string());
         }
     }
 
@@ -1038,12 +1025,9 @@ impl TerminalApp {
         // 旧返回值 = epoch（调用方均不消费）; 保留签名, 恒 0。
         self.open_fatal = None; // 上一次的延后对话框作废
         if !self.domains.workspace.open(path.clone()) {
-            // 投递即败 (信箱满/actor 停): 点名落红条 (fail-fast 口)
+            // 投递即败 (信箱满/actor 停): 点名 (fail-fast 口) —— 转发口落日志
             let msg = format!("打开工作区失败: workspace vm 不可达");
-            log::info!("[notice] {msg}");
-            self.domains.with_notice_mut(Some(&mut *cx), |vm| {
-                vm.notice = Some(msg);
-            });
+            self.domains.notify_dialog(None, msg);
         }
         let _ = cx;
         0
@@ -1059,9 +1043,6 @@ impl TerminalApp {
     /// 对话框延后: `Fatal` 效果只记 `open_fatal`, 消费点在 lease **外**
     /// (D8: 阻塞弹框不得位于 update 内)。
     fn on_open_landed(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        self.domains.with_notice_mut(Some(&mut *cx), |vm| {
-            vm.notice = None;
-        });
         // 历史置顶 (便利数据: 失败仅日志, 不红条 — 非 workspace 配置)。
         // merge-workspace-domain 2.2/2.3: **B 类数据不进 VM** —— 判决在
         // 纯函数 `push_mru`, 读盘/写盘都是 shell 调用 (D25); `save_recent_at`
@@ -1085,13 +1066,9 @@ impl TerminalApp {
         for effect in self.domains.workspace.take_effects() {
             match effect {
                 workspace_service::vm::VmEffect::Notice(action, text) => {
-                    // 回灌 notice 队列 —— display/表单行内错误仍由
-                    // `poll_sessions::take_notices` 统一消费 (旧 dispatch
-                    // notices 链路等价)。
-                    log::info!("[notice] {text}");
-                    self.domains.with_notice_mut(Some(&mut *cx), |vm| {
-                        crate::view::shell::notices::push_notice(&mut vm.queue, action.as_deref(), text);
-                    });
+                    // 转发 dialog 通知框 —— 路由判归属 + `[notice]` 日志镜像
+                    // 都收口在转发口 (retire-notice-merge-dialog D1/D2)。
+                    self.domains.notify_dialog(action.as_deref(), text);
                 }
                 workspace_service::vm::VmEffect::OpenLanded(path) => {
                     self.on_open_landed(path, cx);
@@ -1149,9 +1126,8 @@ impl TerminalApp {
                     .map(|(owner, busy)| format!("{owner} 下有 agent 会话 ({busy})"))
             };
             if let Some(reason) = reason {
-                self.domains.with_notice_mut(Some(&mut *cx), |vm| {
-                    vm.notice = Some(format!("{label}失败: {reason}"));
-                });
+                self.domains
+                    .notify_dialog(None, format!("{label}失败: {reason}"));
                 cx.notify();
                 self.notify_panels(cx);
                 return;
@@ -1171,13 +1147,9 @@ impl TerminalApp {
             label.to_string(),
         );
         if !ok {
-            // 投递即败 (信箱满/actor 停): 点名 (fail-fast 口)
+            // 投递即败 (信箱满/actor 停): 点名 (fail-fast 口) —— 转发口落日志
             let msg = format!("{label}失败: workspace vm 不可达");
-            // 冒烟可复制: 失败文案同步落日志 (debug 控制台镜像 + 文件)
-            log::info!("[notice] {msg}");
-            self.domains.with_notice_mut(Some(&mut *cx), |vm| {
-                vm.notice = Some(msg);
-            });
+            self.domains.notify_dialog(None, msg);
         }
         cx.notify();
         self.notify_panels(cx);
@@ -1234,11 +1206,10 @@ impl TerminalApp {
         if ok {
             self.domains.workspace.form_start();
         } else {
+            // 在途位本未置, 行内错误显式落 (转发口的路由只对在途表单生效)
             let msg = "添加 solution 失败: workspace vm 不可达".to_string();
             self.domains.workspace.form_fail(msg.clone());
-            self.domains.with_notice_mut(Some(&mut *cx), |vm| {
-                vm.notice = Some(msg);
-            });
+            self.domains.notify_dialog(None, msg);
         }
     }
 
@@ -1302,10 +1273,7 @@ impl TerminalApp {
         };
         if let Some(reason) = reason {
             let msg = format!("配置 solution失败: {reason}");
-            log::info!("[notice] {msg}");
-            self.domains.with_notice_mut(Some(&mut *cx), |vm| {
-                vm.notice = Some(msg);
-            });
+            self.domains.notify_dialog(None, msg);
             cx.notify();
             self.notify_panels(cx);
             return; // 不发 invoke: 拒绝的提交什么也不改
@@ -1325,10 +1293,7 @@ impl TerminalApp {
         if !ok {
             // 投递即败 (信箱满/actor 停): 点名 (fail-fast 口, 同 create)
             let msg = "配置 solution 失败: workspace vm 不可达".to_string();
-            log::info!("[notice] {msg}");
-            self.domains.with_notice_mut(Some(&mut *cx), |vm| {
-                vm.notice = Some(msg);
-            });
+            self.domains.notify_dialog(None, msg);
         }
         cx.notify();
         self.notify_panels(cx);
@@ -1866,10 +1831,10 @@ impl TerminalApp {
                 if self.domains.sessions.select(id) {
                     self.kick_input_drain(cx);
                 } else {
-                    self.domains.with_notice_mut(Some(&mut *cx), |vm| {
-                        vm.notice =
-                            Some("切换会话失败: route: target not available".to_string())
-                    });
+                    self.domains.notify_dialog(
+                        None,
+                        "切换会话失败: route: target not available".to_string(),
+                    );
                 }
             }
             WorkspaceOverviewEvent::CloseAgent(id) => self.close_agent(id, cx),
@@ -2153,23 +2118,9 @@ impl TerminalApp {
             self.close_solution_config_tab(cx);
             changed = true;
         }
-        // 控制失败 notice (spec delta: 点名失败操作; 取最新一条)。表单签在
-        // 途且动作是 create → 同步行内错误 (spec delta: failure → error
-        // shown in the tab, 签保留)。
-        // **路由按 action_id, 不按文案** (design D7) — 改 label 不改行为。
-        if let Some((action, text)) = self.domains.take_notices(Some(&mut *cx)).pop() {
-            // 冒烟可复制: 通知 (失败点名 / git 完成事件) 同步落日志
-            // (debug 控制台镜像; release 落文件——旧 eprintln 在 GUI 子系统下丢失)。
-            log::info!("[notice] {text}");
-            let form_inflight = self.domains.workspace_of(Some(cx)).sol_config_inflight;
-            if form_inflight && action.as_deref() == Some(SOL_ACTION_CREATE) {
-                self.domains.workspace.form_fail(text.clone());
-            }
-            self.domains.with_notice_mut(Some(&mut *cx), |vm| {
-                vm.notice = Some(text);
-            });
-            changed = true;
-        }
+        // 失败反馈已收口在 `Domains::notify_dialog` (change
+        // `retire-notice-merge-dialog` 2.1/3.3): 路由判归属 + `[notice]`
+        // 日志镜像 + dialog 通知框都在转发口, 本拍不再消费 notice 队列。
         // 镜像同步进面板 (design D7 入站: set_view) — active/id 清单不再
         // 本地拷贝 (workspace-overview: 一律读投影; 变化由 pump 消费服务
         // 事件置 changed, 通知链不丢 — design D4)
@@ -5005,7 +4956,10 @@ pub(crate) mod tests {
             let t = app.domains.tree_view(None, ).unwrap();
             assert_eq!(t.tree().projects[0].root, p1);
             assert!(app.domains.workspace_of(None).save_error.is_none(), "成功写入无红条");
-            assert!(app.domains.notice.notice.is_none(), "成功无 notice");
+            assert!(
+                crate::view::test_kit::queued_notice(app).is_none(),
+                "成功无通知框"
+            );
         });
 
         // 写失败支: 把 solutions 文件换成同名目录 → 服务落盘必败。
@@ -5015,11 +4969,16 @@ pub(crate) mod tests {
         app_entity.update(cx, |app, cx| {
             app.request_create_solution_at(p2.clone(), true, true, cx);
         });
-        wait_sol_settled(cx, &app_entity, |app| app.domains.notice.notice.is_some(), "写失败 notice");
+        wait_sol_settled(
+            cx,
+            &app_entity,
+            |app| crate::view::test_kit::queued_notice(app).is_some(),
+            "写失败通知框",
+        );
         cx.update(|cx| {
             let app = app_entity.read(cx);
-            let n = app.domains.notice.notice.clone().unwrap();
-            assert!(!n.is_empty(), "失败产生 notice: {n}");
+            let n = crate::view::test_kit::notice_text(app, cx).unwrap();
+            assert!(!n.is_empty(), "失败产生通知框: {n}");
             // 路由按 action_id (design D7) — 落签即证明, 不再匹配文案
             assert!(
                 app.domains.workspace_of(None).sol_config_error.is_some(),
@@ -5121,7 +5080,7 @@ pub(crate) mod tests {
         cx.update(|cx| {
             let app = app_entity.read(cx);
             assert!(
-                app.domains.notice.notice.is_none(),
+                crate::view::test_kit::queued_notice(app).is_none(),
                 "成功无 OpError 回执"
             );
             let on_disk = project_model::files::solutions_path(&ws);
@@ -5148,15 +5107,15 @@ pub(crate) mod tests {
         wait_sol_settled(
             cx,
             &app_entity,
-            |app| app.domains.notice.notice.is_some(),
-            "拒绝 notice",
+            |app| crate::view::test_kit::queued_notice(app).is_some(),
+            "拒绝通知框",
         );
         cx.update(|cx| {
             let app = app_entity.read(cx);
-            let n = app.domains.notice.notice.clone().unwrap();
+            let n = crate::view::test_kit::notice_text(app, cx).unwrap();
             assert!(
                 n.contains("配置 solution"),
-                "notice 点名配置操作: {n}"
+                "通知框点名配置操作: {n}"
             );
         });
     }
@@ -6012,7 +5971,7 @@ pub(crate) mod tests {
         // 服务端门拒 → reply 配对出**点名动作**的 notice (node-actions:
         // Failed action names itself)。若节点 id 少前缀 → 服务端 reject →
         // 路由错误只出笼统文案, 正好被本断言抦下。
-        app_entity.update(cx, |app, _cx| app.domains.notice.notice = None);
+        crate::view::test_kit::dismiss_notices(cx, &app_entity);
         let pull_item = cx
             .update_window(handle, |_, window, _| {
                 window.find_all_by_role(Role::MenuItem)[0]
@@ -6030,13 +5989,15 @@ pub(crate) mod tests {
         wait_sol_settled(
             cx,
             &app_entity,
-            |a| a.domains.notice.notice.is_some(),
-            "拉取被服务端拒 → notice",
+            |a| crate::view::test_kit::queued_notice(a).is_some(),
+            "拉取被服务端拒 → 通知框",
         );
-        let notice = cx.update(|cx| app_entity.read(cx).domains.notice.notice.clone()).unwrap();
+        let notice = cx
+            .update(|cx| crate::view::test_kit::notice_text(app_entity.read(cx), cx))
+            .unwrap();
         assert!(
             notice.contains(&format!("{}失败", proj_expected[0])),
-            "notice 点名首项动作 (label 取自声明): {notice}"
+            "通知框点名首项动作 (label 取自声明): {notice}"
         );
 
         // 零声明 → 无菜单 (node-actions: A node with no declared actions
@@ -6308,12 +6269,12 @@ pub(crate) mod tests {
             cx,
             &app_entity,
             |a| {
-                a.domains.notice.notice.as_deref().is_some_and(|s| {
+                crate::view::test_kit::queued_notice(a).is_some_and(|s| {
                     s.contains("无可同步")
                         && (s.contains("project.sync_from_worktree") || s.contains(&sync_label))
                 })
             },
-            "子项 invoke 的 equal 拒绝 notice",
+            "子项 invoke 的 equal 拒绝通知框",
         );
         let _ = fs::remove_dir_all(&ws);
     }
@@ -6409,8 +6370,11 @@ pub(crate) mod tests {
         wait_sol_settled(
             cx,
             &app_entity,
-            |a| a.domains.notice.notice.as_deref().is_some_and(|s| s.contains("无可同步")),
-            "equal 拒 notice",
+            |a| {
+                crate::view::test_kit::queued_notice(a)
+                    .is_some_and(|s| s.contains("无可同步"))
+            },
+            "equal 拒通知框",
         );
         cx.run_until_parked();
 
@@ -6892,34 +6856,22 @@ pub(crate) mod tests {
         }
     }
 
-    /// `None` 状态（不在清单）那一支的**真实分派**：直接关 → 失败走红条，
-    /// **不弹框**（若误走弹框分支，原生框会阻断红条 → 本测到点必红）。
+    /// `None` 状态（不在清单）那一支的**真实分派**：直接关 → 失败点名
+    /// 通知框，**不弹确认框**（若误走弹框分支，原生框会阻断 → 本测到点必红）。
     #[gpui_kit::test]
     fn close_gate_absent_session_closes_without_prompt(cx: &mut TestAppContext) {
         use agent_service::contract::SessionId;
-        use std::time::Duration;
         let (_handle, app, _id) = setup_close_session(cx, "close-absent");
+        crate::view::test_kit::dismiss_notices(cx, &app); // 换场清场
         app.update(cx, |app, cx| {
-            app.domains.notice.notice = None;
             app.on_close_idle(SessionId(999_999), None, cx);
         });
-        let deadline = Instant::now() + Duration::from_secs(3);
-        loop {
-            cx.run_until_parked();
-            app.update(cx, |app, cx| app.poll_sessions(cx));
-            let notice = cx.update(|cx| app.read(cx).domains.notice.notice.clone());
-            if notice
-                .as_deref()
-                .is_some_and(|n| n.contains("关闭会话失败"))
-            {
-                break;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "未知 id 应直接关并走红条 (不弹框)"
-            );
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        crate::view::test_kit::wait_notice(
+            cx,
+            &app,
+            |n| n.contains("关闭会话失败"),
+            "未知 id 应直接关并出通知框 (不弹确认框)",
+        );
     }
 
     /// spec 场景 "Idle session closes without a prompt"：idle 关闭零打扰 ——
@@ -6956,8 +6908,8 @@ pub(crate) mod tests {
             "前置: 会话在场且为 active"
         );
 
+        crate::view::test_kit::dismiss_notices(cx, &app); // 换场清场
         app.update(cx, |app, cx| {
-            app.domains.notice.notice = None;
             app.on_close_decision(false, id, cx);
         });
         cx.run_until_parked();
@@ -6975,9 +6927,9 @@ pub(crate) mod tests {
             "取消 → 会话与 active 逐字不变 (spec: Cancelling keeps the session)"
         );
         assert_eq!(
-            cx.update(|cx| app.read(cx).domains.notice.notice.clone()),
+            cx.update(|cx| crate::view::test_kit::notice_text(app.read(cx), cx)),
             None,
-            "取消零 notice"
+            "取消零通知框"
         );
     }
 
@@ -7225,9 +7177,9 @@ pub(crate) mod tests {
         });
 
         // 陈槽不误配：别 id 的回执按 Close 兑底执行，槽留给它自己的回执
+        crate::view::test_kit::dismiss_notices(cx, &app); // 换场清场
         app.update(cx, |app, cx| {
             app.pending_idle_op = Some((id, IdleOp::Quit));
-            app.domains.notice.notice = None;
             app.on_close_idle(SessionId(999_999), Some(true), cx);
             assert_eq!(
                 app.pending_idle_op,
@@ -7235,20 +7187,12 @@ pub(crate) mod tests {
                 "非本回执不取槽"
             );
         });
-        let notice_deadline = Instant::now() + Duration::from_secs(3);
-        let notice = loop {
-            std::thread::sleep(Duration::from_millis(10));
-            app.update(cx, |app, cx| app.poll_sessions(cx));
-            let n = cx.update(|cx| app.read(cx).domains.notice.notice.clone());
-            if n.as_deref().is_some_and(|t| t.contains("关闭会话失败")) {
-                break n;
-            }
-            assert!(
-                Instant::now() < notice_deadline,
-                "陈回执应按 Close 兑底并红条点名: {n:?}"
-            );
-        };
-        let _ = notice;
+        crate::view::test_kit::wait_notice(
+            cx,
+            &app,
+            |t| t.contains("关闭会话失败"),
+            "陈回执应按 Close 兑底并点名通知框",
+        );
     }
 
     /// change `no-native-dialogs-in-tests` (spec `test-hermeticity` req1)：
@@ -7279,27 +7223,18 @@ pub(crate) mod tests {
     #[gpui_kit::test]
     fn quit_absent_session_fails_with_notice(cx: &mut TestAppContext) {
         use agent_service::contract::SessionId;
-        use std::time::Duration;
 
         let (_handle, app, _id) = setup_close_session(cx, "quit-absent");
+        crate::view::test_kit::dismiss_notices(cx, &app); // 换场清场
         app.update(cx, |app, cx| {
-            app.domains.notice.notice = None;
             app.quit_intent(SessionId(999_999), cx);
         });
-        let deadline = Instant::now() + Duration::from_secs(3);
-        loop {
-            cx.run_until_parked();
-            app.update(cx, |app, cx| app.poll_sessions(cx));
-            let notice = cx.update(|cx| app.read(cx).domains.notice.notice.clone());
-            if notice
-                .as_deref()
-                .is_some_and(|n| n.contains("退出会话失败"))
-            {
-                break;
-            }
-            assert!(Instant::now() < deadline, "未知 id 应红条点名: {notice:?}");
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        crate::view::test_kit::wait_notice(
+            cx,
+            &app,
+            |n| n.contains("退出会话失败"),
+            "未知 id 应点名通知框",
+        );
     }
 
     // ---- change activity-badge-and-quit-intent task 4.4：退出意图端到端 ----
@@ -7531,7 +7466,6 @@ pub(crate) mod tests {
     fn control_failure_feedback_covers_delta_scenarios(cx: &mut TestAppContext) {
         use workspace_service::view::WorkspaceOverviewEvent;
         use agent_service::contract::SessionId;
-        use std::time::Duration;
 
         let history = fresh_history_path();
         let (handle, app_entity) = open_app(cx, history, None);
@@ -7550,26 +7484,16 @@ pub(crate) mod tests {
             })
         };
         let center_before = center_tab(cx);
+        // 换场清场：串行单槽 —— 上一条通知框不关，下一条只排队不呈现
         let wait_notice = |cx: &mut TestAppContext, needle: &str| {
-            let deadline = Instant::now() + Duration::from_secs(3);
-            loop {
-                cx.run_until_parked();
-                app_entity.update(cx, |app, cx| {
-                    app.poll_sessions(cx);
-                });
-                let got = cx.update(|cx| app_entity.read(cx).domains.notice.notice.clone());
-                if got.as_deref().is_some_and(|n| n.contains(needle)) {
-                    break;
-                }
-                assert!(Instant::now() < deadline, "notice 未出现: {needle}");
-                std::thread::sleep(Duration::from_millis(5));
-            }
+            crate::view::test_kit::wait_notice(cx, &app_entity, |n| n.contains(needle), needle);
+            crate::view::test_kit::dismiss_notices(cx, &app_entity);
         };
 
-        // ---- 场景 2: 失败选 (未知 id) → notice 点名 + active 不变 + 键仍达原会话
+        // ---- 场景 2: 失败选 (未知 id) → 通知框点名 + active 不变 + 键仍达原会话
+        crate::view::test_kit::dismiss_notices(cx, &app_entity);
         cx.update_window(handle, |_, window, cx| {
             app_entity.update(cx, |app, cx| {
-                app.domains.notice.notice = None;
                 app.on_workspace_overview_event(
                     WorkspaceOverviewEvent::SelectAgent(SessionId(9999)),
                     window,
@@ -7586,9 +7510,8 @@ pub(crate) mod tests {
         );
         assert_eq!(center_tab(cx), center_before, "失败 select 不切 console 签");
 
-        // ---- 场景 1: 失败关 (未知 id) → 会话仍在清单 + active/签不变 + notice
+        // ---- 场景 1: 失败关 (未知 id) → 会话仍在清单 + active/签不变 + 通知框
         app_entity.update(cx, |app, cx| {
-            app.domains.notice.notice = None;
             app.close_agent(SessionId(9998), cx);
         });
         wait_notice(cx, "关闭会话失败");
@@ -7617,7 +7540,6 @@ pub(crate) mod tests {
         fs::create_dir_all(&bad_root).unwrap();
         fs::write(bad_root.join(".rpc_bin"), "/nonexistent/pi-binary-xyz").unwrap();
         app_entity.update(cx, |app, cx| {
-            app.domains.notice.notice = None;
             app.create_agent(
                 agent_service::contract::SessionLocation::from_working_dir(bad_root.clone()),
                 agent_service::contract::LaunchTrust::Default,
@@ -7640,12 +7562,10 @@ pub(crate) mod tests {
 
     /// change add-global-settings task 2.2 (spec: Invalid configured path
     /// fails session creation visibly): 全局设置里配了陈旧 pi 路径 →
-    /// **既有** failed-create notice 上浮且**点名该路径**, 无新会话行
-    /// (工厂 Err → 服务回执 → notice, 与 .rpc_bin 坏二进制同链路)。
+    /// **既有** failed-create 通知框上浮且**点名该路径**, 无新会话行
+    /// (工厂 Err → 服务回执 → 通知框, 与 .rpc_bin 坏二进制同链路)。
     #[gpui_kit::test]
     fn stale_settings_path_fails_create_with_named_notice(cx: &mut TestAppContext) {
-        use std::time::{Duration, Instant};
-
         let history = fresh_history_path();
         let (_handle, app_entity) = open_app(cx, history, None);
         app_entity.update(cx, |app, _cx| {
@@ -7692,23 +7612,12 @@ pub(crate) mod tests {
         });
 
         // 既有 failed-create 通路上浮 + 点名陈旧路径
-        let deadline = Instant::now() + Duration::from_secs(3);
-        loop {
-            cx.run_until_parked();
-            app_entity.update(cx, |app, cx| app.poll_sessions(cx));
-            let got = cx.update(|cx| app_entity.read(cx).domains.notice.notice.clone());
-            if got
-                .as_deref()
-                .is_some_and(|n| n.contains("创建会话失败") && n.contains(stale))
-            {
-                break;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "失败 notice 未点名陈旧路径: {got:?}"
-            );
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        crate::view::test_kit::wait_notice(
+            cx,
+            &app_entity,
+            |n| n.contains("创建会话失败") && n.contains(stale),
+            "失败通知框未点名陈旧路径",
+        );
 
         // 无新行 (spec: no new session row)
         let after = cx.update(|cx| {
@@ -8197,9 +8106,9 @@ pub(crate) mod tests {
         });
 
         // 态1: 属主 project 有 Running 会话 → 拦下 (原语义保持)
+        crate::view::test_kit::dismiss_notices(cx, &app_entity); // 换场清场
         app_entity.update(cx, |app, cx| {
             app.domains.set_sessions_view_for_test(mk_sessions(&proj_root, "pi-1", SessionStatus::Running));
-            app.domains.notice.notice = None;
             app.invoke_solution_action(
                 &wt_path.to_string_lossy(),
                 ACTION_DELETE_WORKTREE,
@@ -8208,14 +8117,19 @@ pub(crate) mod tests {
                 cx,
             );
         });
+        let notice = crate::view::test_kit::wait_notice(
+            cx,
+            &app_entity,
+            |n| n.contains("删除 worktree") && n.contains("pi-1"),
+            "Running 应拦下并出通知框",
+        );
         cx.update(|cx| {
             let app = app_entity.read(cx);
-            let notice = app.domains.notice.notice.clone().expect("Running 应拦下并出 notice");
             assert!(
                 notice.contains("删除 worktree"),
-                "notice 点名动作: {notice}"
+                "通知框点名动作: {notice}"
             );
-            assert!(notice.contains("pi-1"), "notice 点名阻塞会话: {notice}");
+            assert!(notice.contains("pi-1"), "通知框点名阻塞会话: {notice}");
             assert_eq!(
                 app.domains.workspace.counters().op_sends, 0,
                 "拦下时必须零消息发出 (不碰服务)"
@@ -8223,9 +8137,9 @@ pub(crate) mod tests {
         });
 
         // 态2: 同 project 会话已 Exited → 也拦 (D2 任何状态) + 文案中性化
+        crate::view::test_kit::dismiss_notices(cx, &app_entity); // 换场清场
         app_entity.update(cx, |app, cx| {
             app.domains.set_sessions_view_for_test(mk_sessions(&proj_root, "pi-1", SessionStatus::Exited));
-            app.domains.notice.notice = None;
             app.invoke_solution_action(
                 &wt_path.to_string_lossy(),
                 ACTION_DELETE_WORKTREE,
@@ -8234,9 +8148,14 @@ pub(crate) mod tests {
                 cx,
             );
         });
+        let notice = crate::view::test_kit::wait_notice(
+            cx,
+            &app_entity,
+            |n| n.contains("pi-1"),
+            "project 根 Exited 也拦",
+        );
         cx.update(|cx| {
             let app = app_entity.read(cx);
-            let notice = app.domains.notice.notice.clone().expect("project 根 Exited 也拦");
             assert!(notice.contains("pi-1"), "点名: {notice}");
             assert!(
                 !notice.contains("运行中"),
@@ -8246,9 +8165,9 @@ pub(crate) mod tests {
         });
 
         // 态3: wt 根会话 Exited → 也拦 (点名; spec: Exited in the worktree)
+        crate::view::test_kit::dismiss_notices(cx, &app_entity); // 换场清场
         app_entity.update(cx, |app, cx| {
             app.domains.set_sessions_view_for_test(mk_sessions(&wt_path, "feat/pi-1", SessionStatus::Exited));
-            app.domains.notice.notice = None;
             app.invoke_solution_action(
                 &wt_path.to_string_lossy(),
                 ACTION_DELETE_WORKTREE,
@@ -8257,20 +8176,25 @@ pub(crate) mod tests {
                 cx,
             );
         });
+        let notice = crate::view::test_kit::wait_notice(
+            cx,
+            &app_entity,
+            |n| n.contains("feat/pi-1"),
+            "wt 根 Exited 也拦",
+        );
         cx.update(|cx| {
             let app = app_entity.read(cx);
-            let notice = app.domains.notice.notice.clone().expect("wt 根 Exited 也拦");
             assert!(notice.contains("feat/pi-1"), "点名 wt 会话: {notice}");
             assert_eq!(app.domains.workspace.counters().op_sends, 0, "wt 根同样零消息");
         });
 
         // 态4: 无任何会话 → 放行 (消息真的发出; spec: Clean idle)
+        crate::view::test_kit::dismiss_notices(cx, &app_entity); // 换场清场
         app_entity.update(cx, |app, cx| {
             app.domains.set_sessions_view_for_test(SessionView {
                 sessions: std::sync::Arc::from(vec![]),
                 active: None,
             });
-            app.domains.notice.notice = None;
             app.invoke_solution_action(
                 &wt_path.to_string_lossy(),
                 ACTION_DELETE_WORKTREE,
@@ -8279,13 +8203,17 @@ pub(crate) mod tests {
                 cx,
             );
         });
+        cx.run_until_parked();
         cx.update(|cx| {
             let app = app_entity.read(cx);
             assert_eq!(
                 app.domains.workspace.counters().op_sends, 1,
                 "无会话放行 → 消息发出"
             );
-            assert!(app.domains.notice.notice.is_none(), "放行路径不在 view 层出 notice");
+            assert!(
+                crate::view::test_kit::notice_text(app, cx).is_none(),
+                "放行路径不在 view 层出通知框"
+            );
         });
     }
 

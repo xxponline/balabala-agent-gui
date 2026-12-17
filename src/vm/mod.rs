@@ -61,7 +61,6 @@ use missive_service::vm::MissiveDomain;
 use agent_service::vm::SessionsDomain;
 use agent_service::pairing::SinkRef;
 use workspace_service::vm::{WorkspaceDomain, WorkspaceSnapshot};
-use crate::view::shell::notices::push_notice;
 use crate::vm::theme_pref::ThemePrefVM;
 use agent_service::contract::Watch;
 use workspace_service::contract::ClosePort;
@@ -73,7 +72,6 @@ use crate::vm::registry::{ServiceRegistry, on_crash_hook};
 use crate::vm::registry::RegistryState;
 #[cfg(debug_assertions)]
 use metrics::MetricsVM;
-use notice::NoticeVM;
 use gpui_kit::App;
 #[cfg(not(test))]
 use gpui_kit::{AppContext, Entity};
@@ -158,12 +156,10 @@ fn spawn_pi_session(
 use std::sync::{Arc, RwLock};
 use std::path::PathBuf;
 
-// notice 域 (change vm-view-restructure D3): 失败点名回显 (queue + 红条);
 // metrics 域 (原 bus_health 换名, change retire-router-vml D6): 采样源 =
 // 登记件快照, 其类型 (RegistryState) 住主 crate, 跨 crate 无路可走 —— 故域住本 crate。
 #[cfg(debug_assertions)] // 域整体 debug: 采样快照只喂 debug section (threads-pipeline 等)
 pub mod metrics;
-pub mod notice;
 // ask_user 提问回路宿主侧 (change add-agent-ask-tool): 会话身份复合 (D8)
 // + 工具规格/执行器 (D2/D5) —— 回答路由与工厂共用本词汇。
 pub mod ask_tool;
@@ -315,15 +311,6 @@ pub struct Domains {
     /// 状态住 `WorkspaceVM` actor；本字段是 GUI 侧唯一入口（快照读 / 命令
     /// 出口 / 效果取件 / 观测计数）—— actor 句柄无 gpui，两态合一。
     pub workspace: WorkspaceDomain,
-    /// notice 域（失败点名回显：入站队列 + 红条显示位；change
-    /// vm-view-restructure D3 拆自原 `bus_health`）。
-    #[cfg(not(test))]
-    pub notice: Entity<NoticeVM>,
-    #[cfg(test)]
-    pub notice: NoticeVM,
-    /// 未送达红条入站队列（change add-agent-ask-tool D9：answer port
-    /// 后台入队，`dispatch` 出队回灌 notice 域 —— Entity 只能主线程改）。
-    pub answer_notices: answer::AnswerNotices,
     /// metrics 域（debug/console 采样快照 + 脏门，design D14/D6）。
     #[cfg(all(not(test), debug_assertions))]
     pub metrics: Entity<MetricsVM>,
@@ -362,6 +349,33 @@ impl ClosePort for SessionsClosePort {
     fn close_session(&self, id: contracts::shared::SessionId) {
         // fire-and-forget 等价: silent = 失败只留痕 (旧直发无回执面)
         let _ = self.sessions.close_silent(id);
+    }
+}
+
+/// 失败反馈转发内核（change `retire-notice-merge-dialog` D1）：
+/// `[notice]` 日志镜像（冒烟可复制）+ dialog 通知框直投（超时 =
+/// [`dialog::NOTICE_TIMEOUT`]，出队不铸回执）。
+///
+/// **业务键零入 dialog crate**（contract D10）：本函数只搬运文案；路由
+/// 判归属在调用方 [`Domains::notify_dialog`]（那里天然持有 `action_id`）。
+/// `Show.reply` 是必填字段，通知框用不到 —— 铸一个空口（VM 对 `Notice`
+/// 不会调用它）。`DialogVM` 不可达 → 日志留痕即弃，不阻塞（spec:
+/// 目标不可达时发起动作静默失败并留日志）。
+pub(crate) fn tell_notice(dialog: &dialog::DialogDomain, text: String) {
+    // 冒烟可复制: 失败文案同步落日志 (debug 控制台镜像; release 落文件)。
+    log::info!("[notice] {text}");
+    let show = dialog::Show {
+        id: dialog::DialogId::next(),
+        spec: dialog::DialogSpec::Notice {
+            level: dialog::MessageLevel::Error,
+            title: "操作失败".to_string(),
+            message: text,
+        },
+        timeout: dialog::NOTICE_TIMEOUT,
+        reply: Arc::new(|_| {}),
+    };
+    if dialog.vm().tell(show).try_send().is_err() {
+        log::warn!("dialog: 通知框投递失败 (DialogVM 不可达), 丢弃");
     }
 }
 
@@ -482,45 +496,6 @@ impl Domains {
     /// 读点机械换载体 —— 快照字段与旧 `WorkspaceVM` 逐字保形。
     pub fn workspace_of(&self, _cx: Option<&App>) -> Arc<WorkspaceSnapshot> {
         self.workspace.snapshot()
-    }
-
-    /// `notice` 域读口（共享借用）。
-    /// 测试读口 —— 生产读面走 `DomainHandles::notice_text`（Entity 直读），
-    /// 故 `cfg(test)`。
-    #[cfg(test)]
-    pub fn notice_of<'a>(&'a self, cx: Option<&'a App>) -> &'a NoticeVM {
-        #[cfg(not(test))]
-        {
-            self.notice.read(cx.expect("生产侧读 notice 域必须带 cx"))
-        }
-        #[cfg(test)]
-        {
-            let _ = cx;
-            &self.notice
-        }
-    }
-
-    /// `notice` 域写口（独占借用）：红条/队列入站统一走此口。
-    pub fn with_notice_mut<R>(
-        &mut self,
-        cx: Option<&mut App>,
-        f: impl FnOnce(&mut NoticeVM) -> R,
-    ) -> R {
-        #[cfg(not(test))]
-        {
-            // R4: 翻转才 notify 本域订阅者 (入站不经脏门 —— 逐条必醒)。
-            self.notice
-                .update(cx.expect("生产侧写 notice 域必须带 cx"), |vm, cx| {
-                    let out = f(vm);
-                    cx.notify();
-                    out
-                })
-        }
-        #[cfg(test)]
-        {
-            let _ = cx;
-            f(&mut self.notice)
-        }
     }
 
     /// `metrics` 域读口（共享借用）。
@@ -649,10 +624,9 @@ impl Domains {
         // ---- 直起服务 (D2): 工厂签名换代, 装配纪律原样 ----
         // ---- change add-agent-ask-tool D3/D6: 回答回路两件 ----
         // outbox = 工厂登记的注入通道（D6 修订：Attach 是挂载期一次性，
-        // 活配对拒二次，查询拿不到句柄）；未送达队列 = port 后台入队、
-        // dispatch 出队回灌 notice 域。
+        // 活配对拒二次，查询拿不到句柄）；未送达点名直投 dialog 通知框
+        // (change retire-notice-merge-dialog 2.4: 传送带退役)。
         let answer_outbox = agent_service::inject::AnswerOutbox::new();
-        let answer_notices = answer::AnswerNotices::default();
         // change add-global-settings D4: 全局设置共享句柄 —— **先于** agent
         // 工厂建（工厂捕获 clone, 每 spawn 重读 = 晚绑定）；启动回灌由
         // shell (`TerminalApp::new_inner`) 注入（D25: 外部事实作命令参数
@@ -741,14 +715,16 @@ impl Domains {
         // （VM 线程无 window, app 的 detail_wake 泵出队）。missive 句柄
         // 同注（add-missive-chain-detail D7：链读面）。
         let detail_opener = Arc::new(detail_content::QueueOpener::new());
-        // add-agent-ask-tool D6: 宿主回答口（送达 → 记录 → 死路红条）。
+        // add-agent-ask-tool D6: 宿主回答口（送达 → 记录 → 死路点名）。
         // add-handoff-to-implement D5/D6: 转发口同构（outbox 同一份 ——
         // 工厂登记的注入通道两流共用；agent 句柄直持供 IDLE 二次闸精查）。
+        // change retire-notice-merge-dialog 2.4: 持 `DialogDomain` 直投
+        // (kameo `tell` 线程安全, `Arc<Mutex<Vec>>` 传送带退役)。
         let answer_port = Arc::new(answer::HostAnswerPort::new(
             answer_outbox.clone(),
             sessions.clone(),
             missive_actor.clone(),
-            answer_notices.clone(),
+            dialog.clone(),
             handle.clone(),
         ));
         // 测试缝: missive 服务句柄（真工具执行器造书信, add-handoff 7.1）。
@@ -816,11 +792,6 @@ impl Domains {
             #[cfg(test)]
             theme_pref: ThemePrefVM::default(),
             settings,
-            #[cfg(not(test))]
-            notice: cx.new(|_| NoticeVM::default()),
-            #[cfg(test)]
-            notice: NoticeVM::default(),
-            answer_notices: answer_notices.clone(),
             #[cfg(all(not(test), debug_assertions))]
             metrics: cx.new(|_| MetricsVM::default()),
             #[cfg(test)]
@@ -836,25 +807,33 @@ impl Domains {
         !self.dispatch(None).is_empty()
     }
 
-    /// **落地一拍效果**（change `retire-router-vml` 3.2）：sessions 域
-    /// 效果 → notice → notice 队列；失败 notice 走 typed 调用点直写
-    /// （`with_notice_mut` 路径）。
+    /// 失败反馈转发口（change `retire-notice-merge-dialog` D1/D2）：
+    /// 路由判归属 → `[notice]` 日志镜像 → `dialog.tell(Show{Notice})`。
+    ///
+    /// **D2 路由迁位**：表单在途且动作是 `create` → 同步行内错误
+    /// （`workspace.form_fail`）—— 「路由按 `action_id` 不按文案」的语义
+    /// 原样保留，而 `action_id` 等业务键**只出现在这里**，永不进 dialog
+    /// crate（contract D10 不破）。
+    ///
+    /// 串行队列一条不丢（旧的「泵拍取最新一条」会丢同拍多条）。
+    pub fn notify_dialog(&mut self, action: Option<&str>, text: String) {
+        let form_inflight = self.workspace.snapshot().sol_config_inflight;
+        if form_inflight && action == Some(workspace_service::ACTION_CREATE) {
+            self.workspace.form_fail(text.clone());
+        }
+        tell_notice(&self.dialog, text);
+    }
+
     pub fn dispatch(&mut self, cx: Option<&mut App>) -> Vec<(Option<String>, String)> {
-        let mut cx = cx;
-        let mut notices: Vec<(Option<String>, String)> = Vec::new();
-        // sessions 域效果 → 本拍 notice (typed 通路回执/失败 —— 每拍必取)。
+        // change `retire-notice-merge-dialog` D1: `VmEffect::Notice` 发出端
+        // 不动, 消费点改调 [`Self::notify_dialog`] (转发 dialog 通知框)。
+        let _ = cx;
+        // sessions 域效果 → 本拍转发 (typed 通路回执/失败 —— 每拍必取)。
         for eff in self.sessions.take_effects() {
             let agent_service::vm::VmEffect::Notice(action, text) = eff;
-            notices.push((action, text));
+            self.notify_dialog(action.as_deref(), text);
         }
-        // 回答未送达红条 (add-agent-ask-tool D9: port 后台入队) → 同拍回灌。
-        notices.extend(self.answer_notices.take());
-        // notice 回灌 notice 域 (入站队列, 逐条必醒)。
-        for (action, text) in notices.drain(..) {
-            self.with_notice_mut(cx.as_deref_mut(), |vm| {
-                push_notice(&mut vm.queue, action.as_deref(), text);
-            });
-        }
+        // 回答未送达 → answer port 已直投 dialog 通知框 (2.4 传送带退役)。
         Vec::new()
     }
 
@@ -1106,16 +1085,6 @@ impl Domains {
         // 测试面镜像 (同步 ask 缝, 注入后立即读的旧形态保真)。
         self.sessions.set_sessions_for_test(view.clone());
         self.workspace.set_sessions_for_test(view);
-    }
-
-    /// solution load ask（打开链路；**pull 模式纪律**——回执经泵落
-    /// [`Self::take_load_result`] 由调用点轮询拉取，不经 oneshot await：
-    /// 取走失败 notice `(action_id, 文案)`（app 消费 →
-    /// `app.domains.notice.notice`；action_id 供表单签行内错误路由
-    /// — design D7）。
-    #[allow(dead_code)] // task 3.2 app.domains.notice.notice 接线
-    pub fn take_notices(&mut self, cx: Option<&mut App>) -> Vec<(Option<String>, String)> {
-        self.with_notice_mut(cx, |vm| std::mem::take(&mut vm.queue))
     }
 
     /// 测试缝: kill asset 服务 actor —— 原 `manager.unload(asset_id)`
@@ -1390,7 +1359,7 @@ mod tests {
             "诊断定位到坏文件: {:?}",
             snap.diagnostics[0]
         );
-        assert!(layer.take_notices(None).is_empty(), "成功路径零噪音");
+        assert_eq!(layer.dialog.pending_effects(), 0, "成功路径零噪音");
 
         assert!(layer.submit_lua_search(None, "mirror_hit".into()), "search 命令受理");
         assert!(
@@ -1592,6 +1561,85 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    /// change `retire-notice-merge-dialog` 2.1 / design D2: 转发口两分支 ——
+    /// 路由命中（表单在途 + `create`）→ `workspace.form_fail` 行内错误
+    /// **且**出 Show；未命中 → 只出 Show。`action_id` 只出现在这里，
+    /// dialog crate 零业务词汇（contract D10）。
+    #[test]
+    fn notify_dialog_routes_form_failure_and_tells_dialog() {
+        let mut layer = Domains::bootstrap(None).expect("bootstrap");
+        let _ = layer.dialog.take_effects();
+
+        // 分支 2: 未命中路由 (表单不在途) —— 只出通知框, 表单不动
+        layer.notify_dialog(
+            Some(workspace_service::contract::ACTION_PULL),
+            "拉取失败: 目标不存在".to_string(),
+        );
+        assert!(
+            wait_until(|| layer.dialog.pending_effects() == 1, Duration::from_secs(3)),
+            "未命中 → 恰一个通知框"
+        );
+        let effs = layer.dialog.take_effects();
+        let open_id = match effs.first() {
+            Some(dialog::Effect::Open { id, spec, .. }) => {
+                assert!(
+                    matches!(spec, dialog::DialogSpec::Notice { .. }),
+                    "失败反馈 = 通知框: {spec:?}"
+                );
+                assert_eq!(spec.message(), "拉取失败: 目标不存在", "文案原样上框");
+                assert!(!spec.needs_feedback(), "通知框无回执");
+                *id
+            }
+            other => panic!("应为开框效果: {other:?}"),
+        };
+        assert!(
+            layer.workspace.snapshot().sol_config_error.is_none(),
+            "表单不在途 → 不落行内错误"
+        );
+
+        // 单槽纪律: 不关首框, 第二个框只排队不开框 —— 先 dismiss 它。
+        assert!(layer.dialog.cancel(open_id), "关闭首框");
+        assert!(
+            wait_until(|| layer.dialog.pending_effects() >= 1, Duration::from_secs(3)),
+            "关框效果落地"
+        );
+        let _ = layer.dialog.take_effects();
+
+        // 分支 1: 表单在途 + create → 行内错误 (D7 路由迁位) + Show
+        assert!(layer.workspace.form_start(), "表单乐观态受理");
+        assert!(
+            wait_until(
+                || layer.workspace.snapshot().sol_config_inflight,
+                Duration::from_secs(3)
+            ),
+            "在途位落起"
+        );
+        layer.notify_dialog(
+            Some(workspace_service::ACTION_CREATE),
+            "添加 solution失败: boom".to_string(),
+        );
+        assert!(
+            wait_until(|| layer.dialog.pending_effects() == 1, Duration::from_secs(3)),
+            "路由命中仍出通知框"
+        );
+        assert!(
+            wait_until(
+                || layer.workspace.snapshot().sol_config_error.is_some(),
+                Duration::from_secs(3)
+            ),
+            "路由命中 → 行内错误"
+        );
+        let snap = layer.workspace.snapshot();
+        assert_eq!(
+            snap.sol_config_error.as_deref(),
+            Some("添加 solution失败: boom"),
+            "行内错误带原文案"
+        );
+        assert!(!snap.sol_config_inflight, "失败清在途位 (签保留)");
+        let effs = layer.dialog.take_effects();
+        assert_eq!(effs.len(), 1, "通知框恰一条: {effs:?}");
+    }
+
     /// change agent-service task 3.1 (spec delta 场景 1 的 reply 路径):
     /// 控制回执 Err → notice 点名操作 + 无重复（change
     /// agent-sessions-kameo-migration 3.3 改代钉）：typed 命令 → VM ask →
@@ -1611,27 +1659,29 @@ mod tests {
         assert!(
             wait_until(
                 || {
-                    layer.pump(); // dispatch: 效果落 notice 队列
-                    !layer.notice.queue.is_empty()
+                    layer.pump(); // dispatch: 效果转发 dialog 通知框
+                    layer.dialog.pending_effects() > 0
                 },
                 Duration::from_secs(3)
             ),
-            "失败回执必须产生 notice"
+            "失败回执必须产生通知框"
         );
 
-        let notices = layer.take_notices(None);
-        assert!(
-            notices[0].1.contains("切换会话"),
-            "notice 点名操作: {notices:?}"
-        );
-        assert!(
-            notices[0].1.contains("no such session"),
-            "携带服务错误文案: {notices:?}"
-        );
+        let effs = layer.dialog.take_effects();
+        assert_eq!(effs.len(), 1, "单框单效果: {effs:?}");
+        let msg = match effs.first() {
+            Some(dialog::Effect::Open { spec, .. }) => {
+                assert!(!spec.needs_feedback(), "通知框无回执");
+                spec.message().to_string()
+            }
+            other => panic!("应为开框效果: {other:?}"),
+        };
+        assert!(msg.contains("切换会话"), "通知框点名操作: {msg}");
+        assert!(msg.contains("no such session"), "携带服务错误文案: {msg}");
 
-        // 效果已取空: 后续 pump 无重复 notice
+        // 效果已取空: 后续 pump 无重复通知
         layer.pump();
-        assert!(layer.take_notices(None).is_empty(), "无重复 notice");
+        assert_eq!(layer.dialog.pending_effects(), 0, "无重复通知");
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -1734,7 +1784,7 @@ mod tests {
 
         let dir = temp_scan("route-err");
         let mut layer = Domains::bootstrap(None).expect("bootstrap");
-        layer.take_notices(None);
+        let _ = layer.dialog.take_effects();
 
         // 支 1: 操作失败 (目标不存在) → 效果点名 action_id + label (D7)
         assert!(
@@ -1788,9 +1838,10 @@ mod tests {
             );
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        assert!(
-            layer.take_notices(None).is_empty(),
-            "打开链路失败收口在 open_failure, 不进 notice 队列"
+        assert_eq!(
+            layer.dialog.pending_effects(),
+            0,
+            "打开链路失败收口在 open_failure, 不弹通知框"
         );
         let _ = layer.workspace.take_effects(); // Fatal 效果由 shell 消费, 此处清场
 
@@ -1863,7 +1914,7 @@ mod tests {
 
         let dir = temp_scan("cpp-mirror");
         let mut layer = Domains::bootstrap(None).expect("bootstrap");
-        layer.take_notices(None);
+        let _ = layer.dialog.take_effects();
 
         let tag = format!("w41-{}", std::process::id());
         let stub = cpp_language_service::test_support::write_stub_clangd(
@@ -1901,7 +1952,7 @@ mod tests {
             "诊断落镜像: {:?}",
             layer.cpp_view(None)
         );
-        assert!(layer.take_notices(None).is_empty(), "成功路径零噪音");
+        assert_eq!(layer.dialog.pending_effects(), 0, "成功路径零噪音");
 
         assert!(layer.submit_cpp_search(None, "stub".into()), "search 命令受理");
         assert!(

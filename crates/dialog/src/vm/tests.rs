@@ -247,22 +247,37 @@ async fn cancel_revokes_queued_and_open_without_receipt() {
     );
 }
 
-/// task 2.4 / spec「关闭通知即出队」：通知框无回执、无超时钟（`Duration::ZERO`
-/// 若被起钟必然立刻兜底），dismiss 即出队并呈现下一个。
+/// task 2.4 / spec「关闭通知即出队」：通知框无回执（`default_answer`
+/// 恒 `None`），dismiss 即出队并呈现下一个；超时给长值保证观察窗内
+/// 不被超时钟抢先（超时臂另测）。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn notice_dismiss_dequeues_without_receipt_or_clock() {
     let dom = boot().await;
     let got = receipts();
     let port = recording_port(&got);
 
-    // 通知框给 ZERO 超时 —— 若被起钟, 观察窗内必然出现回执
-    let n = show(&dom, notice("N"), Duration::ZERO, port.clone());
-    wait_effects(&dom, |e| has_open(e, n)).await;
+    // 通知框给长超时 —— 观察窗内不会被超时钟抢先关掉；用 **Error 级别**
+    // (spec「级别不带来回执」: 关闭/出队语义与级别无关)。
+    let spec = DialogSpec::Notice {
+        level: crate::contract::MessageLevel::Error,
+        title: "t-N".into(),
+        message: "m-N".into(),
+    };
+    let n = show(&dom, spec, Duration::from_secs(60), port.clone());
+    let opened = wait_effects(&dom, |e| has_open(e, n)).await;
+    match opened.first() {
+        Some(Effect::Open { spec: got, .. }) => assert_eq!(
+            got.level(),
+            Some(crate::contract::MessageLevel::Error),
+            "开框效果携带该通知框规格与级别 (spec)"
+        ),
+        other => panic!("应为开框效果: {other:?}"),
+    }
     let q = show(&dom, confirm("Q"), Duration::from_secs(60), port);
-    settle(Duration::from_millis(120)).await;
+    settle(Duration::from_millis(80)).await;
     assert!(
         recorded(&got).is_empty(),
-        "通知框无回执、无超时钟 (spec: 通知框无回执)"
+        "通知框无回执 (spec: 通知框无回执)"
     );
     assert!(
         !has_open(&dom.take_effects(), q),
@@ -278,6 +293,66 @@ async fn notice_dismiss_dequeues_without_receipt_or_clock() {
         recorded(&got).is_empty(),
         "通知框全程零回执"
     );
+}
+
+/// change `retire-notice-merge-dialog` / spec「通知超时自动关闭」：
+/// 通知框呈现后超时 → 关框出队、**不铸回执**，队列中下一个立即呈现。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn notice_timeout_closes_and_dequeues_without_receipt() {
+    let dom = boot().await;
+    let got = receipts();
+    let port = recording_port(&got);
+
+    let n = show(&dom, notice("N"), Duration::from_millis(40), port.clone());
+    wait_effects(&dom, |e| has_open(e, n)).await;
+    let q = show(&dom, confirm("Q"), Duration::from_secs(60), port);
+
+    // 超时 → 关通知框 + 开下一个 (出队即推进)
+    let effs = wait_effects(&dom, |e| has_open(e, q)).await;
+    assert!(has_close(&effs, n), "超时关通知框: {effs:?}");
+    settle(Duration::from_millis(80)).await;
+    assert!(
+        recorded(&got).is_empty(),
+        "通知超时不铸回执 (spec: 用户关闭与超时出队不可区分)"
+    );
+}
+
+/// change `retire-notice-merge-dialog` / spec「通知排队期间不计时」：
+/// 通知框在队列中等待时不起超时钟 —— 呈现前不会被自动关掉。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn queued_notice_clock_starts_only_on_open() {
+    let dom = boot().await;
+    let got = receipts();
+    let port = recording_port(&got);
+
+    // 队首: 长超时 (自己不会兕底, 观察窗干净)
+    let a = show(&dom, confirm("A"), Duration::from_secs(60), port.clone());
+    wait_effects(&dom, |e| has_open(e, a)).await;
+
+    // 排队的通知框: 短超时 —— 若在发起时起钟, 观察窗内必已关掉
+    let n = show(&dom, notice("N"), Duration::from_millis(40), port);
+    settle(Duration::from_millis(150)).await;
+    assert!(
+        dom.take_effects().is_empty(),
+        "排队期间不计时: 未呈现的通知框不关不换"
+    );
+    assert!(recorded(&got).is_empty(), "全程零回执");
+
+    // 队首结果 → 通知框开框 → **此刻**起钟 → 短时限后自动关 (队列已空)
+    dom.answer(a, Answer::Confirm(true));
+    let effs = wait_effects(&dom, |e| has_close(e, n)).await;
+    assert!(has_open(&effs, n), "通知框开框: {effs:?}");
+    assert!(has_close(&effs, a), "队首先关: {effs:?}");
+    // 恰一条回执 = 队首 A 自己的 (通知框超时不铸回执)
+    let r = wait_receipts(&got, 1).await;
+    assert_eq!(r.len(), 1, "只有队首的回执: {r:?}");
+    assert_eq!(r[0].id, a, "回执点名队首");
+    settle(Duration::from_millis(80)).await;
+    assert!(
+        recorded(&got).len() == 1,
+        "通知框超时出队不铸回执"
+    );
+    assert!(dom.take_effects().is_empty(), "队列已空, 不得再开框");
 }
 
 /// task 2.4 / spec「回执投递失败不阻塞队列」：发起方已停止 → 回执丢弃，

@@ -13,8 +13,6 @@
 //! R3 外壳：`TerminalApp::render` 的外层容器承载本模块产出的 DockArea，
 //! 未来 titlebar/状态栏/覆盖层挂同一容器。
 
-pub mod notices;
-
 use gpui_kit::base::dock::PanelId;
 use gpui_kit::component::dock::{DockArea, DockLayout, DockPlacement, DockSkin, panel_handle};
 use gpui_kit::*;
@@ -166,7 +164,6 @@ impl WorkspaceOverviewHost for AppWorkspaceHost {
         let app_ref = app.read(cx);
         Some(SidebarSnapshot {
             save_error: self.handles.workspace_save_error(app_ref, cx),
-            notice: self.handles.notice_text(app_ref, cx),
             ws: self.handles.workspace_ws_view(app_ref, cx),
         })
     }

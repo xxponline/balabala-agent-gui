@@ -66,7 +66,8 @@ where
     ///   则整笔静默失败、不留残簿记）；
     /// - `DialogVM` 不可达 → `None` + 日志留痕，不阻塞不 panic。
     ///
-    /// `timeout` 只对需要反馈的框生效（`Notice` 忽略 —— 通知框无超时钟）。
+    /// `timeout` 对所有框型生效：需要反馈的框超时按默认值兜底回执；
+    /// 通知框超时只关框出队、不铸回执（排队期间不计时，开框才起钟）。
     pub fn show(&mut self, key: K, spec: DialogSpec, timeout: Duration) -> Option<DialogId> {
         let id = DialogId::next();
         let show = Show {

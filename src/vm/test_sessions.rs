@@ -289,14 +289,10 @@ pub fn create_session_at(
         if std::time::Instant::now() >= deadline {
             // 诊断: 超时时带上 ask 结果面 + 循环节奏 定位卡点
             // create 走 typed 命令 (change agent-sessions-kameo-migration);
-            // 诊断留 notice + watch 身份两项 (change retire-router-vml 3.2,
-            // 断言面不变)。
-            let (notice, watch_sent) = app.read_with(cx, |app, _| {
-                (
-                    app.domains.notice.notice.clone(),
-                    app.domains.watch.agent_watch_sent,
-                )
-            });
+            // 诊断留失败反馈 + watch 身份两项 (change retire-router-vml 3.2,
+            // 断言面不变; 反馈读口随 notice 退役换单 dialog 通知框)。
+            let watch_sent = app.read_with(cx, |app, _| app.domains.watch.agent_watch_sent);
+            let notice = cx.update(|cx| crate::view::test_kit::notice_text(app.read(cx), cx));
             panic!(
                 "create 会话超时: {root:?} (notice={notice:?} watch_sent={watch_sent} \
                  iters={iters} max_iter_ms={max_iter_ms})"
