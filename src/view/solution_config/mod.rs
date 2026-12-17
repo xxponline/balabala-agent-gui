@@ -1,5 +1,5 @@
 //! solution-config-tab —— **面板半边已迁
-//! `workspace-service::view::solution_config`**（change
+//! `workspace-subsystem::view::solution_config`**（change
 //! workspace-view-crate-move 3.2，design D4 窄缝：面板只表达语义，不触
 //! `TerminalApp` 类型）。
 //!
@@ -24,13 +24,13 @@ use gpui_kit::{Context, Window};
 
 use crate::app::TerminalApp;
 
-pub use workspace_service::view::solution_config::{
+pub use workspace_subsystem::view::solution_config::{
     SOLUTION_CONFIG_TAB_KEY, SolutionConfigPanel,
 };
 /// edit/create 模式枚举 — 仅测试断言面消费 (panel_tests); 生产路径由
 /// 建面器按 key 前缀分派, 不碰该类型。
 #[cfg(test)]
-pub use workspace_service::view::solution_config::FormMode;
+pub use workspace_subsystem::view::solution_config::FormMode;
 
 impl TerminalApp {
     /// 左槽 add-solution 入口 / solution 行「配置…」的目标动作

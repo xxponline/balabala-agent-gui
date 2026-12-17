@@ -1,4 +1,4 @@
-//! cpp-index section 无头契约 (change cpp-language-service task 4.2):
+//! cpp-index section 无头契约 (change cpp-language-subsystem task 4.2):
 //! 真实装配链开签 → dedup → 注入前空态 → **配置 ask (桩) → 注入 ask 经
 //! `domains`** → 推送落镜像 → 状态/命中/诊断行渲染。
 //!
@@ -22,8 +22,8 @@ use gpui_kit::{AnyWindowHandle, AppContext, Entity, TestAppContext};
 
 use crate::app::TerminalApp;
 use crate::view::debug::panel::DebugSectionPanel;
-use cpp_language_service::contract::IndexSnapshot;
-use cpp_language_service::IndexPhase as CppPhase;
+use cpp_language_subsystem::contract::IndexSnapshot;
+use cpp_language_subsystem::IndexPhase as CppPhase;
 
 // ---------- helper (lua_index_tests 同款副本) ----------
 
@@ -115,7 +115,7 @@ fn cpp_index_section_open_configure_inject_and_render(cx: &mut TestAppContext) {
     let ws = temp_dir("ws");
     let fx = temp_dir("fx");
     std::fs::write(fx.join("a.cpp"), "int a;\n").expect("fixture");
-    let stub = cpp_language_service::test_support::write_stub_clangd(&temp_dir("stub"));
+    let stub = cpp_language_subsystem::test_support::write_stub_clangd(&temp_dir("stub"));
 
     // open_app = 真实装配链: TerminalApp::new → Domains::bootstrap
     // (含 cpp 注册/装载/订阅) → register_builtin (cpp-index 登记) → menu。
@@ -169,7 +169,7 @@ fn cpp_index_section_open_configure_inject_and_render(cx: &mut TestAppContext) {
     assert!(snap.status.elapsed_ms.is_some(), "elapsed 落定: {snap:?}");
     assert_eq!(
         snap.status.clangd_source,
-        cpp_language_service::ClangdSource::Configured,
+        cpp_language_subsystem::ClangdSource::Configured,
         "配置命中 (spec: Configured directory wins)"
     );
     // 诊断经推送落镜像 (publishDiagnostics + 尾推)。

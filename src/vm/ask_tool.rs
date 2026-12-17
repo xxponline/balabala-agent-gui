@@ -7,17 +7,17 @@
 //! `SessionInfo` 重建同一串再 `==`，分隔符内容不参与判定；只有展示
 //! （红条点名会话）才在最后一处分段取 `name`。
 //!
-//! 构造点本身在 `contracts::shared`（change `add-handoff-to-implement`
-//! design D4：agent-service 的 `QueryAgents` 同串），本模块 re-export。
+//! 构造点本身在 `shared_vocab`（change `add-handoff-to-implement`
+//! design D4：agent-subsystem 的 `QueryAgents` 同串），本模块 re-export。
 //!
 //! spec 锚（agent-ask）: dead-session 边界要求点名会话 —— 展示分段即此用。
 
-use agent_service::contract::SessionInfo;
+use agent_subsystem::contract::SessionInfo;
 use kameo::actor::ActorRef;
-use missive_service::contract::{KIND_CREATE, MissiveSnapshot, OpCall};
-use missive_service::content::parse_ask;
-use missive_service::ops::{self, ParsedRequest};
-use missive_service::service::MissiveService;
+use missive_subsystem::contract::{KIND_CREATE, MissiveSnapshot, OpCall};
+use missive_subsystem::content::parse_ask;
+use missive_subsystem::ops::{self, ParsedRequest};
+use missive_subsystem::service::MissiveService;
 use pi_shell_rs::rpc::bridge::ToolSpec;
 use pi_shell_rs::rpc::{ToolExecResult, ToolExecutor};
 use serde_json::{Value, json};
@@ -26,9 +26,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 /// 复合身份词汇（change `add-handoff-to-implement` design D4：构造点升
-/// `contracts::shared` —— agent-service 的 `QueryAgents` 必须产出与书信
+/// `shared_vocab` —— agent-subsystem 的 `QueryAgents` 必须产出与书信
 /// `from.id` 同串的复合标识）。本路径继续可用，全仓既有 use 零改写。
-pub use contracts::shared::{ID_SEPARATOR, composite_id};
+pub use shared_vocab::{ID_SEPARATOR, composite_id};
 
 /// 按复合身份找归属会话（**重建比较**，从不拆串判定）。
 ///
@@ -379,7 +379,7 @@ pub fn newest_id(snapshot: &MissiveSnapshot) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use agent_service::contract::{SessionId, SessionStatus};
+    use agent_subsystem::contract::{SessionId, SessionStatus};
     use std::path::Path;
 
     /// 造一条会话投影条目（root/name 由用例给定）。
@@ -388,7 +388,7 @@ mod tests {
             id: SessionId(1),
             name: name.to_string(),
             display_name: None,
-            location: agent_service::contract::SessionLocation::from_working_dir(
+            location: agent_subsystem::contract::SessionLocation::from_working_dir(
                 Path::new(root).to_path_buf(),
             ),
             status: SessionStatus::Running,
@@ -480,12 +480,12 @@ mod tests {
     // ---- task 1.3: 执行器对真服务的三条验证 ----
 
     use crate::vm::runtime::ActorRuntime;
-    use missive_service::contract::{ActorType, GetState, SetWorkspaceReq, Status};
+    use missive_subsystem::contract::{ActorType, GetState, SetWorkspaceReq, Status};
     use std::time::Instant;
 
     /// 起独立运行时 + missive 服务（crash 空钩；每测自持，互不干扰）。
     fn spawn_missive(rt: &ActorRuntime) -> ActorRef<MissiveService> {
-        missive_service::service::spawn_service(rt.handle(), || {}).expect("spawn missive")
+        missive_subsystem::service::spawn_service(rt.handle(), || {}).expect("spawn missive")
     }
 
     /// 每测独立临时工作区（存储 = `<dir>/.balabala.missive.db`）。
@@ -526,7 +526,7 @@ mod tests {
             missive: svc.clone(),
             ask_timeout: Duration::from_secs(10),
             runtime: rt.handle().clone(),
-            project: workspace_service::contract::project_node_id(Path::new("/repos/a/foo")),
+            project: workspace_subsystem::contract::project_node_id(Path::new("/repos/a/foo")),
         }
     }
 
@@ -582,7 +582,7 @@ mod tests {
         assert_eq!(m.title, "用 A 还是 B?");
         assert_eq!(
             m.missive_type,
-            missive_service::contract::MissiveType::AskQuestions,
+            missive_subsystem::contract::MissiveType::AskQuestions,
             "体裁 = ask_questions"
         );
         assert_eq!(
@@ -591,7 +591,7 @@ mod tests {
             "来源会话对记录"
         );
         assert_eq!(m.to_session, None, "操作者不是会话");
-        let payload = missive_service::content::parse_ask(&m.content)
+        let payload = missive_subsystem::content::parse_ask(&m.content)
             .expect("content 是合法 ask payload");
         assert_eq!(payload.context.as_deref(), Some("当前分支有两个实现方案"));
         assert_eq!(payload.questions.len(), 2);
@@ -735,7 +735,7 @@ mod tests {
     /// `terminate`。
     #[test]
     fn handoff_executor_records_one_missive_and_ends_turn() {
-        use missive_service::contract::MissiveType;
+        use missive_subsystem::contract::MissiveType;
 
         let rt = ActorRuntime::new();
         let svc = spawn_missive(&rt);
@@ -778,7 +778,7 @@ mod tests {
         assert_eq!(
             m.project.as_deref(),
             Some(
-                workspace_service::contract::project_node_id(Path::new("/repos/a/foo"))
+                workspace_subsystem::contract::project_node_id(Path::new("/repos/a/foo"))
                     .as_str()
             ),
             "补填 project = project_node_id(root)"

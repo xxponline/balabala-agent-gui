@@ -9,7 +9,7 @@
 //!   change merge-workspace-domain 2.1 归位 launcher 区)
 //! - `launcher::model` —— picker 路径规范化 (D17, task 2.9)
 //! - `project_model::files` —— marker / solutions 两文件契约的 re-export 缝
-//!   (实现已迁 `workspace-service::lifecycle`, merge-workspace-domain 1.2)
+//!   (实现已迁 `workspace-subsystem::lifecycle`, merge-workspace-domain 1.2)
 //! - `theme_preference::{load_at, save_at}` —— 偏好文件镜像 IO (D16 修正)
 //! - `settings_file::{load_at, save_at}` —— 应用全局设置文件镜像 IO +
 //!   pi 路径保存校验 (change add-global-settings D6; 单写者 = 面板保存缝)
@@ -34,7 +34,7 @@ use std::path::{Path, PathBuf};
 
 /// 路径规范化(失败保留原路径 — 原 `app.rs` worktree 门内联闭包上移,
 /// D26: "这算输入归一化不算 IO"的白名单**不开**, IO 挪到调用方,
-/// 判决本体退化为纯路径比较, 见 `workspace_service::vm::worktree_gate`)。
+/// 判决本体退化为纯路径比较, 见 `workspace_subsystem::vm::worktree_gate`)。
 pub fn canonicalize_or_self(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }

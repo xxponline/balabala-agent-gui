@@ -1,4 +1,4 @@
-//! 测试会话基础设施（change agent-service task 3.2/3.3；仅 `cfg(test)`）。
+//! 测试会话基础设施（change agent-subsystem task 3.2/3.3；仅 `cfg(test)`）。
 //!
 //! 测试构建下 `bootstrap` 注册的工厂产出**可检视**测试会话：登记表按
 //! project root 隔离（各测试 root 唯一 → 并行零互扰），测试持
@@ -7,7 +7,7 @@
 
 #![allow(dead_code)] // 各测试按需取用; 整体为测试地基
 
-use agent_service::session::{Liveness, SessionFactory, SessionIo};
+use agent_subsystem::session::{Liveness, SessionFactory, SessionIo};
 use std::any::Any;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -23,7 +23,7 @@ pub struct TestSession {
     pub shutdowns: u32,
     /// 本次 create 抵达工厂的启动口径（change `agent-launch-trust-menu`
     /// task 1.5）：入口选定的值在测试里可直接回读。
-    pub launch_trust: agent_service::contract::LaunchTrust,
+    pub launch_trust: agent_subsystem::contract::LaunchTrust,
     /// idle 应答（change add-handoff-to-implement 7.1：转发的 IDLE 二次闸
     /// 要 `Some(true)` 才放行；默认 `None` = 不可答 —— 既有口径不变）。
     pub idle: Option<bool>,
@@ -63,7 +63,7 @@ pub fn sessions_of(root: &std::path::Path) -> Vec<SharedSession> {
 
 /// 某 root 下各会话抵达工厂的启动口径（按创建序，change
 /// `agent-launch-trust-menu` task 1.5）。
-pub fn launch_trusts_of(root: &std::path::Path) -> Vec<agent_service::contract::LaunchTrust> {
+pub fn launch_trusts_of(root: &std::path::Path) -> Vec<agent_subsystem::contract::LaunchTrust> {
     sessions_of(root)
         .iter()
         .map(|s| s.lock().expect("test session").launch_trust)
@@ -124,7 +124,7 @@ pub fn clear_delivered() {
 /// 记录型注入通道（`answer::FeedbackSink` 实现；登记到 outbox 的测试等价位）。
 struct RecordingSink(String);
 
-impl agent_service::inject::FeedbackSink for RecordingSink {
+impl agent_subsystem::inject::FeedbackSink for RecordingSink {
     fn deliver(&self, payload: serde_json::Value) -> Result<(), String> {
         delivered()
             .lock()
@@ -155,7 +155,7 @@ pub fn factory(settings: crate::vm::settings::SettingsHandle) -> SessionFactory 
 /// 转发/回答的送达面在测试构建同样成立（生产登记的是 `CommanderSink`）。
 pub fn factory_with_outbox(
     settings: crate::vm::settings::SettingsHandle,
-    outbox: Option<agent_service::inject::AnswerOutbox>,
+    outbox: Option<agent_subsystem::inject::AnswerOutbox>,
 ) -> SessionFactory {
     Arc::new(move |name, opts| {
         let root = opts.root;
@@ -169,7 +169,7 @@ pub fn factory_with_outbox(
             .clone();
         if !configured.is_empty() {
             let bin = crate::vm::settings::resolve_agent_bin(&configured, None)?;
-            let io = agent_service::rpc_io::RpcSessionIo::spawn_with_bin(&bin, &root, trust)?;
+            let io = agent_subsystem::rpc_io::RpcSessionIo::spawn_with_bin(&bin, &root, trust)?;
             return Ok(Box::new(io) as Box<dyn SessionIo>);
         }
         // embed change task 2.4: `.rpc_bin` → RpcSession 后端 (可 attach,
@@ -178,7 +178,7 @@ pub fn factory_with_outbox(
         if marker_rpc.exists() {
             let bin = std::fs::read_to_string(&marker_rpc)
                 .map_err(|e| format!(".rpc_bin 读取失败: {e}"))?;
-            let io = agent_service::rpc_io::RpcSessionIo::spawn_with_bin(
+            let io = agent_subsystem::rpc_io::RpcSessionIo::spawn_with_bin(
                 bin.trim(),
                 &root,
                 trust,
@@ -216,12 +216,12 @@ pub fn create_session(
     cx: &mut gpui_kit::TestAppContext,
     app: &gpui_kit::Entity<crate::app::TerminalApp>,
     root: &std::path::Path,
-) -> (agent_service::contract::SessionId, Option<SharedSession>) {
+) -> (agent_subsystem::contract::SessionId, Option<SharedSession>) {
     create_session_with_trust(
         cx,
         app,
         root,
-        agent_service::contract::LaunchTrust::Default,
+        agent_subsystem::contract::LaunchTrust::Default,
     )
 }
 
@@ -231,9 +231,9 @@ pub fn create_session_with_trust(
     cx: &mut gpui_kit::TestAppContext,
     app: &gpui_kit::Entity<crate::app::TerminalApp>,
     root: &std::path::Path,
-    trust: agent_service::contract::LaunchTrust,
-) -> (agent_service::contract::SessionId, Option<SharedSession>) {
-    let location = agent_service::contract::SessionLocation::from_working_dir(root.to_path_buf());
+    trust: agent_subsystem::contract::LaunchTrust,
+) -> (agent_subsystem::contract::SessionId, Option<SharedSession>) {
+    let location = agent_subsystem::contract::SessionLocation::from_working_dir(root.to_path_buf());
     create_session_at(cx, app, location, trust)
 }
 
@@ -242,10 +242,10 @@ pub fn create_session_with_trust(
 pub fn create_session_at(
     cx: &mut gpui_kit::TestAppContext,
     app: &gpui_kit::Entity<crate::app::TerminalApp>,
-    location: agent_service::contract::SessionLocation,
-    trust: agent_service::contract::LaunchTrust,
-) -> (agent_service::contract::SessionId, Option<SharedSession>) {
-    use agent_service::contract::SessionId;
+    location: agent_subsystem::contract::SessionLocation,
+    trust: agent_subsystem::contract::LaunchTrust,
+) -> (agent_subsystem::contract::SessionId, Option<SharedSession>) {
+    use agent_subsystem::contract::SessionId;
     let root = location.working_dir.clone();
     let root = root.as_path();
     // 基线: 同 root 已有会话 — 等"新增"而非"存在" (同 root 多次 create)
@@ -306,9 +306,9 @@ pub fn create_session_at(
 pub fn inject_view(
     cx: &mut gpui_kit::TestAppContext,
     app: &gpui_kit::Entity<crate::app::TerminalApp>,
-    entries: Vec<(PathBuf, String, agent_service::contract::SessionStatus)>,
+    entries: Vec<(PathBuf, String, agent_subsystem::contract::SessionStatus)>,
     active_ix: Option<usize>,
-) -> Vec<agent_service::contract::SessionId> {
+) -> Vec<agent_subsystem::contract::SessionId> {
     let mut ids = Vec::new();
     for (root, _name, _status) in entries {
         // 经服务创建 (TestSession 工厂): 服务投影是 sessions_view 的唯一
@@ -377,12 +377,12 @@ mod tests {
 
     /// 工厂入参包装 (change agent-launch-trust-menu: `root` 收进
     /// `LaunchOpts`, trust 取默认口径 —— 本组测试不关心信任态)。
-    fn opts(root: std::path::PathBuf) -> agent_service::session::LaunchOpts {
+    fn opts(root: std::path::PathBuf) -> agent_subsystem::session::LaunchOpts {
         let location =
-            agent_service::contract::SessionLocation::from_working_dir(root.clone());
-        agent_service::session::LaunchOpts {
+            agent_subsystem::contract::SessionLocation::from_working_dir(root.clone());
+        agent_subsystem::session::LaunchOpts {
             root,
-            trust: agent_service::contract::LaunchTrust::Default,
+            trust: agent_subsystem::contract::LaunchTrust::Default,
             location,
         }
     }

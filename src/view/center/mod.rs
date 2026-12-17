@@ -1,6 +1,6 @@
 //! `center/` —— 中槽 (及右槽) 签族的家。task 3.1 起承载签族注册表;
 //! task 3.9: 旧打开系统目录 (D11 退役) 的住户并入本目录; change
-//! detail-content-file-service: 两 viewer 面板迁出至 detail-content crate
+//! detail-content-file-subsystem: 两 viewer 面板迁出至 detail-content crate
 //! —— `grep property…manager` 字面门清零。
 //!
 //! 命名取舍: 本目录名对齐 `DockPlacement::Center` 与 specs/center-tabs,
@@ -10,7 +10,7 @@
 use gpui_kit::base::dock::{DockArea, PanelId};
 use gpui_kit::component::dock::DockPlacement;
 
-use asset_service::contract::AssetKind;
+use asset_subsystem::contract::AssetKind;
 
 pub mod registry;
 pub mod surface;
@@ -19,7 +19,7 @@ pub mod surface;
 // (OpenObject + active_center_panel_id 从旧 mod.rs 逐字搬; 测试整块
 //  迁 `tab_tests.rs`。)
 /// 待打开对象的中立封装——不含 gpui 类型，可跨插件边界
-/// （design D2; `kind` 由镜像视图 `find_kind` 给出 —— change asset-service 4.4）。
+/// （design D2; `kind` 由镜像视图 `find_kind` 给出 —— change asset-subsystem 4.4）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OpenObject {
     /// 对象的绝对路径（去重 key = 其字符串形式）。

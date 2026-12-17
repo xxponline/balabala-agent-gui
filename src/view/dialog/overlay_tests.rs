@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use dialog::{
+use dialog_subsystem::{
     Answer, DialogClient, DialogId, DialogSpec, Feedback, InputDecision, ReplyPort, Show,
 };
 use gpui_kit::test::TestWindowExt;
@@ -20,7 +20,7 @@ use kameo::error::Infallible;
 use kameo::mailbox;
 use kameo::message::{Context, Message};
 
-use agent_service::contract::SessionId;
+use agent_subsystem::contract::SessionId;
 use crate::app::{DIALOG_WAKE_INTERVAL_MS, TerminalApp};
 use crate::view::test_kit::open_app;
 
@@ -140,7 +140,7 @@ fn input_spec(tag: &str, prefill: &str) -> DialogSpec {
 
 fn notice_spec(tag: &str) -> DialogSpec {
     DialogSpec::Notice {
-        level: dialog::MessageLevel::Info,
+        level: dialog_subsystem::MessageLevel::Info,
         title: format!("通知-{tag}"),
         message: format!("正文-{tag}"),
     }
@@ -426,12 +426,12 @@ fn spawn_echo(
 // ---------------- change `add-agent-rename` 5.1: rename 端到端 ----------------
 
 /// 端到端（测试构建、零原生窗口）：`RenameAgent` 事件 → sessions 域 →
-/// agent-service Input 框 → 泵开 overlay（预填当前展示名）→ 注入新名并确认
+/// agent-subsystem Input 框 → 泵开 overlay（预填当前展示名）→ 注入新名并确认
 /// → 泵关框 → 会话投影 + 侧栏 workspace `AgentRow` 显示新名；取消路径断言
-/// 显示名不变（spec `agent-service` / `workspace-overview` / `dialog`）。
+/// 显示名不变（spec `agent-subsystem` / `workspace-overview` / `dialog`）。
 #[gpui_kit::test]
 fn rename_agent_end_to_end_from_event_to_sidebar_and_cancel(cx: &mut TestAppContext) {
-    use agent_service::contract::LaunchTrust;
+    use agent_subsystem::contract::LaunchTrust;
 
     let (handle, app) = open_app(cx);
     // 注入最小工作区 + 项目树（会话 root 落在该 workspace → 侧栏有 agent 行）
@@ -450,7 +450,7 @@ fn rename_agent_end_to_end_from_event_to_sidebar_and_cancel(cx: &mut TestAppCont
                 app.domains.sessions.create(
                     root.clone(),
                     LaunchTrust::Default,
-                    agent_service::contract::SessionLocation::from_working_dir(root.clone()),
+                    agent_subsystem::contract::SessionLocation::from_working_dir(root.clone()),
                 ),
                 "create 受理"
             );
@@ -479,7 +479,7 @@ fn rename_agent_end_to_end_from_event_to_sidebar_and_cancel(cx: &mut TestAppCont
     cx.update_window(handle, |_, window, cx| {
         app.update(cx, |app, cx| {
             app.on_workspace_overview_event(
-                workspace_service::view::WorkspaceOverviewEvent::RenameAgent(id),
+                workspace_subsystem::view::WorkspaceOverviewEvent::RenameAgent(id),
                 window,
                 cx,
             );
@@ -550,7 +550,7 @@ fn rename_agent_end_to_end_from_event_to_sidebar_and_cancel(cx: &mut TestAppCont
     cx.update_window(handle, |_, window, cx| {
         app.update(cx, |app, cx| {
             app.on_workspace_overview_event(
-                workspace_service::view::WorkspaceOverviewEvent::RenameAgent(id),
+                workspace_subsystem::view::WorkspaceOverviewEvent::RenameAgent(id),
                 window,
                 cx,
             );

@@ -147,7 +147,7 @@ pub fn queued_notice(app: &TerminalApp) -> Option<String> {
         .peek_effects()
         .into_iter()
         .filter_map(|e| match e {
-            dialog::Effect::Open { spec, .. } if !spec.needs_feedback() => {
+            dialog_subsystem::Effect::Open { spec, .. } if !spec.needs_feedback() => {
                 Some(spec.message().to_string())
             }
             _ => None,
@@ -174,7 +174,7 @@ pub fn notice_texts(app: &TerminalApp, cx: &App) -> Vec<String> {
             .peek_effects()
             .into_iter()
             .filter_map(|e| match e {
-                dialog::Effect::Open { spec, .. } if !spec.needs_feedback() => {
+                dialog_subsystem::Effect::Open { spec, .. } if !spec.needs_feedback() => {
                     Some(spec.message().to_string())
                 }
                 _ => None,
@@ -242,7 +242,7 @@ pub fn dismiss_notices(cx: &mut TestAppContext, app: &Entity<TerminalApp>) {
                 .take_effects()
                 .into_iter()
                 .find_map(|e| match e {
-                    dialog::Effect::Open { id, spec } if !spec.needs_feedback() => Some(id),
+                    dialog_subsystem::Effect::Open { id, spec } if !spec.needs_feedback() => Some(id),
                     _ => None,
                 })
                 .or_else(|| {

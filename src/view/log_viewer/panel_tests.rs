@@ -181,10 +181,10 @@ fn level_filter_narrows_display() {
     // spec: Level filter narrows the display — warn and above 只剩 warn/error,
     // 更低级别不再列出。
     let entries = vec![
-        entry("e", "ERROR", "agent-service", "host"),
-        entry("w", "WARN", "agent-service", "host"),
-        entry("i", "INFO", "agent-service", "host"),
-        entry("d", "DEBUG", "agent-service", "host"),
+        entry("e", "ERROR", "agent-subsystem", "host"),
+        entry("w", "WARN", "agent-subsystem", "host"),
+        entry("i", "INFO", "agent-subsystem", "host"),
+        entry("d", "DEBUG", "agent-subsystem", "host"),
     ];
     let warn_and_up = FilterState { display_min: 4, ..Default::default() }; // severity: WARN=4
     let got = filtered(&entries, &warn_and_up);
@@ -198,9 +198,9 @@ fn source_filter_isolates_plugin_records() {
     // spec: Source filter isolates plugin records
     let entries = vec![
         entry("h", "INFO", "kameo", "host"),
-        entry("p", "DEBUG", "kameo", "plugin:example_plugin"),
+        entry("p", "DEBUG", "kameo", "plugin:sample"),
     ];
-    let f = FilterState { src: Some("plugin:example_plugin".into()), ..Default::default() };
+    let f = FilterState { src: Some("plugin:sample".into()), ..Default::default() };
     let got = filtered(&entries, &f);
     assert_eq!(got.len(), 1);
     assert_eq!(got[0].msg, "p");
@@ -211,7 +211,7 @@ fn source_filter_isolates_plugin_records() {
 #[test]
 fn tag_and_search_filters() {
     let entries = vec![
-        entry("pi not found", "WARN", "agent-service", "host"),
+        entry("pi not found", "WARN", "agent-subsystem", "host"),
         entry("all good", "INFO", "gpui-base", "host"),
     ];
     let by_tag = FilterState { tag: "agent".into(), ..Default::default() };

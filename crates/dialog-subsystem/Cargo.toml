@@ -1,0 +1,28 @@
+[package]
+name = "dialog-subsystem"
+version.workspace = true
+edition.workspace = true
+description = "弹框子系统：纯内存域（无 IO、不落盘、不登记服务注册表）—— DialogVM、DialogClient 与 overlay 视图"
+
+[dependencies]
+# change align-dialog-crate D1: 纯内存域（无 IO / 不落盘 / 不登记
+# ServiceRegistry），对齐 detail-content 形态 —— crate 名不带 -service。
+# 依赖 kameo/tokio/log 与既有域**同源同特性** (同一 workspace 构建、同一
+# 编译单元, TypeId 纪律); proposal Impact: 不引入新第三方库。
+kameo = "0.22.2"
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"] }
+# add-core-logging task 3.1: 生产输出迁移的分级宏 facade
+log = "0.4"
+# change align-dialog-crate D6 (3.1): view 块（overlay 三型组件）随迁入
+# crate —— gpui-kit 与 asset-subsystem/missive-subsystem 逐字同版同 features
+# (同一编译单元纪律)；服务侧 (vm) 不碰 GPUI 执行器。
+gpui-kit = { version = "0.9.0", features = ["syntect"] }
+
+[dev-dependencies]
+# change align-dialog-crate D7 (3.3): crate 侧 view 自足冒烟 (cpp 先例) ——
+# 无头窗口 + ElementSnapshot (与 asset/missive dev-dep 同款)。
+gpui-kit = { version = "0.9.0", features = ["test-support"] }
+
+# add-core-logging 3.3: 采纳 workspace print 守门
+[lints]
+workspace = true

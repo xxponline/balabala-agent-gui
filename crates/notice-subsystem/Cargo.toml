@@ -1,0 +1,32 @@
+[package]
+name = "notice-subsystem"
+version.workspace = true
+edition.workspace = true
+description = "提示条子系统：纯内存域（无 IO、不落盘、不登记服务注册表）—— NoticeVM、NoticeClient 与右下角 overlay 视图"
+
+[dependencies]
+# change add-notice-module design D1: 纯内存域（无 IO / 不落盘 / 不登记
+# 服务注册表），形态对齐 dialog/detail-content —— crate 名不带 -service。
+# 依赖 kameo/tokio/log/gpui-kit 与既有域**同源同特性** (同一 workspace 构建、
+# 同一编译单元, TypeId 纪律)；proposal Impact: 不引入新第三方库。
+kameo = "0.22.2"
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"] }
+# add-core-logging task 3.1: 生产输出迁移的分级宏 facade
+log = "0.4"
+# change add-notice-module design D5: view 块（右下角提示条 overlay）——
+# gpui-kit 与 dialog/asset-subsystem 逐字同版同 features (同一编译单元纪律)；
+# 服务侧 (vm) 不碰 GPUI 执行器。
+gpui-kit = { version = "0.9.0", features = ["syntect"] }
+
+[dev-dependencies]
+# change add-notice-module task 4.1: crate 侧 view 自足冒烟 (dialog 同款) ——
+# 无头窗口 + ElementSnapshot/texts (与 dialog dev-dep 同款)。
+gpui-kit = { version = "0.9.0", features = ["test-support"] }
+# change add-notice-module task 2.2: vm 测试**虚拟时钟驱动** ——
+# `#[tokio::test(start_paused = true)]` 要 `test-util`；仅测试构建点亮
+# (dev feature 同 cpp `test-support` 先例), 生产构建不带。
+tokio = { version = "1", features = ["test-util"] }
+
+# add-core-logging 3.3: 采纳 workspace print 守门
+[lints]
+workspace = true

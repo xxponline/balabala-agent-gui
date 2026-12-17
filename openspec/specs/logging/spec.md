@@ -56,8 +56,8 @@ without touching call sites.
 
 #### Scenario: Tag names the emitting crate
 
-- **WHEN** the agent-service crate emits a record
-- **THEN** the record's tag is `agent-service` while its target remains the
+- **WHEN** the agent-subsystem crate emits a record
+- **THEN** the record's tag is `agent-subsystem` while its target remains the
   full module path
 ### Requirement: Level filtering defaults and authority
 

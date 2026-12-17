@@ -1,4 +1,4 @@
-//! dialog-view 薄壳 —— **面板本体已迁 `dialog::view`**（change
+//! dialog-view 薄壳 —— **面板本体已迁 `dialog_subsystem::view`**（change
 //! `align-dialog-crate` D3：纯内存域 crate 归位 vm + view，面板只持
 //! `DialogDomain`、不触 `TerminalApp`，无需宿主缝）。
 //!
@@ -11,7 +11,7 @@
 //! 效果泵（`dialog_wake`）、`TerminalApp.dialog_view` 字段与 render 挂载
 //! 留 `src/app.rs`（与 asset/missive wake 同形）。
 
-pub use dialog::view::DialogView;
+pub use dialog_subsystem::view::DialogView;
 
 #[cfg(test)]
 #[path = "overlay_tests.rs"]

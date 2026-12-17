@@ -532,7 +532,7 @@ window not found → 无后续"; 无 panic、无 DiagnosticReports 崩溃报告�
 
 **为什么先这样做**: 上游 `GPUIAgentTerminal` 没有 `trust_state()` / `host` 透传
 （实测 `src/gpui_agent/` 零命中，信任槽的写点 `App::set_trust_state` 是私有），
-本仓又在 `crates/agent-service/src/rpc_io.rs` 自行 spawn，不经上游三条注入路径。
+本仓又在 `crates/agent-subsystem/src/rpc_io.rs` 自行 spawn，不经上游三条注入路径。
 两条路都不通时，界面层若要显示三态只能去**匹配状态格文案** —— 那文案是上游常量
 `App::TRUST_UNTRUSTED_LABEL`，改字即断，等于把上游 UI 抄成自己的解析器。
 

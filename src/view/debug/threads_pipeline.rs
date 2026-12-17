@@ -4,7 +4,7 @@
 //! Entity 按秒采样并渲染四项 (GUI 手里直读, D8 注记零通路=直接读):
 //! 1. **OS 线程数** — [`process_thread_count`] OS 真值 (design D9),
 //!    `None` → 行文 `unavailable` (spec: 不给编造数字);
-//! 2. **`dropped_frames`** — agent-service 进程级丢帧累计 (task 3.1);
+//! 2. **`dropped_frames`** — agent-subsystem 进程级丢帧累计 (task 3.1);
 //! 3. **`sessions_view` 会话数**;
 //! 4. **actor 通路计数** (按域归因; clean-batch task 5.1)。
 //!
@@ -32,7 +32,7 @@
 
 use std::time::Duration;
 
-use agent_service::service::dropped_frames;
+use agent_subsystem::service::dropped_frames;
 use gpui_kit::base::TestTextExt;
 use gpui_kit::{
     AnyView, App, AppContext, AsyncApp, Context, IntoElement, ParentElement, Render, Styled, Task,
@@ -49,7 +49,7 @@ use crate::view::debug::thread_count::process_thread_count;
 struct Snapshot {
     /// OS 真值线程数 (None = 平台查询失败 → 行文 unavailable)。
     threads: Option<u32>,
-    /// 进程级丢帧累计 (agent-service 只读暴露)。
+    /// 进程级丢帧累计 (agent-subsystem 只读暴露)。
     dropped_frames: u64,
     /// 当前会话数 (sessions_view 镜像; 无快照 = 0)。
     sessions: usize,

@@ -225,7 +225,7 @@ fn close_then_reopen_yields_fresh_tab(cx: &mut TestAppContext) {
     );
 }
 
-// ---------- change cpp-language-service 5.2: 首个真实注册者 ----------
+// ---------- change cpp-language-subsystem 5.2: 首个真实注册者 ----------
 
 /// task 5.2: 装配链注册 — `TerminalApp::new` 把 clangd 配置面板登记进
 /// service-config 注册表 (design D1/D8: release 级, 经注册表开签)。

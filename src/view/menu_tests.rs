@@ -531,7 +531,7 @@ mod dispatch_tests {
     }
 }
 
-/// change add-lua-language-service 3.2 + spec *Debug menu lists a lua-index
+/// change add-lua-language-subsystem 3.2 + spec *Debug menu lists a lua-index
 /// section*: debug 构建 Debug 菜单列出 `lua-index` 节 (注册表 → 菜单链路)。
 #[cfg(debug_assertions)]
 #[gpui_kit::test]
@@ -551,7 +551,7 @@ fn debug_menu_lists_lua_index(cx: &mut TestAppContext) {
     );
 }
 
-/// change add-lua-language-service 3.2 + spec *Section appears only in debug
+/// change add-lua-language-subsystem 3.2 + spec *Section appears only in debug
 /// builds*: release 下注册表随 `crate::view::debug` 整体消失 — 任何菜单不得出现
 /// `lua-index` 项 (Debug 菜单本身也不存在, 由下个测试覆盖)。
 /// 仅 `cargo test --release` 编译 (debug_assertions 关)。
@@ -1212,7 +1212,7 @@ fn register_then_rebuild_shows_section_in_debug_menu(cx: &mut TestAppContext) {
     );
 }
 
-/// change add-missive-service 5.3 (specs/app-menu-bar delta): View 菜单含
+/// change add-missive-subsystem 5.3 (specs/app-menu-bar delta): View 菜单含
 /// Assets / Missives 项（release 常驻；Launcher 期无 View 菜单）。
 #[test]
 fn view_menu_carries_right_slot_items() {

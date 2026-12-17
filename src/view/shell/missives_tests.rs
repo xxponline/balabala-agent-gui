@@ -1,4 +1,4 @@
-//! 右槽书信面板的 **bin 侧集成测试**（change add-missive-service 4.4/5.1/5.2/5.3）：
+//! 右槽书信面板的 **bin 侧集成测试**（change add-missive-subsystem 4.4/5.1/5.2/5.3）：
 //! 它驱动 `TerminalApp::new` / 菜单入口 / 真实书信服务，crate 依赖不了 ⇒
 //! 留在 `src/` 测「crate 的面板/视图在真实 app 里」。
 //!
@@ -104,8 +104,8 @@ fn right_dock_hosts_asset_and_missive_tabs_with_asset_active(cx: &mut TestAppCon
 /// 4.4: 真实服务写下书信 → 镜像更新 → 面板行在真实 app 里渲染。
 #[gpui_kit::test]
 fn missive_panel_renders_a_missive_from_the_service_mirror(cx: &mut TestAppContext) {
-    use missive_service::contract::{Actor, ActorType, CreateReq};
-    use missive_service::ops::ParsedRequest;
+    use missive_subsystem::contract::{Actor, ActorType, CreateReq};
+    use missive_subsystem::ops::ParsedRequest;
 
     let (handle, app) = open_app(cx);
     let dir = temp_ws("mirror");
@@ -293,9 +293,9 @@ fn open_app(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<TerminalApp>) {
 #[gpui_kit::test]
 fn row_click_full_flow_opens_selects_and_refetches_chain(cx: &mut TestAppContext) {
     use crate::vm::tabs::TabKind;
-    use detail_content::{EntryBody, ObjectKey};
-    use missive_service::contract::{Actor, ActorType, CompleteReq, CreateReq};
-    use missive_service::ops::ParsedRequest;
+    use detail_content_subsystem::{EntryBody, ObjectKey};
+    use missive_subsystem::contract::{Actor, ActorType, CompleteReq, CreateReq};
+    use missive_subsystem::ops::ParsedRequest;
 
     let (handle, app) = open_app(cx);
     let dir = temp_ws("chain-flow");
@@ -336,7 +336,7 @@ fn row_click_full_flow_opens_selects_and_refetches_chain(cx: &mut TestAppContext
     fn wait_view(
         cx: &mut TestAppContext,
         app: &Entity<TerminalApp>,
-        pred: impl Fn(&missive_service::contract::MissiveSnapshot) -> bool,
+        pred: impl Fn(&missive_subsystem::contract::MissiveSnapshot) -> bool,
         what: &str,
     ) {
         assert!(
@@ -501,7 +501,7 @@ fn row_click_full_flow_opens_selects_and_refetches_chain(cx: &mut TestAppContext
         wrapped
             .panel()
             .as_any()
-            .downcast_ref::<gpui_kit::Entity<detail_content::view::missive::MissiveChainView>>()
+            .downcast_ref::<gpui_kit::Entity<detail_content_subsystem::view::missive::MissiveChainView>>()
             .expect("inner 是 Entity<MissiveChainView>")
             .clone()
     });
@@ -575,7 +575,7 @@ fn dialog_view_of(
 fn dialog_spec_of(
     cx: &mut TestAppContext,
     app: &Entity<TerminalApp>,
-) -> Option<dialog::DialogSpec> {
+) -> Option<dialog_subsystem::DialogSpec> {
     let view = dialog_view_of(cx, app);
     cx.update(|c| view.read(c).frame().map(|f| f.spec.clone()))
 }
@@ -586,7 +586,7 @@ fn trigger_forward_and_read_dialog(
     handle: AnyWindowHandle,
     app: &Entity<TerminalApp>,
     missive_id: i64,
-) -> dialog::DialogSpec {
+) -> dialog_subsystem::DialogSpec {
     use gpui_kit::Role;
     use gpui_kit::test::TestQueryExt;
 
@@ -653,7 +653,7 @@ fn bind_workspace(cx: &mut TestAppContext, app: &Entity<TerminalApp>, dir: &std:
 fn wait_missive_view(
     cx: &mut TestAppContext,
     app: &Entity<TerminalApp>,
-    pred: impl Fn(&missive_service::contract::MissiveSnapshot) -> bool,
+    pred: impl Fn(&missive_subsystem::contract::MissiveSnapshot) -> bool,
     what: &str,
 ) {
     assert!(
@@ -702,9 +702,9 @@ fn handoff_forward_without_idle_sessions_opens_info_notice(cx: &mut TestAppConte
             dir.file_name().unwrap().to_string_lossy()
         ),
         missive: missive_ref,
-        ask_timeout: missive_service::vm::VM_ASK_TIMEOUT,
+        ask_timeout: missive_subsystem::vm::VM_ASK_TIMEOUT,
         runtime,
-        project: workspace_service::contract::project_node_id(&dir),
+        project: workspace_subsystem::contract::project_node_id(&dir),
     });
     let md = "# 无会话交接";
     let title = "无会话交接";
@@ -740,8 +740,8 @@ fn handoff_forward_without_idle_sessions_opens_info_notice(cx: &mut TestAppConte
 
     let spec = trigger_forward_and_read_dialog(cx, handle, &app, missive_id);
     match spec {
-        dialog::DialogSpec::Notice { level, .. } => {
-            assert_eq!(level, dialog::MessageLevel::Info, "无会话 → Info messagebox");
+        dialog_subsystem::DialogSpec::Notice { level, .. } => {
+            assert_eq!(level, dialog_subsystem::MessageLevel::Info, "无会话 → Info messagebox");
         }
         other => panic!("应弹 Info messagebox: {other:?}"),
     }
@@ -759,7 +759,7 @@ fn handoff_forward_without_idle_sessions_opens_info_notice(cx: &mut TestAppConte
                             v.missives
                                 .iter()
                                 .any(|m| m.id == missive_id
-                                    && m.status == missive_service::contract::Status::New)
+                                    && m.status == missive_subsystem::contract::Status::New)
                         })
                     })
                 })
@@ -803,7 +803,7 @@ fn handoff_forward_end_to_end(cx: &mut TestAppContext) {
                         app.domains.sessions_view().is_some_and(|v| {
                             v.sessions.iter().any(|s| {
                                 s.working_dir() == root
-                                    && s.status == agent_service::contract::SessionStatus::Running
+                                    && s.status == agent_subsystem::contract::SessionStatus::Running
                                     && !s.busy
                             })
                         })
@@ -845,9 +845,9 @@ fn handoff_forward_end_to_end(cx: &mut TestAppContext) {
         root: root.clone(),
         name: name.clone(),
         missive: missive_ref,
-        ask_timeout: missive_service::vm::VM_ASK_TIMEOUT,
+        ask_timeout: missive_subsystem::vm::VM_ASK_TIMEOUT,
         runtime,
-        project: workspace_service::contract::project_node_id(&root),
+        project: workspace_subsystem::contract::project_node_id(&root),
     });
     let md = "# 交接任务\n\n- [ ] 第一步\n正文原样";
     let title = "端到端交接";
@@ -869,7 +869,7 @@ fn handoff_forward_end_to_end(cx: &mut TestAppContext) {
         |v| {
             v.missives.iter().any(|m| {
                 m.title == title
-                    && m.missive_type == missive_service::contract::MissiveType::HandoffToImplement
+                    && m.missive_type == missive_subsystem::contract::MissiveType::HandoffToImplement
             })
         },
         "handoff 行应落地",
@@ -890,7 +890,7 @@ fn handoff_forward_end_to_end(cx: &mut TestAppContext) {
     // ---- ② 面板行 → 右键 `转发` → dialog Select 列候选（仅显示名）----
     let spec = trigger_forward_and_read_dialog(cx, handle, &app, missive_id);
     match &spec {
-        dialog::DialogSpec::Select { options, .. } => {
+        dialog_subsystem::DialogSpec::Select { options, .. } => {
             assert!(
                 options.iter().any(|o| o.label == name && o.id == composite),
                 "候选含目标会话（展示名 + 隐藏复合身份）: {options:?}"
@@ -922,14 +922,14 @@ fn handoff_forward_end_to_end(cx: &mut TestAppContext) {
             v.missives
                 .iter()
                 .any(|m| m.id == missive_id
-                    && m.status == missive_service::contract::Status::New)
+                    && m.status == missive_subsystem::contract::Status::New)
         },
         "取消后书信仍 new",
     );
 
     // ---- ④ 再次 `转发` → 选中目标确认 → 注入并记录 ----
     let spec = trigger_forward_and_read_dialog(cx, handle, &app, missive_id);
-    assert!(matches!(spec, dialog::DialogSpec::Select { .. }));
+    assert!(matches!(spec, dialog_subsystem::DialogSpec::Select { .. }));
     let view = dialog_view_of(cx, &app);
     cx.update(|c| view.update(c, |v, cx| v.select(&composite, cx)));
     cx.run_until_parked();
@@ -942,7 +942,7 @@ fn handoff_forward_end_to_end(cx: &mut TestAppContext) {
         |v| {
             v.finished.iter().any(|m| {
                 m.id == missive_id
-                    && m.status == missive_service::contract::Status::PhaseDone
+                    && m.status == missive_subsystem::contract::Status::PhaseDone
                     && m.to.id == composite
             })
         },
@@ -994,10 +994,10 @@ fn handoff_forward_end_to_end(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn handoff_forward_across_worktrees_end_to_end(cx: &mut TestAppContext) {
     use crate::vm::ask_tool::{AskContext, HANDOFF, composite_id, session_tool_executor};
-    use agent_service::contract::SessionStatus;
+    use agent_subsystem::contract::SessionStatus;
     use serde_json::json;
-    use workspace_service::contract::project_node_id;
-    use workspace_service::{
+    use workspace_subsystem::contract::project_node_id;
+    use workspace_subsystem::{
         ProjectDesc, ProjectNode, SolutionItem, SolutionNode, TreeSnapshot, WorktreeNode,
     };
 
@@ -1037,9 +1037,9 @@ fn handoff_forward_across_worktrees_end_to_end(cx: &mut TestAppContext) {
                             worktrees: std::sync::Arc::from(vec![WorktreeNode {
                                 path: wt.clone(),
                                 branch: Some("feat".into()),
-                                actions: workspace_service::worktree_actions(),
+                                actions: workspace_subsystem::worktree_actions(),
                             }]),
-                            actions: workspace_service::project_actions(&[]),
+                            actions: workspace_subsystem::project_actions(&[]),
                         },
                         ProjectNode {
                             desc: ProjectDesc {
@@ -1048,7 +1048,7 @@ fn handoff_forward_across_worktrees_end_to_end(cx: &mut TestAppContext) {
                                 is_git: false,
                             },
                             worktrees: std::sync::Arc::from([]),
-                            actions: workspace_service::project_actions(&[]),
+                            actions: workspace_subsystem::project_actions(&[]),
                         },
                     ]),
                     actions: std::sync::Arc::from([]),
@@ -1086,13 +1086,13 @@ fn handoff_forward_across_worktrees_end_to_end(cx: &mut TestAppContext) {
         let (_id, shared) = crate::vm::test_sessions::create_session_at(
             cx,
             &app,
-            agent_service::contract::SessionLocation {
+            agent_subsystem::contract::SessionLocation {
                 solution: None,
                 project: project_node_id(&dir),
                 worktree: Some(wt.clone()),
                 working_dir: wt.clone(),
             },
-            agent_service::contract::LaunchTrust::Default,
+            agent_subsystem::contract::LaunchTrust::Default,
         );
         let shared = shared.expect("平桩会话");
         let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
@@ -1134,7 +1134,7 @@ fn handoff_forward_across_worktrees_end_to_end(cx: &mut TestAppContext) {
         root: wt.clone(),
         name: "feat/pi-1".into(),
         missive: missive_ref,
-        ask_timeout: missive_service::vm::VM_ASK_TIMEOUT,
+        ask_timeout: missive_subsystem::vm::VM_ASK_TIMEOUT,
         runtime,
         project: project_node_id(&dir),
     });
@@ -1182,7 +1182,7 @@ fn handoff_forward_across_worktrees_end_to_end(cx: &mut TestAppContext) {
     let spec = trigger_forward_and_read_dialog(cx, handle, &app, missive_id);
     let wt_composite = composite_id(&wt, "feat/pi-1");
     match &spec {
-        dialog::DialogSpec::Select { options, .. } => {
+        dialog_subsystem::DialogSpec::Select { options, .. } => {
             let labels: Vec<&str> = options.iter().map(|o| o.label.as_str()).collect();
             assert!(
                 labels.contains(&"feat/pi-1"),
@@ -1218,7 +1218,7 @@ fn handoff_forward_across_worktrees_end_to_end(cx: &mut TestAppContext) {
                 app.domains.missive_view(None).is_some_and(|v| {
                     v.finished.iter().any(|m| {
                         m.id == missive_id
-                            && m.status == missive_service::contract::Status::PhaseDone
+                            && m.status == missive_subsystem::contract::Status::PhaseDone
                             && m.to.id == wt_composite
                     })
                 })

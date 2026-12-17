@@ -11,7 +11,7 @@
 //!    它先于 `ServiceLayer::bootstrap` 存在、交棒即亡，delta 成文
 //!    "不挂总线、不享有任何豁免通道"。
 //!
-//! 形态照 `agent-service/tests/liveness_no_subscription.rs` 的源码红线
+//! 形态照 `agent-subsystem/tests/liveness_no_subscription.rs` 的源码红线
 //! 先例（BANNED token + 递归扫 `.rs`）。**只读源码、不链接主 crate**
 //! （本包是 bin-only，`tests/` 无法 `use` 主 crate —— 同 `log_guards.rs`）。
 

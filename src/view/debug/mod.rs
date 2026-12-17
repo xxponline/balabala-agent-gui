@@ -92,7 +92,7 @@ pub fn register_builtin() {
         title: "threads/pipeline",
         factory: threads_pipeline::factory,
     });
-    // change lua-language-service-bus (design D2): view 住 crate, 经窄缝
+    // change lua-language-subsystem-bus (design D2): view 住 crate, 经窄缝
     // `LuaHost` 读 domains 镜像 — 工厂持 weak app 建宿主实现
     // (term_rate/threads_pipeline 同款 weak_entity 起手)。
     register(DebugSection {
@@ -100,24 +100,24 @@ pub fn register_builtin() {
         title: "lua-index",
         factory: |_, cx, app, handles| {
             cx.new(|cx| {
-                lua_language_service::LuaIndexView::new(cx, crate::view::shell::AppLuaHost::new(app, handles.clone()))
+                lua_language_subsystem::LuaIndexView::new(cx, crate::view::shell::AppLuaHost::new(app, handles.clone()))
             })
             .into()
         },
     });
-    // change cpp-language-service 4.2: cpp-index section — view 住 crate,
+    // change cpp-language-subsystem 4.2: cpp-index section — view 住 crate,
     // 经窄缝 `CppHost` 读 domains 镜像 (lua 同款三行 adapter)。
     register(DebugSection {
         id: "cpp-index",
         title: "cpp-index",
         factory: |_, cx, app, handles| {
             cx.new(|cx| {
-                cpp_language_service::CppIndexView::new(cx, crate::view::shell::AppCppHost::new(app, handles.clone()))
+                cpp_language_subsystem::CppIndexView::new(cx, crate::view::shell::AppCppHost::new(app, handles.clone()))
             })
             .into()
         },
     });
-    // change add-missive-service 6.2: missives section — 结构化调用 (操作
+    // change add-missive-subsystem 6.2: missives section — 结构化调用 (操作
     // 选择 + 手写 JSON 经 op-schema 校验 → 总线 ask)。view 住 crate,
     // 经窄缝 `MissivesDebugHost` 读镜像 / 分发 / 取回执 (lua 同款接线)。
     register(DebugSection {
@@ -125,7 +125,7 @@ pub fn register_builtin() {
         title: "missives",
         factory: |_, cx, app, handles| {
             cx.new(|cx| {
-                missive_service::MissivesDebugView::new(
+                missive_subsystem::MissivesDebugView::new(
                     cx,
                     crate::view::shell::AppMissivesDebugHost::new(app, handles.clone()),
                 )
@@ -243,7 +243,7 @@ mod tests {
         );
     }
 
-    /// change add-lua-language-service 3.2: 装配期注册含 `lua-index`
+    /// change add-lua-language-subsystem 3.2: 装配期注册含 `lua-index`
     /// (spec: Debug menu SHALL list a lua-index debug section — 注册表是
     /// 菜单唯一数据源, 注册在场 ⇔ 菜单列出)。register 幂等, 直调无碍。
     #[test]
@@ -260,7 +260,7 @@ mod tests {
         );
     }
 
-    /// change add-missive-service 6.2: 装配期注册含 `missives` section
+    /// change add-missive-subsystem 6.2: 装配期注册含 `missives` section
     /// (spec: debug-console 书信 section)。
     #[test]
     fn register_builtin_includes_missives_section() {
@@ -276,7 +276,7 @@ mod tests {
         );
     }
 
-    /// change cpp-language-service 4.2: 装配期注册含 `cpp-index`
+    /// change cpp-language-subsystem 4.2: 装配期注册含 `cpp-index`
     /// (spec: The Debug menu SHALL list a cpp-index debug section)。
     #[test]
     fn register_builtin_includes_cpp_index() {

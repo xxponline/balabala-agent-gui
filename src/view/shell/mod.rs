@@ -18,18 +18,18 @@ use gpui_kit::component::dock::{DockArea, DockLayout, DockPlacement, DockSkin, p
 use gpui_kit::*;
 use crate::app::TerminalApp;
 use crate::view::center::OpenObject;
-use workspace_service::view::{
+use workspace_subsystem::view::{
     SidebarSnapshot, SolutionConfigHost, WorkspaceOverviewEvent, WorkspaceOverviewHost,
     WorkspaceOverviewPanel,
 };
-use asset_service::contract::{AssetKind, TreeSnapshot};
-use asset_service::view::{AssetHost, AssetOverview};
-use missive_service::contract::MissiveSnapshot;
-use missive_service::panel::{MissiveHost, MissivesPanel};
+use asset_subsystem::contract::{AssetKind, TreeSnapshot};
+use asset_subsystem::view::{AssetHost, AssetOverview};
+use missive_subsystem::contract::MissiveSnapshot;
+use missive_subsystem::panel::{MissiveHost, MissivesPanel};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-/// `AssetOverview` 出站窄缝的 GUI 实现 (change asset-service 5.1;
+/// `AssetOverview` 出站窄缝的 GUI 实现 (change asset-subsystem 5.1;
 /// 窄缝原则: 面板只表达语义, 不直触 `TerminalApp`)。
 struct AppAssetHost {
     app: WeakEntity<TerminalApp>,
@@ -84,7 +84,7 @@ impl AssetHost for AppAssetHost {
     }
 }
 
-/// `MissivesPanel` 出站窄缝的 GUI 实现（change add-missive-service task 4.4；
+/// `MissivesPanel` 出站窄缝的 GUI 实现（change add-missive-subsystem task 4.4；
 /// 形态对齐上方 `AppAssetHost` —— 面板只表达语义，读镜像/关坞全经此处）。
 struct AppMissiveHost {
     app: WeakEntity<TerminalApp>,
@@ -189,7 +189,7 @@ impl WorkspaceOverviewHost for AppWorkspaceHost {
 }
 
 impl SolutionConfigHost for AppWorkspaceHost {
-    fn tree_view(&self, cx: &App) -> Option<workspace_service::TreeSnapshot> {
+    fn tree_view(&self, cx: &App) -> Option<workspace_subsystem::TreeSnapshot> {
         let app = self.app.upgrade()?;
         self.handles.tree_view(app.read(cx), cx)
     }
@@ -231,7 +231,7 @@ impl SolutionConfigHost for AppWorkspaceHost {
     }
 }
 
-/// change add-missive-service 6.2: `missives` debug section 的宿主窄缝。
+/// change add-missive-subsystem 6.2: `missives` debug section 的宿主窄缝。
 /// **cfg 门控**：view 模块是 debug-only（release 无消费方）。
 #[cfg(debug_assertions)]
 pub struct AppMissivesDebugHost {
@@ -248,7 +248,7 @@ impl AppMissivesDebugHost {
 }
 
 #[cfg(debug_assertions)]
-impl missive_service::MissivesDebugHost for AppMissivesDebugHost {
+impl missive_subsystem::MissivesDebugHost for AppMissivesDebugHost {
     fn snapshot(&self, cx: &App) -> Option<MissiveSnapshot> {
         let app = self.app.upgrade()?;
         self.handles.missive_view(app.read(cx), cx)
@@ -256,7 +256,7 @@ impl missive_service::MissivesDebugHost for AppMissivesDebugHost {
 
     fn dispatch(
         &self,
-        request: missive_service::ops::ParsedRequest,
+        request: missive_subsystem::ops::ParsedRequest,
         cx: &mut App,
     ) -> Result<(), String> {
         // 服务拒绝经嵌入式回执通道落 debug 结果（spec: visible error）；
@@ -272,17 +272,17 @@ impl missive_service::MissivesDebugHost for AppMissivesDebugHost {
         }
     }
 
-    fn result(&self, cx: &App) -> Option<(u64, missive_service::contract::OpResult)> {
+    fn result(&self, cx: &App) -> Option<(u64, missive_subsystem::contract::OpResult)> {
         let app = self.app.upgrade()?;
         self.handles.missive_debug_result(app.read(cx), cx)
     }
 }
 
-/// `LuaIndexView` 出站窄缝的 GUI 实现 (change lua-language-service-bus
+/// `LuaIndexView` 出站窄缝的 GUI 实现 (change lua-language-subsystem-bus
 /// task 3.2; 形态对齐上方 `AppAssetHost` —— 读注入域句柄的镜像、
 /// 转 ask, 面板只表达语义)。
 ///
-/// **cfg 门控**: 宿主 trait (`lua_language_service::LuaHost`) 随 view
+/// **cfg 门控**: 宿主 trait (`lua_language_subsystem::LuaHost`) 随 view
 /// 模块是 debug-only——release 无消费方 (section absent in release)。
 #[cfg(debug_assertions)]
 pub struct AppLuaHost {
@@ -299,13 +299,13 @@ impl AppLuaHost {
 }
 
 #[cfg(debug_assertions)]
-impl lua_language_service::LuaHost for AppLuaHost {
-    fn snapshot(&self, cx: &App) -> Option<lua_language_service::contract::IndexSnapshot> {
+impl lua_language_subsystem::LuaHost for AppLuaHost {
+    fn snapshot(&self, cx: &App) -> Option<lua_language_subsystem::contract::IndexSnapshot> {
         let app = self.app.upgrade()?;
         self.handles.lua_view(app.read(cx), cx)
     }
 
-    fn hits(&self, cx: &App) -> Option<(String, Vec<lua_language_service::SymbolHit>)> {
+    fn hits(&self, cx: &App) -> Option<(String, Vec<lua_language_subsystem::SymbolHit>)> {
         let app = self.app.upgrade()?;
         self.handles.lua_hits(app.read(cx), cx)
     }
@@ -326,8 +326,8 @@ impl lua_language_service::LuaHost for AppLuaHost {
     }
 }
 
-/// change cpp-language-service 4.2: cpp-index section 的宿主窄缝实现。
-/// **cfg 门控**: 宿主 trait (`cpp_language_service::CppHost`) 随 view
+/// change cpp-language-subsystem 4.2: cpp-index section 的宿主窄缝实现。
+/// **cfg 门控**: 宿主 trait (`cpp_language_subsystem::CppHost`) 随 view
 /// 模块 debug-only——release 无消费方 (section absent in release)。
 #[cfg(debug_assertions)]
 pub struct AppCppHost {
@@ -344,13 +344,13 @@ impl AppCppHost {
 }
 
 #[cfg(debug_assertions)]
-impl cpp_language_service::CppHost for AppCppHost {
-    fn snapshot(&self, cx: &App) -> Option<cpp_language_service::contract::IndexSnapshot> {
+impl cpp_language_subsystem::CppHost for AppCppHost {
+    fn snapshot(&self, cx: &App) -> Option<cpp_language_subsystem::contract::IndexSnapshot> {
         let app = self.app.upgrade()?;
         self.handles.cpp_view(app.read(cx), cx)
     }
 
-    fn hits(&self, cx: &App) -> Option<(String, Vec<cpp_language_service::SymbolHit>)> {
+    fn hits(&self, cx: &App) -> Option<(String, Vec<cpp_language_subsystem::SymbolHit>)> {
         let app = self.app.upgrade()?;
         self.handles.cpp_hits(app.read(cx), cx)
     }
@@ -373,7 +373,7 @@ impl cpp_language_service::CppHost for AppCppHost {
     }
 }
 
-/// change cpp-language-service 5.1: clangd 配置面板的宿主窄缝实现。
+/// change cpp-language-subsystem 5.1: clangd 配置面板的宿主窄缝实现。
 /// **release 级** (无 cfg 门控) — 面板经 service-config 注册表从
 /// View > Settings… 开签, release 也要能建 (service-config design D3)。
 pub struct AppClangdHost {
@@ -388,8 +388,8 @@ impl AppClangdHost {
     }
 }
 
-impl cpp_language_service::ClangdConfigHost for AppClangdHost {
-    fn snapshot(&self, cx: &App) -> Option<cpp_language_service::contract::IndexSnapshot> {
+impl cpp_language_subsystem::ClangdConfigHost for AppClangdHost {
+    fn snapshot(&self, cx: &App) -> Option<cpp_language_subsystem::contract::IndexSnapshot> {
         let app = self.app.upgrade()?;
         self.handles.cpp_view(app.read(cx), cx)
     }
@@ -434,7 +434,7 @@ pub struct ShellParts {
     /// 改名 `asset_view` → `asset_overview`（task 5.3：与镜像字段
     /// 域句柄的资产镜像区分开 —— 那个才是数据）。
     pub asset_overview: Entity<AssetOverview>,
-    /// 书信面板（change add-missive-service task 4.4/5.2）：右槽 tab group
+    /// 书信面板（change add-missive-subsystem task 4.4/5.2）：右槽 tab group
     /// 的第二签，读注入句柄的书信镜像。
     pub missives_panel: Entity<MissivesPanel>,
 }
@@ -442,7 +442,7 @@ pub struct ShellParts {
 /// 在 `TerminalApp::new(window, cx, None)` 内调用。
 ///
 /// DockSkin 的 Rc 由 DockArea 持有（`with_renderer`），此处不保留。
-/// 面板数据源 = `DomainHandles::asset_view` 镜像 (change asset-service 4.4)
+/// 面板数据源 = `DomainHandles::asset_view` 镜像 (change asset-subsystem 4.4)
 /// — 不再注入 `AssetManager`。
 pub fn build(
     weak_app: WeakEntity<TerminalApp>,
@@ -463,7 +463,7 @@ pub fn build(
     let console_surface =
         cx.new(|cx| crate::view::console_surface::ConsoleSurface::new(weak_app.clone(), cx));
     let right = cx.new(|cx| AssetOverview::new(AppAssetHost::new(weak_app.clone(), handles.clone()), cx));
-    // change add-missive-service 5.2: 第二签进同一右槽 tab group（gpui-base
+    // change add-missive-subsystem 5.2: 第二签进同一右槽 tab group（gpui-base
     // `add_panel_inner` 的 first_tab_group → InsertTarget::Tabs）。
     let missives = cx.new(|cx| MissivesPanel::new(AppMissiveHost::new(weak_app.clone(), handles.clone()), cx));
 
@@ -522,7 +522,7 @@ pub fn build(
 #[path = "asset_overview_tests.rs"]
 mod asset_overview_tests;
 
-// 书信面板/右槽 tab group 的 bin 侧集成测试（change add-missive-service
+// 书信面板/右槽 tab group 的 bin 侧集成测试（change add-missive-subsystem
 // 4.4/5.2/5.3）：驱动 TerminalApp + 真实书信服务。
 #[cfg(test)]
 #[path = "missives_tests.rs"]

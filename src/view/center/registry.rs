@@ -23,7 +23,7 @@ use crate::vm::tabs::{Slot, TabKey, TabKind};
 
 use crate::view::center::surface::{BuiltPanel, TabSurface};
 use crate::view::center::OpenObject;
-use asset_service::contract::AssetKind;
+use asset_subsystem::contract::AssetKind;
 
 /// 建面器: 由账本成员键还原面板 (task 3.4 定型: 在 surface 的上下文里
 /// 跑 —— 实体创建走 surface 的 `Context`, 启动期常驻实体从 `TabSurface::boot`
@@ -157,10 +157,10 @@ impl TabRegistry {
 // ---------- 认领谓词 (纯) ----------
 
 /// `File` 族认领 —— **委托 detail-content 的认领门**（决议 #4: 一份知识
-/// 一处收口 —— `rs`/`lua`/`md` 谓词只住 `detail_content::claim_file`，
+/// 一处收口 —— `rs`/`lua`/`md` 谓词只住 `detail_content_subsystem::claim_file`，
 /// 本函数只剩 `File` 种门面）。
 fn claims_file(obj: &OpenObject) -> bool {
-    obj.kind == AssetKind::File && detail_content::claim_file(&obj.path).is_some()
+    obj.kind == AssetKind::File && detail_content_subsystem::claim_file(&obj.path).is_some()
 }
 
 // ---------- 建面器 ----------
@@ -180,22 +180,22 @@ fn build_file(
     cx: &mut gpui_kit::Context<TabSurface>,
 ) -> Option<BuiltPanel> {
     let path = PathBuf::from(&spec.key);
-    let view = detail_content::claim_file(&path)?;
+    let view = detail_content_subsystem::claim_file(&path)?;
     let detail = this
         .handles
         .detail
         .clone()
         .expect("装配期注入 detail 句柄 (spec R2; 两态同注入)");
     match view {
-        detail_content::FileViewKind::Markdown => {
+        detail_content_subsystem::FileViewKind::Markdown => {
             let panel = cx.new(|cx| {
-                detail_content::view::md::MdView::new(path, detail, window, cx)
+                detail_content_subsystem::view::md::MdView::new(path, detail, window, cx)
             });
             Some(built(panel))
         }
-        detail_content::FileViewKind::Text => {
+        detail_content_subsystem::FileViewKind::Text => {
             let panel = cx.new(|cx| {
-                detail_content::view::text::PureTextView::new(path, detail, window, cx)
+                detail_content_subsystem::view::text::PureTextView::new(path, detail, window, cx)
             });
             Some(built(panel))
         }
@@ -234,7 +234,7 @@ fn build_solution_form(
     let panel_entity = cx.new(|cx| {
         // change workspace-view-crate-move 3.2: host 注入 (design D4 —
         // AppWorkspaceHost 一载体两 trait, 落 src/shell)。
-        if spec.key.starts_with(workspace_service::contract::SOLUTION_NODE_PREFIX) {
+        if spec.key.starts_with(workspace_subsystem::contract::SOLUTION_NODE_PREFIX) {
             crate::view::solution_config::SolutionConfigPanel::new_for_solution(
                 spec.key.clone(),
                 host,
@@ -297,7 +297,7 @@ fn build_missive_chain(
         .clone()
         .expect("装配期注入 detail 句柄 (spec R2; 两态同注入)");
     let panel = cx.new(|cx| {
-        detail_content::view::missive::MissiveChainView::new(anchor, detail, window, cx)
+        detail_content_subsystem::view::missive::MissiveChainView::new(anchor, detail, window, cx)
     });
     Some(built(panel))
 }

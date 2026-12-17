@@ -1,5 +1,5 @@
 //! workspace 下每服务一文件的配置约定（change `service-config` D1/D2；
-//! 抽取自 `src/settings/config_file.rs` — 见 change `cpp-language-service`
+//! 抽取自 `src/settings/config_file.rs` — 见 change `cpp-language-subsystem`
 //! design D11: 服务 crate 无法依赖 binary, 故帮助函数住 workspace 共享 crate）。
 //!
 //! **单一写者纪律 (design D5/D6)**: `.balabala.<service>.json` 只由拥有它的

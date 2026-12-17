@@ -1,6 +1,6 @@
 [package]
 name = "logging"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 description = "核心日志组件: 结构化 JSONL 落盘 + ring + 插件 sink (change add-core-logging design D1/D3)"
 

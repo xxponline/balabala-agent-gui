@@ -8,7 +8,7 @@
 //! (asset_overview_tests 同款纪律; 生产侧由 50ms 泵自愈)。
 //!
 //! **无 `TEST_LOCK`**: 状态随实例、镜像随 app — 每测独立 app/bootstrap
-//! (change lua-language-service-bus design D8, 可与其它测试并行)。
+//! (change lua-language-subsystem-bus design D8, 可与其它测试并行)。
 //!
 //! 显式导入, 不用 glob — 防 `gpui_kit::*` 把 `#[test]` 解析到
 //! `gpui_kit::test` (panel_tests 同款教训)。helper 为 term_rate_tests
@@ -23,8 +23,8 @@ use gpui_kit::{AnyWindowHandle, AppContext, Entity, TestAppContext};
 
 use crate::app::TerminalApp;
 use crate::view::debug::panel::DebugSectionPanel;
-use lua_language_service::contract::IndexSnapshot;
-use lua_language_service::IndexPhase;
+use lua_language_subsystem::contract::IndexSnapshot;
+use lua_language_subsystem::IndexPhase;
 
 // ---------- helper (term_rate_tests 同款副本) ----------
 

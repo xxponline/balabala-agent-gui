@@ -6,8 +6,8 @@
 
 use super::*;
 use crate::app::TerminalApp;
-use detail_content::view::md::{MdView, ViewMode};
-use detail_content::view::text::PureTextView;
+use detail_content_subsystem::view::md::{MdView, ViewMode};
+use detail_content_subsystem::view::text::PureTextView;
 use gpui_kit::component::dock::BasePanel;
 use gpui_kit::component::dock::PanelHandle;
 use gpui_kit::test::{TestQueryExt, TestWindowExt};
@@ -53,7 +53,7 @@ fn write_temp_file(tag: &str, ext: &str, content: &str) -> String {
 fn detail_of(
     app: &gpui_kit::Entity<TerminalApp>,
     cx: &mut TestAppContext,
-) -> detail_content::DetailDomain {
+) -> detail_content_subsystem::DetailDomain {
     cx.update(|cx| app.read(cx).domains.detail.clone())
 }
 
@@ -471,7 +471,7 @@ fn rs_file_opens_viewer_non_rs_noop(cx: &mut TestAppContext) {
     let _ = render(handle, cx);
 }
 
-// ---------- change add-lua-language-service 4.1/4.2: .lua 只读 viewer ----------
+// ---------- change add-lua-language-subsystem 4.1/4.2: .lua 只读 viewer ----------
 
 /// 4.1: `.lua` 认领 → 只读签 (标题=文件名, 灌入内容, readonly 双保险,
 /// `language("lua")` 生效 — syntect Lua 语法在场由 gpui-component
@@ -887,7 +887,7 @@ fn chain_viewer_entity(
     cx: &mut TestAppContext,
     app: &gpui_kit::Entity<TerminalApp>,
     key: &str,
-) -> gpui_kit::Entity<detail_content::view::missive::MissiveChainView> {
+) -> gpui_kit::Entity<detail_content_subsystem::view::missive::MissiveChainView> {
     cx.update(|cx| {
         let app = app.read(cx);
         let panel_id = app
@@ -899,7 +899,7 @@ fn chain_viewer_entity(
         wrapped
             .panel()
             .as_any()
-            .downcast_ref::<gpui_kit::Entity<detail_content::view::missive::MissiveChainView>>()
+            .downcast_ref::<gpui_kit::Entity<detail_content_subsystem::view::missive::MissiveChainView>>()
             .expect("inner 是 Entity<MissiveChainView>")
             .clone()
     })
@@ -910,7 +910,7 @@ fn close_chain(
     cx: &mut TestAppContext,
     handle: AnyWindowHandle,
     app: &gpui_kit::Entity<TerminalApp>,
-    chain: gpui_kit::Entity<detail_content::view::missive::MissiveChainView>,
+    chain: gpui_kit::Entity<detail_content_subsystem::view::missive::MissiveChainView>,
 ) {
     cx.update_window(handle, |_, window, cx| {
         let area = app.read(cx).dock_area.clone();
@@ -993,7 +993,7 @@ fn closed_chain_tab_can_be_reopened(cx: &mut TestAppContext) {
                 .snapshot()
                 .map(|s| {
                     !s.entries
-                        .contains_key(&detail_content::ObjectKey::Missive(7))
+                        .contains_key(&detail_content_subsystem::ObjectKey::Missive(7))
                 })
                 .unwrap_or(true)
         },

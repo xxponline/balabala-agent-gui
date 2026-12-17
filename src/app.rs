@@ -11,13 +11,13 @@ use gpui_kit::base::dock::PanelId;
 use gpui_kit::component::dock::{DockArea, DockPlacement};
 use gpui_kit::*;
 
-use agent_service::contract::{
+use agent_subsystem::contract::{
     LaunchTrust, SessionId,
 };
 // change solution-service 2.3/5.2: 打开链路 load + create 均走服务 ask (design D8)
 // solution-overview 2.5/3.x: create 经 `solution.action` 单点 (design D6),
 // 回执按 action_id 路由 (design D7)
-use workspace_service::contract::{
+use workspace_subsystem::contract::{
     ACTION_CONFIGURE as SOL_ACTION_CONFIGURE, ACTION_CREATE as SOL_ACTION_CREATE,
     ConfigureReq as SolConfigureReq, CreateReq as SolCreateReq, ProjectTree,
 };
@@ -26,17 +26,17 @@ use crate::project_model::{self};
 use crate::view::center::{OpenObject, active_center_panel_id};
 use crate::vm::CtrlOp;
 use crate::view::shell;
-use workspace_service::view::{WorkspaceOverviewEvent, WorkspaceOverviewPanel};
+use workspace_subsystem::view::{WorkspaceOverviewEvent, WorkspaceOverviewPanel};
 use crate::vm::theme_pref::ThemePreference;
 use crate::launcher::history::{History, push_mru};
-use asset_service::view::AssetOverview;
-use missive_service::panel::MissivesPanel;
+use asset_subsystem::view::AssetOverview;
+use missive_subsystem::panel::MissivesPanel;
 use pi_shell_rs::gpui_agent::terminal::{Event as TerminalEvent, GPUIAgentTerminal};
 
 // Tab 在 Terminal context 下的转发动作: gpui-base 的 Root 全局绑定
 // `tab` → 焦点遍历会吞掉 Tab (原始 key event 不再派发), 更深的
 // Terminal context 绑定胜出 (design D5, spike 已验证)。
-use detail_content::view::md::ToggleMdView;
+use detail_content_subsystem::view::md::ToggleMdView;
 
 /// 窗口内应用菜单栏 (spec: Application menu bar is always present — 非原生
 /// 平台渲染在 dock 之上) 的定高, 单位 px。
@@ -45,7 +45,7 @@ use detail_content::view::md::ToggleMdView;
 /// 又叠 `.py_0p5()` (design D5 Open Question — 真机目视后可调)。
 pub const MENU_BAR_HEIGHT: f32 = 28.;
 
-/// View > Assets（change add-missive-service 5.3）：打开右槽并选资产签；
+/// View > Assets（change add-missive-subsystem 5.3）：打开右槽并选资产签；
 /// dock 已关时先重开（dock-layout spec: in-session reopen）。
 #[derive(Clone, PartialEq, gpui_kit::Action)]
 #[action(namespace = app_menu, no_json)]
@@ -99,9 +99,9 @@ pub struct TerminalApp {
     /// workspace-overview 面板实体 (D2; notify 转发目标 — spike §10.5)
     pub workspace_overview: Entity<WorkspaceOverviewPanel>,
     /// 资产树面板实体 `asset-overview` (原右槽文件树, right-dock-file-tree;
-    /// notify 转发名单成员) —— change asset-service 5.1/5.3 改名
+    /// notify 转发名单成员) —— change asset-subsystem 5.1/5.3 改名
     pub asset_overview: Entity<AssetOverview>,
-    /// 书信面板实体（change add-missive-service 4.4/5.2；右槽第二签，
+    /// 书信面板实体（change add-missive-subsystem 4.4/5.2；右槽第二签，
     /// notify 转发名单成员）。
     pub missives_panel: Entity<MissivesPanel>,
     /// 服务总线接入 (service-management-framework 6.1): GUI = 拉模式参与
@@ -112,7 +112,7 @@ pub struct TerminalApp {
     /// change asset-kameo-actor-pilot (design D6): asset 域 wake 前台任务
     /// (版本翻转才 notify 面板; drop 即停)。
     _asset_wake: Task<()>,
-    /// change detail-content-file-service D11: 开签口排水泵（队列 → open_tab）。
+    /// change detail-content-file-subsystem D11: 开签口排水泵（队列 → open_tab）。
     _detail_wake: Task<()>,
     /// change workspace-kameo-migration (design D8): workspace 域 wake
     /// 前台任务 (版本号两道门驱动本域面板重绘)。
@@ -225,7 +225,7 @@ fn platform_binding(
 
 /// asset 域 wake 查检间隔 (design D6 初值; 相位 ≤ 一个查检间隔, 验收后调参)。
 pub(crate) const ASSET_WAKE_INTERVAL_MS: u64 = 16;
-/// detail 开签口排水拍 (change detail-content-file-service D11: VM 线程
+/// detail 开签口排水拍 (change detail-content-file-subsystem D11: VM 线程
 /// 入队 → 本泵出队开签; 50ms 与主泵同拍)。
 pub(crate) const DETAIL_WAKE_INTERVAL_MS: u64 = 50;
 
@@ -256,7 +256,7 @@ pub(crate) const NOTICE_WAKE_INTERVAL_MS: u64 = 50;
 /// 身份键是 `name`, fixture 的 name 由根末段推导（同 loader）。
 #[cfg(test)]
 pub(crate) fn sol_node_id(p: &std::path::Path) -> String {
-    workspace_service::solution_node_id(
+    workspace_subsystem::solution_node_id(
         p.file_name()
             .map(|s| s.to_string_lossy().into_owned())
             .as_deref()
@@ -455,7 +455,7 @@ impl TerminalApp {
                     // 效果消息: 失败点名回显 → dialog 通知框 (retire-notice-merge-dialog D1)
                     for effect in asset.take_effects() {
                         match effect {
-                            asset_service::vm::VmEffect::Notice(text) => {
+                            asset_subsystem::vm::VmEffect::Notice(text) => {
                                 // 转发口 (kameo tell 线程安全) + 根重绘。
                                 let _ = this.update(cx, |app, cx| {
                                     app.domains.notify_dialog(None, text);
@@ -474,7 +474,7 @@ impl TerminalApp {
                 }
             })
         };
-        // ---- change detail-content-file-service D11: 开签口排水泵 ----
+        // ---- change detail-content-file-subsystem D11: 开签口排水泵 ----
         // VM actor 线程无 window —— 只入队 (QueueOpener); 本泵每拍出队走
         // `open_tab`（开签唯一实现: 新签 align 建面 / 既有签 select+回焦,
         // 账本语义不旁路）。定时器走 gpui 前台执行器 (asset wake 同款)。
@@ -562,7 +562,7 @@ impl TerminalApp {
                         .await;
                     for effect in lua.take_effects() {
                         match effect {
-                            lua_language_service::vm::LuaEffect::Notice(text) => {
+                            lua_language_subsystem::vm::LuaEffect::Notice(text) => {
                                 let _ = this.update(cx, |app, cx| {
                                     app.domains.notify_dialog(None, text);
                                     cx.notify();
@@ -585,7 +585,7 @@ impl TerminalApp {
                         .await;
                     for effect in cpp.take_effects() {
                         match effect {
-                            cpp_language_service::vm::CppEffect::Notice(text) => {
+                            cpp_language_subsystem::vm::CppEffect::Notice(text) => {
                                 let _ = this.update(cx, |app, cx| {
                                     app.domains.notify_dialog(None, text);
                                     cx.notify();
@@ -612,10 +612,10 @@ impl TerminalApp {
                         .await;
                     for effect in dialog.take_effects() {
                         match effect {
-                            dialog::Effect::Open { id, spec } => {
+                            dialog_subsystem::Effect::Open { id, spec } => {
                                 let _ = view.update(cx, |v, cx| v.open(id, spec, cx));
                             }
-                            dialog::Effect::Close { id } => {
+                            dialog_subsystem::Effect::Close { id } => {
                                 let _ = view.update(cx, |v, cx| v.close(id, cx));
                             }
                         }
@@ -639,10 +639,10 @@ impl TerminalApp {
                         .await;
                     for effect in notice.take_effects() {
                         match effect {
-                            notice::Effect::Show { id, spec } => {
+                            notice_subsystem::Effect::Show { id, spec } => {
                                 let _ = view.update(cx, |v, cx| v.show(id, spec, cx));
                             }
-                            notice::Effect::Close { id } => {
+                            notice_subsystem::Effect::Close { id } => {
                                 let _ = view.update(cx, |v, cx| v.close(id, cx));
                             }
                         }
@@ -711,7 +711,7 @@ impl TerminalApp {
         // 先填充, 菜单后构建一次 — 与 debug 同序; **release 也走** (机制
         // 非 debug 专属)。生产零内置面板 (design D6), 探针仅 cfg(test)。
         crate::view::settings::register_builtin();
-        // change cpp-language-service 5.2: 首个真实注册者 — clangd 配置
+        // change cpp-language-subsystem 5.2: 首个真实注册者 — clangd 配置
         // 面板进 service-config 注册表 (release 级, design D1/D8) →
         // View > Settings… 可开; 注册在菜单构建前 (design D11 同序)。
         crate::view::settings::register(crate::view::settings::ConfigPanel {
@@ -719,7 +719,7 @@ impl TerminalApp {
             title: "C++ (clangd)",
             factory: |_, cx, app, handles| {
                 cx.new(|cx| {
-                    cpp_language_service::ClangdConfigView::new(
+                    cpp_language_subsystem::ClangdConfigView::new(
                         cx,
                         crate::view::shell::AppClangdHost::new(app, handles.clone()),
                     )
@@ -796,7 +796,7 @@ impl TerminalApp {
     /// `trust` = 入口选定的启动口径（change `agent-launch-trust-menu` D4）。
     pub fn create_agent(
         &mut self,
-        location: agent_service::contract::SessionLocation,
+        location: agent_subsystem::contract::SessionLocation,
         trust: LaunchTrust,
         cx: &mut Context<Self>,
     ) {
@@ -826,10 +826,10 @@ impl TerminalApp {
     /// - `Some(true)` idle → `false`：零打扰；
     /// - `Some(false)` 忙 / `None` 不可答 → `true`：**保守**弹框。
     pub(crate) fn needs_interrupt_confirm(
-        status: Option<agent_service::contract::SessionStatus>,
+        status: Option<agent_subsystem::contract::SessionStatus>,
         idle: Option<bool>,
     ) -> bool {
-        use agent_service::contract::SessionStatus;
+        use agent_subsystem::contract::SessionStatus;
         match status {
             None | Some(SessionStatus::Exited) => false,
             Some(_) => idle != Some(true),
@@ -1106,15 +1106,15 @@ impl TerminalApp {
     fn on_workspace_effects(&mut self, cx: &mut Context<Self>) {
         for effect in self.domains.workspace.take_effects() {
             match effect {
-                workspace_service::vm::VmEffect::Notice(action, text) => {
+                workspace_subsystem::vm::VmEffect::Notice(action, text) => {
                     // 转发 dialog 通知框 —— 路由判归属 + `[notice]` 日志镜像
                     // 都收口在转发口 (retire-notice-merge-dialog D1/D2)。
                     self.domains.notify_dialog(action.as_deref(), text);
                 }
-                workspace_service::vm::VmEffect::OpenLanded(path) => {
+                workspace_subsystem::vm::VmEffect::OpenLanded(path) => {
                     self.on_open_landed(path, cx);
                 }
-                workspace_service::vm::VmEffect::Fatal(msg) => {
+                workspace_subsystem::vm::VmEffect::Fatal(msg) => {
                     // 测试构建 surface_fatal = no-op, 观测面走 open_failure
                     // (VM 快照) 与本延后位。
                     self.open_fatal = Some(msg);
@@ -1147,7 +1147,7 @@ impl TerminalApp {
         // 门的唯一消费点就是本 invoke, 键在边界从快照现算 (canon 是 IO,
         // 住 shell; D26 事件边界先规范后入参语义不变)。判决本体 =
         // 纯函数 `worktree_gate` (零 IO, 三面覆盖测试随迁域 crate)。
-        if action_id == workspace_service::ACTION_DELETE_WORKTREE {
+        if action_id == workspace_subsystem::ACTION_DELETE_WORKTREE {
             let wt_canon = crate::host::canonicalize_or_self(std::path::Path::new(node));
             let reason = {
                 let snap = self.domains.workspace_of(Some(cx));
@@ -1163,7 +1163,7 @@ impl TerminalApp {
                     .as_ref()
                     .map(crate::vm::Domains::gate_sessions_of)
                     .unwrap_or_default();
-                workspace_service::vm::worktree_gate(&wt_canon, &projects, &sessions)
+                workspace_subsystem::vm::worktree_gate(&wt_canon, &projects, &sessions)
                     .map(|(owner, busy)| format!("{owner} 下有 agent 会话 ({busy})"))
             };
             if let Some(reason) = reason {
@@ -1176,11 +1176,11 @@ impl TerminalApp {
         }
         // typed args 分派留契约 (D6): create-worktree → 默认名 (OQ2 表单
         // 未就绪的过渡), configure → 开关反值, 其余动作无 args。
-        let args = workspace_service::action_args(action_id, node, checked);
+        let args = workspace_subsystem::action_args(action_id, node, checked);
         // change workspace-kameo-migration (D3): 动作经 VM 命令 (VM 内 ask
         // 服务, 嵌入式回执)。
         let ok = self.domains.workspace.op(
-            workspace_service::ActionInvoke {
+            workspace_subsystem::ActionInvoke {
                 node: Some(node.to_string()),
                 action_id: action_id.to_string(),
                 args,
@@ -1221,9 +1221,9 @@ impl TerminalApp {
             return;
         }
         let dup = self.domains.tree_view(Some(cx), ).is_some_and(|t| {
-            workspace_service::create_is_noop(&t.solutions, &name)
+            workspace_subsystem::create_is_noop(&t.solutions, &name)
                 || paths.iter().any(|p| {
-                    workspace_service::path_taken(&t.solutions, p)
+                    workspace_subsystem::path_taken(&t.solutions, p)
                         || t.tree().projects.iter().any(|proj| proj.root == *p)
                 })
         });
@@ -1232,10 +1232,10 @@ impl TerminalApp {
         }
         // 写入口单点 (design D6): create 也经 VM 命令 (D3 台账蒸发)。
         let ok = self.domains.workspace.op(
-            workspace_service::ActionInvoke {
+            workspace_subsystem::ActionInvoke {
                 node: None,
                 action_id: SOL_ACTION_CREATE.to_string(),
-                args: Some(contracts::payload::Payload::new(SolCreateReq {
+                args: Some(shared_vocab::payload::Payload::new(SolCreateReq {
                     name,
                     paths,
                     register_to_asset_manager: Some(register_to_asset_manager),
@@ -1291,7 +1291,7 @@ impl TerminalApp {
                 .and_then(|t| {
                     t.solutions
                         .iter()
-                        .find(|i| workspace_service::solution_node_id(i.name()) == node)
+                        .find(|i| workspace_subsystem::solution_node_id(i.name()) == node)
                         .map(|i| i.paths().to_vec())
                 })
                 .unwrap_or_default();
@@ -1309,7 +1309,7 @@ impl TerminalApp {
                 .as_ref()
                 .map(crate::vm::Domains::gate_sessions_of)
                 .unwrap_or_default();
-            workspace_service::vm::removal_gate(&removed, &projects, &sessions)
+            workspace_subsystem::vm::removal_gate(&removed, &projects, &sessions)
                 .map(|(proj, busy)| format!("{proj} 下有 agent 会话 ({busy})"))
         };
         if let Some(reason) = reason {
@@ -1320,10 +1320,10 @@ impl TerminalApp {
             return; // 不发 invoke: 拒绝的提交什么也不改
         }
         let ok = self.domains.workspace.op(
-            workspace_service::ActionInvoke {
+            workspace_subsystem::ActionInvoke {
                 node: Some(node),
                 action_id: SOL_ACTION_CONFIGURE.to_string(),
-                args: Some(contracts::payload::Payload::new(SolConfigureReq {
+                args: Some(shared_vocab::payload::Payload::new(SolConfigureReq {
                     register_to_asset_manager: Some(register_to_asset_manager),
                     git_enabled: Some(git_enabled),
                     paths: Some(paths),
@@ -1379,7 +1379,7 @@ impl TerminalApp {
             .and_then(|t| {
                 t.solutions
                     .iter()
-                    .find(|i| workspace_service::solution_node_id(i.name()) == node)
+                    .find(|i| workspace_subsystem::solution_node_id(i.name()) == node)
                     .map(|i| i.paths().to_vec())
             })
             .unwrap_or_default();
@@ -1414,12 +1414,12 @@ impl TerminalApp {
         }
         // ---- Project → 纯结构 DTO（design D3 修订：只做字段映射，
         // 不读文件、不带 filters —— 过滤集由服务每次枚举现场供给）----
-        let projects: Vec<asset_service::contract::ProjectRegistration> = handoff
+        let projects: Vec<asset_subsystem::contract::ProjectRegistration> = handoff
             .projects
             .iter()
             .map(|d| project_model::Project::from_desc(d).to_registration())
             .collect();
-        let reg = asset_service::contract::AssetRegistration {
+        let reg = asset_subsystem::contract::AssetRegistration {
             workspace_dir: path.clone(),
             projects,
         };
@@ -1475,7 +1475,7 @@ impl TerminalApp {
     pub fn submit_missive_op(
         &mut self,
         cx: &mut Context<Self>,
-        op: missive_service::ops::ParsedRequest,
+        op: missive_subsystem::ops::ParsedRequest,
     ) -> bool {
         self.domains.submit_missive_op(Some(cx), op)
     }
@@ -1775,7 +1775,7 @@ impl TerminalApp {
     /// 实现不旁路；defer + with_window 取窗 —— close_tab 同款租约纪律）。
     fn enqueue_detail_opens(
         &mut self,
-        pending: Vec<(std::path::PathBuf, detail_content::FileViewKind)>,
+        pending: Vec<(std::path::PathBuf, detail_content_subsystem::FileViewKind)>,
         cx: &mut Context<Self>,
     ) {
         for (path, _view) in pending {
@@ -1880,7 +1880,7 @@ impl TerminalApp {
             }
             WorkspaceOverviewEvent::CloseAgent(id) => self.close_agent(id, cx),
             WorkspaceOverviewEvent::RenameAgent(id) => {
-                // 重命名请求 → sessions 域转 agent-service `BeginRename`
+                // 重命名请求 → sessions 域转 agent-subsystem `BeginRename`
                 // （弹框与回执全在服务侧，app 只发一次 tell）。
                 if !self.domains.sessions.rename_prompt(id) {
                     log::warn!("重命名发起失败: sessions 域信箱不可达");
@@ -2005,7 +2005,7 @@ impl TerminalApp {
         }));
     }
 
-    /// 服务总线泵 + 投影/帧/回执消费 (change agent-service 3.1/3.2:
+    /// 服务总线泵 + 投影/帧/回执消费 (change agent-subsystem 3.1/3.2:
     /// Listener poll 并入本 50ms 泵, 无回调无跨线程合同 — D9)。
     /// 返回是否有新件 (design D5: burst 据此"取到帧即停"; 主循环忽略)。
     /// `pub(crate)`: 测试模块驱动泵 (property 侧 select 成功回执 → 切 console)。
@@ -2082,7 +2082,7 @@ impl TerminalApp {
         // task 3.6 (D7): 队列消费改状态差集 - attached 集非破坏读,
         // mounting 位防异步窗口重 kick; 组件落位后 finish_mount 销账。
         let wants = self.domains.wants_mount();
-        let mut attaches: Vec<(agent_service::contract::SessionId, _)> = Vec::new();
+        let mut attaches: Vec<(agent_subsystem::contract::SessionId, _)> = Vec::new();
         self.console_surface.update(cx, |cs, _| {
             for (id, ok) in wants {
                 if cs.mounting.insert(id) {
@@ -2179,7 +2179,7 @@ impl TerminalApp {
     /// 不 canon)。查不到 → `None` (调用方不注入锚点 = 回退进程 cwd,
     /// 即今日行为), 不阻断挂载。
     fn project_root_of(
-        view: &agent_service::contract::SessionView,
+        view: &agent_subsystem::contract::SessionView,
         id: SessionId,
     ) -> Option<PathBuf> {
         view.sessions
@@ -2196,7 +2196,7 @@ impl TerminalApp {
     fn mount_attached(
         &mut self,
         id: SessionId,
-        ok: agent_service::contract::AttachOk,
+        ok: agent_subsystem::contract::AttachOk,
         probe: serde_json::Value,
         dock: Entity<DockArea>,
         container: Entity<crate::view::console_surface::ConsoleSurface>,
@@ -2340,7 +2340,7 @@ impl TerminalApp {
 }
 
 // change workspace-kameo-migration (D2): `probe_open`/`OpenProbe`/
-// `OpenOutcome` 随 probe+load 合一迁服务侧 (`workspace_service::service::
+// `OpenOutcome` 随 probe+load 合一迁服务侧 (`workspace_subsystem::service::
 // open_core`) —— shell 不再探测。
 
 /// 致命打开失败: 错误框 + 退出 (spec: … error dialog … and exit)。
@@ -2448,15 +2448,15 @@ pub(crate) mod tests {
     /// 即今日行为)。
     #[test]
     fn project_root_of_scopes_by_session_id() {
-        use agent_service::contract::{SessionInfo, SessionStatus, SessionView};
-        use agent_service::contract::SessionId;
+        use agent_subsystem::contract::{SessionInfo, SessionStatus, SessionView};
+        use agent_subsystem::contract::SessionId;
         let view = SessionView {
             sessions: vec![
                 SessionInfo {
                     id: SessionId(1),
                     name: "foo/pi-1".into(),
                     display_name: None,
-                    location: agent_service::contract::SessionLocation::from_working_dir(
+                    location: agent_subsystem::contract::SessionLocation::from_working_dir(
                         PathBuf::from("/a/b/../b/"),
                     ),
                     status: SessionStatus::Running,
@@ -2466,7 +2466,7 @@ pub(crate) mod tests {
                     id: SessionId(2),
                     name: "bar/pi-1".into(),
                     display_name: None,
-                    location: agent_service::contract::SessionLocation::from_working_dir(
+                    location: agent_subsystem::contract::SessionLocation::from_working_dir(
                         PathBuf::from("/other"),
                     ),
                     status: SessionStatus::Exited,
@@ -2502,7 +2502,7 @@ pub(crate) mod tests {
         let path = std::env::temp_dir().join(format!("bw-test-{tag}-{}", std::process::id()));
         let full = path.to_string_lossy().to_string();
         // 项目树经服务镜像注入 (5.4: 视图读镜像, 无本地副本 — 测试缝直写)
-        use workspace_service::{ProjectDesc, TreeSnapshot};
+        use workspace_subsystem::{ProjectDesc, TreeSnapshot};
         let desc = ProjectDesc {
             name: path
                 .file_name()
@@ -2513,14 +2513,14 @@ pub(crate) mod tests {
         };
         app.domains.set_tree_view_for_test(TreeSnapshot {
             solutions: std::sync::Arc::from(vec![]),
-            hierarchy: std::sync::Arc::from(vec![workspace_service::SolutionNode {
-                item: workspace_service::SolutionItem::Simple {
+            hierarchy: std::sync::Arc::from(vec![workspace_subsystem::SolutionNode {
+                item: workspace_subsystem::SolutionItem::Simple {
                     name: (path.clone()).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
                     paths: vec![path.clone()],
                     register_to_asset_manager: true,
                     git_enabled: false,
                 },
-                projects: std::sync::Arc::from(vec![workspace_service::ProjectNode {
+                projects: std::sync::Arc::from(vec![workspace_subsystem::ProjectNode {
                     desc,
                     worktrees: std::sync::Arc::from([]),
                     actions: std::sync::Arc::from([]),
@@ -2565,7 +2565,7 @@ pub(crate) mod tests {
         fn mutate_and_sync(
             cx: &mut TestAppContext,
             app_entity: &gpui_kit::Entity<crate::app::TerminalApp>,
-            f: impl FnOnce(&mut workspace_service::SolutionNode),
+            f: impl FnOnce(&mut workspace_subsystem::SolutionNode),
         ) {
             app_entity.update(cx, |app, cx| {
                 let mut snap = app.domains.tree_view(None, ).unwrap().clone();
@@ -2597,13 +2597,13 @@ pub(crate) mod tests {
 
         // A. 只改描述符 — 交树投影不变 ⇒ 不得重枚举
         mutate_and_sync(cx, &app_entity, |n| {
-            n.actions = std::sync::Arc::from(vec![workspace_service::ActionDesc {
+            n.actions = std::sync::Arc::from(vec![workspace_subsystem::ActionDesc {
                 // change solution-config-panel 5.1: 退役 id → 新的 view-
                 // executed 配置入口 (只钉"描述符变化"这一面, id 随声明面走)
-                id: workspace_service::ACTION_CONFIGURE_OPEN.into(),
+                id: workspace_subsystem::ACTION_CONFIGURE_OPEN.into(),
                 label: "配置…".into(),
                 checked: None,
-                execution: workspace_service::ExecutedBy::View,
+                execution: workspace_subsystem::ExecutedBy::View,
                 children: std::sync::Arc::from([]),
             }]);
         });
@@ -2832,13 +2832,13 @@ pub(crate) mod tests {
         // 可见性的探针换成 **agent 行**自身的锚点 (spec: Project row collapse
         // toggle hides agent rows)。
         app_entity.update(cx, |app, cx| {
-            use agent_service::contract::{SessionId, SessionInfo, SessionStatus, SessionView};
+            use agent_subsystem::contract::{SessionId, SessionInfo, SessionStatus, SessionView};
             app.domains.set_sessions_view_for_test(SessionView {
                 sessions: std::sync::Arc::from(vec![SessionInfo {
                     id: SessionId(7),
                     name: "row-click/pi-1".to_string(),
                     display_name: None,
-                    location: agent_service::contract::SessionLocation::from_working_dir(
+                    location: agent_subsystem::contract::SessionLocation::from_working_dir(
                         PathBuf::from(&path),
                     ),
                     status: SessionStatus::Running,
@@ -2913,7 +2913,7 @@ pub(crate) mod tests {
 
     use crate::project_model::{self};
     use crate::launcher::history::History;
-    use asset_service::contract::{AssetKind, AssetState, project_id};
+    use asset_subsystem::contract::{AssetKind, AssetState, project_id};
 
     /// hermetic 临时目录 (进程 + 纳秒隔离)。
     /// 等资产镜像满足条件（总线异步落地 ⇒ 取代旧 `AssetManager` 的同步
@@ -2942,7 +2942,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// 资产视图：读**服务推来的镜像**（change asset-service 4.5 ——
+    /// 资产视图：读**服务推来的镜像**（change asset-subsystem 4.5 ——
     /// `AssetManager` 已退役，无镜像按空态）。
     fn asset_state(app: &crate::app::TerminalApp) -> AssetState {
         app.domains
@@ -2951,7 +2951,7 @@ pub(crate) mod tests {
             .unwrap_or(AssetState::Empty)
     }
 
-    /// 测试内同步驱动 workspace-service 的异步 git 出口 —— `spawn_blocking`
+    /// 测试内同步驱动 workspace-subsystem 的异步 git 出口 —— `spawn_blocking`
     /// 需要 tokio 上下文（change solution-git-offload：同步 git 已模块
     /// 私有, 测试 setup 一律走异步出口 + 本 executor）。
     fn block_on_git<F: std::future::Future>(fut: F) -> F::Output {
@@ -3204,7 +3204,7 @@ pub(crate) mod tests {
     /// attach；本测以实体身份 + 零 pi 往返两面钉死）。
     #[gpui_kit::test]
     fn embed_switch_keeps_resident_components(cx: &mut TestAppContext) {
-        use agent_service::contract::SessionId;
+        use agent_subsystem::contract::SessionId;
         use gpui_kit::base::dock::PanelId;
         use std::time::Duration;
 
@@ -3423,7 +3423,7 @@ pub(crate) mod tests {
     /// 时内容已最新。
     #[gpui_kit::test]
     fn embed_background_component_keeps_reducing(cx: &mut TestAppContext) {
-        use agent_service::contract::SessionId;
+        use agent_subsystem::contract::SessionId;
         use std::time::Duration;
 
         cx.update(gpui_kit::init);
@@ -5068,7 +5068,7 @@ pub(crate) mod tests {
             let app = app_entity.read(cx);
             let t = app.domains.tree_view(None, ).unwrap();
             match &t.solutions[0] {
-                workspace_service::SolutionItem::Simple {
+                workspace_subsystem::SolutionItem::Simple {
                     register_to_asset_manager,
                     git_enabled,
                     ..
@@ -5237,17 +5237,17 @@ pub(crate) mod tests {
     fn project_row_menu_entries_launch_sessions_with_chosen_trust(
         cx: &mut TestAppContext,
     ) {
-        use agent_service::contract::LaunchTrust;
+        use agent_subsystem::contract::LaunchTrust;
         use gpui_kit::Role;
         use gpui_kit::test::{TestQueryExt, TestWindowExt};
-        use workspace_service::contract::project_actions;
+        use workspace_subsystem::contract::project_actions;
 
         let (handle, app_entity) = open_app(cx, fresh_history_path(), None);
         let root = PathBuf::from(app_entity.update(cx, |app, _cx| {
             inject_test_workspace(app, "menu-trust")
         }));
         let root_str = root.to_string_lossy().into_owned();
-        // 显示名 = 容器目录末段 (agent-service 命名语义, spec: Per-container
+        // 显示名 = 容器目录末段 (agent-subsystem 命名语义, spec: Per-container
         // session naming)
         let proj = root.file_name().unwrap().to_string_lossy().into_owned();
 
@@ -5348,7 +5348,7 @@ pub(crate) mod tests {
     /// root 互不覆盖 —— 上游 argv 面另由 `bridge_injection` 取证。
     #[gpui_kit::test]
     fn create_path_records_launch_trust_per_session(cx: &mut TestAppContext) {
-        use agent_service::contract::LaunchTrust;
+        use agent_subsystem::contract::LaunchTrust;
 
         let (_handle, app_entity) = open_app(cx, fresh_history_path(), None);
         app_entity.update(cx, |app, _cx| {
@@ -5391,10 +5391,10 @@ pub(crate) mod tests {
             // change workspace-kameo-migration (D3): 动作经 VM 命令 (VM 内
             // ask 服务, 嵌入式回执) —— label 只进文案的语义不变。
             let ok = app.domains.workspace.op(
-                workspace_service::ActionInvoke {
+                workspace_subsystem::ActionInvoke {
                     node: None,
                     action_id: SOL_ACTION_CREATE.to_string(),
-                    args: Some(contracts::payload::Payload::new(SolCreateReq {
+                    args: Some(shared_vocab::payload::Payload::new(SolCreateReq {
                         name: path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
                         paths: vec![path],
                         register_to_asset_manager: None,
@@ -5450,10 +5450,10 @@ pub(crate) mod tests {
             // change workspace-kameo-migration (D3): 动作经 VM 命令 (VM 内
             // ask 服务, 嵌入式回执) —— label 只进文案的语义不变。
             let ok = app.domains.workspace.op(
-                workspace_service::ActionInvoke {
+                workspace_subsystem::ActionInvoke {
                     node: None,
                     action_id: SOL_ACTION_CREATE.to_string(),
-                    args: Some(contracts::payload::Payload::new(SolCreateReq {
+                    args: Some(shared_vocab::payload::Payload::new(SolCreateReq {
                         name: (target).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
                         paths: vec![target],
                         register_to_asset_manager: None,
@@ -5530,15 +5530,15 @@ pub(crate) mod tests {
             //  就是一个合法 solution 的 project)。
             let mut snap = app.domains.tree_view(None, ).unwrap().clone();
             let mut hierarchy = snap.hierarchy.to_vec();
-            hierarchy.push(workspace_service::SolutionNode {
-                item: workspace_service::SolutionItem::Simple {
+            hierarchy.push(workspace_subsystem::SolutionNode {
+                item: workspace_subsystem::SolutionItem::Simple {
                     name: (external.clone()).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
                     paths: vec![external.clone()],
                     register_to_asset_manager: true,
                     git_enabled: false,
                 },
-                projects: std::sync::Arc::from(vec![workspace_service::ProjectNode {
-                    desc: workspace_service::ProjectDesc {
+                projects: std::sync::Arc::from(vec![workspace_subsystem::ProjectNode {
+                    desc: workspace_subsystem::ProjectDesc {
                         name: "external-project".into(),
                         root: external.clone(),
                         is_git: false,
@@ -5560,12 +5560,12 @@ pub(crate) mod tests {
                 (
                     ws_path,
                     "recorder".into(),
-                    agent_service::contract::SessionStatus::Running,
+                    agent_subsystem::contract::SessionStatus::Running,
                 ),
                 (
                     external.clone(),
                     "recorder".into(),
-                    agent_service::contract::SessionStatus::Running,
+                    agent_subsystem::contract::SessionStatus::Running,
                 ),
             ],
             None,
@@ -5618,7 +5618,7 @@ pub(crate) mod tests {
             vec![(
                 ws_path,
                 "recorder".into(),
-                agent_service::contract::SessionStatus::Running,
+                agent_subsystem::contract::SessionStatus::Running,
             )],
             Some(0),
         );
@@ -6097,7 +6097,7 @@ pub(crate) mod tests {
         let proj = ws.join("my proj");
         fs::create_dir_all(&proj).unwrap();
         let git = |args: &[&str]| {
-            block_on_git(workspace_service::git::run_ok_async(args, &proj))
+            block_on_git(workspace_subsystem::git::run_ok_async(args, &proj))
                 .unwrap_or_else(|e| panic!("git {args:?}: {e}"))
         };
         git(&["init", "-q"]);
@@ -6124,7 +6124,7 @@ pub(crate) mod tests {
                 .projects[0]
                 .actions
                 .iter()
-                .find(|a| a.id == workspace_service::ACTION_CREATE_WORKTREE)
+                .find(|a| a.id == workspace_subsystem::ACTION_CREATE_WORKTREE)
                 .expect("create 动作已声明")
                 .label
                 .clone()
@@ -6218,7 +6218,7 @@ pub(crate) mod tests {
         let proj = ws.join("sub proj");
         fs::create_dir_all(&proj).unwrap();
         let git = |args: &[&str]| {
-            block_on_git(workspace_service::git::run_ok_async(args, &proj))
+            block_on_git(workspace_subsystem::git::run_ok_async(args, &proj))
                 .unwrap_or_else(|e| panic!("git {args:?}: {e}"))
         };
         git(&["init", "-q"]);
@@ -6231,7 +6231,7 @@ pub(crate) mod tests {
         // 拒为 no-op, 全程零副作用）
         let wt_parent = ws.join(".balabala.worktrees");
         fs::create_dir_all(&wt_parent).unwrap();
-        block_on_git(workspace_service::git::worktree::add_async(
+        block_on_git(workspace_subsystem::git::worktree::add_async(
             &proj, &wt_parent, "feat",
         ))
         .expect("worktree 注册");
@@ -6253,7 +6253,7 @@ pub(crate) mod tests {
             let desc = snap.hierarchy[0].projects[0]
                 .actions
                 .iter()
-                .find(|a| a.id == workspace_service::ACTION_SYNC_PROJECT_FROM_WORKTREE)
+                .find(|a| a.id == workspace_subsystem::ACTION_SYNC_PROJECT_FROM_WORKTREE)
                 .expect("sync 父描述符已声明");
             assert_eq!(desc.children.len(), 1, "每 worktree 一条 child");
             (
@@ -6334,7 +6334,7 @@ pub(crate) mod tests {
             let root = ws.join(name);
             fs::create_dir_all(&root).unwrap();
             let g = |args: &[&str]| {
-                block_on_git(workspace_service::git::run_ok_async(args, &root))
+                block_on_git(workspace_subsystem::git::run_ok_async(args, &root))
                     .unwrap_or_else(|e| panic!("git {args:?}: {e}"))
             };
             g(&["init", "-q"]);
@@ -6355,7 +6355,7 @@ pub(crate) mod tests {
         let b = git_proj(&ws, "proj-b");
         let wt_parent = ws.join(".balabala.worktrees");
         fs::create_dir_all(&wt_parent).unwrap();
-        block_on_git(workspace_service::git::worktree::add_async(
+        block_on_git(workspace_subsystem::git::worktree::add_async(
             &a, &wt_parent, "feat",
         ))
         .expect("wt 注册");
@@ -6374,7 +6374,7 @@ pub(crate) mod tests {
         cx.run_until_parked();
 
         let key =
-            |p: &std::path::Path| workspace_service::contract::badge_key(&p.display().to_string());
+            |p: &std::path::Path| workspace_subsystem::contract::badge_key(&p.display().to_string());
         let (a_key, b_key, wt_key) = (key(&a), key(&b), key(&wt));
 
         // 初始: 三行皆 unknown, 无 clean
@@ -6406,7 +6406,7 @@ pub(crate) mod tests {
         app_entity.update(cx, |app, cx| {
             app.invoke_solution_action(
                 &wt_node,
-                workspace_service::ACTION_SYNC_PROJECT_FROM_WORKTREE,
+                workspace_subsystem::ACTION_SYNC_PROJECT_FROM_WORKTREE,
                 "从 worktree 同步",
                 None,
                 cx,
@@ -6462,8 +6462,8 @@ pub(crate) mod tests {
         // 刷新不丢 + create 成功 → 新行即绿: 在 B 上 create worktree
         app_entity.update(cx, |app, cx| {
             app.invoke_solution_action(
-                &workspace_service::project_node_id(&b),
-                workspace_service::ACTION_CREATE_WORKTREE,
+                &workspace_subsystem::project_node_id(&b),
+                workspace_subsystem::ACTION_CREATE_WORKTREE,
                 "创建 worktree",
                 None,
                 cx,
@@ -6815,7 +6815,7 @@ pub(crate) mod tests {
     ) -> (
         gpui_kit::AnyWindowHandle,
         gpui_kit::Entity<TerminalApp>,
-        agent_service::contract::SessionId,
+        agent_subsystem::contract::SessionId,
     ) {
         cx.update(gpui_kit::init);
         cx.executor().allow_parking();
@@ -6855,7 +6855,7 @@ pub(crate) mod tests {
     fn wait_session_gone(
         cx: &mut TestAppContext,
         app: &gpui_kit::Entity<TerminalApp>,
-        id: agent_service::contract::SessionId,
+        id: agent_subsystem::contract::SessionId,
     ) {
         use std::time::Duration;
         let deadline = Instant::now() + Duration::from_secs(3);
@@ -6882,7 +6882,7 @@ pub(crate) mod tests {
     /// 且与 `Session control failure feedback` 的红条路径打架。
     #[test]
     fn close_gate_decides_three_states_without_prompt() {
-        use agent_service::contract::SessionStatus as St;
+        use agent_subsystem::contract::SessionStatus as St;
         let cases: [(Option<St>, Option<bool>, bool, &str); 7] = [
             (None, None, false, "不在清单 → 直接关 (失败走红条)"),
             (Some(St::Exited), None, false, "Exited → 直接关"),
@@ -6905,7 +6905,7 @@ pub(crate) mod tests {
     /// 通知框，**不弹确认框**（若误走弹框分支，原生框会阻断 → 本测到点必红）。
     #[gpui_kit::test]
     fn close_gate_absent_session_closes_without_prompt(cx: &mut TestAppContext) {
-        use agent_service::contract::SessionId;
+        use agent_subsystem::contract::SessionId;
         let (_handle, app, _id) = setup_close_session(cx, "close-absent");
         crate::view::test_kit::dismiss_notices(cx, &app); // 换场清场
         app.update(cx, |app, cx| {
@@ -6987,7 +6987,7 @@ pub(crate) mod tests {
     fn quit_intent_subscription_mounts_and_lives_with_component(
         cx: &mut TestAppContext,
     ) {
-        use agent_service::contract::SessionView;
+        use agent_subsystem::contract::SessionView;
         use pi_shell_rs::gpui_agent::terminal::Event as TerminalEvent;
         use std::time::Duration;
 
@@ -7117,7 +7117,7 @@ pub(crate) mod tests {
                     .sessions_view()
                     .and_then(|v| v.sessions.iter().find(|s| s.id == id).map(|s| s.status))
             });
-            if hit == Some(agent_service::contract::SessionStatus::Exited) {
+            if hit == Some(agent_subsystem::contract::SessionStatus::Exited) {
                 break;
             }
             assert!(
@@ -7185,7 +7185,7 @@ pub(crate) mod tests {
     /// 回执按最后问的动词分派；非本回执的陈槽不被误取、按 Close 兑底。
     #[gpui_kit::test]
     fn quit_pairing_last_ask_wins_and_unmatched_slot_survives(cx: &mut TestAppContext) {
-        use agent_service::contract::SessionId;
+        use agent_subsystem::contract::SessionId;
         use super::IdleOp;
         use std::time::Duration;
 
@@ -7267,7 +7267,7 @@ pub(crate) mod tests {
     /// 路径同款文案前缀，spec: Session control failure feedback）。
     #[gpui_kit::test]
     fn quit_absent_session_fails_with_notice(cx: &mut TestAppContext) {
-        use agent_service::contract::SessionId;
+        use agent_subsystem::contract::SessionId;
 
         let (_handle, app, _id) = setup_close_session(cx, "quit-absent");
         crate::view::test_kit::dismiss_notices(cx, &app); // 换场清场
@@ -7293,7 +7293,7 @@ pub(crate) mod tests {
     ) -> (
         gpui_kit::AnyWindowHandle,
         gpui_kit::Entity<TerminalApp>,
-        agent_service::contract::SessionId,
+        agent_subsystem::contract::SessionId,
         gpui_kit::Entity<pi_shell_rs::gpui_agent::terminal::GPUIAgentTerminal>,
     ) {
         use std::time::Duration;
@@ -7351,9 +7351,9 @@ pub(crate) mod tests {
         handle: gpui_kit::AnyWindowHandle,
         app: &gpui_kit::Entity<TerminalApp>,
         comp: &gpui_kit::Entity<pi_shell_rs::gpui_agent::terminal::GPUIAgentTerminal>,
-        id: agent_service::contract::SessionId,
+        id: agent_subsystem::contract::SessionId,
     ) {
-        use agent_service::contract::SessionStatus;
+        use agent_subsystem::contract::SessionStatus;
         use std::time::Duration;
 
         // 泵到行在且转 exited（行不在 = 误走 Close 删行 → 循环到点必红）
@@ -7503,14 +7503,14 @@ pub(crate) mod tests {
         assert!(!dialog, "Exited 直接关，零弹框");
     }
 
-    /// change agent-service task 3.2 (spec delta: Session control failure
+    /// change agent-subsystem task 3.2 (spec delta: Session control failure
     /// feedback 三场景): 失败选/失败关/失败建 → 状态保持原样 + notice 点名。
     /// 失败注入: select/close = 未知 id (回执 Err 路径); create = `.pi_bin`
     /// 指向坏二进制 (工厂 spawn 失败 — spec 场景原文 "pi cannot be started")。
     #[gpui_kit::test]
     fn control_failure_feedback_covers_delta_scenarios(cx: &mut TestAppContext) {
-        use workspace_service::view::WorkspaceOverviewEvent;
-        use agent_service::contract::SessionId;
+        use workspace_subsystem::view::WorkspaceOverviewEvent;
+        use agent_subsystem::contract::SessionId;
 
         let history = fresh_history_path();
         let (handle, app_entity) = open_app(cx, history, None);
@@ -7586,8 +7586,8 @@ pub(crate) mod tests {
         fs::write(bad_root.join(".rpc_bin"), "/nonexistent/pi-binary-xyz").unwrap();
         app_entity.update(cx, |app, cx| {
             app.create_agent(
-                agent_service::contract::SessionLocation::from_working_dir(bad_root.clone()),
-                agent_service::contract::LaunchTrust::Default,
+                agent_subsystem::contract::SessionLocation::from_working_dir(bad_root.clone()),
+                agent_subsystem::contract::LaunchTrust::Default,
                 cx,
             );
         });
@@ -7650,8 +7650,8 @@ pub(crate) mod tests {
         });
         app_entity.update(cx, |app, cx| {
             app.create_agent(
-                agent_service::contract::SessionLocation::from_working_dir(ws_path.clone()),
-                agent_service::contract::LaunchTrust::Default,
+                agent_subsystem::contract::SessionLocation::from_working_dir(ws_path.clone()),
+                agent_subsystem::contract::LaunchTrust::Default,
                 cx,
             )
         });
@@ -7988,7 +7988,7 @@ pub(crate) mod tests {
     /// 命令口 op_sends 计数)。
     #[gpui_kit::test]
     fn switching_workspace_clears_old_sessions(cx: &mut TestAppContext) {
-        use agent_service::contract::SessionStatus;
+        use agent_subsystem::contract::SessionStatus;
 
         let history = fresh_history_path();
         let (_handle, app_entity) = open_app(cx, history, None);
@@ -8087,8 +8087,8 @@ pub(crate) mod tests {
     /// notice 点名；无任何会话才放行。
     #[gpui_kit::test]
     fn worktree_delete_gated_by_any_session(cx: &mut TestAppContext) {
-        use agent_service::contract::{SessionId, SessionInfo, SessionStatus, SessionView};
-        use workspace_service::ACTION_DELETE_WORKTREE;
+        use agent_subsystem::contract::{SessionId, SessionInfo, SessionStatus, SessionView};
+        use workspace_subsystem::ACTION_DELETE_WORKTREE;
 
         let history = fresh_history_path();
         let (_handle, app_entity) = open_app(cx, history, None);
@@ -8102,7 +8102,7 @@ pub(crate) mod tests {
                 id: SessionId(42),
                 name: name.into(),
                 display_name: None,
-                location: agent_service::contract::SessionLocation::from_working_dir(
+                location: agent_subsystem::contract::SessionLocation::from_working_dir(
                     root.to_path_buf(),
                 ),
                 status,
@@ -8114,7 +8114,7 @@ pub(crate) mod tests {
         // 树镜像: project 带一个 worktree 层 (门的属主解析源)
         app_entity.update(cx, |app, _cx| {
             inject_test_workspace(app, "wt-gate");
-            use workspace_service::{
+            use workspace_subsystem::{
                 ProjectDesc, ProjectNode, SolutionItem, SolutionNode, TreeSnapshot, WorktreeNode,
             };
             app.domains.set_tree_view_for_test(TreeSnapshot {
@@ -8140,9 +8140,9 @@ pub(crate) mod tests {
                         worktrees: std::sync::Arc::from(vec![WorktreeNode {
                             path: wt_path.clone(),
                             branch: Some("feat".into()),
-                            actions: workspace_service::worktree_actions(),
+                            actions: workspace_subsystem::worktree_actions(),
                         }]),
-                        actions: workspace_service::project_actions(&[]),
+                        actions: workspace_subsystem::project_actions(&[]),
                     }]),
                     actions: std::sync::Arc::from([]),
                 }]),
@@ -8266,7 +8266,7 @@ pub(crate) mod tests {
     /// 有 worktree 的 project 展开见行、无 worktree 的 project 层为空。
     #[gpui_kit::test]
     fn workspace_overview_renders_worktree_rows(cx: &mut TestAppContext) {
-        use workspace_service::{
+        use workspace_subsystem::{
             ProjectDesc, ProjectNode, SolutionItem, SolutionNode, TreeSnapshot, WorktreeNode,
         };
 
@@ -8291,7 +8291,7 @@ pub(crate) mod tests {
                     is_git: true,
                 },
                 worktrees: wts.into(),
-                actions: workspace_service::project_actions(&[]),
+                actions: workspace_subsystem::project_actions(&[]),
             };
             app.domains.set_tree_view_for_test(TreeSnapshot {
                 solutions: std::sync::Arc::from(vec![SolutionItem::Simple {
@@ -8313,7 +8313,7 @@ pub(crate) mod tests {
                             vec![WorktreeNode {
                                 path: wt_path.clone(),
                                 branch: Some("feat".into()),
-                                actions: workspace_service::worktree_actions(),
+                                actions: workspace_subsystem::worktree_actions(),
                             }],
                         ),
                         mk_project(without_wt.clone(), vec![]),
@@ -8372,7 +8372,7 @@ pub(crate) mod tests {
     fn worktree_row_renders_sessions_and_declares_session_entries(
         cx: &mut TestAppContext,
     ) {
-        use workspace_service::{
+        use workspace_subsystem::{
             ProjectDesc, ProjectNode, SolutionItem, SolutionNode, TreeSnapshot, WorktreeNode,
         };
 
@@ -8397,7 +8397,7 @@ pub(crate) mod tests {
                     is_git: true,
                 },
                 worktrees: wts.into(),
-                actions: workspace_service::project_actions(&[]),
+                actions: workspace_subsystem::project_actions(&[]),
             };
             app.domains.set_tree_view_for_test(TreeSnapshot {
                 solutions: std::sync::Arc::from(vec![SolutionItem::Simple {
@@ -8419,7 +8419,7 @@ pub(crate) mod tests {
                             vec![WorktreeNode {
                                 path: wt_path.clone(),
                                 branch: Some("feat".into()),
-                                actions: workspace_service::worktree_actions(),
+                                actions: workspace_subsystem::worktree_actions(),
                             }],
                         ),
                         mk_project(without_wt.clone(), vec![]),
@@ -8429,14 +8429,14 @@ pub(crate) mod tests {
             });
             app.domains.workspace.set_workspace_for_test(Some(Workspace::new(ws_path.clone())));
             // 两层各一会话 (直设投影缝, 同 worktree_delete 门测试)
-            use agent_service::contract::{SessionId, SessionInfo, SessionStatus, SessionView};
+            use agent_subsystem::contract::{SessionId, SessionInfo, SessionStatus, SessionView};
             app.domains.set_sessions_view_for_test(SessionView {
                 sessions: std::sync::Arc::from(vec![
                     SessionInfo {
                         id: SessionId(1),
                         name: "feat/pi-1".into(),
                         display_name: None,
-                        location: agent_service::contract::SessionLocation::from_working_dir(
+                        location: agent_subsystem::contract::SessionLocation::from_working_dir(
                             wt_path.clone(),
                         ),
                         status: SessionStatus::Running,
@@ -8446,7 +8446,7 @@ pub(crate) mod tests {
                         id: SessionId(2),
                         name: "with-wt/pi-1".into(),
                         display_name: None,
-                        location: agent_service::contract::SessionLocation::from_working_dir(
+                        location: agent_subsystem::contract::SessionLocation::from_working_dir(
                             with_wt.clone(),
                         ),
                         status: SessionStatus::Running,
@@ -8539,7 +8539,7 @@ pub(crate) mod tests {
 
         // 树加 worktree 层 (inject 的树无层 → 覆盖注入)
         app_entity.update(cx, |app, cx| {
-            use workspace_service::{
+            use workspace_subsystem::{
                 ProjectDesc, ProjectNode, SolutionItem, SolutionNode, TreeSnapshot, WorktreeNode,
             };
             app.domains.set_tree_view_for_test(TreeSnapshot {
@@ -8568,9 +8568,9 @@ pub(crate) mod tests {
                         worktrees: std::sync::Arc::from(vec![WorktreeNode {
                             path: wt_dir.clone(),
                             branch: Some("feat".into()),
-                            actions: workspace_service::worktree_actions(),
+                            actions: workspace_subsystem::worktree_actions(),
                         }]),
-                        actions: workspace_service::project_actions(&[]),
+                        actions: workspace_subsystem::project_actions(&[]),
                     }]),
                     actions: std::sync::Arc::from([]),
                 }]),
@@ -8659,7 +8659,7 @@ pub(crate) mod tests {
     /// change agent-worktree-sessions 2.2 (spec 场景: Counters are
     /// independent per container + First session in a worktree 的标签):
     /// project 与 wt 各建一会话 → `<proj>/pi-1` 与 `feat/pi-1` 并存、
-    /// 互不顶号 (计数按 root 分桶, agent-service 零改动)。
+    /// 互不顶号 (计数按 root 分桶, agent-subsystem 零改动)。
     #[gpui_kit::test]
     fn worktree_and_project_counters_are_independent(cx: &mut TestAppContext) {
         let history = fresh_history_path();
@@ -8672,7 +8672,7 @@ pub(crate) mod tests {
 
         // 树加 worktree 层 (同 2.1 夹具; 计数测试不需真目录/真 spawn)
         app_entity.update(cx, |app, cx| {
-            use workspace_service::{
+            use workspace_subsystem::{
                 ProjectDesc, ProjectNode, SolutionItem, SolutionNode, TreeSnapshot, WorktreeNode,
             };
             app.domains.set_tree_view_for_test(TreeSnapshot {
@@ -8701,9 +8701,9 @@ pub(crate) mod tests {
                         worktrees: std::sync::Arc::from(vec![WorktreeNode {
                             path: wt_dir.clone(),
                             branch: Some("feat".into()),
-                            actions: workspace_service::worktree_actions(),
+                            actions: workspace_subsystem::worktree_actions(),
                         }]),
-                        actions: workspace_service::project_actions(&[]),
+                        actions: workspace_subsystem::project_actions(&[]),
                     }]),
                     actions: std::sync::Arc::from([]),
                 }]),

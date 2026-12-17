@@ -7,12 +7,12 @@
 //! change `retire-router-vml` 3.4: 迁主 crate —— 断言逐字零改写,
 //! 仅 import 改道。
 
-use missive_service::contract::ClaimReq;
-use missive_service::ops::ParsedRequest;
+use missive_subsystem::contract::ClaimReq;
+use missive_subsystem::ops::ParsedRequest;
 use crate::vm::tabs::{plan, Slot, TabKey, TabKind, TabsVM};
-use lua_language_service::vm::{LuaDomain, LuaEffect};
-use missive_service::vm::MissiveDomain;
-use workspace_service::vm::WorkspaceDomain;
+use lua_language_subsystem::vm::{LuaDomain, LuaEffect};
+use missive_subsystem::vm::MissiveDomain;
+use workspace_subsystem::vm::WorkspaceDomain;
 
 /// "in-flight outlives view": solution 表单签全关 (账本摘除) 之后, 在途
 /// create 回执仍配对 → 成功队列落账 (自关逻辑已无事, 但**回执不丢**,
@@ -29,7 +29,7 @@ fn solution_reply_pairs_after_all_views_closed() {
     let dom = WorkspaceDomain::spawn(None, None);
     assert!(dom.form_start());
     assert!(dom.op(
-        workspace_service::ActionInvoke {
+        workspace_subsystem::ActionInvoke {
             node: None,
             action_id: "create".to_string(),
             args: None,
@@ -44,7 +44,7 @@ fn solution_reply_pairs_after_all_views_closed() {
     // 回执晚到: 域照样消费 —— 效果在签摘除后落地, 面板没了不等于域没了
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     let named = loop {
-        if let Some(workspace_service::vm::VmEffect::Notice(_, text)) = dom.take_effects().first() {
+        if let Some(workspace_subsystem::vm::VmEffect::Notice(_, text)) = dom.take_effects().first() {
             break text.clone();
         }
         assert!(std::time::Instant::now() < deadline, "回执未在窗口内落地");
@@ -135,14 +135,14 @@ fn reorder_is_never_fought() {
 /// 注入后立即读的旧形态保真)。
 #[test]
 fn one_projection_lands_in_both_vms_independently() {
-    use contracts::shared::{SessionId, SessionInfo, SessionStatus, SessionView};
+    use shared_vocab::{SessionId, SessionInfo, SessionStatus, SessionView};
 
     let view = SessionView {
         sessions: std::sync::Arc::from(vec![SessionInfo {
             id: SessionId(7),
             name: "pi-1".into(),
             display_name: None,
-            location: agent_service::contract::SessionLocation::from_working_dir(
+            location: agent_subsystem::contract::SessionLocation::from_working_dir(
                 std::path::PathBuf::from("/ws"),
             ),
             status: SessionStatus::Running,
@@ -151,7 +151,7 @@ fn one_projection_lands_in_both_vms_independently() {
         active: None,
     };
     let ws = WorkspaceDomain::spawn(None, None);
-    let ses = agent_service::vm::SessionsDomain::spawn(None);
+    let ses = agent_subsystem::vm::SessionsDomain::spawn(None);
 
     // 同一件喂两域 (D5 双直订的测试面镜像)
     assert!(ws.set_sessions_for_test(view.clone()));
@@ -191,11 +191,11 @@ fn one_projection_lands_in_both_vms_independently() {
 /// 无投影可落、零效果 (断言期望值零改写, 驱动缝换代记 tasks 5.1)。
 #[test]
 fn control_reply_does_not_enter_workspace_domain() {
-    use contracts::shared::SessionView;
-    use agent_service::contract::SessionId;
+    use shared_vocab::SessionView;
+    use agent_subsystem::contract::SessionId;
 
     let ws = WorkspaceDomain::spawn(None, None);
-    let ses = agent_service::vm::SessionsDomain::spawn(None);
+    let ses = agent_subsystem::vm::SessionsDomain::spawn(None);
     // 控制命令 (无服务句柄 → 失败效果只在 sessions 域队列)
     assert!(ses.select(SessionId(1)));
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
@@ -222,7 +222,7 @@ fn control_reply_does_not_enter_workspace_domain() {
     // sessions 侧: 恰一条点名失败的 notice (旧 `"{label}失败: {err}"` 同字)
     assert!(
         effects.iter().any(|e| matches!(e,
-            agent_service::vm::VmEffect::Notice(None, t)
+            agent_subsystem::vm::VmEffect::Notice(None, t)
                 if t.contains("切换会话失败"))),
         "sessions 侧点名控制失败: {effects:?}"
     );

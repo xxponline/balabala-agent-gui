@@ -1,7 +1,7 @@
 //! service-config change: 配置面板注册表 + 开签入口 (design D3/D4)。
 //!
 //! 本模块交付**机制**, 不 ship 真面板 (design D6): 生产注册表保持空,
-//! 首个真实注册者是 change `cpp-language-service` 的 clangd 面板。
+//! 首个真实注册者是 change `cpp-language-subsystem` 的 clangd 面板。
 //!
 //! 三件:
 //! - **注册表** — `register`/`sections`/`panel_by_id`, 按 id 去重替换,
@@ -60,7 +60,7 @@ fn registry() -> &'static Mutex<Vec<ConfigPanel>> {
 /// 登记一个配置面板 (装配期调用)。
 ///
 /// 同 `id` 重复注册 = 后者覆盖前者 (幂等, 菜单不产生重复项 — debug 同款)。
-#[allow(dead_code)] // 首个生产注册者: change cpp-language-service (design D6)
+#[allow(dead_code)] // 首个生产注册者: change cpp-language-subsystem (design D6)
 pub fn register(panel: ConfigPanel) {
     let mut regs = registry()
         .lock()
@@ -88,7 +88,7 @@ pub fn panel_by_id(id: &str) -> Option<ConfigPanel> {
 /// `register_builtin` 并列 — 注册表先于菜单构建, D11 同序)。
 ///
 /// 生产零内置面板 (design D6: 机制先行, 首个真实注册者是
-/// cpp-language-service); `cfg(test)` 注册探针面板, 钉住装配接线
+/// cpp-language-subsystem); `cfg(test)` 注册探针面板, 钉住装配接线
 /// (task 2.2: 装配后注册表含测试面板 — 调用点被删则断言失败)。
 pub fn register_builtin() {
     #[cfg(test)]

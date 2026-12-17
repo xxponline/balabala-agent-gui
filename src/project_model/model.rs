@@ -11,8 +11,8 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use asset_service::contract::{ModuleRegistration, ProjectRegistration};
-use asset_service::service::enumerate::{Enumerator, EnumeratorOwner};
+use asset_subsystem::contract::{ModuleRegistration, ProjectRegistration};
+use asset_subsystem::service::enumerate::{Enumerator, EnumeratorOwner};
 
 /// 模块树节点。引用 (跨 module/project 的 DAG 边) 当前不产生
 /// (v1 simple 单节点输出), 结构位留给后续 solution 类型。
@@ -54,7 +54,7 @@ impl fmt::Debug for Module {
 /// 一个项目: 名字 + 根目录 + 模块树。
 ///
 /// 身份 = `root` 路径 (design D2: workspace-overview 事件载荷/会话挂载键)。
-/// 会话命名 (`pi-N`) 真值在 AgentService (change agent-service 3.2,
+/// 会话命名 (`pi-N`) 真值在 AgentService (change agent-subsystem 3.2,
 /// 需求归属 agent-shell spec) — model 层不持计数 (change solution-service
 /// 5.3 退役遗留锚点)。
 #[derive(Clone)]
@@ -97,11 +97,11 @@ impl Project {
 
     /// 交树描述 → Project (change solution-service: `is_git` 为解析产出,
     /// 随描述下发 — design D3)。
-    pub fn from_desc(desc: &workspace_service::ProjectDesc) -> Self {
+    pub fn from_desc(desc: &workspace_subsystem::ProjectDesc) -> Self {
         Self::from_root_with_git(desc.root.clone(), desc.is_git)
     }
 
-    /// `Project` → 注册 DTO（change asset-service design D3 修订, task 2.6）。
+    /// `Project` → 注册 DTO（change asset-subsystem design D3 修订, task 2.6）。
     ///
     /// **纯字段映射 —— 不读文件、不构造过滤集**。过滤集由服务在每次
     /// 枚举时按 `is_git` + `root` 现场供给（`ProjectRegistration::

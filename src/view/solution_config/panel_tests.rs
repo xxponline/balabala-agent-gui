@@ -632,7 +632,7 @@ fn submit_passes_checkbox_values(cx: &mut TestAppContext) {
 /// 管道本身在本 harness 里是通的 (防空洞断言)。
 #[gpui_kit::test]
 fn unchecking_registration_keeps_project_out_of_asset_tree(cx: &mut TestAppContext) {
-    use asset_service::contract::AssetState;
+    use asset_subsystem::contract::AssetState;
 
     let (handle, app) = open_app(cx);
     cx.run_until_parked();
@@ -1065,7 +1065,7 @@ fn builder_resolves_edit_mode_from_key_alone(cx: &mut TestAppContext) {
 /// 占住它的会话、存储成员一字不动；清掉会话后同一表单再提交即落地。
 #[gpui_kit::test]
 fn removal_gate_blocks_configure_and_names_the_session(cx: &mut TestAppContext) {
-    use agent_service::contract::{SessionId, SessionInfo, SessionStatus, SessionView};
+    use agent_subsystem::contract::{SessionId, SessionInfo, SessionStatus, SessionView};
 
     let (handle, app) = open_app(cx);
     cx.run_until_parked();
@@ -1101,7 +1101,7 @@ fn removal_gate_blocks_configure_and_names_the_session(cx: &mut TestAppContext) 
                 id: SessionId(7),
                 name: "ghost/pi-1".into(),
                 display_name: None,
-                location: agent_service::contract::SessionLocation::from_working_dir(
+                location: agent_subsystem::contract::SessionLocation::from_working_dir(
                     drop.clone(),
                 ),
                 status: SessionStatus::Exited,
@@ -1114,7 +1114,7 @@ fn removal_gate_blocks_configure_and_names_the_session(cx: &mut TestAppContext) 
     crate::view::test_kit::dismiss_notices(cx, &app);
 
     // edit 签: 摘掉 drop 行 → 提交
-    let node = workspace_service::contract::solution_node_id("web");
+    let node = workspace_subsystem::contract::solution_node_id("web");
     cx.update_window(handle, |_, window, cx| {
         app.update(cx, |app, cx| app.open_solution_config_tab(Some(node.clone()), window, cx));
     })

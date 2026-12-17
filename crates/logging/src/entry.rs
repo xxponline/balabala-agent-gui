@@ -62,9 +62,9 @@ mod tests {
 
     #[test]
     fn tag_is_first_target_segment_hyphenated() {
-        assert_eq!(tag_for("agent_service::shell"), "agent-service");
+        assert_eq!(tag_for("agent_subsystem::shell"), "agent-subsystem");
         assert_eq!(tag_for("balabala_agent_gui::app"), "balabala-agent-gui");
-        assert_eq!(tag_for("example_plugin::foo"), "example-plugin");
+        assert_eq!(tag_for("sample_plugin::foo"), "sample-plugin");
         // 共享依赖无 `::` 前缀段: 原样 (无下划线可换)
         assert_eq!(tag_for("kameo"), "kameo");
         // 显式非 module-path target 也走同一规则
@@ -75,7 +75,7 @@ mod tests {
     fn entry_shape_carries_required_fields() {
         let record = Record::builder()
             .level(log::Level::Warn)
-            .target("agent_service::shell")
+            .target("agent_subsystem::shell")
             .file(Some("src/shell.rs"))
             .line(Some(313))
             .args(format_args!("pi 不在 PATH 上, 跳过"))
@@ -83,8 +83,8 @@ mod tests {
         let mut now = DeferredNow::new();
         let e = entry_from(&mut now, &record, "host");
         assert_eq!(e.level, "WARN");
-        assert_eq!(e.tag, "agent-service");
-        assert_eq!(e.target, "agent_service::shell");
+        assert_eq!(e.tag, "agent-subsystem");
+        assert_eq!(e.target, "agent_subsystem::shell");
         assert_eq!(e.src, "host");
         assert_eq!(e.msg, "pi 不在 PATH 上, 跳过");
         assert_eq!(e.file.as_deref(), Some("src/shell.rs"));

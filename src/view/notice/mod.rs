@@ -1,4 +1,4 @@
-//! notice overlay 薄壳 —— **面板本体在 `notice::view`**（change
+//! notice overlay 薄壳 —— **面板本体在 `notice_subsystem::view`**（change
 //! `add-notice-module` design D5：纯内存域 crate 的 view 块，面板只持
 //! `NoticeDomain`、不触 `TerminalApp`）。
 //!
@@ -11,7 +11,7 @@
 //! 效果泵（`notice_wake`）、`TerminalApp.notice_view` 字段与 render 挂载
 //! 留 `src/app.rs`（与 dialog/asset wake 同形）。
 
-pub use notice::view::NoticeView;
+pub use notice_subsystem::view::NoticeView;
 
 #[cfg(test)]
 #[path = "notice_tests.rs"]

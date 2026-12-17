@@ -29,7 +29,7 @@ pub struct MetricsVM {
     pub states: BTreeMap<&'static str, RegistryState>,
     /// OS 线程数（section 可见时采；None = 平台查询失败 → 行文 unavailable）。
     pub threads: Option<u32>,
-    /// 进程级丢帧累计（agent-service 只读暴露）。
+    /// 进程级丢帧累计（agent-subsystem 只读暴露）。
     pub dropped_frames: u64,
     /// 当前会话数（sessions 镜像折算）。
     pub sessions: usize,

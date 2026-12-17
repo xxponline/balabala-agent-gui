@@ -74,7 +74,7 @@ state, or its displayed name by itself.
 
 ### Requirement: Project session creation
 
-The system SHALL offer session creation through a project row's context menu, declaring two entries: one under the default project-trust policy, one with the project's local files trusted for that run. Activating either SHALL create a session in that project, named by the agent session service (naming semantics live in `agent-service`), displayed as `<project>/pi-N`, driving an embedded `pi` process, and made the active session. The project row SHALL NOT render a session-creation button.
+The system SHALL offer session creation through a project row's context menu, declaring two entries: one under the default project-trust policy, one with the project's local files trusted for that run. Activating either SHALL create a session in that project, named by the agent session service (naming semantics live in `agent-subsystem`), displayed as `<project>/pi-N`, driving an embedded `pi` process, and made the active session. The project row SHALL NOT render a session-creation button.
 
 #### Scenario: First session
 

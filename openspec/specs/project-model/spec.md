@@ -254,7 +254,7 @@ view unchanged.
   submits with all prechecks passing
 - **THEN** the appended item carries registration disabled and git
   management enabled, the solution row and its project rows appear in the
-  left slot, and no asset-service registration is made for those projects
+  left slot, and no asset-subsystem registration is made for those projects
   without restarting the application
 
 ### Requirement: Solution configuration edited through the SolutionConfig tab

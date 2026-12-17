@@ -9,10 +9,10 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use dialog::{DialogId, DialogSpec, Feedback, ReplyPort, Show};
+use dialog_subsystem::{DialogId, DialogSpec, Feedback, ReplyPort, Show};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{AnyWindowHandle, App, AppContext, Entity, TestAppContext};
-use notice::{NoticeId, NoticeLevel, NoticeSpec};
+use notice_subsystem::{NoticeId, NoticeLevel, NoticeSpec};
 
 use crate::app::{DIALOG_WAKE_INTERVAL_MS, NOTICE_WAKE_INTERVAL_MS, TerminalApp};
 use crate::view::test_kit::open_app;
@@ -66,15 +66,15 @@ fn notify(
     cx: &mut TestAppContext,
     app: &Entity<TerminalApp>,
     spec: NoticeSpec,
-) -> (NoticeId, Arc<Mutex<Vec<notice::NoticeFeedback>>>) {
-    let got: Arc<Mutex<Vec<notice::NoticeFeedback>>> = Arc::new(Mutex::new(Vec::new()));
+) -> (NoticeId, Arc<Mutex<Vec<notice_subsystem::NoticeFeedback>>>) {
+    let got: Arc<Mutex<Vec<notice_subsystem::NoticeFeedback>>> = Arc::new(Mutex::new(Vec::new()));
     let id = NoticeId::next();
-    let port: notice::NoticePort = {
+    let port: notice_subsystem::NoticePort = {
         let got = got.clone();
         Arc::new(move |fb| got.lock().expect("feedbacks").push(fb))
     };
     let vm = cx.update(|c| app.read(c).domains.notice.vm());
-    vm.tell(notice::Show {
+    vm.tell(notice_subsystem::Show {
         id,
         spec,
         reply: port,
@@ -254,7 +254,7 @@ fn notice_stack_coexists_with_dialog_overlay(cx: &mut TestAppContext) {
     }
     assert_eq!(
         feedbacks.lock().expect("feedbacks")[0].kind,
-        notice::NoticeFeedbackKind::Clicked,
+        notice_subsystem::NoticeFeedbackKind::Clicked,
         "点击消亡回投 Clicked"
     );
     assert_eq!(

@@ -93,7 +93,7 @@ pub fn build(copy_enabled: bool, theme_preference: ThemePreference) -> Vec<Menu>
                     .checked(theme_preference == ThemePreference::Dark),
                 ]),
             ),
-            // change add-missive-service 5.3 (specs/app-menu-bar delta):
+            // change add-missive-subsystem 5.3 (specs/app-menu-bar delta):
             // Assets / Missives 打开或聚焦右槽面板；dock 关闭时先重开
             // （dock-layout: in-session reopen）。**release 常驻**。
             MenuItem::action("Assets", crate::app::ShowAssetsPanel),
@@ -245,7 +245,7 @@ pub fn install(
             });
         });
     }
-    // change add-missive-service 5.3: View > Assets/Missives → defer（菜单
+    // change add-missive-subsystem 5.3: View > Assets/Missives → defer（菜单
     // 派发在窗口 update lease 内）→ 重开/选签入口。**不随 debug 门控**。
     {
         let weak = cx.weak_entity();

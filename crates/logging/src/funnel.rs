@@ -243,7 +243,7 @@ mod tests {
     fn record_is_readable_immediately_after_emission() {
         let dir = temp_dir("immediate");
         let funnel = Funnel::build(opts(Some(dir.clone()), "debug", DEFAULT_MAX_SIZE, 14), Arc::new(Ring::new(8)));
-        log_msg(&funnel, log::Level::Info, "agent_service::shell", "立即可读");
+        log_msg(&funnel, log::Level::Info, "agent_subsystem::shell", "立即可读");
         funnel.flush();
         let found = std::fs::read_dir(&dir)
             .unwrap()
@@ -261,7 +261,7 @@ mod tests {
     fn jsonl_line_parses_with_required_fields() {
         let dir = temp_dir("schema");
         let funnel = Funnel::build(opts(Some(dir.clone()), "debug", DEFAULT_MAX_SIZE, 14), Arc::new(Ring::new(8)));
-        log_msg(&funnel, log::Level::Warn, "example_plugin::foo", "插件消息");
+        log_msg(&funnel, log::Level::Warn, "sample_plugin::foo", "插件消息");
         funnel.flush();
         let line = std::fs::read_dir(&dir)
             .unwrap()
@@ -271,8 +271,8 @@ mod tests {
             .expect("应有该行");
         let v: serde_json::Value = serde_json::from_str(&line).unwrap();
         assert_eq!(v["level"], "WARN");
-        assert_eq!(v["tag"], "example-plugin");
-        assert_eq!(v["target"], "example_plugin::foo");
+        assert_eq!(v["tag"], "sample-plugin");
+        assert_eq!(v["target"], "sample_plugin::foo");
         assert_eq!(v["src"], "host");
         assert!(v["ts"].as_str().unwrap().contains('T'));
         let _ = std::fs::remove_dir_all(&dir);
@@ -350,11 +350,11 @@ mod tests {
         // 他域 info/debug → 放行 (gpui 依赖 INFO 一行 / spec: Debug build
         // emits debug records by default)
         assert!(funnel.enabled(&meta(log::Level::Info, "gpui_macos")));
-        assert!(funnel.enabled(&meta(log::Level::Debug, "workspace_service::vm")));
+        assert!(funnel.enabled(&meta(log::Level::Debug, "workspace_subsystem::vm")));
         // 控件调级保针 (viewer set_record_level 路径)
         funnel.set_level_filter(LevelFilter::Debug);
         assert!(!funnel.enabled(&meta(log::Level::Info, "kameo::actor::kind")));
-        assert!(funnel.enabled(&meta(log::Level::Debug, "workspace_service::vm")));
+        assert!(funnel.enabled(&meta(log::Level::Debug, "workspace_subsystem::vm")));
         assert_eq!(funnel.level_filter(), LevelFilter::Debug, "默认级读数不变");
     }
 

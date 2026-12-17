@@ -5,7 +5,7 @@
 //!   当前分级默认（debug=Debug / release=Info）依赖 STATIC 保持默认。
 //! - 桥锚点：`tracing` 的 `log` feature 必须在宿主图启用（change
 //!   `retire-router-vml` 5.1：原"宿主图与插件图同时"的插件半边随
-//!   example-plugin 退役 —— D12 分叉前科注记留档，插件图不复存在）。
+//!   插件体系退役 —— D12 分叉前科注记留档，插件图不复存在）。
 
 fn tree() -> String {
     let out = std::process::Command::new(env!("CARGO"))
@@ -40,9 +40,9 @@ fn tracing_log_bridge_enabled_in_host_graph() {
         host.contains("tracing feature \"log\""),
         "宿主图缺 tracing/log 锚点 (根 Cargo.toml) — gpui/kameo tracing 事件将丢失"
     );
-    // change retire-router-vml 5.1: 插件图半边随 example-plugin 退役
-    // (原 `cargo build -p example-plugin` 独立 feature 图的互指锚点 ——
-    // D12 分叉前科注记留档, 插件图不复存在)。
+    // change retire-router-vml 5.1: 插件图半边随插件体系退役
+    // (原独立插件 feature 图的互指锚点 —— D12 分叉前科注记留档,
+    // 插件图不复存在)。
 }
 
 // ---------------------------------------------------------------------------
@@ -51,7 +51,7 @@ fn tracing_log_bridge_enabled_in_host_graph() {
 // 守门规则 (`Cargo.toml` `[workspace.lints.clippy]` deny) 允许的直写只剩
 // `logging::bootstrap_warn` —— 那一处 fn 级 `#[allow]`。本守卫把
 // “唯一豁免”从约定变成可执行断言，防止后续作者就地再开一个口子。
-// change `retire-router-vml` D1: 出口自 service-core 迁 logging（随
+// change `retire-router-vml` D1: 出口自原总线服务 crate 迁 logging（随
 // `bootstrap_warn` 归位），唯一性不变量不变，扫描面随迁。
 // ---------------------------------------------------------------------------
 
@@ -94,7 +94,7 @@ fn raw_print_lines(src: &str) -> Vec<usize> {
 #[test]
 fn bootstrap_outlet_is_the_only_raw_stderr_exemption() {
     // 1) logging 恰有两处已知 #[allow(clippy::print_*]：bootstrap 出口
-    //    （change retire-router-vml D1 自 service-core 迁入）+ funnel
+    //    （change retire-router-vml D1 迁入）+ funnel
     //    控制台镜像（既有 spec 场景保留，原守卫已豁免本 crate）。
     //    “唯一豁免”不变量 = 不得出现第三处。
     let mut files = Vec::new();
@@ -126,26 +126,9 @@ fn bootstrap_outlet_is_the_only_raw_stderr_exemption() {
         1,
         "豁免必须落在 bootstrap 出口所在的 crate (spec: 例外只授予一次)"
     );
-    // 原载体已清场: service-core 面零豁免 (出口迁走; 该 crate 随本 change
-    // 整册退役 — retire-router-vml 5.1)。
-    let mut core_files = Vec::new();
-    rs_files(&ws_root().join("crates/service-core/src"), &mut core_files);
-    let core_allows: Vec<String> = core_files
-        .iter()
-        .filter_map(|f| {
-            let src = std::fs::read_to_string(f).ok()?;
-            let n = src.matches("#[allow(clippy::print_").count();
-            (n > 0).then(|| format!("{}: {n}", f.display()))
-        })
-        .collect();
-    assert!(
-        core_allows.is_empty(),
-        "service-core 不应再持豁免 (出口已迁 logging): {core_allows:?}"
-    );
-
     // 2) 全工作区（除 logging 已知两处）无 `#[allow(clippy::print_*]` ——
     //    出口 + 控制台镜像两处由上面钉死，其余一律不许开第三口。
-    //    change `retire-router-vml` 5.1：原 service-plugin 扫描面随插件面
+    //    change `retire-router-vml` 5.1：原插件 crate 扫描面随插件体系
     //    退役，扩至全 crates 面（主 crate src 有既有豁免, 不入本守卫原域）。
     let mut others = Vec::new();
     let crates_dir = ws_root().join("crates");

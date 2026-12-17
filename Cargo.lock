@@ -110,13 +110,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "agent-service"
+name = "agent-subsystem"
 version = "0.1.0"
 dependencies = [
  "arc-swap",
- "contracts",
  "crossterm",
- "dialog",
+ "dialog-subsystem",
  "gpui-kit",
  "indexmap 2.14.2",
  "kameo",
@@ -124,6 +123,7 @@ dependencies = [
  "pi-shell-rs",
  "serde",
  "serde_json",
+ "shared-vocab",
  "tokio",
  "vt100",
 ]
@@ -350,14 +350,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "asset-service"
+name = "asset-subsystem"
 version = "0.1.0"
 dependencies = [
  "arc-swap",
- "contracts",
  "gpui-kit",
  "kameo",
  "log",
+ "shared-vocab",
  "tokio",
 ]
 
@@ -631,15 +631,14 @@ dependencies = [
 name = "balabala-agent-gui"
 version = "0.1.0"
 dependencies = [
- "agent-service",
- "asset-service",
- "contracts",
- "cpp-language-service",
+ "agent-subsystem",
+ "asset-subsystem",
+ "cpp-language-subsystem",
  "crossterm",
- "detail-content",
- "dialog",
+ "detail-content-subsystem",
+ "dialog-subsystem",
  "directories",
- "file-service",
+ "file-subsystem",
  "futures",
  "gpui-kit",
  "indexmap 2.14.2",
@@ -647,20 +646,21 @@ dependencies = [
  "libc",
  "log",
  "logging",
- "lua-language-service",
- "missive-service",
- "notice",
+ "lua-language-subsystem",
+ "missive-subsystem",
+ "notice-subsystem",
  "pi-shell-rs",
  "rfd",
  "serde",
  "serde_json",
  "service-config",
+ "shared-vocab",
  "tokio",
  "tracing",
  "two-face",
  "vt100",
  "windows-sys 0.61.2",
- "workspace-service",
+ "workspace-subsystem",
 ]
 
 [[package]]
@@ -1256,13 +1256,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "contracts"
-version = "0.1.0"
-dependencies = [
- "serde",
-]
-
-[[package]]
 name = "convert_case"
 version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1425,7 +1418,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7704b5fdd17b18ae31c4c1da5a2e0305a2bf17b5249300a9ee9ed7b72114c636"
 
 [[package]]
-name = "cpp-language-service"
+name = "cpp-language-subsystem"
 version = "0.1.0"
 dependencies = [
  "arc-swap",
@@ -1727,20 +1720,20 @@ dependencies = [
 ]
 
 [[package]]
-name = "detail-content"
+name = "detail-content-subsystem"
 version = "0.1.0"
 dependencies = [
  "arc-swap",
- "file-service",
+ "file-subsystem",
  "gpui-kit",
  "kameo",
  "log",
- "missive-service",
+ "missive-subsystem",
  "tokio",
 ]
 
 [[package]]
-name = "dialog"
+name = "dialog-subsystem"
 version = "0.1.0"
 dependencies = [
  "gpui-kit",
@@ -2256,7 +2249,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "file-service"
+name = "file-subsystem"
 version = "0.1.0"
 dependencies = [
  "kameo",
@@ -4971,7 +4964,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "lua-language-service"
+name = "lua-language-subsystem"
 version = "0.1.0"
 dependencies = [
  "arc-swap",
@@ -5682,13 +5675,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "missive-service"
+name = "missive-subsystem"
 version = "0.1.0"
 dependencies = [
- "agent-service",
+ "agent-subsystem",
  "arc-swap",
- "contracts",
- "dialog",
+ "dialog-subsystem",
  "futures",
  "gpui-kit",
  "kameo",
@@ -5698,6 +5690,7 @@ dependencies = [
  "schemars 1.2.3",
  "serde",
  "serde_json",
+ "shared-vocab",
  "tokio",
 ]
 
@@ -5867,7 +5860,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "notice"
+name = "notice-subsystem"
 version = "0.1.0"
 dependencies = [
  "gpui-kit",
@@ -8579,6 +8572,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "shared-vocab"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "shellexpand"
 version = "3.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -11165,17 +11165,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
-name = "workspace-service"
+name = "workspace-subsystem"
 version = "0.1.0"
 dependencies = [
  "arc-swap",
- "contracts",
  "gpui-kit",
  "kameo",
  "log",
  "rfd",
  "serde",
  "serde_json",
+ "shared-vocab",
  "tokio",
 ]
 

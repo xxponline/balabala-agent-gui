@@ -5,7 +5,7 @@
     //! 解析到 `gpui_kit::test` → 递归爆 (app.rs 同款教训)。
 
     use crate::app::TerminalApp;
-    use asset_service::contract::AssetState;
+    use asset_subsystem::contract::AssetState;
     use crate::project_model::Project;
     use gpui_kit::test::{TestQueryExt, TestWindowExt};
     use gpui_kit::{
@@ -37,7 +37,7 @@
         (handle, app)
     }
 
-    // ==== `AssetManager` 观测面的继任者 (change asset-service 4.5; actor
+    // ==== `AssetManager` 观测面的继任者 (change asset-subsystem 4.5; actor
     // 化改道: change asset-kameo-actor-pilot task 4.2) ====
     // 代数/视图读**版本化快照**（VM actor 发布）；拉视图次数读面板计数；
     // 枚举次数 = VM 命令口的 register/refresh 受理数（每次受理都起一轮枚举）。
@@ -73,7 +73,7 @@
 
     /// 树内是否含某 label（递归）。
     fn tree_has_label(state: &AssetState, label: &str) -> bool {
-        fn walk(n: &asset_service::contract::AssetNode, label: &str, hit: &mut bool) {
+        fn walk(n: &asset_subsystem::contract::AssetNode, label: &str, hit: &mut bool) {
             if n.label == label {
                 *hit = true;
             }
@@ -173,7 +173,7 @@
         std::fs::write(ws.join(".gitignore"), body).unwrap();
     }
 
-    /// 经**总线**注册一个以 `ws` 为根的项目（change asset-service 4.3 ——
+    /// 经**总线**注册一个以 `ws` 为根的项目（change asset-subsystem 4.3 ——
     /// 取代对 `AssetManager` 的直调）。
     ///
     /// **本函数不 pump**：回执/镜像要经 app 的 50ms 泵才回，所以「不 park」
@@ -182,7 +182,7 @@
     /// 解析标志, 不再运行时探测)。
     fn register_ws(app: &gpui_kit::Entity<TerminalApp>, ws: &Path, cx: &mut TestAppContext) {
         let project = Project::from_root_with_git(ws.to_path_buf(), ws.join(".git").exists());
-        let reg = asset_service::contract::AssetRegistration {
+        let reg = asset_subsystem::contract::AssetRegistration {
             workspace_dir: ws.to_path_buf(),
             projects: vec![project.to_registration()],
         };
@@ -210,7 +210,7 @@
             let landed = cx.update(|cx| {
                 matches!(
                     app.read(cx).domains.asset_view(None).map(|s| s.state.clone()),
-                    Some(asset_service::contract::AssetState::Forest { .. })
+                    Some(asset_subsystem::contract::AssetState::Forest { .. })
                 )
             });
             if landed { break; }
@@ -642,7 +642,7 @@
         render(handle, cx);
 
         // Project 行 id = `project://<绝对路径>`
-        let pid = asset_service::contract::project_id(&ws);
+        let pid = asset_subsystem::contract::project_id(&ws);
         cx.update_window(handle, |_, window, cx| {
             window.right_click(format!("cell-{pid}"), cx);
         })
@@ -799,13 +799,13 @@
         let ws = temp_ws("ff-e2e");
         std::fs::write(ws.join("a.txt"), "x").unwrap();
         let reg = || {
-            asset_service::contract::AssetRegistration {
+            asset_subsystem::contract::AssetRegistration {
                 workspace_dir: ws.clone(),
-                projects: vec![asset_service::contract::ProjectRegistration {
+                projects: vec![asset_subsystem::contract::ProjectRegistration {
                     name: "p".into(),
                     root: ws.clone(),
                     is_git: false,
-                    modules: vec![asset_service::contract::ModuleRegistration {
+                    modules: vec![asset_subsystem::contract::ModuleRegistration {
                         name: "p".into(),
                         root: ws.clone(),
                         children: Vec::new(),
@@ -1394,7 +1394,7 @@
             );
             assert!(
                 window
-                    .try_find(format!("cell-{}", asset_service::contract::project_id(&ws1)))
+                    .try_find(format!("cell-{}", asset_subsystem::contract::project_id(&ws1)))
                     .is_some(),
                 "Project 行在场"
             );
@@ -1458,7 +1458,7 @@
         cx.update_window(handle, |_, window, _cx| {
             assert!(
                 window
-                    .try_find(format!("cell-{}", asset_service::contract::project_id(&p2)))
+                    .try_find(format!("cell-{}", asset_subsystem::contract::project_id(&p2)))
                     .is_some(),
                 "新注册项目行出现 (增量)"
             );
@@ -1494,19 +1494,19 @@
             );
             assert!(
                 window
-                    .try_find(format!("cell-{}", asset_service::contract::project_id(&ws2)))
+                    .try_find(format!("cell-{}", asset_subsystem::contract::project_id(&ws2)))
                     .is_some(),
                 "ws2 项目行在场"
             );
             assert!(
                 window
-                    .try_find(format!("cell-{}", asset_service::contract::project_id(&ws1)))
+                    .try_find(format!("cell-{}", asset_subsystem::contract::project_id(&ws1)))
                     .is_none(),
                 "ws1 项目行无残留"
             );
             assert!(
                 window
-                    .try_find(format!("cell-{}", asset_service::contract::project_id(&p2)))
+                    .try_find(format!("cell-{}", asset_subsystem::contract::project_id(&p2)))
                     .is_none(),
                 "ws1 注册的外部项目行也无残留"
             );
@@ -1521,7 +1521,7 @@
                 panic!("切换后应为 Forest, got {view:?}")
             };
             assert_eq!(nodes.len(), 1);
-            assert_eq!(nodes[0].id, asset_service::contract::project_id(&ws2));
+            assert_eq!(nodes[0].id, asset_subsystem::contract::project_id(&ws2));
         });
     }
 

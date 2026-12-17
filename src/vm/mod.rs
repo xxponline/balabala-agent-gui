@@ -29,41 +29,41 @@ mod vm_lifecycle_tests;
 #[cfg(test)]
 mod isolation_tests;
 
-use agent_service::contract::{
+use agent_subsystem::contract::{
     AttachOk, SessionId, SessionView,
 };
 // change solution-service task 2.2: Solution/Project 域服务接入（design D1）。
-use workspace_service::contract::TreeSnapshot;
+use workspace_subsystem::contract::TreeSnapshot;
 // test-only: repo_badge 门面已随 3.3 join 迁 VM 退役 (渲染断言走
 // `repo-badge-{key}-{state}` 锚点) —— `RepoState` 导入随之退役。
 // change asset-kameo-actor-pilot (task 2.4): asset 面板镜像读 VM actor
 // 快照口。
-use asset_service::contract::AssetRegistration;
+use asset_subsystem::contract::AssetRegistration;
 #[cfg(test)]
-use asset_service::contract::TreeSnapshot as AstTreeSnapshot;
-// change lua-language-service-bus task 2.1–2.4（clean-batch 改 actor 通路）。
+use asset_subsystem::contract::TreeSnapshot as AstTreeSnapshot;
+// change lua-language-subsystem-bus task 2.1–2.4（clean-batch 改 actor 通路）。
 // test-only: lua_hits / lua_view 读口 (task 5.3 起生产走 DomainHandles)。
 #[cfg(test)]
-use lua_language_service::SymbolHit;
+use lua_language_subsystem::SymbolHit;
 #[cfg(test)]
-use lua_language_service::contract::IndexSnapshot;
-// change cpp-language-service task 4.1（clean-batch 改 actor 通路）。
-use cpp_language_service::SymbolHit as CppSymbolHit;
-use cpp_language_service::contract::IndexSnapshot as CppIndexSnapshot;
+use lua_language_subsystem::contract::IndexSnapshot;
+// change cpp-language-subsystem task 4.1（clean-batch 改 actor 通路）。
+use cpp_language_subsystem::SymbolHit as CppSymbolHit;
+use cpp_language_subsystem::contract::IndexSnapshot as CppIndexSnapshot;
 // test-only: missive_view / missive_debug_result 读口 (clean-batch 后读
 // MissiveDomain 快照口, 返回 owned)。
 #[cfg(test)]
-use missive_service::contract::{MissiveSnapshot, OpResult as MissiveOpResult};
-use asset_service::vm::AssetDomain;
-use cpp_language_service::vm::CppDomain;
-use lua_language_service::vm::LuaDomain;
-use missive_service::vm::MissiveDomain;
-use agent_service::vm::SessionsDomain;
-use agent_service::pairing::SinkRef;
-use workspace_service::vm::{WorkspaceDomain, WorkspaceSnapshot};
+use missive_subsystem::contract::{MissiveSnapshot, OpResult as MissiveOpResult};
+use asset_subsystem::vm::AssetDomain;
+use cpp_language_subsystem::vm::CppDomain;
+use lua_language_subsystem::vm::LuaDomain;
+use missive_subsystem::vm::MissiveDomain;
+use agent_subsystem::vm::SessionsDomain;
+use agent_subsystem::pairing::SinkRef;
+use workspace_subsystem::vm::{WorkspaceDomain, WorkspaceSnapshot};
 use crate::vm::theme_pref::ThemePrefVM;
-use agent_service::contract::Watch;
-use workspace_service::contract::ClosePort;
+use agent_subsystem::contract::Watch;
+use workspace_subsystem::contract::ClosePort;
 // change retire-router-vml 3.2 (design D3/D4): 直起运行时 + 登记件。
 use crate::vm::runtime::ActorRuntime;
 use crate::vm::registry::{ServiceRegistry, on_crash_hook};
@@ -77,7 +77,7 @@ use gpui_kit::App;
 use gpui_kit::{AppContext, Entity};
 // 旧 API 面保留: `crate::vm::CtrlOp` 路径不变 (app.rs 等现读点)
 // —— change retire-router-vml 3.2: re-export 改直取。
-pub use agent_service::contract::CtrlOp;
+pub use agent_subsystem::contract::CtrlOp;
 
 /// 生产会话工厂: `RpcSession` 后端 (embed change task 2.4, design D2 ——
 /// 服务侧持有 RpcSession 生死, attach 三件来源)。原 PiAgentShell/EmbeddedApp
@@ -102,13 +102,13 @@ pub use agent_service::contract::CtrlOp;
 /// 3. 否则 `pi_shell_rs::rpc::resolve_binary()`（今日行为逐字节）。
 #[cfg(not(test))]
 fn spawn_pi_session(
-    missive: kameo::actor::ActorRef<missive_service::service::MissiveService>,
+    missive: kameo::actor::ActorRef<missive_subsystem::service::MissiveService>,
     runtime: tokio::runtime::Handle,
-    outbox: agent_service::inject::AnswerOutbox,
+    outbox: agent_subsystem::inject::AnswerOutbox,
     settings: settings::SettingsHandle,
     name: String,
-    opts: agent_service::session::LaunchOpts,
-) -> Result<Box<dyn agent_service::session::SessionIo>, String> {
+    opts: agent_subsystem::session::LaunchOpts,
+) -> Result<Box<dyn agent_subsystem::session::SessionIo>, String> {
     let root = opts.root;
     let trust = opts.trust;
     let project = opts.location.project;
@@ -125,7 +125,7 @@ fn spawn_pi_session(
         root: root.clone(),
         name,
         missive,
-        ask_timeout: missive_service::vm::VM_ASK_TIMEOUT,
+        ask_timeout: missive_subsystem::vm::VM_ASK_TIMEOUT,
         runtime,
         project,
     };
@@ -136,18 +136,18 @@ fn spawn_pi_session(
     // 解析结果直接进显式二进制入口 (task 2.1: spawn_with_bridge 内联的
     // resolve_binary 换成上面按设置解析出的 bin; trust 随 LaunchOpts 传
     // —— change agent-launch-trust-menu)。
-    let io = agent_service::rpc_io::RpcSessionIo::spawn_with_bridge_and_bin(
+    let io = agent_subsystem::rpc_io::RpcSessionIo::spawn_with_bridge_and_bin(
         &bin,
         &root,
         trust,
         injection,
     )?;
     // 纯读三件套拿 commander（SessionIo trait 方法；不动配对表）。
-    use agent_service::session::SessionIo as _;
+    use agent_subsystem::session::SessionIo as _;
     if let Some(ok) = io.attach_handles() {
         outbox.register(
             composite,
-            Arc::new(agent_service::inject::CommanderSink::new(ok.commander)),
+            Arc::new(agent_subsystem::inject::CommanderSink::new(ok.commander)),
         );
     }
     Ok(Box::new(io))
@@ -180,11 +180,11 @@ pub mod settings;
 /// 装配顺序见 bootstrap —— missive 先于 agent 起, 设置句柄先于工厂建)。
 #[cfg(not(test))]
 fn agent_session_factory(
-    missive: kameo::actor::ActorRef<missive_service::service::MissiveService>,
+    missive: kameo::actor::ActorRef<missive_subsystem::service::MissiveService>,
     runtime: tokio::runtime::Handle,
-    outbox: agent_service::inject::AnswerOutbox,
+    outbox: agent_subsystem::inject::AnswerOutbox,
     settings: settings::SettingsHandle,
-) -> agent_service::session::SessionFactory {
+) -> agent_subsystem::session::SessionFactory {
     std::sync::Arc::new(move |name, opts| {
         spawn_pi_session(
             missive.clone(),
@@ -209,11 +209,11 @@ pub(crate) mod test_sessions;
 /// 配置为空时**不**走 `PI_BIN`/平台解析（测试必须确定性, 不随环境漂移）。
 #[cfg(test)]
 fn agent_session_factory(
-    _missive: kameo::actor::ActorRef<missive_service::service::MissiveService>,
+    _missive: kameo::actor::ActorRef<missive_subsystem::service::MissiveService>,
     _runtime: tokio::runtime::Handle,
-    outbox: agent_service::inject::AnswerOutbox,
+    outbox: agent_subsystem::inject::AnswerOutbox,
     settings: settings::SettingsHandle,
-) -> agent_service::session::SessionFactory {
+) -> agent_subsystem::session::SessionFactory {
     // change add-handoff-to-implement 7.1: 测试会话同样登记注入通道
     // (生产 = CommanderSink 同位) —— 转发送达面在测试构建成立。
     test_sessions::factory_with_outbox(settings, Some(outbox))
@@ -242,14 +242,14 @@ pub struct Domains {
     /// 测试缝: asset 服务 actor 强引用 (原 `manager.unload(asset_id)`
     /// 故障注入的直起等价 —— kill 后 VM 持旧句柄 ⇒ ask 即时失败)。
     #[cfg(test)]
-    asset_ref: Option<kameo::actor::ActorRef<asset_service::service::AssetService>>,
+    asset_ref: Option<kameo::actor::ActorRef<asset_subsystem::service::AssetService>>,
     /// 测试缝: missive 服务 actor 强引用 (change add-handoff-to-implement
     /// 7.1: 端到端要走**真工具执行器**造书信 —— `AskContext` 需要服务句柄,
     /// 与 `asset_ref` 同款直起等价; pub = bin 侧集成测试读)。
     #[cfg(test)]
-    pub missive_ref: Option<kameo::actor::ActorRef<missive_service::service::MissiveService>>,
+    pub missive_ref: Option<kameo::actor::ActorRef<missive_subsystem::service::MissiveService>>,
     /// (change asset-kameo-actor-pilot: asset 受理计数移
-    /// `asset_service::vm::AssetCounters` —— 见 `asset_register_sends()` 等
+    /// `asset_subsystem::vm::AssetCounters` —— 见 `asset_register_sends()` 等
     /// 方法; 旧 cfg(test) 字段随实体壳退役。)
     // change workspace-kameo-migration: 门判据改读
     // `workspace.counters().op_sends`（domain 命令口同步计数, asset 同款）。
@@ -275,24 +275,24 @@ pub struct Domains {
     /// asset 域 handle（change asset-kameo-actor-pilot 试点）：状态住在
     /// worker 线程的 VM actor, 本字段是唯一出入口 —— 两态同型, 实体壳
     /// 对该域退役。
-    pub asset: asset_service::vm::AssetDomain,
+    pub asset: asset_subsystem::vm::AssetDomain,
     /// dialog 域 handle（change add-dialog-module task 4.1, design D9；
     /// crate 名/形态随 align-dialog-crate 归位纯内存域）：弹框排队/超时
     /// 裁决住 `DialogVM` actor，本字段是 GUI 唯一入口（效果取件 + 答复
     /// 回投）—— kameo 句柄无 gpui，两态同型。
-    pub dialog: dialog::DialogDomain,
+    pub dialog: dialog_subsystem::DialogDomain,
     /// 提示条域 handle（change add-notice-module task 5.1, design D6）：
     /// 双通道队列/上屏起算的超时裁决住 `NoticeVM` actor，本字段是 GUI 唯一
     /// 入口（效果取件 + 点击回投）—— kameo 句柄无 gpui，两态同型。
-    pub notice: notice::NoticeDomain,
-    /// detail-content 域 handle（change detail-content-file-service D9）：
+    pub notice: notice_subsystem::NoticeDomain,
+    /// detail-content 域 handle（change detail-content-file-subsystem D9）：
     /// 文件内容数据主权住 `DetailContentVM` actor，本字段是 GUI 唯一入口
     /// （版本化快照读 / open·reload·close 命令出口）—— kameo 句柄无 gpui，
     /// 两态同型。
-    pub detail: detail_content::DetailDomain,
+    pub detail: detail_content_subsystem::DetailDomain,
     /// 排队开签口（VM actor 线程入队；app 的 detail_wake 泵出队调
     /// `open_tab` —— 开签唯一实现不旁路，D11）。
-    pub detail_opener: Arc<detail_content::QueueOpener>,
+    pub detail_opener: Arc<detail_content_subsystem::QueueOpener>,
     /// lua 域 handle（change clean-batch-actor-migration，asset 同款）：
     /// 状态住 worker 线程的 VM actor, 本字段是唯一出入口 —— 两态同型。
     pub lua: LuaDomain,
@@ -350,7 +350,7 @@ struct SessionsClosePort {
 }
 
 impl ClosePort for SessionsClosePort {
-    fn close_session(&self, id: contracts::shared::SessionId) {
+    fn close_session(&self, id: shared_vocab::SessionId) {
         // fire-and-forget 等价: silent = 失败只留痕 (旧直发无回执面)
         let _ = self.sessions.close_silent(id);
     }
@@ -358,24 +358,24 @@ impl ClosePort for SessionsClosePort {
 
 /// 失败反馈转发内核（change `retire-notice-merge-dialog` D1）：
 /// `[notice]` 日志镜像（冒烟可复制）+ dialog 通知框直投（超时 =
-/// [`dialog::NOTICE_TIMEOUT`]，出队不铸回执）。
+/// [`dialog_subsystem::NOTICE_TIMEOUT`]，出队不铸回执）。
 ///
 /// **业务键零入 dialog crate**（contract D10）：本函数只搬运文案；路由
 /// 判归属在调用方 [`Domains::notify_dialog`]（那里天然持有 `action_id`）。
 /// `Show.reply` 是必填字段，通知框用不到 —— 铸一个空口（VM 对 `Notice`
 /// 不会调用它）。`DialogVM` 不可达 → 日志留痕即弃，不阻塞（spec:
 /// 目标不可达时发起动作静默失败并留日志）。
-pub(crate) fn tell_notice(dialog: &dialog::DialogDomain, text: String) {
+pub(crate) fn tell_notice(dialog: &dialog_subsystem::DialogDomain, text: String) {
     // 冒烟可复制: 失败文案同步落日志 (debug 控制台镜像; release 落文件)。
     log::info!("[notice] {text}");
-    let show = dialog::Show {
-        id: dialog::DialogId::next(),
-        spec: dialog::DialogSpec::Notice {
-            level: dialog::MessageLevel::Error,
+    let show = dialog_subsystem::Show {
+        id: dialog_subsystem::DialogId::next(),
+        spec: dialog_subsystem::DialogSpec::Notice {
+            level: dialog_subsystem::MessageLevel::Error,
             title: "操作失败".to_string(),
             message: text,
         },
-        timeout: dialog::NOTICE_TIMEOUT,
+        timeout: dialog_subsystem::NOTICE_TIMEOUT,
         reply: Arc::new(|_| {}),
     };
     if dialog.vm().tell(show).try_send().is_err() {
@@ -630,7 +630,7 @@ impl Domains {
         // outbox = 工厂登记的注入通道（D6 修订：Attach 是挂载期一次性，
         // 活配对拒二次，查询拿不到句柄）；未送达点名直投 dialog 通知框
         // (change retire-notice-merge-dialog 2.4: 传送带退役)。
-        let answer_outbox = agent_service::inject::AnswerOutbox::new();
+        let answer_outbox = agent_subsystem::inject::AnswerOutbox::new();
         // change add-global-settings D4: 全局设置共享句柄 —— **先于** agent
         // 工厂建（工厂捕获 clone, 每 spawn 重读 = 晚绑定）；启动回灌由
         // shell (`TerminalApp::new_inner`) 注入（D25: 外部事实作命令参数
@@ -642,15 +642,15 @@ impl Domains {
         // `DialogClient` 要 `ActorRef<DialogVM>`）；无 IO/不落盘 ⇒ 不登记
         // ServiceRegistry、无 on_crash 上报（detail-content 同口径），用 bin
         // 共享 handle 起（不建私有 runtime）。
-        let dialog = dialog::DialogDomain::spawn(&handle);
+        let dialog = dialog_subsystem::DialogDomain::spawn(&handle);
         // change add-notice-module task 5.1 (design D6): 提示条域起法 ——
         // dialog 同口径：共享 bin runtime handle、不登记服务注册表、无
         // on_crash 上报（纯内存域）；两域互不引用，先于/后于 dialog 均可。
-        let notice = notice::NoticeDomain::spawn(&handle);
+        let notice = notice_subsystem::NoticeDomain::spawn(&handle);
         // change add-agent-ask-tool D3: missive **先于** agent —— 会话工厂
         // 要捕获 missive 句柄（ask_user 执行器, task 2.3 接线）；两服务在
         // 装配期互不依赖，纯移动。
-        let missive_actor = missive_service::service::spawn_service(
+        let missive_actor = missive_subsystem::service::spawn_service(
             &handle,
             on_crash_hook(registry.clone(), "missive"),
         )
@@ -658,7 +658,7 @@ impl Domains {
         registry.mark_available("missive");
         // agent 会话工厂按编译目标选择 (cfg 留在调用方才看得见测试配置,
         // 原 gui_agent_factory/gui_test_agent_factory 同位保留)。
-        let agent_actor = agent_service::service::spawn_service_with(
+        let agent_actor = agent_subsystem::service::spawn_service_with(
             &handle,
             on_crash_hook(registry.clone(), "agent"),
             agent_session_factory(
@@ -673,27 +673,27 @@ impl Domains {
         )
         .map_err(|e| format!("直起 agent: {e}"))?;
         registry.mark_available("agent");
-        let workspace_actor = workspace_service::service::spawn_service(
+        let workspace_actor = workspace_subsystem::service::spawn_service(
             &handle,
             on_crash_hook(registry.clone(), "solution"),
         )
         .map_err(|e| format!("直起 solution: {e}"))?;
         registry.mark_available("solution");
         let asset_actor =
-            asset_service::service::spawn_service(&handle, on_crash_hook(registry.clone(), "asset"))
+            asset_subsystem::service::spawn_service(&handle, on_crash_hook(registry.clone(), "asset"))
                 .map_err(|e| format!("直起 asset: {e}"))?;
         registry.mark_available("asset");
         let lua_actor =
-            lua_language_service::service::spawn_service(&handle, on_crash_hook(registry.clone(), "lua"))
+            lua_language_subsystem::service::spawn_service(&handle, on_crash_hook(registry.clone(), "lua"))
                 .map_err(|e| format!("直起 lua: {e}"))?;
         registry.mark_available("lua");
         let cpp_actor =
-            cpp_language_service::service::spawn_service(&handle, on_crash_hook(registry.clone(), "cpp"))
+            cpp_language_subsystem::service::spawn_service(&handle, on_crash_hook(registry.clone(), "cpp"))
                 .map_err(|e| format!("直起 cpp: {e}"))?;
         registry.mark_available("cpp");
-        // change detail-content-file-service D9: 文件读路直起（七服务;
+        // change detail-content-file-subsystem D9: 文件读路直起（七服务;
         // crash 只上报不拉起，六服务同款纪律）。
-        let file_actor = file_service::spawn_service(
+        let file_actor = file_subsystem::spawn_service(
             &handle,
             on_crash_hook(registry.clone(), "file"),
         )
@@ -712,7 +712,7 @@ impl Domains {
         // 注入会话服务/投影/注入通道/dialog 句柄（outbox 与工厂登记同一份）。
         let missive = MissiveDomain::spawn_with_deps(
             Some(missive_actor.clone()),
-            missive_service::vm::MissiveVmDeps {
+            missive_subsystem::vm::MissiveVmDeps {
                 agent: Some(agent_actor.clone()),
                 sessions: Some(sessions.clone()),
                 outbox: Some(answer_outbox.clone()),
@@ -722,7 +722,7 @@ impl Domains {
         // detail-content 域（D9）: 内容数据主权住 VM；开签口 = 排队
         // （VM 线程无 window, app 的 detail_wake 泵出队）。missive 句柄
         // 同注（add-missive-chain-detail D7：链读面）。
-        let detail_opener = Arc::new(detail_content::QueueOpener::new());
+        let detail_opener = Arc::new(detail_content_subsystem::QueueOpener::new());
         // add-agent-ask-tool D6: 宿主回答口（送达 → 记录 → 死路点名）。
         // add-handoff-to-implement D5/D6: 转发口同构（outbox 同一份 ——
         // 工厂登记的注入通道两流共用；agent 句柄直持供 IDLE 二次闸精查）。
@@ -738,7 +738,7 @@ impl Domains {
         // 测试缝: missive 服务句柄（真工具执行器造书信, add-handoff 7.1）。
         #[cfg(test)]
         let missive_ref = Some(missive_actor.clone());
-        let detail = detail_content::DetailDomain::spawn(
+        let detail = detail_content_subsystem::DetailDomain::spawn(
             Some(file_actor),
             Some(missive_actor),
             detail_opener.clone(),
@@ -828,7 +828,7 @@ impl Domains {
     /// 串行队列一条不丢（旧的「泵拍取最新一条」会丢同拍多条）。
     pub fn notify_dialog(&mut self, action: Option<&str>, text: String) {
         let form_inflight = self.workspace.snapshot().sol_config_inflight;
-        if form_inflight && action == Some(workspace_service::ACTION_CREATE) {
+        if form_inflight && action == Some(workspace_subsystem::ACTION_CREATE) {
             self.workspace.form_fail(text.clone());
         }
         tell_notice(&self.dialog, text);
@@ -840,7 +840,7 @@ impl Domains {
         let _ = cx;
         // sessions 域效果 → 本拍转发 (typed 通路回执/失败 —— 每拍必取)。
         for eff in self.sessions.take_effects() {
-            let agent_service::vm::VmEffect::Notice(action, text) = eff;
+            let agent_subsystem::vm::VmEffect::Notice(action, text) = eff;
             self.notify_dialog(action.as_deref(), text);
         }
         // 回答未送达 → answer port 已直投 dialog 通知框 (2.4 传送带退役)。
@@ -891,7 +891,7 @@ impl Domains {
             .cloned()
     }
 
-    /// **资产视图镜像**（change asset-service task 4.2; actor 化后继任）。
+    /// **资产视图镜像**（change asset-subsystem task 4.2; actor 化后继任）。
     /// 生产渲染源 = `DomainHandles::asset_view` 直读 `AssetDomain` 快照口;
     /// 本方法为**测试构建的同形读口**（旧两态签名兼容, 实参无用）。
     #[cfg(test)]
@@ -985,7 +985,7 @@ impl Domains {
     pub fn submit_missive_op(
         &mut self,
         cx: Option<&mut App>,
-        op: missive_service::ops::ParsedRequest,
+        op: missive_subsystem::ops::ParsedRequest,
     ) -> bool {
         let _ = cx;
         self.missive.debug_op(op)
@@ -1089,7 +1089,7 @@ impl Domains {
     #[cfg(test)]
     pub(crate) fn set_sessions_view_for_test(
         &mut self,
-        view: agent_service::contract::SessionView,
+        view: agent_subsystem::contract::SessionView,
     ) {
         // 双订阅 (T2 甲): 两域各自落同一份 raw 投影 —— D5 双直订的
         // 测试面镜像 (同步 ask 缝, 注入后立即读的旧形态保真)。
@@ -1143,14 +1143,14 @@ impl Domains {
 
     // 切换清场已迁 `WorkspaceVM::clear_all_sessions`（change
     // merge-workspace-domain 3.4, B2 直调）—— 判决与发信都在 VM：读它
-    // 自持的投影、经注入的 `ClosePort` 直调 agent-service。本结构不再持
+    // 自持的投影、经注入的 `ClosePort` 直调 agent-subsystem。本结构不再持
     // 逐 id 关闭循环。
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lua_language_service::IndexPhase;
+    use lua_language_subsystem::IndexPhase;
     use std::time::{Duration, Instant};
 
     fn wait_until(mut cond: impl FnMut() -> bool, timeout: Duration) -> bool {
@@ -1183,7 +1183,7 @@ mod tests {
     /// 无从得知 (门测试用假路径, canon 恒为恒等)。
     #[test]
     fn gate_projects_of_canonicalizes_raw_paths() {
-        use workspace_service::{
+        use workspace_subsystem::{
             ProjectDesc, ProjectNode, SolutionItem, SolutionNode, TreeSnapshot,
         };
 
@@ -1259,7 +1259,7 @@ mod tests {
         assert_eq!(
             snap.len(),
             7,
-            "登记恰七服务 (file 随 detail-content-file-service D9; dialog 随 \
+            "登记恰七服务 (file 随 detail-content-file-subsystem D9; dialog 随 \
              align-dialog-crate 退出登记 —— 纯内存域不登记, detail-content 同口径)"
         );
         assert!(layer.watch.agent_watch_sent, "agent PushPort 双直订在场");
@@ -1279,13 +1279,13 @@ mod tests {
             "起点零积压 (pending_effects 读口在场)"
         );
 
-        let id = notice::NoticeId::next();
+        let id = notice_subsystem::NoticeId::next();
         layer
             .notice
             .vm()
-            .tell(notice::Show {
+            .tell(notice_subsystem::Show {
                 id,
-                spec: notice::NoticeSpec::new(notice::NoticeLevel::Info, "装配冒烟"),
+                spec: notice_subsystem::NoticeSpec::new(notice_subsystem::NoticeLevel::Info, "装配冒烟"),
                 reply: Arc::new(|_| {}),
             })
             .try_send()
@@ -1296,18 +1296,18 @@ mod tests {
         );
         let effs = layer.notice.take_effects();
         assert!(
-            matches!(effs.as_slice(), [notice::Effect::Show { id: x, .. }] if *x == id),
+            matches!(effs.as_slice(), [notice_subsystem::Effect::Show { id: x, .. }] if *x == id),
             "取件拿到上屏效果: {effs:?}"
         );
         assert_eq!(layer.notice.pending_effects(), 0, "取空");
     }
 
-    /// change add-missive-service task 4.2（clean-batch 改 actor 链路）:
+    /// change add-missive-subsystem task 4.2（clean-batch 改 actor 链路）:
     /// 绑定 + 创建命令 → 服务真落 SQLite → 推送直达 VM 快照口（零泵相位）。
     #[test]
     fn missive_changed_fills_the_mirror() {
-        use missive_service::contract::{Actor, ActorType, CreateReq};
-        use missive_service::ops::ParsedRequest;
+        use missive_subsystem::contract::{Actor, ActorType, CreateReq};
+        use missive_subsystem::ops::ParsedRequest;
 
         let dir = temp_scan("missives-mirror");
         let mut layer = Domains::bootstrap(None).expect("bootstrap");
@@ -1364,7 +1364,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    // ---------- change lua-language-service-bus 2.3/2.4（clean-batch 改 actor 链路） ----------
+    // ---------- change lua-language-subsystem-bus 2.3/2.4（clean-batch 改 actor 链路） ----------
     // watch 握手时序 / corr 陈旧丢弃 / route_error 静默的钉在域 crate
     // （lua vm/service 测试）——此处留真链路。
 
@@ -1424,7 +1424,7 @@ mod tests {
     /// **全程不经泵**（wake 替换相位; 断言用等待循环, 无 notify 依赖）。
     #[test]
     fn asset_tree_changed_fills_the_mirror() {
-        use asset_service::contract::{
+        use asset_subsystem::contract::{
             AssetRegistration, AssetState, ModuleRegistration, ProjectRegistration,
         };
 
@@ -1476,7 +1476,7 @@ mod tests {
                 assert_eq!(nodes[0].label, "proj");
                 assert!(nodes[0].id.ends_with("proj"), "根 = 项目目录");
                 let mut found = false;
-                fn walk(n: &asset_service::contract::AssetNode, hit: &mut bool) {
+                fn walk(n: &asset_subsystem::contract::AssetNode, hit: &mut bool) {
                     if n.label == "main.rs" {
                         *hit = true;
                     }
@@ -1505,7 +1505,7 @@ mod tests {
     /// handoff 的收缩）。断言体零改写。
     #[test]
     fn solution_tree_changed_reaches_mirror() {
-        use workspace_service::contract::{
+        use workspace_subsystem::contract::{
             ACTION_CONFIGURE, ACTION_CREATE, ConfigureReq, CreateReq,
         };
 
@@ -1534,10 +1534,10 @@ mod tests {
         std::fs::create_dir_all(&proj).unwrap();
         assert!(
             layer.workspace.op(
-                workspace_service::ActionInvoke {
+                workspace_subsystem::ActionInvoke {
                     node: None,
                     action_id: ACTION_CREATE.to_string(),
-                    args: Some(contracts::payload::Payload::new(CreateReq {
+                    args: Some(shared_vocab::payload::Payload::new(CreateReq {
                         name: proj
                             .file_name()
                             .map(|s| s.to_string_lossy().into_owned())
@@ -1572,11 +1572,11 @@ mod tests {
         // project handoff)
         assert!(
             layer.workspace.op(
-                workspace_service::ActionInvoke {
+                workspace_subsystem::ActionInvoke {
                     // 目标单源 = node (design D4); 两面值在 args (D4)
                     node: Some(crate::app::sol_node_id(&proj)),
                     action_id: ACTION_CONFIGURE.to_string(),
-                    args: Some(contracts::payload::Payload::new(ConfigureReq {
+                    args: Some(shared_vocab::payload::Payload::new(ConfigureReq {
                         register_to_asset_manager: Some(false),
                         git_enabled: Some(false),
                         paths: None,
@@ -1617,7 +1617,7 @@ mod tests {
 
         // 分支 2: 未命中路由 (表单不在途) —— 只出通知框, 表单不动
         layer.notify_dialog(
-            Some(workspace_service::contract::ACTION_PULL),
+            Some(workspace_subsystem::contract::ACTION_PULL),
             "拉取失败: 目标不存在".to_string(),
         );
         assert!(
@@ -1626,9 +1626,9 @@ mod tests {
         );
         let effs = layer.dialog.take_effects();
         let open_id = match effs.first() {
-            Some(dialog::Effect::Open { id, spec, .. }) => {
+            Some(dialog_subsystem::Effect::Open { id, spec, .. }) => {
                 assert!(
-                    matches!(spec, dialog::DialogSpec::Notice { .. }),
+                    matches!(spec, dialog_subsystem::DialogSpec::Notice { .. }),
                     "失败反馈 = 通知框: {spec:?}"
                 );
                 assert_eq!(spec.message(), "拉取失败: 目标不存在", "文案原样上框");
@@ -1660,7 +1660,7 @@ mod tests {
             "在途位落起"
         );
         layer.notify_dialog(
-            Some(workspace_service::ACTION_CREATE),
+            Some(workspace_subsystem::ACTION_CREATE),
             "添加 solution失败: boom".to_string(),
         );
         assert!(
@@ -1685,13 +1685,13 @@ mod tests {
         assert_eq!(effs.len(), 1, "通知框恰一条: {effs:?}");
     }
 
-    /// change agent-service task 3.1 (spec delta 场景 1 的 reply 路径):
+    /// change agent-subsystem task 3.1 (spec delta 场景 1 的 reply 路径):
     /// 控制回执 Err → notice 点名操作 + 无重复（change
     /// agent-sessions-kameo-migration 3.3 改代钉）：typed 命令 → VM ask →
     /// `HandlerError` → 域效果 → notice 队列。断言期望值零改写。
     #[test]
     fn failed_control_reply_shows_notice() {
-        use agent_service::contract::SessionId;
+        use agent_subsystem::contract::SessionId;
 
         let dir = temp_scan("ctrl-notice");
         let mut layer = Domains::bootstrap(None).expect("bootstrap");
@@ -1715,7 +1715,7 @@ mod tests {
         let effs = layer.dialog.take_effects();
         assert_eq!(effs.len(), 1, "单框单效果: {effs:?}");
         let msg = match effs.first() {
-            Some(dialog::Effect::Open { spec, .. }) => {
+            Some(dialog_subsystem::Effect::Open { spec, .. }) => {
                 assert!(!spec.needs_feedback(), "通知框无回执");
                 spec.message().to_string()
             }
@@ -1778,19 +1778,19 @@ mod tests {
 
     /// change solution-git-worktree 5.2 → workspace-kameo-migration D3/D4:
     /// git 完成事件 typed push 直达 VM；action_id 点名与文案断言随实现迁
-    /// `workspace-service::vm` 测试，此处钉 layer 级：失败 notice 经效果
+    /// `workspace-subsystem::vm` 测试，此处钉 layer 级：失败 notice 经效果
     /// 队列出、以 action_id 为路由键。
     #[test]
     fn git_op_finished_pushes_op_notices_naming_action() {
-        use workspace_service::contract::ACTION_PULL;
+        use workspace_subsystem::contract::ACTION_PULL;
 
         let dir = temp_scan("git-finished");
         let mut layer = Domains::bootstrap(None).expect("bootstrap");
         // 新通路: 操作失败 → VM 效果以 action_id 点名 (D7 路由按 id)
         assert!(
             layer.workspace.op(
-                workspace_service::ActionInvoke {
-                    node: Some(workspace_service::solution_node_id("gone-proj")),
+                workspace_subsystem::ActionInvoke {
+                    node: Some(workspace_subsystem::solution_node_id("gone-proj")),
                     action_id: ACTION_PULL.to_string(),
                     args: None,
                 },
@@ -1800,9 +1800,9 @@ mod tests {
         );
         let deadline = std::time::Instant::now() + Duration::from_secs(3);
         let notice = loop {
-            if let Some(workspace_service::vm::VmEffect::Notice(action, text)) =
+            if let Some(workspace_subsystem::vm::VmEffect::Notice(action, text)) =
                 layer.workspace.take_effects().into_iter().find(|e| {
-                    matches!(e, workspace_service::vm::VmEffect::Notice(_, _))
+                    matches!(e, workspace_subsystem::vm::VmEffect::Notice(_, _))
                 })
             {
                 break (action, text);
@@ -1825,7 +1825,7 @@ mod tests {
     /// ② 打开失败 → 落 `open_failure` 统一收口, **不出 notice**。
     #[test]
     fn workspace_failures_name_actions_and_open_failure_stays_quiet() {
-        use workspace_service::contract::ACTION_PULL;
+        use workspace_subsystem::contract::ACTION_PULL;
 
         let dir = temp_scan("route-err");
         let mut layer = Domains::bootstrap(None).expect("bootstrap");
@@ -1834,8 +1834,8 @@ mod tests {
         // 支 1: 操作失败 (目标不存在) → 效果点名 action_id + label (D7)
         assert!(
             layer.workspace.op(
-                workspace_service::ActionInvoke {
-                    node: Some(workspace_service::solution_node_id("gone-proj")),
+                workspace_subsystem::ActionInvoke {
+                    node: Some(workspace_subsystem::solution_node_id("gone-proj")),
                     action_id: ACTION_PULL.to_string(),
                     args: None,
                 },
@@ -1846,9 +1846,9 @@ mod tests {
         let deadline = std::time::Instant::now() + Duration::from_secs(3);
         let notice = loop {
             let effects = layer.workspace.take_effects();
-            if let Some(workspace_service::vm::VmEffect::Notice(action, text)) =
+            if let Some(workspace_subsystem::vm::VmEffect::Notice(action, text)) =
                 effects.into_iter().find(|e| {
-                    matches!(e, workspace_service::vm::VmEffect::Notice(_, _))
+                    matches!(e, workspace_subsystem::vm::VmEffect::Notice(_, _))
                 })
             {
                 break (action, text);
@@ -1893,7 +1893,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    // ---------- change cpp-language-service 4.1（clean-batch 改 actor 链路） ----------
+    // ---------- change cpp-language-subsystem 4.1（clean-batch 改 actor 链路） ----------
     // watch 一次性守卫 / corr 陈旧丢弃的钉随整对迁移下移域 crate；此处留
     // 面板绑定路径 + 配置拒绝点名 + 真桩镜像链路。
 
@@ -1901,7 +1901,7 @@ mod tests {
     /// (面板预填源) + 配置拒绝经 VM 效果点名操作。全程不 spawn。
     #[test]
     fn cpp_watch_bind_and_failure_notice() {
-        use cpp_language_service::ClangdSource;
+        use cpp_language_subsystem::ClangdSource;
         let dir = temp_scan("cpp-notice");
         let mut layer = Domains::bootstrap(None).expect("bootstrap");
 
@@ -1936,7 +1936,7 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(5);
         let named = loop {
             let effs = layer.cpp.take_effects();
-            if let Some(cpp_language_service::vm::CppEffect::Notice(text)) = effs.first() {
+            if let Some(cpp_language_subsystem::vm::CppEffect::Notice(text)) = effs.first() {
                 break text.clone();
             }
             assert!(Instant::now() < deadline, "失败效果未在窗口内落地");
@@ -1954,15 +1954,15 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn cpp_mirrors_land_via_actor() {
-        use cpp_language_service::ClangdSource;
-        use cpp_language_service::IndexPhase as CppPhase;
+        use cpp_language_subsystem::ClangdSource;
+        use cpp_language_subsystem::IndexPhase as CppPhase;
 
         let dir = temp_scan("cpp-mirror");
         let mut layer = Domains::bootstrap(None).expect("bootstrap");
         let _ = layer.dialog.take_effects();
 
         let tag = format!("w41-{}", std::process::id());
-        let stub = cpp_language_service::test_support::write_stub_clangd(
+        let stub = cpp_language_subsystem::test_support::write_stub_clangd(
             &std::env::temp_dir().join(format!("cpp-stub-{tag}")),
         );
         let ws = temp_scan(&format!("cpp-ws-{tag}"));

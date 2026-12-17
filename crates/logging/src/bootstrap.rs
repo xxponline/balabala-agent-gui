@@ -17,7 +17,7 @@ use std::io::Write;
 ///
 /// 功能：自举期唯一通道，单行原子写（加锁），忽略写失败——stderr 本身坏了
 /// 也没有更高一级的通路可回退。
-/// 输入：`tag` — 来源标签（如 `"logging"` / `"workspace-service"`）；`msg` — 原文。
+/// 输入：`tag` — 来源标签（如 `"logging"` / `"workspace-subsystem"`）；`msg` — 原文。
 /// 输出：无（副作用）。
 #[allow(clippy::print_stderr)] // 本函数即 spec 授予的那一次例外: 此刻无 logger 可用
 pub fn bootstrap_warn(tag: &str, msg: &str) {

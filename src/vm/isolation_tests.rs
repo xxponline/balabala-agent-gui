@@ -7,7 +7,7 @@
 //! 态住 actor、asset/lua/cpp/missive 壳相继退役；change
 //! **agent-sessions-kameo-migration** D1 后最后一个实体壳
 //! `SessionsModel` 随 sessions 域 actor 化退役 —— 状态住
-//! `agent_service::vm::SessionsVM` actor，`Domains.sessions` 是
+//! `agent_subsystem::vm::SessionsVM` actor，`Domains.sessions` 是
 //! 两态合一的 handle。
 //!
 //! spec 场景 "An unrelated domain flip does not wake a domain" 的钉法
@@ -19,7 +19,7 @@
 mod tests {
     use std::time::{Duration, Instant};
 
-    use contracts::shared::{SessionId, SessionInfo, SessionStatus, SessionView};
+    use shared_vocab::{SessionId, SessionInfo, SessionStatus, SessionView};
 
     fn view(ids: &[u64]) -> SessionView {
         SessionView {
@@ -29,7 +29,7 @@ mod tests {
                     id: SessionId(*n),
                     name: format!("pi-{n}"),
                     display_name: None,
-                    location: agent_service::contract::SessionLocation::from_working_dir(
+                    location: agent_subsystem::contract::SessionLocation::from_working_dir(
                         std::path::PathBuf::from("/ws"),
                     ),
                     status: SessionStatus::Running,
@@ -56,8 +56,8 @@ mod tests {
     /// actor 等价：无消息即无事件）。
     #[test]
     fn unrelated_domain_flip_does_not_wake_a_domain() {
-        let ses = agent_service::vm::SessionsDomain::spawn(None);
-        let ws = workspace_service::vm::WorkspaceDomain::spawn(None, None);
+        let ses = agent_subsystem::vm::SessionsDomain::spawn(None);
+        let ws = workspace_subsystem::vm::WorkspaceDomain::spawn(None, None);
         // 首版快照由 on_start 异步发布 —— 落定后再取基线 (否则把自家的
         // 首发误判成"跨域牵动")
         let deadline = Instant::now() + Duration::from_secs(5);

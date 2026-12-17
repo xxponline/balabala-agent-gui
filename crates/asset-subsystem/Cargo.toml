@@ -1,0 +1,41 @@
+[package]
+name = "asset-subsystem"
+version.workspace = true
+edition.workspace = true
+description = "资产子系统：右槽资产树的服务 actor、Asset 域 VM 与 AssetOverview 面板"
+
+[features]
+# 崩溃注入钉 (`contract::CrashProbe`): 仅供下游测试构建显式开启,
+# 正常边零生产表面 (change asset-kameo-actor-pilot task 1.2)。
+crash-probe = []
+
+[dependencies]
+# `ActionDesc`/`ExecutedBy` 的中立来源 (change asset-subsystem design D6) —
+# asset 与 solution 两侧共用同一描述符类型, 服务之间不互相依赖。
+shared-vocab = { path = "../shared-vocab" }
+# design D1: 本 crate 同时装总线服务与 GUI 面板, 形态对齐 `agent-subsystem`
+# (它的 Cargo.toml 同样为 AgentTerminal 渲染层预置 gpui-kit)。仅 panel/
+# 用; 服务侧枚举一律走自有后台任务投放口, 不碰 GPUI 执行器 (D4;
+# 原总线服务的 spawn_task 面随 retire-router-vml 5.1 退役)。
+gpui-kit = { version = "0.9.0", features = ["syntect"] }
+# 同步 fs 必须走阻塞池 (design D4 修订) — runtime 是 worker_threads(1)，
+# 协作式 spawn_task 扛不住 std::fs::read_dir。
+# **features 与 agent-subsystem 等其余 crate 完全一致**（同一编译单元；
+# 否则 TypeId 分叉 — 那几处 Cargo.toml 注释已反复强调）。
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"] }
+# change asset-kameo-actor-pilot (design D4): 服务本体 = kameo actor。
+# **features 与其余 crate 完全一致**
+# （同一编译单元; 否则 TypeId 分叉 —— 那几处 Cargo.toml 已反复强调）。
+kameo = "0.22.2"
+# vm 块: 版本化快照的无锁读面 (design D5; 随 vm 自 asset-subsystem 落地)
+arc-swap = "1"
+# 满载重投/终失败留痕 (design D4/D9): 走 workspace 统一 log 漏斗
+log = "0.4"
+
+[dev-dependencies]
+# 面板测试随迁 (task 5.5): 无头窗口 + ElementSnapshot (与 GUI dev-dep 同款)。
+gpui-kit = { version = "0.9.0", features = ["test-support"] }
+
+# add-core-logging 3.3: 采纳 workspace print 守门
+[lints]
+workspace = true

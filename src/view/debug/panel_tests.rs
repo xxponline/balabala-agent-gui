@@ -20,7 +20,7 @@ use crate::app::TerminalApp;
 use crate::view::debug::panel::DebugSectionPanel;
 use crate::view::debug::{DebugSection, register};
 use crate::view::center::OpenObject;
-use asset_service::contract::AssetKind;
+use asset_subsystem::contract::AssetKind;
 
 // ---------- 测试替身 ----------
 
@@ -389,7 +389,7 @@ fn section_tab_is_closable_and_console_stays_first(cx: &mut TestAppContext) {
     );
 }
 
-/// change add-missive-service 6.2: 内置 `missives` section 作为中槽签打开
+/// change add-missive-subsystem 6.2: 内置 `missives` section 作为中槽签打开
 /// （spec: debug-console 书信 section；结构见 view 的行测试）。
 #[gpui_kit::test]
 fn missives_section_opens_as_a_center_tab(cx: &mut TestAppContext) {

@@ -8,16 +8,16 @@
 //! spawn 后 `attach_handles()` **纯读**登记（不动配对表）。
 
 use crate::vm::ask_tool::{OPERATOR_ID, display_name, find_session, newest_id};
-use agent_service::contract::SessionStatus;
-use agent_service::vm::SessionsDomain;
+use agent_subsystem::contract::SessionStatus;
+use agent_subsystem::vm::SessionsDomain;
 use kameo::actor::ActorRef;
-use missive_service::contract::{
+use missive_subsystem::contract::{
     ActorType, CompleteReq, CreateReq, GetChain, MissiveInfo, MissiveType, OpCall, OpError, Status,
 };
-use missive_service::ops::ParsedRequest;
-use missive_service::service::MissiveService;
+use missive_subsystem::ops::ParsedRequest;
+use missive_subsystem::service::MissiveService;
 use serde_json::{Value, json};
-use agent_service::inject::AnswerOutbox;
+use agent_subsystem::inject::AnswerOutbox;
 
 /// 注入载荷（spec: The reply is injected as correlated feedback）：
 /// `[反馈 <问题id>] 正文` + `followUp`。纯函数 —— 测试钉精确 JSON。
@@ -104,7 +104,7 @@ pub(crate) async fn chain_of(
     id: i64,
 ) -> Result<Vec<MissiveInfo>, String> {
     match tokio::time::timeout(
-        missive_service::vm::VM_ASK_TIMEOUT,
+        missive_subsystem::vm::VM_ASK_TIMEOUT,
         svc.ask(GetChain { id }),
     )
     .await
@@ -129,7 +129,7 @@ fn chain_failure_reason(error: OpError) -> String {
 pub(crate) async fn op_call(
     svc: &ActorRef<MissiveService>,
     op: ParsedRequest,
-) -> Result<missive_service::contract::MissiveSnapshot, OpError> {
+) -> Result<missive_subsystem::contract::MissiveSnapshot, OpError> {
     let (tx, rx) = tokio::sync::oneshot::channel();
     if svc
         .tell(OpCall { op, reply: tx })
@@ -138,7 +138,7 @@ pub(crate) async fn op_call(
     {
         return Err(OpError::Store("missive service unreachable".to_string()));
     }
-    match tokio::time::timeout(missive_service::vm::VM_ASK_TIMEOUT, rx).await {
+    match tokio::time::timeout(missive_subsystem::vm::VM_ASK_TIMEOUT, rx).await {
         Ok(Ok(result)) => result,
         Ok(Err(_)) => Err(OpError::Store("missive service stopped".to_string())),
         Err(_) => Err(OpError::Store("missive operation timed out".to_string())),
@@ -191,7 +191,7 @@ pub async fn record_answer(
         },
         from_session: None,
         to_session: (q.from.kind == ActorType::Agent).then(|| q.from.id.clone()),
-        from: missive_service::contract::Actor {
+        from: missive_subsystem::contract::Actor {
             kind: ActorType::User,
             id: OPERATOR_ID.to_string(),
         },
@@ -215,7 +215,7 @@ pub async fn record_answer(
     Ok(())
 }
 
-/// 宿主回答口（`detail_content::AnswerPort` 实现；bootstrap 注入 detail 域）：
+/// 宿主回答口（`detail_content_subsystem::AnswerPort` 实现；bootstrap 注入 detail 域）：
 /// 送达 → 记录 → 死路点名通知框（design D6 全序；change
 /// `retire-notice-merge-dialog` 2.4：直投 `DialogDomain`，后台入队的
 /// 传送带退役）。`submit` 立即回 receiver，流水线在自有运行时上跑 ——
@@ -225,7 +225,7 @@ pub struct HostAnswerPort {
     outbox: AnswerOutbox,
     sessions: SessionsDomain,
     missive: ActorRef<MissiveService>,
-    dialog: dialog::DialogDomain,
+    dialog: dialog_subsystem::DialogDomain,
     runtime: tokio::runtime::Handle,
 }
 
@@ -234,7 +234,7 @@ impl HostAnswerPort {
         outbox: AnswerOutbox,
         sessions: SessionsDomain,
         missive: ActorRef<MissiveService>,
-        dialog: dialog::DialogDomain,
+        dialog: dialog_subsystem::DialogDomain,
         runtime: tokio::runtime::Handle,
     ) -> Self {
         Self {
@@ -266,7 +266,7 @@ impl HostAnswerPort {
     }
 }
 
-impl detail_content::AnswerPort for HostAnswerPort {
+impl detail_content_subsystem::AnswerPort for HostAnswerPort {
     fn submit(
         &self,
         id: i64,
@@ -285,13 +285,13 @@ impl detail_content::AnswerPort for HostAnswerPort {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use agent_service::contract::{SessionId, SessionInfo, SessionView};
-    use agent_service::inject::FeedbackSink;
-    use detail_content::AnswerPort as _; // submit 是 trait 方法
+    use agent_subsystem::contract::{SessionId, SessionInfo, SessionView};
+    use agent_subsystem::inject::FeedbackSink;
+    use detail_content_subsystem::AnswerPort as _; // submit 是 trait 方法
     use std::collections::HashMap;
     use std::time::Duration;
-    use missive_service::contract::{Actor, CreateReq, OpCall, SetWorkspaceReq, Status};
-    use missive_service::ops::ParsedRequest;
+    use missive_subsystem::contract::{Actor, CreateReq, OpCall, SetWorkspaceReq, Status};
+    use missive_subsystem::ops::ParsedRequest;
     use std::sync::Mutex;
     use std::sync::Arc;
     use std::time::Instant;
@@ -328,11 +328,11 @@ mod tests {
     const NAME: &str = "foo/pi-1";
 
     /// 等 dialog 通知框效果落地（`DialogVM` 异步受理）并取回文案。
-    async fn wait_notice_text(dialog: &dialog::DialogDomain) -> String {
+    async fn wait_notice_text(dialog: &dialog_subsystem::DialogDomain) -> String {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             for e in dialog.take_effects() {
-                if let dialog::Effect::Open { spec, .. } = e
+                if let dialog_subsystem::Effect::Open { spec, .. } = e
                     && !spec.needs_feedback()
                 {
                     return spec.message().to_string();
@@ -362,7 +362,7 @@ mod tests {
 
     /// 起真 missive 服务 + 绑定临时工作区。
     async fn bound_missive() -> (ActorRef<MissiveService>, std::path::PathBuf) {
-        let svc = missive_service::service::spawn_service(
+        let svc = missive_subsystem::service::spawn_service(
             &tokio::runtime::Handle::current(),
             || {},
         )
@@ -473,7 +473,7 @@ mod tests {
                 id: SessionId(7),
                 name: NAME.to_string(),
                 display_name: None,
-                location: agent_service::contract::SessionLocation::from_working_dir(
+                location: agent_subsystem::contract::SessionLocation::from_working_dir(
                     std::path::Path::new(ROOT).to_path_buf(),
                 ),
                 status,
@@ -494,7 +494,7 @@ mod tests {
             .expect("问题必须在")
     }
 
-    use missive_service::contract::GetState;
+    use missive_subsystem::contract::GetState;
 
     /// task 3.2 (spec: correlated feedback / followUp)：活会话的通道收到
     /// **精确**载荷 —— `[反馈 <id>] 正文` + prompt + followUp。
@@ -621,7 +621,7 @@ mod tests {
     }
 
     /// 快照全件（两面合并）读。
-    async fn all_missives(svc: &ActorRef<MissiveService>) -> Vec<missive_service::contract::MissiveInfo> {
+    async fn all_missives(svc: &ActorRef<MissiveService>) -> Vec<missive_subsystem::contract::MissiveInfo> {
         let snap = svc.ask(GetState).await.expect("ask 直答");
         let mut all = snap.missives;
         all.extend(snap.finished);
@@ -677,8 +677,8 @@ mod tests {
         let outbox = AnswerOutbox::new();
         outbox.register(composite(), recording.clone());
 
-        let flat = missive_service::content::compose_ack(&[
-            missive_service::content::AckItem {
+        let flat = missive_subsystem::content::compose_ack(&[
+            missive_subsystem::content::AckItem {
                 index: "1".into(),
                 title: "选哪个方案？".into(),
                 answer: "方案 A".into(),
@@ -732,7 +732,7 @@ mod tests {
         let recording = RecordingSink::handle();
         let outbox = AnswerOutbox::new();
         outbox.register(composite(), recording.clone());
-        let dialog = dialog::DialogDomain::spawn(&tokio::runtime::Handle::current());
+        let dialog = dialog_subsystem::DialogDomain::spawn(&tokio::runtime::Handle::current());
         let port = HostAnswerPort::new(
             outbox,
             sessions,
@@ -772,7 +772,7 @@ mod tests {
         let recording = RecordingSink::handle();
         let outbox = AnswerOutbox::new();
         outbox.register(composite(), recording.clone());
-        let dialog = dialog::DialogDomain::spawn(&tokio::runtime::Handle::current());
+        let dialog = dialog_subsystem::DialogDomain::spawn(&tokio::runtime::Handle::current());
         let port = HostAnswerPort::new(
             outbox,
             sessions,
@@ -806,10 +806,10 @@ mod tests {
     /// 零红条；链读含答案成员。
     #[tokio::test]
     async fn end_to_end_ask_then_answer_through_published_snapshot() {
-        use missive_service::contract::{MissivesChanged, PushPort, VmHandle, WatchReq};
+        use missive_subsystem::contract::{MissivesChanged, PushPort, VmHandle, WatchReq};
 
         /// 发布面记录器（面板的同源读面）。
-        struct Recorder(Mutex<Vec<missive_service::contract::MissiveSnapshot>>);
+        struct Recorder(Mutex<Vec<missive_subsystem::contract::MissiveSnapshot>>);
         impl PushPort for Recorder {
             fn push(&self, event: MissivesChanged) {
                 self.0.lock().expect("recorder").push(event.0);
@@ -833,7 +833,7 @@ mod tests {
             missive: svc.clone(),
             ask_timeout: Duration::from_secs(10),
             runtime: tokio::runtime::Handle::current(),
-            project: workspace_service::contract::project_node_id(std::path::Path::new(ROOT)),
+            project: workspace_subsystem::contract::project_node_id(std::path::Path::new(ROOT)),
         });
         let result = tokio::task::spawn_blocking(move || {
             let deadline = Instant::now() + Duration::from_secs(5);
@@ -879,8 +879,8 @@ mod tests {
         assert!(result.text.contains(&format!("#{q}")), "结果点名 id: {}", result.text);
 
         // 2) 回答：宿主口全程（平铺对账文 = 表单组包产物）
-        let flat = missive_service::content::compose_ack(&[
-            missive_service::content::AckItem {
+        let flat = missive_subsystem::content::compose_ack(&[
+            missive_subsystem::content::AckItem {
                 index: "1".into(),
                 title: "选哪个方案？".into(),
                 answer: "答：用 A".into(),
@@ -891,7 +891,7 @@ mod tests {
         let recording = RecordingSink::handle();
         let outbox = AnswerOutbox::new();
         outbox.register(composite(), recording.clone());
-        let dialog = dialog::DialogDomain::spawn(&tokio::runtime::Handle::current());
+        let dialog = dialog_subsystem::DialogDomain::spawn(&tokio::runtime::Handle::current());
         let port = HostAnswerPort::new(
             outbox,
             sessions,

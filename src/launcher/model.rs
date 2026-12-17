@@ -18,7 +18,7 @@
 //!
 //! **change merge-workspace-domain 1.2**：`precheck` / `create` 的数据语义
 //! （marker 校验、写两文件）与 `Choice` 判决已迁
-//! `workspace-service::lifecycle`（数据边界 P2），本模块留**薄壳 re-export**
+//! `workspace-subsystem::lifecycle`（数据边界 P2），本模块留**薄壳 re-export**
 //! —— `model::precheck` / `model::create` / `model::Choice` 三个读口形状
 //! 不变，`launcher::mod` 与测试零改动。历史读取 / legacy 播种 / picker
 //! 规范化仍住这里（B 类，随 change tasks 2.1 归位）。
@@ -27,9 +27,9 @@ use std::path::{Path, PathBuf};
 
 use crate::launcher::history::History;
 
-/// 预检判决与创建落盘的读口 —— 实现在 `workspace-service::lifecycle`
-/// （经 D2 门面 `workspace_service` 取，不直连服务 crate）。
-pub use workspace_service::lifecycle::{Choice, create, precheck};
+/// 预检判决与创建落盘的读口 —— 实现在 `workspace-subsystem::lifecycle`
+/// （经 D2 门面 `workspace_subsystem` 取，不直连服务 crate）。
+pub use workspace_subsystem::lifecycle::{Choice, create, precheck};
 
 /// 读历史（构造时一次，只读；写侧 `commit_open` 的 push 仍归主窗 —
 /// 两窗不共享状态，只交接 path）。
@@ -60,7 +60,7 @@ mod tests {
     //! 无头直断磁盘结果（D17 验收面）。
     //!
     //! `precheck` / `create` 的两条磁盘断言随实现迁
-    //! `workspace-service::lifecycle::precheck_tests`（断言零改写）；
+    //! `workspace-subsystem::lifecycle::precheck_tests`（断言零改写）；
     //! 本模块保留 legacy 播种的只读契约。
 
     use super::*;
