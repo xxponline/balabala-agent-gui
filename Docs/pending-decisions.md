@@ -465,7 +465,7 @@ Finder with that file selected"), 跨平台化需同步改 spec。
 ## 提问到达的提注意 (书信面板自动展开)
 
 **状态**: 挂账 (2026-12-10, change `add-agent-ask-tool` 探索拆出; 接线前提 =
-notice-system 落地)。
+notice-system 落地 —— 已立项为 change `add-notice-module`, 待实现)。
 
 **当前选择**: v1 **不做**任何提注意 —— 右 dock 关着 (或开着停在资产签) 时
 新提问不可见; 兜底只有会话控制台里的工具卡 "已提问 missive #N" (且仅当正看
@@ -473,7 +473,8 @@ notice-system 落地)。
 as a named notice"), 信息型消息会把 "红条=出错了" 的读法冲淡。
 
 **未来需要重新评估的信号**:
-- notice-system 立项 / 落地 (本条接线前提)
+- notice-system 立项 / 落地 (本条接线前提; 立项 = change `add-notice-module`,
+  落地 = 该 change 实现归档)
 - 用户反馈 "agent 提问了但没注意到"
 
 **要做的事 (notice-system 之后)**:
@@ -578,7 +579,8 @@ a39907a) 构造 —— `pi 探活失败 (get_state): transport: stdout closed`,
 
 **要做的事 (上游修后)**:
 - 换 pin 到带 stderr 尾部的 rev, 全量回归
-- 视情况在建会话失败的红条/notice 里透出尾部 (今日 notice 只点名 bin 路径)
+- 视情况在建会话失败的 dialog 通知框里透出尾部 (今日转发只点名 bin 路径;
+  红条 notice 已随 change `retire-notice-merge-dialog` 退役)
 
 **备选方案**:
 - 本仓自行 spawn 替代上游 Transport: 改动面大, 且与"会话所有权在上游"的
