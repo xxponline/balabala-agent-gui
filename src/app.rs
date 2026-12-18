@@ -12,7 +12,7 @@ use gpui_kit::component::dock::{DockArea, DockPlacement};
 use gpui_kit::*;
 
 use agent_subsystem::contract::{
-    LaunchTrust, SessionId,
+    SessionId, TemplateDraft, TemplateId,
 };
 // change solution-service 2.3/5.2: 打开链路 load + create 均走服务 ask (design D8)
 // solution-overview 2.5/3.x: create 经 `solution.action` 单点 (design D6),
@@ -744,6 +744,21 @@ impl TerminalApp {
                 .into()
             },
         });
+        // change add-agent-templates D6: Agent Templates 配置面板进注册表
+        // (release 级, 与 clangd/general 同位) → View > Settings… 可开。
+        crate::view::settings::register(crate::view::settings::ConfigPanel {
+            id: "agent.templates",
+            title: "Agent Templates",
+            factory: |_, cx, app, handles| {
+                cx.new(|cx| {
+                    agent_subsystem::AgentTemplatesView::new(
+                        cx,
+                        crate::view::shell::AppAgentTemplatesHost::new(app, handles.clone()),
+                    )
+                })
+                .into()
+            },
+        });
         // 应用菜单栏 (add-debug-console 6.1/6.3, specs/app-menu-bar): 装配
         // 完成后构建一次 (design D11) + 接 Debug 菜单项 action 分发 (6.3)。
         // bind_keys 在前 — macOS 建菜单项时读 keymap 出快捷键提示 (⌘C)。
@@ -789,33 +804,32 @@ impl TerminalApp {
             .collapse_solution(solution_id.to_string(), on);
     }
 
-    /// 会话创建单缝 (菜单 `+ agent` / `+ agent (trust)` 或已删的行内按钮):
-    /// 经服务创建 (ask, D6 —
-    /// 命名/active 归服务; 成功回执由 pump 切 console, 失败 notice 点名,
-    /// spec: Project session creation + spec delta 场景 3)。
-    /// `trust` = 入口选定的启动口径（change `agent-launch-trust-menu` D4）。
+    /// 会话创建单缝 (change `add-agent-templates` D4: 单入口 `agent.create`
+    /// 打开模板选择器; 确认后服务直接建会话，失败 notice 点名)。
     pub fn create_agent(
         &mut self,
         location: agent_subsystem::contract::SessionLocation,
-        trust: LaunchTrust,
         cx: &mut Context<Self>,
     ) {
         if self.domains.workspace_of(Some(cx)).workspace.is_none() {
-            return; // 无工作区 (按钮本不该渲染)
+            return; // 无工作区 (入口本不该渲染)
         }
-        // change agent-sessions-kameo-migration D3: typed 命令直达 sessions
-        // VM (VM 内 ask 服务, 回执配对结构自带); fail-fast 文案与旧 submit
-        // 同位同字。change `iterate-handoff-forward-dialog` 1.3: 透传归属位置。
-        if self.domains.sessions.create(
-            location.working_dir.clone(),
-            trust,
-            location,
-        ) {
-            self.kick_input_drain(cx); // 快泵: 回执尽快达
+        if self.domains.sessions.begin_create(location) {
+            self.kick_input_drain(cx);
         } else {
             self.domains
                 .notify_dialog(None, "创建会话失败: route: target not available".to_string());
         }
+    }
+
+    /// 保存 agent 模板（面板经服务 ask；失败由 sessions 域 notice 点名）。
+    pub fn submit_agent_template_save(&mut self, draft: TemplateDraft) -> bool {
+        self.domains.sessions.save_template(draft)
+    }
+
+    /// 删除 agent 模板（面板经服务 ask；失败 notice 点名）。
+    pub fn submit_agent_template_delete(&mut self, id: TemplateId) -> bool {
+        self.domains.sessions.delete_template(id)
     }
 
     /// 关闭前是否需征求中断同意（change `graceful-session-close` design D5
@@ -1096,6 +1110,7 @@ impl TerminalApp {
         // 资产注册经装配单点 (handoff 交树); 书信随工作区绑定。
         self.sync_asset_registration(cx);
         self.sync_missive_workspace(cx);
+        self.sync_agent_workspace(cx);
         cx.notify();
         self.notify_panels(cx);
     }
@@ -1543,6 +1558,21 @@ impl TerminalApp {
         let _ = self.domains.submit_missive_set_workspace(Some(cx), path);
     }
 
+    /// 模板存储随工作区绑定（change `add-agent-templates` D2/task 2.3；
+    /// 镜像 `sync_missive_workspace` —— 域内同路径去重）。
+    fn sync_agent_workspace(&mut self, cx: &mut gpui_kit::App) {
+        let Some(path) = self
+            .domains
+            .workspace_of(Some(cx))
+            .workspace
+            .as_ref()
+            .map(|w| w.path.clone())
+        else {
+            return;
+        };
+        let _ = self.domains.sessions.bind_workspace(path);
+    }
+
     /// View > Assets：重开右 dock（若关）并选资产签。
     pub fn show_assets_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let panel = PanelId::from(self.asset_overview.entity_id());
@@ -1854,17 +1884,8 @@ impl TerminalApp {
             WorkspaceOverviewEvent::ToggleProjectCollapse(root) => {
                 self.toggle_project_collapse(&root, cx)
             }
-            // change `agent-launch-trust-menu` 4.1: 菜单两项共用本臂, 差别只在
-            // bool → `LaunchTrust` 的翻译（视图不给口径, 口径来自声明的 id）。
-            WorkspaceOverviewEvent::NewAgent(location, trusted) => self.create_agent(
-                location,
-                if trusted {
-                    LaunchTrust::Approve
-                } else {
-                    LaunchTrust::Default
-                },
-                cx,
-            ),
+            // change `add-agent-templates` D4: 单入口 → 模板选择器。
+            WorkspaceOverviewEvent::NewAgent(location) => self.create_agent(location, cx),
             WorkspaceOverviewEvent::SelectAgent(id) => {
                 // typed 命令 (D3): 成功回执切 console + active 镜像由投影
                 // 驱动; 失败 notice 点名 (spec delta 场景 2)。D10 一步
@@ -2038,6 +2059,8 @@ impl TerminalApp {
         self.sync_asset_registration(cx);
         // 书信存储随工作区绑定（服务未就绪时下次 pump 自愈重试）。
         self.sync_missive_workspace(cx);
+        // 模板存储随工作区绑定（change add-agent-templates D2）。
+        self.sync_agent_workspace(cx);
         // 控制成功回执 → 中央切回 console (成功才切 — spec delta: 失败不切)
         let successes = self.domains.take_successes();
         if !successes.is_empty() {
@@ -5228,31 +5251,23 @@ pub(crate) mod tests {
         .expect("menu labels")
     }
 
-    /// change `agent-launch-trust-menu` 4.1 + 4.3: 两项菜单入口经**真实手势**
-    /// 把口径送抵会话工厂（菜单 → 事件 → `create_agent` → 工厂），且与命名/
-    /// active 正交（spec: both entries offered on a project row / only the
-    /// override differs between the two entries）。id 是路由键 —— label 只在
-    /// 菜单面上出现，映射处不收 label（4.3）。
+    /// change `add-agent-templates` D4: project/worktree 只留单会话入口
+    /// (`+ agent`)；真实手势 activate → 打开模板选择框 → 确认 Default 建会话。
     #[gpui_kit::test]
-    fn project_row_menu_entries_launch_sessions_with_chosen_trust(
+    fn project_row_menu_entry_opens_template_picker_and_creates_session(
         cx: &mut TestAppContext,
     ) {
-        use agent_subsystem::contract::LaunchTrust;
+        use agent_subsystem::contract::TemplateId;
         use gpui_kit::Role;
         use gpui_kit::test::{TestQueryExt, TestWindowExt};
         use workspace_subsystem::contract::project_actions;
 
         let (handle, app_entity) = open_app(cx, fresh_history_path(), None);
         let root = PathBuf::from(app_entity.update(cx, |app, _cx| {
-            inject_test_workspace(app, "menu-trust")
+            inject_test_workspace(app, "menu-template")
         }));
         let root_str = root.to_string_lossy().into_owned();
-        // 显示名 = 容器目录末段 (agent-subsystem 命名语义, spec: Per-container
-        // session naming)
         let proj = root.file_name().unwrap().to_string_lossy().into_owned();
-
-        // 菜单唯一来源是快照声明 (node-actions) —— inject 注入的节点 actions
-        // 为空, 本用例把服务声明的动作集填进镜像。
         app_entity.update(cx, |app, _cx| {
             let mut snap = app.domains.tree_view(None).unwrap().clone();
             let mut hierarchy = snap.hierarchy.to_vec();
@@ -5265,6 +5280,12 @@ pub(crate) mod tests {
         cx.run_until_parked();
 
         let row = format!("project-name-{root_str}");
+        // 菜单只有单入口，无 retired trust 入口
+        let labels = menu_labels(handle, row.clone(), cx);
+        assert!(labels.contains(&"+ agent".to_string()), "单入口在场: {labels:?}");
+        assert!(!labels.iter().any(|l| l.contains("trust")), "trust 入口已退役: {labels:?}");
+
+        // 激活单入口 → 模板选择框（尚未建会话）
         let activate_entry = |cx: &mut TestAppContext, label: &str| {
             cx.update_window(handle, |_, window, cx| window.right_click(row.clone(), cx))
                 .expect("right click project row");
@@ -5288,8 +5309,21 @@ pub(crate) mod tests {
             .expect("click menu item");
             cx.run_until_parked();
         };
+        activate_entry(cx, "+ agent");
 
-        activate_entry(cx, "+ agent (trust)");
+        // 等选择框效果入队，确认前零会话
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            cx.run_until_parked();
+            app_entity.update(cx, |app, cx| {
+                app.poll_sessions(cx);
+            });
+            if test_sessions::confirm_template_picker(cx, &app_entity, TemplateId::DEFAULT) {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "模板选择框未出现");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         wait_sol_settled(
             cx,
             &app_entity,
@@ -5298,12 +5332,12 @@ pub(crate) mod tests {
                     .sessions_view()
                     .is_some_and(|v| v.sessions.len() == 1)
             },
-            "trust 入口建会话",
+            "确认 Default 后建会话",
         );
         assert_eq!(
-            test_sessions::launch_trusts_of(&root),
-            vec![LaunchTrust::Approve],
-            "菜单项 → Approve"
+            test_sessions::launch_recipes_of(&root),
+            vec![agent_subsystem::template::default_template().recipe()],
+            "Default 模板配方抵达工厂"
         );
         assert!(
             cx.update(|cx| app_entity.read(cx)
@@ -5311,24 +5345,7 @@ pub(crate) mod tests {
                 .sessions_view()
                 .and_then(|v| v.active)
                 .is_some()),
-            "新建会话即 active (既有语义不因口径变)"
-        );
-
-        activate_entry(cx, "+ agent");
-        wait_sol_settled(
-            cx,
-            &app_entity,
-            |a| {
-                a.domains
-                    .sessions_view()
-                    .is_some_and(|v| v.sessions.len() == 2)
-            },
-            "plain 入口建会话",
-        );
-        assert_eq!(
-            test_sessions::launch_trusts_of(&root),
-            vec![LaunchTrust::Approve, LaunchTrust::Default],
-            "同 root 两口径互不覆盖 (spec: the choice does not leak between sessions)"
+            "新建会话即 active"
         );
         assert_eq!(
             cx.update(|cx| {
@@ -5338,34 +5355,85 @@ pub(crate) mod tests {
                     .sessions_view()
                     .map(|v| v.sessions.iter().map(|s| s.name.clone()).collect::<Vec<_>>())
             }),
-            Some(vec![format!("{proj}/pi-1"), format!("{proj}/pi-2")]),
-            "命名序列不因口径分叉"
+            Some(vec![format!("{proj}/pi-1")]),
         );
     }
 
-    /// change `agent-launch-trust-menu` task 1.5：入口选定的启动口径一路落到
-    /// 会话工厂（测试工厂把它记进 `TestSession::launch_trust`），两口径同
-    /// root 互不覆盖 —— 上游 argv 面另由 `bridge_injection` 取证。
+    /// change `add-agent-templates`: 自定义模板经服务保存后可被模板选择框
+    /// 选中建会话（配方原样抵达工厂）。
     #[gpui_kit::test]
-    fn create_path_records_launch_trust_per_session(cx: &mut TestAppContext) {
-        use agent_subsystem::contract::LaunchTrust;
+    fn create_path_records_chosen_template_recipe(cx: &mut TestAppContext) {
+        use agent_subsystem::contract::{TemplateId, TemplateKind, TemplateDraft, ToolSwitches};
 
         let (_handle, app_entity) = open_app(cx, fresh_history_path(), None);
-        app_entity.update(cx, |app, _cx| {
-            inject_test_workspace(app, "launch-trust");
-        });
-        let root = temp_dir("launch-trust-root");
+        let ws = PathBuf::from(app_entity.update(cx, |app, _cx| {
+            inject_test_workspace(app, "launch-recipe")
+        }));
+        fs::create_dir_all(&ws).unwrap();
+        let root = temp_dir("launch-recipe-root");
         fs::create_dir_all(&root).unwrap();
 
-        let (_id1, _) =
-            test_sessions::create_session_with_trust(cx, &app_entity, &root, LaunchTrust::Approve);
-        let (_id2, _) =
-            test_sessions::create_session_with_trust(cx, &app_entity, &root, LaunchTrust::Default);
-        assert_eq!(
-            test_sessions::launch_trusts_of(&root),
-            vec![LaunchTrust::Approve, LaunchTrust::Default],
-            "口径按创建序原样记录，后者不覆盖前者"
+        // 绑定工作区并保存自定义模板（服务唯一写者）
+        assert!(app_entity.update(cx, |app, _| app.domains.sessions.bind_workspace(ws.clone())));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let mut tools = ToolSwitches::default();
+        tools.read = true;
+        assert!(app_entity.update(cx, |app, _| app.domains.sessions.save_template(
+            TemplateDraft::new("Reader", TemplateKind::Explorer, "be brief", tools, false)
+        )));
+        loop {
+            cx.run_until_parked();
+            app_entity.update(cx, |app, cx| {
+                app.poll_sessions(cx);
+            });
+            let ready = app_entity.read_with(cx, |app, _| {
+                app.domains
+                    .sessions
+                    .snapshot()
+                    .templates
+                    .as_ref()
+                    .is_some_and(|s| s.templates.iter().any(|t| t.name == "Reader"))
+            });
+            if ready {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "模板快照未镜像自定义模板");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let custom_id = app_entity.read_with(cx, |app, _| {
+            app.domains
+                .sessions
+                .snapshot()
+                .templates
+                .as_ref()
+                .unwrap()
+                .templates
+                .iter()
+                .find(|t| t.name == "Reader")
+                .unwrap()
+                .id
+        });
+        assert_ne!(custom_id, TemplateId::DEFAULT);
+
+        let (_id1, _) = test_sessions::create_session_with_template(
+            cx,
+            &app_entity,
+            &root,
+            TemplateId::DEFAULT,
         );
+        let (_id2, _) = test_sessions::create_session_with_template(
+            cx,
+            &app_entity,
+            &root,
+            custom_id,
+        );
+        let recipes = test_sessions::launch_recipes_of(&root);
+        assert_eq!(recipes.len(), 2);
+        assert_eq!(recipes[0], agent_subsystem::template::default_template().recipe());
+        assert!(!recipes[1].trusted, "自定义模板 trust=false");
+        assert_eq!(recipes[1].system_prompt, "be brief");
+        assert_eq!(recipes[1].tools.allowlist(), vec!["read"]);
+        let _ = fs::remove_dir_all(&ws);
     }
 
     /// 3.2: 路由键 = action_id — **改 label 文案不影响行内错误落签**。
@@ -5983,12 +6051,11 @@ pub(crate) mod tests {
                 .map(|a| a.label.clone())
                 .collect::<Vec<_>>()
         });
-        // change `agent-launch-trust-menu` 2.1: 三个 git 动作 + 会话启动两入口
-        // （后者声明为视图执行, 仍居同一声明集 —— 菜单唯一来源是快照）。
+        // change `add-agent-templates` D4: 三个 git 动作 + 会话单入口。
         assert_eq!(
             proj_expected.len(),
-            5,
-            "project 节点恒声明三项 git + 两项会话 (design D5 / agent-launch D1)"
+            4,
+            "project 节点恒声明三项 git + 单个会话入口"
         );
         let proj_row = format!("project-name-{}", proj.display());
         cx.update_window(handle, |_, window, cx| {
@@ -7587,10 +7654,26 @@ pub(crate) mod tests {
         app_entity.update(cx, |app, cx| {
             app.create_agent(
                 agent_subsystem::contract::SessionLocation::from_working_dir(bad_root.clone()),
-                agent_subsystem::contract::LaunchTrust::Default,
                 cx,
             );
         });
+        // 驱动泵直到模板选择框出现并确认 Default（触发真实工厂失败）
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            cx.run_until_parked();
+            app_entity.update(cx, |app, cx| {
+                app.poll_sessions(cx);
+            });
+            if test_sessions::confirm_template_picker(
+                cx,
+                &app_entity,
+                agent_subsystem::contract::TemplateId::DEFAULT,
+            ) {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "模板选择框未出现 (bad pi)");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         wait_notice(cx, "创建会话失败");
         let len = cx.update(|cx| {
             app_entity
@@ -7651,10 +7734,26 @@ pub(crate) mod tests {
         app_entity.update(cx, |app, cx| {
             app.create_agent(
                 agent_subsystem::contract::SessionLocation::from_working_dir(ws_path.clone()),
-                agent_subsystem::contract::LaunchTrust::Default,
                 cx,
             )
         });
+        // 驱动泵直到模板选择框出现并确认 Default
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            cx.run_until_parked();
+            app_entity.update(cx, |app, cx| {
+                app.poll_sessions(cx);
+            });
+            if test_sessions::confirm_template_picker(
+                cx,
+                &app_entity,
+                agent_subsystem::contract::TemplateId::DEFAULT,
+            ) {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "模板选择框未出现 (stale)");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
 
         // 既有 failed-create 通路上浮 + 点名陈旧路径
         crate::view::test_kit::wait_notice(
@@ -8502,18 +8601,20 @@ pub(crate) mod tests {
             "空 wt 层无 wt 行: {ids:?}"
         );
 
-        // 会话入口改由**菜单**承载: 两类节点都列出两项, label 归服务 (2.1)。
+        // 会话入口改由**菜单**承载: 两类节点都列出单入口, label 归服务。
         for (what, row_id) in [
             ("project", format!("project-name-{}", with_wt.display())),
             ("worktree", format!("worktree-name-{}", wt_path.display())),
         ] {
             let labels = menu_labels(handle, row_id, cx);
-            for want in ["+ agent", "+ agent (trust)"] {
-                assert!(
-                    labels.iter().any(|l| l == want),
-                    "{what} 行菜单缺 {want:?}, 实际: {labels:?}"
-                );
-            }
+            assert!(
+                labels.iter().any(|l| l == "+ agent"),
+                "{what} 行菜单缺单会话入口, 实际: {labels:?}"
+            );
+            assert!(
+                !labels.iter().any(|l| l.contains("trust")),
+                "{what} 行菜单不应再有 trust 入口: {labels:?}"
+            );
         }
     }
 
@@ -8586,8 +8687,23 @@ pub(crate) mod tests {
         let stub = write_stub(&stub_dir);
         fs::write(wt_dir.join(".rpc_bin"), stub.to_str().unwrap()).unwrap();
 
-        // 右键 wt 行 → 点 plain 会话入口 (载荷 = 行自身裸路径 = wt)
+        // 右键 wt 行 → 点会话单入口 (载荷 = 行自身裸路径 = wt)
         click_menu_item(handle, format!("worktree-name-{}", wt_dir.display()), "+ agent", cx);
+        // 模板选择框：确认 Default
+        let picker_deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            cx.run_until_parked();
+            app_entity.update(cx, |app, cx| app.poll_sessions(cx));
+            if test_sessions::confirm_template_picker(
+                cx,
+                &app_entity,
+                agent_subsystem::contract::TemplateId::DEFAULT,
+            ) {
+                break;
+            }
+            assert!(std::time::Instant::now() < picker_deadline, "模板选择框未出现 (wt)");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
 
         // 等回执落投影 (同 create_session 泵法: run_until_parked + 手动 poll)
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);

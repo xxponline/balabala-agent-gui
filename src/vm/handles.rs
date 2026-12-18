@@ -233,6 +233,29 @@ impl DomainHandles {
         }
     }
 
+    /// Agent 模板列表镜像（change `add-agent-templates` D6：面板读口）。
+    pub fn agent_templates(
+        &self,
+        app: &TerminalApp,
+        _cx: &gpui_kit::App,
+    ) -> Option<agent_subsystem::contract::TemplatesSnapshot> {
+        #[cfg(not(test))]
+        {
+            let _ = app;
+            self.sessions
+                .as_ref()
+                .expect("生产装配须注入 sessions 域 handle")
+                .snapshot()
+                .templates
+                .clone()
+        }
+        #[cfg(test)]
+        {
+            let _ = (self, _cx);
+            app.domains.sessions.snapshot().templates.clone()
+        }
+    }
+
     /// 当前工作区路径 (ask 携带 ws 的来源)。
     pub fn workspace_path(
         &self,

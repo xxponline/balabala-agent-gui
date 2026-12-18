@@ -26,8 +26,9 @@ use kameo::mailbox;
 use kameo::message::{Context, Message};
 
 use crate::contract::{
-    AgentFilter, AgentInfo, AgentMsg, Attach, AttachOk, AttachReq, Close, Create, CreateOk,
-    CtrlOp, IsIdle, QueryAgents, Quit, Select, SessionId, SessionLocation, SessionView,
+    AgentFilter, AgentInfo, AgentMsg, Attach, AttachOk, AttachReq, BindWorkspace, Close, Create,
+    CreateOk, CtrlOp, DeleteTemplate, IsIdle, QueryAgents, QueryTemplates, Quit, SaveTemplate,
+    Select, SessionId, SessionLocation, SessionView, TemplateDraft, TemplateId, TemplatesSnapshot,
 };
 use crate::pairing::TerminalSink;
 use crate::service::AgentService;
@@ -80,6 +81,8 @@ pub struct SessionsSnapshot {
     /// 不可答 → **保守弹框**）。独立于 `successes` —— 查询是读不是控制操作，
     /// 失败不得触发 `Session control failure feedback`（design D1）。
     pub idle_for_close: Option<(SessionId, Option<bool>)>,
+    /// 模板列表镜像（change `add-agent-templates` D6：服务推快照 → 面板读）。
+    pub templates: Option<TemplatesSnapshot>,
 }
 
 /// 单域 actor 通路计数（fail-fast 即败 + ask 截止命中；metrics 采样源）。
@@ -100,15 +103,34 @@ pub struct VmProjection(pub SessionView);
 /// 切换 active（VM 内 ask 服务）。
 #[derive(Clone)]
 pub struct VmSelect(pub SessionId);
-/// 创建会话。`trust` = 启动口径（change `agent-launch-trust-menu` D4：
-/// 入口选定，经本 VM 原样下行到服务）。
+/// 创建会话（change `add-agent-templates` D4：携带模板 id，服务解析配方）。
 #[derive(Clone)]
 pub struct VmCreate {
     pub root: PathBuf,
-    pub trust: crate::contract::LaunchTrust,
+    pub template_id: crate::contract::TemplateId,
     /// 会话归属位置（change `iterate-handoff-forward-dialog` 1.3）。
     pub location: SessionLocation,
 }
+/// 发起模板选择框（change `add-agent-templates` D4：单入口 `agent.create`
+/// 后由服务开框；确认后服务直接建会话）。
+#[derive(Clone)]
+pub struct VmBeginCreate(pub SessionLocation);
+/// 绑定工作区目录（加载 `.balabala.agent.json` 并推模板快照）。
+#[derive(Clone)]
+pub struct VmBindWorkspace(pub PathBuf);
+/// 保存模板（服务端校验/落盘；失败经效果队列 notice）。
+#[derive(Clone)]
+pub struct VmSaveTemplate(pub TemplateDraft);
+/// 删除自定义模板。
+#[derive(Clone)]
+pub struct VmDeleteTemplate(pub TemplateId);
+/// 查询模板列表（显式 ask 读口）。
+#[derive(Clone)]
+pub struct VmQueryTemplates;
+/// 模板快照推送落地（服务推口直订入口）。
+#[derive(Clone)]
+pub struct VmTemplates(pub TemplatesSnapshot);
+
 /// 关闭会话。`silent` = B2 清场语义（失败只落日志 —— 旧 fire-and-forget
 /// 直发的等价, 不得新增 notice）。
 #[derive(Clone)]
@@ -243,6 +265,11 @@ pub struct SessionsVM {
     state: SessionsSnapshot,
     /// 发布版本（单调, 本执行流私有）。
     version: u64,
+    /// 已公告的会话 id（change add-agent-templates D4：选择框在服务侧建会话
+    /// 不经 CtrlOutcome，投影首次出现即视为新会话 → 入待挂集 + Create 回执）。
+    seen_sessions: IndexSet<SessionId>,
+    /// 已绑定工作区目录（同路径重复 bind 去重 —— 50ms 泵拍不反复重载）。
+    bound_workspace: Option<PathBuf>,
 }
 
 impl SessionsVM {
@@ -258,6 +285,7 @@ impl SessionsVM {
             successes: self.state.successes.clone(),
             pending_select: self.state.pending_select,
             idle_for_close: self.state.idle_for_close,
+            templates: self.state.templates.clone(),
         };
         self.shared.published.store(Some(Arc::new(snap)));
     }
@@ -297,6 +325,8 @@ impl Actor for SessionsVM {
             shared,
             state: SessionsSnapshot::default(),
             version: 0,
+            seen_sessions: IndexSet::new(),
+            bound_workspace: None,
         };
         // 首版快照即刻可读（读者不等第一帧）
         vm.publish();
@@ -318,6 +348,14 @@ impl Message<VmProjection> for SessionsVM {
         // 两集摘除 (壳侧 components/sinks 的 retain 是同判据的另一半) ——
         // 旧 app 每拍 `note_live` 的等价折进落地臂。
         let live: Vec<SessionId> = view.sessions.iter().map(|s| s.id).collect();
+        // 首次在投影出现的新会话 = 服务侧创建完成（含选择框确认路径）：
+        // 入待挂集并记一次 Create 成功回执（切 console）。
+        for id in &live {
+            if self.seen_sessions.insert(*id) {
+                self.state.pending_attach_submit.insert(*id);
+                self.state.successes.push(CtrlOp::Create);
+            }
+        }
         self.state.pending_attach_submit.retain(|id| live.contains(id));
         self.state.attached.retain(|id, _| live.contains(id));
         self.state.sessions_view = Some(view);
@@ -372,14 +410,14 @@ impl Message<VmCreate> for SessionsVM {
         };
         let me = self.me.clone();
         let root = msg.root;
-        let trust = msg.trust;
+        let template_id = msg.template_id;
         let location = msg.location;
         let fut = async move {
             let result = tokio::time::timeout(
                 OP_TIMEOUT,
                 agent.ask(Create {
                     root,
-                    trust,
+                    template_id,
                     location,
                 }),
             )
@@ -491,6 +529,147 @@ impl Message<VmRename> for SessionsVM {
         {
             log::warn!("重命名发起失败: 服务信箱不可达: {err}");
         }
+    }
+}
+
+impl Message<VmBeginCreate> for SessionsVM {
+    type Reply = ();
+    async fn handle(&mut self, msg: VmBeginCreate, _ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        let Some(agent) = self.agent.clone() else {
+            self.shared
+                .notice(None, "创建会话失败: route: target not available".to_string());
+            return;
+        };
+        if let Err(err) = agent.tell(AgentMsg::BeginCreate(msg.0)).try_send() {
+            log::warn!("模板选择框发起失败: {err}");
+            self.shared
+                .notice(None, "创建会话失败: route: target not available".to_string());
+        }
+    }
+}
+
+impl Message<VmBindWorkspace> for SessionsVM {
+    type Reply = ();
+    async fn handle(&mut self, msg: VmBindWorkspace, _ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        if self.bound_workspace.as_ref() == Some(&msg.0) {
+            return;
+        }
+        let Some(agent) = self.agent.clone() else {
+            return;
+        };
+        self.bound_workspace = Some(msg.0.clone());
+        let dir = msg.0;
+        // inline await：绑定先于后续模板保存/删除消息完成（单写者顺序）。
+        let result = tokio::time::timeout(OP_TIMEOUT, agent.ask(BindWorkspace(dir))).await;
+        match result {
+            Ok(Ok(())) => {}
+            Ok(Err(SendError::HandlerError(e))) => {
+                log::warn!("绑定模板工作区失败: {}", e.0);
+            }
+            Ok(Err(_)) | Err(_) => {
+                log::warn!("绑定模板工作区失败: agent unreachable");
+            }
+        }
+    }
+}
+
+impl Message<VmSaveTemplate> for SessionsVM {
+    type Reply = ();
+    async fn handle(&mut self, msg: VmSaveTemplate, _ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        let Some(agent) = self.agent.clone() else {
+            self.shared
+                .notice(None, "保存模板失败: agent service unavailable".to_string());
+            return;
+        };
+        let me = self.me.clone();
+        let draft = msg.0;
+        let fut = async move {
+            let result = tokio::time::timeout(OP_TIMEOUT, agent.ask(SaveTemplate(draft))).await;
+            let outcome = match result {
+                Ok(Ok(_)) => Ok(()),
+                Ok(Err(SendError::HandlerError(e))) => Err(e.0),
+                Ok(Err(_)) => Err("route: target not available".to_string()),
+                Err(_) => Err("route: request timed out".to_string()),
+            };
+            if let Err(e) = outcome {
+                let _ = me
+                    .tell(VmTemplateErr {
+                        op: "保存模板失败",
+                        err: e,
+                    })
+                    .try_send();
+            }
+        };
+        let _guard = vm_runtime().enter();
+        tokio::spawn(fut);
+    }
+}
+
+impl Message<VmDeleteTemplate> for SessionsVM {
+    type Reply = ();
+    async fn handle(&mut self, msg: VmDeleteTemplate, _ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        let Some(agent) = self.agent.clone() else {
+            self.shared
+                .notice(None, "删除模板失败: agent service unavailable".to_string());
+            return;
+        };
+        let me = self.me.clone();
+        let id = msg.0;
+        let fut = async move {
+            let result = tokio::time::timeout(OP_TIMEOUT, agent.ask(DeleteTemplate(id))).await;
+            let outcome = match result {
+                Ok(Ok(())) => Ok(()),
+                Ok(Err(SendError::HandlerError(e))) => Err(e.0),
+                Ok(Err(_)) => Err("route: target not available".to_string()),
+                Err(_) => Err("route: request timed out".to_string()),
+            };
+            if let Err(e) = outcome {
+                let _ = me
+                    .tell(VmTemplateErr {
+                        op: "删除模板失败",
+                        err: e,
+                    })
+                    .try_send();
+            }
+        };
+        let _guard = vm_runtime().enter();
+        tokio::spawn(fut);
+    }
+}
+
+struct VmTemplateErr {
+    op: &'static str,
+    err: String,
+}
+impl Message<VmTemplateErr> for SessionsVM {
+    type Reply = ();
+    async fn handle(&mut self, msg: VmTemplateErr, _ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        self.shared.notice(None, format!("{}: {}", msg.op, msg.err));
+    }
+}
+
+impl Message<VmQueryTemplates> for SessionsVM {
+    type Reply = Result<TemplatesSnapshot, String>;
+    async fn handle(
+        &mut self,
+        _msg: VmQueryTemplates,
+        _ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let Some(agent) = self.agent.clone() else {
+            return Err("agent service unavailable".to_string());
+        };
+        match agent.ask(QueryTemplates).await {
+            Ok(snap) => Ok(snap),
+            Err(_) => Err("agent service unreachable".to_string()),
+        }
+    }
+}
+
+impl Message<VmTemplates> for SessionsVM {
+    type Reply = ();
+    async fn handle(&mut self, msg: VmTemplates, _ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        self.state.templates = Some(msg.0);
+        self.touch();
     }
 }
 
@@ -621,10 +800,13 @@ impl Message<CtrlOutcome> for SessionsVM {
                 self.shared.notice(None, format!("切换会话失败: {e}"));
             }
             (Op::Create, Ok(Outcome::Create(id))) => {
-                // create 成功 → 待提交 attach 集 (对齐臂① 的状态源)
-                self.state.pending_attach_submit.insert(id);
-                self.state.successes.push(Op::Create);
-                self.touch();
+                // create 成功 → 待提交 attach 集 (对齐臂① 的状态源);
+                // 投影先到已公告则幂等跳过（change add-agent-templates D4）。
+                if self.seen_sessions.insert(id) {
+                    self.state.pending_attach_submit.insert(id);
+                    self.state.successes.push(Op::Create);
+                    self.touch();
+                }
             }
             (Op::Create, Err(e)) => {
                 self.shared.notice(None, format!("创建会话失败: {e}"));
@@ -817,20 +999,56 @@ impl SessionsDomain {
         self.send(VmSelect(id))
     }
 
-    /// 创建会话（`false` = 投递即败 —— 调用方点名回显, 旧 submit fail-fast 同位）。
-    /// `trust` 随入口选定（change `agent-launch-trust-menu` D4）。
+    /// 创建会话（`false` = 投递即败；`template_id` 由服务解析配方）。
     pub fn create(
         &self,
         root: PathBuf,
-        trust: crate::contract::LaunchTrust,
+        template_id: TemplateId,
         location: SessionLocation,
     ) -> bool {
         self.shared.c_op.fetch_add(1, Ordering::Relaxed);
         self.send(VmCreate {
             root,
-            trust,
+            template_id,
             location,
         })
+    }
+
+    /// 发起模板选择框（change `add-agent-templates` D4：单入口激活 →
+    /// 服务开 Select 框）。
+    pub fn begin_create(&self, location: SessionLocation) -> bool {
+        self.shared.c_op.fetch_add(1, Ordering::Relaxed);
+        self.send(VmBeginCreate(location))
+    }
+
+    /// 绑定工作区目录（加载 `.balabala.agent.json` 并推模板快照）。
+    pub fn bind_workspace(&self, dir: PathBuf) -> bool {
+        self.send(VmBindWorkspace(dir))
+    }
+
+    /// 保存模板（服务端校验/落盘；失败 → notice）。
+    pub fn save_template(&self, draft: TemplateDraft) -> bool {
+        self.shared.c_op.fetch_add(1, Ordering::Relaxed);
+        self.send(VmSaveTemplate(draft))
+    }
+
+    /// 删除自定义模板（失败 → notice）。
+    pub fn delete_template(&self, id: TemplateId) -> bool {
+        self.shared.c_op.fetch_add(1, Ordering::Relaxed);
+        self.send(VmDeleteTemplate(id))
+    }
+
+    /// 模板快照推送落地（服务 WatchTemplates 推口直订入口）。
+    pub fn push_templates(&self, snap: TemplatesSnapshot) -> bool {
+        self.send(VmTemplates(snap))
+    }
+
+    /// 模板列表查询（经 VM 转问服务；异步回执）。
+    pub async fn query_templates(&self) -> Result<TemplatesSnapshot, String> {
+        self.vm
+            .ask(VmQueryTemplates)
+            .await
+            .map_err(|_| "sessions vm unreachable".to_string())
     }
 
     /// 关闭会话（GUI 用户操作: 失败进 notice）。
@@ -1171,7 +1389,7 @@ mod tests {
         let crate::contract::CreateOk(id) = agent
             .ask(crate::contract::Create {
                 root: std::path::PathBuf::from("/repos/rename"),
-                trust: crate::contract::LaunchTrust::Default,
+                template_id: crate::contract::TemplateId::DEFAULT,
                 location: SessionLocation::from_working_dir(std::path::PathBuf::from(
                     "/repos/rename",
                 )),
@@ -1247,7 +1465,7 @@ mod tests {
         );
 
         // create 成功 → successes + 提交集; select 成功 → pending_select 可取
-        assert!(dom.create(PathBuf::from("/p-flow"), crate::contract::LaunchTrust::Default, SessionLocation::from_working_dir(PathBuf::from("/p-flow"))));
+        assert!(dom.create(PathBuf::from("/p-flow"), crate::contract::TemplateId::DEFAULT, SessionLocation::from_working_dir(PathBuf::from("/p-flow"))));
         poll(
             &|| dom.snapshot().successes.contains(&CtrlOp::Create),
             "create 成功落账",
@@ -1291,7 +1509,7 @@ mod tests {
         };
 
         // 建会话（create 成功会落 `CtrlOp::Create`，先清干净再断言零噪音）
-        assert!(dom.create(PathBuf::from("/p-idle"), crate::contract::LaunchTrust::Default, SessionLocation::from_working_dir(PathBuf::from("/p-idle"))));
+        assert!(dom.create(PathBuf::from("/p-idle"), crate::contract::TemplateId::DEFAULT, SessionLocation::from_working_dir(PathBuf::from("/p-idle"))));
         poll(
             &|| !dom.snapshot().pending_attach_submit.is_empty(),
             "create 落账",
@@ -1413,7 +1631,7 @@ mod tests {
         };
 
         // 建会话并等投影在场
-        assert!(dom.create(PathBuf::from("/p-e2e"), crate::contract::LaunchTrust::Default, SessionLocation::from_working_dir(PathBuf::from("/p-e2e"))));
+        assert!(dom.create(PathBuf::from("/p-e2e"), crate::contract::TemplateId::DEFAULT, SessionLocation::from_working_dir(PathBuf::from("/p-e2e"))));
         poll(
             &|| !dom.snapshot().pending_attach_submit.is_empty(),
             "create 落账",
@@ -1484,18 +1702,15 @@ mod tests {
 
         let root = PathBuf::from("/p-trust");
         assert!(
-            dom.create(root.clone(), crate::contract::LaunchTrust::Approve, SessionLocation::from_working_dir(root.clone())),
+            dom.create(root.clone(), crate::contract::TemplateId::DEFAULT, SessionLocation::from_working_dir(root.clone())),
             "Approve create 应受理"
         );
-        assert_eq!(
-            recorded(1),
-            vec![crate::contract::LaunchTrust::Approve],
-            "口径原样下行"
-        );
+        let default_recipe = crate::template::default_template().recipe();
+        assert_eq!(recorded(1), vec![default_recipe.clone()], "配方原样下行");
         assert!(
             dom.create(
                 root.clone(),
-                crate::contract::LaunchTrust::Default,
+                crate::contract::TemplateId::DEFAULT,
                 SessionLocation::from_working_dir(root.clone()),
             ),
             "Default create 应受理"
@@ -1503,11 +1718,8 @@ mod tests {
         let got = recorded(2);
         assert_eq!(
             got,
-            vec![
-                crate::contract::LaunchTrust::Approve,
-                crate::contract::LaunchTrust::Default
-            ],
-            "同 root 两口径互不干扰（不泄漏）"
+            vec![default_recipe.clone(), default_recipe],
+            "同 root 两次创建配方不泄漏"
         );
         // 口径与命名/计数正交（spec: only the override differs）——两次 create
         // 同 root 顺序入账即见证分叉不存在；命名序列由既有计数用例守护。
@@ -1558,7 +1770,7 @@ mod tests {
         };
 
         // 建会话 → 行在场
-        assert!(dom.create(PathBuf::from("/p-quit"), crate::contract::LaunchTrust::Default, SessionLocation::from_working_dir(PathBuf::from("/p-quit"))));
+        assert!(dom.create(PathBuf::from("/p-quit"), crate::contract::TemplateId::DEFAULT, SessionLocation::from_working_dir(PathBuf::from("/p-quit"))));
         poll(
             &|| !dom.snapshot().pending_attach_submit.is_empty(),
             "create 落账",
@@ -1618,4 +1830,71 @@ mod tests {
             crate::session::QUIT_TIMEOUT
         );
     }
+    #[test]
+    fn bind_workspace_loads_and_publishes_custom_templates() {
+        use crate::contract::{AgentTemplate, TemplateKind};
+        let dir = std::env::temp_dir().join(format!(
+            "agent-bind-it-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let custom = AgentTemplate {
+            id: TemplateId(1),
+            name: "Explorer".into(),
+            kind: TemplateKind::Explorer,
+            system_prompt: "look around".into(),
+            tools: crate::template::ToolSwitches {
+                read: true,
+                ..crate::template::ToolSwitches::default()
+            },
+            trusted: false,
+        };
+        service_config::save(
+            &service_config::path(&dir, "agent"),
+            &vec![custom.clone()],
+        )
+        .unwrap();
+
+        let script = Arc::new(Mutex::new(crate::testkit::StubScript::default()));
+        let _guard = vm_runtime().enter();
+        let agent = crate::service::spawn_bridged(crate::testkit::stub_factory(script));
+        let dom = SessionsDomain::spawn(Some(agent.clone()));
+        let sink = dom.clone();
+        agent
+            .tell(crate::contract::WatchTemplates {
+                deliver: Arc::new(move |snap| {
+                    let _ = sink.push_templates(snap);
+                }),
+            })
+            .try_send()
+            .expect("watch templates");
+        drop(_guard);
+
+        assert!(dom.bind_workspace(dir.clone()));
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            if dom
+                .snapshot()
+                .templates
+                .as_ref()
+                .is_some_and(|s| s.templates.iter().any(|t| t.name == "Explorer"))
+            {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "bind 后模板快照未发布");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let snap = dom.snapshot().templates.clone().expect("模板快照在场");
+        assert_eq!(snap.templates.len(), 2, "Default + 自定义");
+        assert_eq!(snap.templates[0].name, "Default");
+        assert_eq!(snap.templates[1].name, "Explorer");
+        assert_eq!(snap.templates[1].system_prompt, "look around");
+        assert!(!snap.templates[1].trusted);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
 }

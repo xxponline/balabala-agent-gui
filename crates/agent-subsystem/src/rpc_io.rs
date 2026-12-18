@@ -10,7 +10,8 @@
 //! 徽章换源。`spawn` 阻塞探活 ≤15s —— spike **S6**：与 `EmbeddedApp::
 //! spawn` 同款阻塞，非回归，记录即可。
 
-use crate::contract::{AttachOk, LaunchTrust};
+use crate::contract::{AttachOk, LaunchRecipe};
+use pi_shell_rs::rpc::{ToolInjection, ToolSpec};
 use crate::session::{IDLE_TIMEOUT, Liveness, SessionIo};
 use pi_shell_rs::gpui_agent::actor::RpcSession;
 use pi_shell_rs::rpc::{ClientError, QuitOutcome, ResponsePolicy};
@@ -19,29 +20,93 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
-/// 每次 spawn 追加的启动尾部（change `agent-launch-trust-menu` design D6）：
+/// 暂存提示词文件守卫（change `add-agent-templates` D5/task 3.2）：持有
+/// 即语义 —— Drop 时删除临时文件（随会话 IO 释放/关闭）。
+pub struct StagedPromptFile {
+    path: PathBuf,
+}
+
+impl StagedPromptFile {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for StagedPromptFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// 暂存系统提示词到唯一临时文件（逐字写入，返回守卫与路径）。
+fn stage_prompt_file(prompt: &str) -> Result<StagedPromptFile, String> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let n = SEQ.fetch_add(1, Ordering::Relaxed);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let path = std::env::temp_dir().join(format!(
+        "balabala-agent-prompt-{}-{}-{}.txt",
+        std::process::id(),
+        now,
+        n
+    ));
+    std::fs::write(&path, prompt)
+        .map_err(|e| format!("写系统提示词临时文件失败 ({}): {e}", path.display()))?;
+    Ok(StagedPromptFile { path })
+}
+
+/// 过滤注入工具清单（change `add-agent-templates` task 3.3）：只保留模板
+/// 开关启用的 `ask_user` / `handoff_to_implement`；其余（未知/关闭）剔除。
+pub fn filter_injected_tools(recipe: &LaunchRecipe, tools: Vec<ToolSpec>) -> Vec<ToolSpec> {
+    tools
+        .into_iter()
+        .filter(|t| match t.name.as_str() {
+            "ask_user" => recipe.tools.ask_user,
+            "handoff_to_implement" => recipe.tools.handoff_to_implement,
+            _ => true,
+        })
+        .collect()
+}
+
+/// 每次 spawn 追加的启动尾部（change `add-agent-templates` D5）：
 ///
-/// 功能: 无条件拼上游信任报告扩展的 `-e <临时 .ts>`（本仓自行 spawn、
-///       不经上游三条注入路径 —— 不拼就永无信任回报），`Approve` 再追
-///       `--approve`；`Default` **两个旗标都不加**（对齐上游
-///       `EmbedConfig.approve` 的零旗标口径，spec: plain entry passes no
-///       override）；
-/// 输入: trust = 入口选定的启动口径；
-/// 输出: 追加到 argv 尾部的参数 —— 恒在**桥 args 之后**（
-///       `bridge_injection.rs` 取第一个 `-e` 验工具桥，抢在前面会让那条
-///       断言绿着失去意义：两份都是存在的 `.ts`）；
-///       写临时扩展失败 → 只丢那两段 + 一行日志（spec: staging failure
-///       degrades instead of failing），`--approve` 不受该失败影响。
-fn launch_tail(trust: LaunchTrust) -> Vec<String> {
+/// 顺序: 信任报告扩展 `-e <临时 .ts>` → 模板工具旗标 / 暂存提示词 →
+///       信任旗标（`--approve` / `--no-approve`）；恒在**桥 args 之后**
+///       （`bridge_injection.rs` 取第一个 `-e` 验工具桥）。
+///
+/// 工具: 启用工具非空 → `--tools <逗号列表>`（内置 + 已启用注入名，稳定
+///       顺序）；全关 → `--no-builtin-tools`（不加入任何 `mcp__` 条目）。
+/// 提示词: 非空 → 暂存临时文件并 `--system-prompt <path>`，守卫随会话
+///         IO 持有；空 → 不加任何 system-prompt 旗标。
+fn launch_tail(recipe: &LaunchRecipe) -> Result<(Vec<String>, Option<StagedPromptFile>), String> {
     let mut tail = Vec::new();
+    let mut staged = None;
     match pi_shell_rs::rpc::trust::launch_args() {
         Ok(args) => tail.extend(args),
         Err(e) => log::warn!("信任报告扩展注入失败（本次信任状态为未知）: {e}"),
     }
-    if trust == LaunchTrust::Approve {
-        tail.push("--approve".to_string());
+    let names = recipe.tools.allowlist();
+    if names.is_empty() {
+        tail.push("--no-builtin-tools".to_string());
+    } else {
+        tail.push("--tools".to_string());
+        tail.push(names.join(","));
     }
-    tail
+    if !recipe.system_prompt.is_empty() {
+        let file = stage_prompt_file(&recipe.system_prompt)?;
+        tail.push("--system-prompt".to_string());
+        tail.push(file.path().to_string_lossy().into_owned());
+        staged = Some(file);
+    }
+    tail.push(if recipe.trusted {
+        "--approve".to_string()
+    } else {
+        "--no-approve".to_string()
+    });
+    Ok((tail, staged))
 }
 
 /// 持 `RpcSession` 的会话后端（服务侧持有生死，D2：组件不接管）。
@@ -58,13 +123,17 @@ pub struct RpcSessionIo {
     /// change `agent-launch-trust-menu` D6)。
     #[allow(dead_code)]
     bridge: Option<pi_shell_rs::rpc::bridge::LaunchBridge>,
+    /// 暂存系统提示词守卫（change `add-agent-templates` task 3.2：随会话
+    /// 关闭/Drop 清理）。
+    #[allow(dead_code)]
+    staged_prompt: Option<StagedPromptFile>,
 }
 
 impl RpcSessionIo {
     /// 以 `PI_BIN`/PATH 解析的 pi 起会话（生产工厂路径）。
-    /// `trust` = 启动口径（change `agent-launch-trust-menu` D4/D6）。
-    pub fn spawn(cwd: PathBuf, trust: LaunchTrust) -> Result<Self, String> {
-        Self::spawn_with_bin(&pi_shell_rs::rpc::resolve_binary(), &cwd, trust)
+    /// `recipe` = 模板解析出的启动配方（change `add-agent-templates` D5）。
+    pub fn spawn(cwd: PathBuf, recipe: LaunchRecipe) -> Result<Self, String> {
+        Self::spawn_with_bin(&pi_shell_rs::rpc::resolve_binary(), &cwd, recipe)
     }
 
     /// 指定二进制起会话（测试工厂 `.rpc_bin` 标记 / stub pi 路径）。
@@ -77,13 +146,15 @@ impl RpcSessionIo {
     ///
     /// change fix-agent-spawn-path（spec `agent-spawn-env`）：spawn 前
     /// 过 `launch_env::augment` 补 PATH（与桥形态同待遇）。
-    pub fn spawn_with_bin(bin: &str, cwd: &Path, trust: LaunchTrust) -> Result<Self, String> {
+    pub fn spawn_with_bin(bin: &str, cwd: &Path, recipe: LaunchRecipe) -> Result<Self, String> {
         let env = crate::launch_env::augment(bin);
-        let mut session = RpcSession::spawn_with_env(bin, &launch_tail(trust), Some(cwd), &env)?;
+        let (tail, staged) = launch_tail(&recipe)?;
+        let mut session = RpcSession::spawn_with_env(bin, &tail, Some(cwd), &env)?;
         session.discard_events();
         Ok(Self {
             session: Mutex::new(session),
             bridge: None,
+            staged_prompt: staged,
         })
     }
 
@@ -94,13 +165,13 @@ impl RpcSessionIo {
     /// 以 `PI_BIN`/PATH 解析的 pi 起会话（生产工厂路径）。
     pub fn spawn_with_bridge(
         cwd: PathBuf,
-        trust: LaunchTrust,
-        injection: pi_shell_rs::rpc::ToolInjection,
+        recipe: LaunchRecipe,
+        injection: ToolInjection,
     ) -> Result<Self, String> {
         Self::spawn_with_bridge_and_bin(
             &pi_shell_rs::rpc::resolve_binary(),
             &cwd,
-            trust,
+            recipe,
             injection,
         )
     }
@@ -118,17 +189,18 @@ impl RpcSessionIo {
     pub fn spawn_with_bridge_and_bin(
         bin: &str,
         cwd: &Path,
-        trust: LaunchTrust,
-        injection: pi_shell_rs::rpc::ToolInjection,
+        recipe: LaunchRecipe,
+        injection: ToolInjection,
     ) -> Result<Self, String> {
         let bridge = pi_shell_rs::rpc::bridge::prepare_launch(
             injection,
             pi_shell_rs::rpc::bridge::BridgeConfig::default(),
         )
         .map_err(|e| format!("工具桥装配失败: {e}"))?;
-        // 桥 args 在前、启动尾部在后（design D6：保住 argv 取证断言的语义）。
+        // 桥 args 在前、启动尾部在后（design D5：保住 argv 取证断言的语义）。
         let mut args = bridge.args.clone();
-        args.extend(launch_tail(trust));
+        let (tail, staged) = launch_tail(&recipe)?;
+        args.extend(tail);
         let mut env = bridge.env.clone();
         env.extend(crate::launch_env::augment(bin));
         let mut session = RpcSession::spawn_with_env(bin, &args, Some(cwd), &env)
@@ -137,6 +209,7 @@ impl RpcSessionIo {
         Ok(Self {
             session: Mutex::new(session),
             bridge: Some(bridge),
+            staged_prompt: staged,
         })
     }
 

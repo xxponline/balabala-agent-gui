@@ -12,6 +12,9 @@ description = "会话子系统：进程内会话服务 actor + Sessions 域 VM +
 # change workspace-kameo-migration D7: 会话投影/关闭动词七件迁中立命名空间
 # (workspace 域跨域消费), 本 crate 原路径 re-export 保既有 use 零改写。
 shared-vocab = { path = "../shared-vocab" }
+# change add-agent-templates D2: 模板落盘走 workspace 每服务一文件约定
+# (agent 为 .balabala.agent.json 的唯一写者)。
+service-config = { path = "../service-config" }
 # add-core-logging task 3.1: 生产输出迁移的分级宏 facade
 log = "0.4"
 gpui-kit = { version = "0.9.0", features = ["syntect"] }

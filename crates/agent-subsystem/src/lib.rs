@@ -39,8 +39,13 @@ pub mod launch_env;
 pub mod rpc_io;
 pub mod service;
 pub mod session;
+// change add-agent-templates D1: 模板模型与 Default 合成
+pub mod template;
 // change agent-sessions-kameo-migration 3.1: sessions 域 VM actor
 pub mod vm;
+// change add-agent-templates D6: Agent Templates 配置面板视图
+pub mod view;
+pub use view::{AgentTemplatesHost, AgentTemplatesView};
 
 pub use service::AgentService;
 

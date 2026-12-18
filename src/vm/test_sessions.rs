@@ -14,19 +14,29 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
 /// 可检视的测试会话状态（经 `SharedIo` 与服务侧共享）。
-#[derive(Default)]
 pub struct TestSession {
     pub alive: bool,
     /// 已见会话事件（design D6；`inject_output` 见输出自动置位 —— legacy
     /// 后端「输出即事件」折算，embed group4：drain 已删，折算点移注入缝）。
     pub saw_event: bool,
     pub shutdowns: u32,
-    /// 本次 create 抵达工厂的启动口径（change `agent-launch-trust-menu`
-    /// task 1.5）：入口选定的值在测试里可直接回读。
-    pub launch_trust: agent_subsystem::contract::LaunchTrust,
+    /// 本次 create 抵达工厂的模板启动配方（change `add-agent-templates`）。
+    pub launch_recipe: agent_subsystem::contract::LaunchRecipe,
     /// idle 应答（change add-handoff-to-implement 7.1：转发的 IDLE 二次闸
     /// 要 `Some(true)` 才放行；默认 `None` = 不可答 —— 既有口径不变）。
     pub idle: Option<bool>,
+}
+
+impl Default for TestSession {
+    fn default() -> Self {
+        Self {
+            alive: false,
+            saw_event: false,
+            shutdowns: 0,
+            launch_recipe: agent_subsystem::template::default_template().recipe(),
+            idle: None,
+        }
+    }
 }
 
 impl TestSession {
@@ -61,12 +71,13 @@ pub fn sessions_of(root: &std::path::Path) -> Vec<SharedSession> {
         .unwrap_or_default()
 }
 
-/// 某 root 下各会话抵达工厂的启动口径（按创建序，change
-/// `agent-launch-trust-menu` task 1.5）。
-pub fn launch_trusts_of(root: &std::path::Path) -> Vec<agent_subsystem::contract::LaunchTrust> {
+/// 某 root 下各会话抵达工厂的模板启动配方（按创建序）。
+pub fn launch_recipes_of(
+    root: &std::path::Path,
+) -> Vec<agent_subsystem::contract::LaunchRecipe> {
     sessions_of(root)
         .iter()
-        .map(|s| s.lock().expect("test session").launch_trust)
+        .map(|s| s.lock().expect("test session").launch_recipe.clone())
         .collect()
 }
 
@@ -159,7 +170,7 @@ pub fn factory_with_outbox(
 ) -> SessionFactory {
     Arc::new(move |name, opts| {
         let root = opts.root;
-        let trust = opts.trust;
+        let recipe = opts.recipe;
         // add-global-settings D3 硬失败/优先序闸 (与生产 spawn_pi_session
         // 同源: 共享 resolve_agent_bin, 判据不漂移)。
         let configured = settings
@@ -169,7 +180,7 @@ pub fn factory_with_outbox(
             .clone();
         if !configured.is_empty() {
             let bin = crate::vm::settings::resolve_agent_bin(&configured, None)?;
-            let io = agent_subsystem::rpc_io::RpcSessionIo::spawn_with_bin(&bin, &root, trust)?;
+            let io = agent_subsystem::rpc_io::RpcSessionIo::spawn_with_bin(&bin, &root, recipe)?;
             return Ok(Box::new(io) as Box<dyn SessionIo>);
         }
         // embed change task 2.4: `.rpc_bin` → RpcSession 后端 (可 attach,
@@ -181,13 +192,13 @@ pub fn factory_with_outbox(
             let io = agent_subsystem::rpc_io::RpcSessionIo::spawn_with_bin(
                 bin.trim(),
                 &root,
-                trust,
+                recipe,
             )?;
             return Ok(Box::new(io) as Box<dyn SessionIo>);
         }
         let session: SharedSession = Arc::new(Mutex::new(TestSession {
             alive: true,
-            launch_trust: trust,
+            launch_recipe: recipe,
             ..TestSession::default()
         }));
         registry()
@@ -211,39 +222,84 @@ pub fn factory_with_outbox(
 
 /// 经服务创建会话并等投影镜像就位（真实 tokio 线程 → 轮询等）。
 /// 返回 (SessionId, 共享状态) — 真 spawn 路径无共享状态（None）。
-/// 默认启动口径（`LaunchTrust::Default`）。
+/// 默认走 Default 模板。
 pub fn create_session(
     cx: &mut gpui_kit::TestAppContext,
     app: &gpui_kit::Entity<crate::app::TerminalApp>,
     root: &std::path::Path,
 ) -> (agent_subsystem::contract::SessionId, Option<SharedSession>) {
-    create_session_with_trust(
+    create_session_with_template(
         cx,
         app,
         root,
-        agent_subsystem::contract::LaunchTrust::Default,
+        agent_subsystem::contract::TemplateId::DEFAULT,
     )
 }
 
-/// 带启动口径的创建（change `agent-launch-trust-menu` task 1.5）：口径经工厂
-/// 落进 [`TestSession::launch_trust`]，测试据 [`launch_trusts_of`] 回读。
-pub fn create_session_with_trust(
+/// 带模板 id 的创建（change `add-agent-templates` D4：单入口弹出模板选择
+/// 框，测试在此确认所选模板 id）。
+pub fn create_session_with_template(
     cx: &mut gpui_kit::TestAppContext,
     app: &gpui_kit::Entity<crate::app::TerminalApp>,
     root: &std::path::Path,
-    trust: agent_subsystem::contract::LaunchTrust,
+    template_id: agent_subsystem::contract::TemplateId,
 ) -> (agent_subsystem::contract::SessionId, Option<SharedSession>) {
     let location = agent_subsystem::contract::SessionLocation::from_working_dir(root.to_path_buf());
-    create_session_at(cx, app, location, trust)
+    create_session_at(cx, app, location, template_id)
 }
 
-/// 带显式归属位置的创建（change `iterate-handoff-forward-dialog`：worktree
-/// 会话的归属 project 由调用方给定，而非从其工作目录推导）。
+/// 若模板选择框在途则确认指定模板 id（返回是否答了一次）。
+pub fn confirm_template_picker(
+    cx: &mut gpui_kit::TestAppContext,
+    app: &gpui_kit::Entity<crate::app::TerminalApp>,
+    template_id: agent_subsystem::contract::TemplateId,
+) -> bool {
+    let picker_id = cx.update(|cx| {
+        let app = app.read(cx);
+        app.domains
+            .dialog
+            .peek_effects()
+            .into_iter()
+            .rev()
+            .find_map(|e| match e {
+                dialog_subsystem::Effect::Open {
+                    id,
+                    spec: dialog_subsystem::DialogSpec::Select { .. },
+                } => Some(id),
+                _ => None,
+            })
+            .or_else(|| {
+                app.dialog_view
+                    .read(cx)
+                    .frame()
+                    .and_then(|f| {
+                        matches!(f.spec, dialog_subsystem::DialogSpec::Select { .. })
+                            .then_some(f.id)
+                    })
+            })
+    });
+    if let Some(id) = picker_id {
+        app.update(cx, |app, _| {
+            app.domains.dialog.answer(
+                id,
+                dialog_subsystem::Answer::Select {
+                    decision: dialog_subsystem::InputDecision::Confirm,
+                    id: Some(template_id.0.to_string()),
+                },
+            );
+        });
+        true
+    } else {
+        false
+    }
+}
+
+/// 带显式归属位置 + 模板的创建。
 pub fn create_session_at(
     cx: &mut gpui_kit::TestAppContext,
     app: &gpui_kit::Entity<crate::app::TerminalApp>,
     location: agent_subsystem::contract::SessionLocation,
-    trust: agent_subsystem::contract::LaunchTrust,
+    template_id: agent_subsystem::contract::TemplateId,
 ) -> (agent_subsystem::contract::SessionId, Option<SharedSession>) {
     use agent_subsystem::contract::SessionId;
     let root = location.working_dir.clone();
@@ -261,7 +317,7 @@ pub fn create_session_at(
             })
             .unwrap_or_default()
     });
-    app.update(cx, |app, cx| app.create_agent(location, trust, cx));
+    app.update(cx, |app, cx| app.create_agent(location, cx));
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
     let mut iters: u32 = 0;
     let mut max_iter_ms: u128 = 0;
@@ -274,6 +330,8 @@ pub fn create_session_at(
         app.update(cx, |app, cx| {
             app.poll_sessions(cx);
         });
+        // 模板选择框：发现 Select open 效果（或已上屏的框）→ 确认所选模板。
+        confirm_template_picker(cx, app, template_id);
         let found: Option<SessionId> = app.read_with(cx, |app, _| -> Option<SessionId> {
             let view = app.domains.sessions_view()?;
             view.sessions
@@ -382,7 +440,7 @@ mod tests {
             agent_subsystem::contract::SessionLocation::from_working_dir(root.clone());
         agent_subsystem::session::LaunchOpts {
             root,
-            trust: agent_subsystem::contract::LaunchTrust::Default,
+            recipe: agent_subsystem::template::default_template().recipe(),
             location,
         }
     }

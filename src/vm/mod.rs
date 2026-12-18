@@ -110,7 +110,7 @@ fn spawn_pi_session(
     opts: agent_subsystem::session::LaunchOpts,
 ) -> Result<Box<dyn agent_subsystem::session::SessionIo>, String> {
     let root = opts.root;
-    let trust = opts.trust;
+    let recipe = opts.recipe;
     let project = opts.location.project;
     // 每 spawn 重读共享句柄 (D4 晚绑定) → 解析 (D3 优先序 + 硬失败)。
     let bin = {
@@ -129,17 +129,19 @@ fn spawn_pi_session(
         runtime,
         project,
     };
+    // change `add-agent-templates` task 3.3: 注入工具清单按模板开关过滤。
+    let candidates = vec![ask_tool::ask_user_spec(), ask_tool::handoff_spec()];
+    let tools = agent_subsystem::rpc_io::filter_injected_tools(&recipe, candidates);
     let injection = pi_shell_rs::rpc::ToolInjection {
-        tools: vec![ask_tool::ask_user_spec(), ask_tool::handoff_spec()],
+        tools,
         executor: ask_tool::session_tool_executor(ctx),
     };
-    // 解析结果直接进显式二进制入口 (task 2.1: spawn_with_bridge 内联的
-    // resolve_binary 换成上面按设置解析出的 bin; trust 随 LaunchOpts 传
-    // —— change agent-launch-trust-menu)。
+    // 解析结果直接进显式二进制入口；模板配方随 LaunchOpts 下行
+    // (change add-agent-templates D5)。
     let io = agent_subsystem::rpc_io::RpcSessionIo::spawn_with_bridge_and_bin(
         &bin,
         &root,
-        trust,
+        recipe,
         injection,
     )?;
     // 纯读三件套拿 commander（SessionIo trait 方法；不动配对表）。
@@ -701,6 +703,21 @@ impl Domains {
         registry.mark_available("file");
         // ---- 域 spawn 句柄直注 (原 `manager.actor_handle` 同位等价) ----
         let sessions = SessionsDomain::spawn(Some(agent_actor.clone()));
+        // change `add-agent-templates` D6: 模板列表推口直订 sessions 域镜像。
+        {
+            let s = sessions.clone();
+            if agent_actor
+                .tell(agent_subsystem::contract::WatchTemplates {
+                    deliver: Arc::new(move |snap| {
+                        let _ = s.push_templates(snap);
+                    }),
+                })
+                .try_send()
+                .is_err()
+            {
+                log::warn!("agent templates: WatchTemplates 注册失败");
+            }
+        }
         let close_port: Arc<dyn ClosePort> = Arc::new(SessionsClosePort {
             sessions: sessions.clone(),
         });

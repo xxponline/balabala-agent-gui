@@ -1,0 +1,188 @@
+//! Agent Templates 面板渲染与提交契约（change `add-agent-templates` task 5.1）：
+//! Default 只读、表单经宿主窄缝派发（面板零文件写路径）。
+
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use gpui_kit::test::TestWindowExt;
+use gpui_kit::{
+    AnyWindowHandle, App, AppContext, Bounds, Entity, Point, TestAppContext, WindowBounds,
+    WindowOptions, px, size,
+};
+
+use super::{AgentTemplatesHost, AgentTemplatesView};
+use crate::contract::{
+    TemplateDraft, TemplateId, TemplateKind, TemplateView, TemplatesSnapshot,
+};
+use crate::template::default_template;
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+#[derive(Default)]
+struct FakeHost {
+    snapshot: Mutex<Option<TemplatesSnapshot>>,
+    saved: Mutex<Vec<TemplateDraft>>,
+    deleted: Mutex<Vec<TemplateId>>,
+}
+
+impl AgentTemplatesHost for FakeHost {
+    fn snapshot(&self, _cx: &App) -> Option<TemplatesSnapshot> {
+        lock(&self.snapshot).clone()
+    }
+    fn save(&self, draft: TemplateDraft, _cx: &mut App) {
+        lock(&self.saved).push(draft);
+    }
+    fn delete(&self, id: TemplateId, _cx: &mut App) {
+        lock(&self.deleted).push(id);
+    }
+}
+
+fn snapshot_with(custom: Vec<TemplateView>) -> TemplatesSnapshot {
+    let mut items = vec![TemplateView::from_template(&default_template(), true)];
+    items.extend(custom);
+    TemplatesSnapshot {
+        templates: items.into(),
+    }
+}
+
+fn custom(id: u64, name: &str) -> TemplateView {
+    let mut t = default_template();
+    t.id = TemplateId(id);
+    t.name = name.to_string();
+    TemplateView::from_template(&t, false)
+}
+
+fn open_panel(
+    cx: &mut TestAppContext,
+) -> (AnyWindowHandle, Entity<AgentTemplatesView>, Arc<FakeHost>) {
+    cx.update(gpui_kit::init);
+    let host = Arc::new(FakeHost::default());
+    let for_view: Arc<dyn AgentTemplatesHost> = host.clone();
+    let (handle, view) = cx.update(|cx| {
+        gpui_kit::open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds {
+                    origin: Point::default(),
+                    size: size(px(800.), px(400.)),
+                })),
+                ..Default::default()
+            },
+            cx,
+            |_window, cx| cx.new(|cx| AgentTemplatesView::new(cx, Arc::clone(&for_view))),
+        )
+        .expect("open panel window")
+    });
+    cx.run_until_parked();
+    (handle, view, host)
+}
+
+fn render_texts(handle: AnyWindowHandle, cx: &mut TestAppContext) -> Vec<String> {
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        gpui_kit::base::test_support::texts(window)
+            .iter()
+            .map(|t| t.text().to_string())
+            .collect()
+    })
+    .expect("update window")
+}
+
+#[gpui_kit::test]
+fn default_is_rendered_read_only(cx: &mut TestAppContext) {
+    let (handle, _view, host) = open_panel(cx);
+    *lock(&host.snapshot) = Some(snapshot_with(vec![]));
+    let texts = render_texts(handle, cx);
+    assert!(
+        texts.iter().any(|t| t.contains("Default") && t.contains("customization")),
+        "Default 列出: {texts:?}"
+    );
+    assert!(texts.iter().any(|t| t == "read-only"), "Default 只读标记: {texts:?}");
+    assert!(!texts.iter().any(|t| t == "edit"), "Default 无 edit 动作: {texts:?}");
+    assert!(!texts.iter().any(|t| t == "delete"), "Default 无 delete 动作: {texts:?}");
+}
+
+#[gpui_kit::test]
+fn create_edit_delete_dispatch_through_host(cx: &mut TestAppContext) {
+    let (handle, view, host) = open_panel(cx);
+    *lock(&host.snapshot) = Some(snapshot_with(vec![custom(3, "Reviewer")]));
+    render_texts(handle, cx);
+
+    // create
+    cx.update_window(handle, |_, _w, cx| {
+        view.update(cx, |v, cx| v.start_create(cx));
+    })
+    .expect("start create");
+    render_texts(handle, cx);
+    cx.update_window(handle, |_, window, cx| {
+        view.update(cx, |v, cx| {
+            v.set_inputs("My Template", "line1\nline2", window, cx);
+            v.set_kind(TemplateKind::Explorer, cx);
+            v.toggle_tool("read", cx);
+            v.toggle_tool("ask_user", cx);
+            v.toggle_trusted(cx);
+            v.submit(cx);
+        });
+    })
+    .expect("submit create");
+    let saved = lock(&host.saved).clone();
+    assert_eq!(saved.len(), 1, "一次保存 dispatch");
+    assert_eq!(saved[0].id, None, "新建无 id");
+    assert_eq!(saved[0].name, "My Template");
+    assert_eq!(saved[0].kind, TemplateKind::Explorer);
+    assert_eq!(saved[0].system_prompt, "line1\nline2");
+    assert!(saved[0].tools.read && saved[0].tools.ask_user);
+    assert!(saved[0].trusted);
+
+    // edit existing custom (id preserved)
+    cx.update_window(handle, |_, _w, cx| {
+        view.update(cx, |v, cx| v.start_edit(TemplateId(3), cx));
+    })
+    .expect("start edit");
+    render_texts(handle, cx);
+    cx.update_window(handle, |_, window, cx| {
+        view.update(cx, |v, cx| {
+            v.set_inputs("Reviewer Renamed", "new prompt", window, cx);
+            v.submit(cx);
+        });
+    })
+    .expect("submit edit");
+    let saved = lock(&host.saved).clone();
+    assert_eq!(saved.len(), 2);
+    assert_eq!(saved[1].id, Some(TemplateId(3)), "更新保留 id");
+    assert_eq!(saved[1].name, "Reviewer Renamed");
+
+    // delete custom; default delete is ignored
+    cx.update_window(handle, |_, _w, cx| {
+        view.update(cx, |v, cx| {
+            v.request_delete(TemplateId(3), cx);
+            v.request_delete(TemplateId::DEFAULT, cx);
+        });
+    })
+    .expect("delete");
+    assert_eq!(lock(&host.deleted).clone(), vec![TemplateId(3)], "仅自定义可删");
+    let _ = (&handle, &host);
+}
+
+#[gpui_kit::test]
+fn form_exposes_ten_tool_switches_and_trust(cx: &mut TestAppContext) {
+    let (handle, view, host) = open_panel(cx);
+    *lock(&host.snapshot) = Some(snapshot_with(vec![]));
+    cx.update_window(handle, |_, _w, cx| {
+        view.update(cx, |v, cx| v.start_create(cx));
+    })
+    .expect("start create");
+    let texts = render_texts(handle, cx);
+    for name in [
+        "read", "bash", "powershell", "edit", "write", "grep", "find", "ls", "ask_user",
+        "handoff_to_implement",
+    ] {
+        assert!(
+            texts.iter().any(|t| *t == format!("{name}=off")),
+            "表单须暴露工具开关 {name}: {texts:?}"
+        );
+    }
+    assert!(texts.iter().any(|t| t == "trust=off"), "信任开关: {texts:?}");
+    assert!(texts.iter().any(|t| t == "type:customization*"), "类型选择: {texts:?}");
+    let _ = view;
+}

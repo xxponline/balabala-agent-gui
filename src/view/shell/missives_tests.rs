@@ -1092,7 +1092,7 @@ fn handoff_forward_across_worktrees_end_to_end(cx: &mut TestAppContext) {
                 worktree: Some(wt.clone()),
                 working_dir: wt.clone(),
             },
-            agent_subsystem::contract::LaunchTrust::Default,
+            agent_subsystem::contract::TemplateId::DEFAULT,
         );
         let shared = shared.expect("平桩会话");
         let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());

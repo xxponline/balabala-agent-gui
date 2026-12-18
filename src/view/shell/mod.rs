@@ -422,6 +422,41 @@ impl cpp_language_subsystem::ClangdConfigHost for AppClangdHost {
     }
 }
 
+/// change `add-agent-templates` D6: Agent Templates 配置面板的宿主窄缝实现
+/// （release 级 —— 与 AppClangdHost 同形）：读 sessions 域镜像并提交服务 ask。
+pub struct AppAgentTemplatesHost {
+    app: WeakEntity<TerminalApp>,
+    handles: crate::vm::handles::DomainHandles,
+}
+
+impl AppAgentTemplatesHost {
+    pub fn new(app: WeakEntity<TerminalApp>, handles: crate::vm::handles::DomainHandles) -> Arc<Self> {
+        Arc::new(Self { app, handles })
+    }
+}
+
+impl agent_subsystem::AgentTemplatesHost for AppAgentTemplatesHost {
+    fn snapshot(
+        &self,
+        cx: &App,
+    ) -> Option<agent_subsystem::contract::TemplatesSnapshot> {
+        let app = self.app.upgrade()?;
+        self.handles.agent_templates(app.read(cx), cx)
+    }
+
+    fn save(&self, draft: agent_subsystem::contract::TemplateDraft, cx: &mut App) {
+        let _ = self.app.update(cx, |app, _| {
+            let _ = app.submit_agent_template_save(draft);
+        });
+    }
+
+    fn delete(&self, id: agent_subsystem::contract::TemplateId, cx: &mut App) {
+        let _ = self.app.update(cx, |app, _| {
+            let _ = app.submit_agent_template_delete(id);
+        });
+    }
+}
+
 /// `shell::build` 的产出；TerminalApp 保存实体句柄
 /// （workspace-overview 用于 notify 转发，console 容器用于一步切焦点/关闭右 dock 后回焦点）。
 pub struct ShellParts {

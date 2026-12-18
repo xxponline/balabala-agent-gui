@@ -444,44 +444,45 @@ worktree's path for sessions created from a worktree row.
   the workspace directory
 
 
-### Requirement: Agent sessions start with the trust choice made at the entry
+### Requirement: Agent sessions start with the chosen template's trust flag
 
 A session created from a project or worktree row SHALL start its `pi` process
-under the trust choice that entry states: the plain entry passes no trust
-override, leaving the decision to the agent's own trust store, and the trusted
-variant runs that process with project-local files trusted for this run only.
-The choice SHALL belong to the session, SHALL NOT be persisted by this
+with the trust flag of the agent template chosen in the creation picker:
+trusted templates pass `--approve`, untrusted templates pass `--no-approve`.
+The override SHALL belong to that run only, SHALL NOT be persisted by this
 application, and SHALL NOT change how any other session starts.
 
-#### Scenario: Plain entry passes no override
+#### Scenario: Trusted template trusts project-local files for this run
 
-- **WHEN** a session is created from the plain entry in a directory the agent
-  has not trusted
-- **THEN** its `pi` process starts with no trust override, and the session is
-  usable under whatever the agent's own store decides
+- **WHEN** a session is created from a template whose trust flag is enabled
+- **THEN** its `pi` process starts with `--approve`, and that session's trust
+  report reads trusted
 
-#### Scenario: Trusted variant trusts project-local files for this run
+#### Scenario: Untrusted template denies trust
 
-- **WHEN** a session is created from the trusted entry in that same directory
-- **THEN** its `pi` process starts with project-local files trusted for this
-  run, and that session's trust report reads trusted
+- **WHEN** a session is created from a template whose trust flag is disabled
+  in a directory the agent has previously trusted
+- **THEN** its `pi` process starts with `--no-approve`, ignoring the agent's
+  own store for this run
 
 #### Scenario: The choice does not leak between sessions
 
-- **WHEN** a trusted session exists and the user then creates a plain session
-  in the same directory
-- **THEN** the second process carries no trust override, both sessions stay
+- **WHEN** a trusted session exists and the user then creates a session from
+  an untrusted template in the same directory
+- **THEN** the second process carries `--no-approve`, both sessions stay
   open, and each keeps its own outcome
 
 #### Scenario: Nothing is written to the trust store
 
-- **WHEN** either kind of session is created and later closed
+- **WHEN** sessions are created from trusted and untrusted templates and
+  later closed
 - **THEN** this application has persisted no trust decision, and revoking or
   saving trust remains the agent's own command
 
-#### Scenario: Only the override differs between the two entries
+#### Scenario: Only the override differs between templates
 
-- **WHEN** the same row is used for both entries
+- **WHEN** two templates differ only in their trust flag and the same row is
+  used for both
 - **THEN** naming, working directory, activation and console attachment are
   identical, and only the launched process's trust override differs
 

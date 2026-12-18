@@ -28,6 +28,9 @@ pub struct AgentContract;
 // D7，ActionDesc 先例）：workspace 域 VM 双订阅/清场消费它们，共享类型
 // 不住单一服务。原路径 re-export，全仓既有 use 零改写。
 pub use shared_vocab::{SessionId, SessionInfo, SessionLocation, SessionStatus, SessionView};
+// change add-agent-templates D1: 模板模型词汇经契约面再导出（与既有
+// `LaunchTrust` 同址直觉）。
+pub use crate::template::{AgentTemplate, LaunchRecipe, TemplateId, TemplateKind, ToolSwitches};
 
 // ---------- 控制（GUI → 服务，typed ask，D3） ----------
 //
@@ -87,30 +90,117 @@ pub struct StatusTick;
 /// 切换 active（ask → `ControlResult<SelectOk>`）。
 pub struct Select(pub SessionId);
 
-/// 会话启动口径（change `agent-launch-trust-menu` design D4）：由入口一次选定，
-/// 随 create 请求下行到 spawn，用完即弃 —— 不进注册表、不落盘（design D5：
-/// 信任状态的唯一真相是 pi 自己的报告，本仓不存第二份）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum LaunchTrust {
-    /// 不传任何信任旗标：由 pi 自己的 trust store 决定（spec: plain entry
-    /// passes no override）。
-    #[default]
-    Default,
-    /// 追加 `--approve`：本次进程信任项目本地文件（pi 语义，**不写盘**，
-    /// 且作用域是整个进程的 cwd —— 见 design R1）。
-    Approve,
-}
-
 /// 创建会话（ask → `ControlResult<CreateOk>`；名额/命名在服务侧，D8；
-/// `trust` = 启动口径，change `agent-launch-trust-menu` D4；
+/// `template_id` = 模板引用（change `add-agent-templates` D4：服务在
+/// actor 信箱内解析模板并构建启动配方；未知/已删模板 → Err）；
 /// `location` = 会话归属位置，change `iterate-handoff-forward-dialog` D1：
 /// `location.working_dir` 与 `root` 同值，归属 project/worktree/solution
 /// 由拥有工作区树的调用方在创建时确定，服务只负责保存与投影）。
 pub struct Create {
     pub root: PathBuf,
-    pub trust: LaunchTrust,
+    pub template_id: TemplateId,
     pub location: SessionLocation,
 }
+
+// ---------- 模板查询 / 绑定 / CRUD（change add-agent-templates D2/D3/D6） ----------
+
+/// 模板只读视图（Default 带 `read_only = true`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TemplateView {
+    pub id: TemplateId,
+    pub name: String,
+    pub kind: TemplateKind,
+    pub system_prompt: String,
+    pub tools: ToolSwitches,
+    pub trusted: bool,
+    pub read_only: bool,
+}
+
+impl TemplateView {
+    pub fn from_template(t: &AgentTemplate, read_only: bool) -> Self {
+        Self {
+            id: t.id,
+            name: t.name.clone(),
+            kind: t.kind,
+            system_prompt: t.system_prompt.clone(),
+            tools: t.tools,
+            trusted: t.trusted,
+            read_only,
+        }
+    }
+}
+
+/// 模板列表快照（服务推口载荷；Default 居首，自定义按存储序）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TemplatesSnapshot {
+    pub templates: Arc<[TemplateView]>,
+}
+
+impl Default for TemplatesSnapshot {
+    fn default() -> Self {
+        Self {
+            templates: Arc::from(vec![TemplateView::from_template(
+                &crate::template::default_template(),
+                true,
+            )]),
+        }
+    }
+}
+
+/// 模板列表推口（WatchTemplates 注册即推当前快照）。
+pub type TemplatesPush = Arc<dyn Fn(TemplatesSnapshot) + Send + Sync>;
+
+/// 查询模板列表（ask → `TemplatesSnapshot`）。
+pub struct QueryTemplates;
+
+/// 订阅模板列表（tell；注册即推当前快照）。
+pub struct WatchTemplates {
+    pub deliver: TemplatesPush,
+}
+
+/// 绑定工作区目录（ask → `ControlResult<()>`；加载该目录模板并推快照）。
+pub struct BindWorkspace(pub PathBuf);
+
+/// 模板保存请求（`id = None` 创建，`Some` 更新并保留 id）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TemplateDraft {
+    pub id: Option<TemplateId>,
+    pub name: String,
+    pub kind: TemplateKind,
+    pub system_prompt: String,
+    pub tools: ToolSwitches,
+    pub trusted: bool,
+}
+
+impl TemplateDraft {
+    pub fn new(
+        name: impl Into<String>,
+        kind: TemplateKind,
+        system_prompt: impl Into<String>,
+        tools: ToolSwitches,
+        trusted: bool,
+    ) -> Self {
+        Self {
+            id: None,
+            name: name.into(),
+            kind,
+            system_prompt: system_prompt.into(),
+            tools,
+            trusted,
+        }
+    }
+
+    pub fn with_id(mut self, id: Option<TemplateId>) -> Self {
+        self.id = id;
+        self
+    }
+}
+
+/// 保存模板（ask → `ControlResult<TemplateView>`）。
+pub struct SaveTemplate(pub TemplateDraft);
+
+/// 删除自定义模板（ask → `ControlResult<()>`）。
+pub struct DeleteTemplate(pub TemplateId);
 
 /// 关闭会话（ask → `ControlResult<CloseOk>`；清场 typed 化 D6 的载具）。
 pub struct Close(pub SessionId);
@@ -215,4 +305,51 @@ pub enum AgentMsg {
     /// 发起「重命名会话」输入框（change `add-agent-rename` D3：预填当前
     /// 有效展示名，回执经 [`AgentMsg::DialogFb`] 对账）。
     BeginRename(SessionId),
+    /// 发起模板选择框（change `add-agent-templates` D4：单入口 `agent.create`
+    /// 激活后由服务开 Select 框；确认后经 [`AgentMsg::DialogFb`] 建会话）。
+    BeginCreate(SessionLocation),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn template_contract_payloads_round_trip_and_error_payload_shape() {
+        let mut tools = ToolSwitches::default();
+        tools.read = true;
+        tools.ask_user = true;
+        let draft = TemplateDraft::new("Reader", TemplateKind::Reviewer, "prompt", tools, true);
+        let value = serde_json::to_value(&draft).expect("serialize draft");
+        assert_eq!(value["id"], serde_json::Value::Null, "id: None 形态");
+        assert_eq!(value["name"], "Reader");
+        assert_eq!(value["kind"], "reviewer");
+        assert_eq!(value["tools"]["read"], true);
+        assert_eq!(value["tools"]["ask_user"], true);
+        let back: TemplateDraft = serde_json::from_value(value).expect("draft roundtrip");
+        assert_eq!(back, draft);
+
+        let mut t = crate::template::default_template();
+        t.id = TemplateId(3);
+        t.name = "Reader".into();
+        let view = TemplateView::from_template(&t, false);
+        let snap = TemplatesSnapshot {
+            templates: vec![view].into(),
+        };
+        let text = serde_json::to_string(&snap).expect("snapshot");
+        let back: TemplatesSnapshot = serde_json::from_str(&text).expect("snapshot back");
+        assert_eq!(back, snap);
+        assert_eq!(back.templates[0].id, TemplateId(3));
+        assert!(!back.templates[0].read_only);
+
+        let default = TemplatesSnapshot::default();
+        assert_eq!(default.templates.len(), 1);
+        assert!(default.templates[0].read_only);
+        assert_eq!(default.templates[0].id, TemplateId::DEFAULT);
+
+        let err = ControlErr("no workspace bound".to_string());
+        assert_eq!(err.0, "no workspace bound");
+        let res: ControlResult<()> = Err(err.clone());
+        assert_eq!(res, Err(err));
+    }
 }

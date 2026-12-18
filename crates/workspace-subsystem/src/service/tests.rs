@@ -5,7 +5,7 @@
 
     use super::*;
     use crate::contract::{
-        ACTION_AGENT_CREATE, ACTION_AGENT_CREATE_TRUSTED, ACTION_CREATE_WORKTREE, ACTION_PULL,
+        ACTION_AGENT_CREATE, ACTION_CREATE_WORKTREE, ACTION_PULL,
         ACTION_PUSH, GetTreeReq, LoadError, LoadReq, PushPort, solution_node_id,
     };
     use crate::testkit::block_on;
@@ -408,9 +408,8 @@
                 ACTION_PUSH,
                 ACTION_CREATE_WORKTREE,
                 ACTION_AGENT_CREATE,
-                ACTION_AGENT_CREATE_TRUSTED,
             ],
-            "project 节点恒声明三个 git 动作 + 会话两入口 (change agent-launch-trust-menu 2.1)"
+            "project 节点恒声明三个 git 动作 + 会话单入口"
         );
     }
 
@@ -670,7 +669,7 @@
         assert!(last_reply(&msg).is_ok(), "load 应成功");
         let file_before = std::fs::read_to_string(loader::solutions_path(&ws)).unwrap();
 
-        for id in [ACTION_AGENT_CREATE, ACTION_AGENT_CREATE_TRUSTED] {
+        for id in [ACTION_AGENT_CREATE] {
             drive(&mut svc, ask_env(
                 KIND_ACTION,
                 ActionInvoke {

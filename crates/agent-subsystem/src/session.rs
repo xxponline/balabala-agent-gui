@@ -115,8 +115,9 @@ pub trait SessionIo: Send + Sync + 'static {
 pub struct LaunchOpts {
     /// 会话工作目录（project root 或 worktree 路径）。
     pub root: PathBuf,
-    /// 信任口径（[`crate::contract::LaunchTrust`]）。
-    pub trust: crate::contract::LaunchTrust,
+    /// 模板解析出的启动配方（change `add-agent-templates` D5：信任旗标、
+    /// 系统提示词与工具开关；consumed at spawn，不记入会话行）。
+    pub recipe: crate::contract::LaunchRecipe,
     /// 会话归属位置（change `iterate-handoff-forward-dialog` D1：创建时确定，
     /// 随会话生命周期保存；`working_dir` 与 `root` 同值）。
     pub location: crate::contract::SessionLocation,

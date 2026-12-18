@@ -17,14 +17,20 @@
 //! 在 driver 任务内重放 panic → 既有 monitor JoinErr 上报 supervisor。
 
 use crate::contract::{
-    AgentFilter, AgentInfo, AgentMsg, Attach, AttachOk, Close, CloseOk, ControlErr, ControlResult,
-    Create, CreateOk, IsIdle, LaunchTrust, QueryAgents, Quit, QuitOk, Select, SelectOk, SessionId,
-    SessionInfo, SessionLocation, SessionStatus, SessionView, StatusTick, Watch,
+    AgentFilter, AgentInfo, AgentMsg, Attach, AttachOk, BindWorkspace, Close, CloseOk, ControlErr,
+    ControlResult, Create, CreateOk, DeleteTemplate, IsIdle, QueryAgents, QueryTemplates, Quit,
+    QuitOk, SaveTemplate, Select, SelectOk, SessionId, SessionInfo, SessionLocation, SessionStatus,
+    SessionView, StatusTick, TemplateDraft, TemplateId, TemplateView, TemplatesPush,
+    TemplatesSnapshot, Watch, WatchTemplates,
 };
+use crate::template::{AgentTemplate, default_template};
 // change add-dialog-module task 4.2: dialog 模块首个使用方 —— 内嵌
 // `DialogClient<DlgKey>` (design D2 形态 1: 回执 tell 回本 actor mailbox)。
 use dialog_subsystem::client::DialogClient;
-use dialog_subsystem::contract::{Answer, DialogSpec, Feedback, InputDecision};
+use dialog_subsystem::contract::{
+    Answer, DialogId, DialogOption, DialogSpec, Feedback, InputDecision, MessageLevel,
+    NOTICE_TIMEOUT,
+};
 use dialog_subsystem::DialogVM;
 use crate::session::{LaunchOpts, SessionFactory, QUIT_TIMEOUT, SessionHandle, SessionIo};
 use arc_swap::ArcSwap;
@@ -55,6 +61,13 @@ const CLOSE_CONFIRM_TIMEOUT: Duration = Duration::from_secs(30);
 /// 「重命名会话」输入框超时（change `add-agent-rename`；口径同关闭确认）。
 const RENAME_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// 模板选择框超时（change `add-agent-templates` D4：口径同确认框；测试
+/// 构建缩短以便覆盖超时路径）。
+#[cfg(not(test))]
+const CREATE_PICKER_TIMEOUT: Duration = Duration::from_secs(30);
+#[cfg(test)]
+const CREATE_PICKER_TIMEOUT: Duration = Duration::from_millis(50);
+
 /// dialog 业务键（change add-dialog-module design D10：**永不出本 crate**
 /// —— dialog crate 只认 `DialogId` 与 `DialogSpec`）。
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
@@ -63,6 +76,9 @@ pub enum DlgKey {
     Close(SessionId),
     /// 重命名会话输入框（change `add-agent-rename` D3）。
     Rename(SessionId),
+    /// 创建会话的模板选择框（change `add-agent-templates` D4：单槽，新激活
+    /// 覆盖在途选择框）。
+    Create,
 }
 
 /// 进程级丢帧累计 (task 3.1, design D8 通路 1): 出口满被拒的帧数。
@@ -128,6 +144,42 @@ impl PushCore {
     }
 }
 
+// ---------- 模板列表推口（change add-agent-templates D6） ----------
+
+/// 模板列表推口：arc-swap 快照 + 推口表；注册即推当前快照。
+pub struct TemplatePushCore {
+    snapshot: ArcSwap<TemplatesSnapshot>,
+    sinks: Mutex<Vec<TemplatesPush>>,
+}
+
+impl TemplatePushCore {
+    fn new(snapshot: TemplatesSnapshot) -> Self {
+        Self {
+            snapshot: ArcSwap::from_pointee(snapshot),
+            sinks: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn publish(&self, snapshot: TemplatesSnapshot) {
+        self.snapshot.store(Arc::new(snapshot.clone()));
+        let sinks = self.sinks.lock().expect("template push sinks poisoned");
+        for sink in sinks.iter() {
+            sink(snapshot.clone());
+        }
+    }
+
+    pub fn attach(&self, deliver: TemplatesPush, current: TemplatesSnapshot) {
+        let mut sinks = self.sinks.lock().expect("template push sinks poisoned");
+        sinks.push(Arc::clone(&deliver));
+        self.snapshot.store(Arc::new(current.clone()));
+        deliver(current);
+    }
+
+    pub fn snapshot(&self) -> Arc<TemplatesSnapshot> {
+        self.snapshot.load_full()
+    }
+}
+
 // ---------- actor ----------
 
 /// 服务实例状态（信箱顺序执行流 = 唯一写者）。
@@ -150,6 +202,17 @@ pub struct AgentService {
     /// 测试面（无 dialog 装配）；actor 面在 `on_start` 用注入的
     /// `ActorRef<DialogVM>` + 自身 `me` 铸回执口。
     dialog: Option<DialogClient<DlgKey>>,
+    /// dialog 域句柄（change `add-agent-templates` D4：服务自发的失败
+    /// notice 直投 Notice 框；测试直构面为 None）。
+    dialog_vm: Option<ActorRef<DialogVM>>,
+    /// 模板存储绑定的工作区目录（change `add-agent-templates` D2）。
+    workspace: Option<PathBuf>,
+    /// 自定义模板（Default 永不入列，按存储序）。
+    custom_templates: Vec<AgentTemplate>,
+    /// 模板列表推口。
+    template_push: Arc<TemplatePushCore>,
+    /// 在途创建选择框的会话归属位置（单槽；D4）。
+    pending_create_location: Option<SessionLocation>,
 }
 
 impl AgentService {
@@ -164,7 +227,17 @@ impl AgentService {
             attachments: crate::pairing::PairingTable::new(),
             push: Arc::new(PushCore::new(empty_view())),
             dialog: None,
+            dialog_vm: None,
+            workspace: None,
+            custom_templates: Vec::new(),
+            template_push: Arc::new(TemplatePushCore::new(TemplatesSnapshot::default())),
+            pending_create_location: None,
         }
+    }
+
+    /// 模板列表推口（测试注册记录器 / 诊断读面）。
+    pub fn template_push(&self) -> Arc<TemplatePushCore> {
+        Arc::clone(&self.template_push)
     }
 
     /// 投影出口（测试注册记录器 / 诊断快照读面）。
@@ -273,6 +346,184 @@ impl AgentService {
         self.push.publish(view);
     }
 
+    // ---------- 模板存储（change add-agent-templates D2/D3） ----------
+
+    /// 模板只读视图列表：Default（read_only）居首，自定义按存储序。
+    fn template_views(&self) -> Vec<TemplateView> {
+        let mut out = vec![TemplateView::from_template(&default_template(), true)];
+        out.extend(
+            self.custom_templates
+                .iter()
+                .map(|t| TemplateView::from_template(t, false)),
+        );
+        out
+    }
+
+    /// 当前模板快照（QueryTemplates / 推口载荷）。
+    pub fn templates_snapshot(&self) -> TemplatesSnapshot {
+        TemplatesSnapshot {
+            templates: self.template_views().into(),
+        }
+    }
+
+    fn publish_templates(&self) {
+        self.template_push.publish(self.templates_snapshot());
+    }
+
+    /// 解析模板 id → 模板（Default 恒在，自定义未命中 = None）。
+    fn resolve_template(&self, id: TemplateId) -> Option<AgentTemplate> {
+        if id.is_default() {
+            return Some(default_template());
+        }
+        self.custom_templates.iter().find(|t| t.id == id).cloned()
+    }
+
+    /// 绑定工作区：替换自定义模板列表并推快照（坏/缺失/未知版本/语义非法
+    /// 一律回落 Default-only，记录日志不阻断打开）。
+    pub fn core_bind_workspace(&mut self, dir: PathBuf) -> ControlResult<()> {
+        let path = service_config::path(&dir, "agent");
+        let loaded: Vec<AgentTemplate> = if !path.exists() {
+            Vec::new()
+        } else {
+            match service_config::load::<Vec<AgentTemplate>>(&path) {
+                Some(list) => {
+                    if validate_loaded_templates(&list) {
+                        list
+                    } else {
+                        log::warn!(
+                            "agent templates: 忽略语义非法的模板配置 {}（回落 Default-only）",
+                            path.display()
+                        );
+                        Vec::new()
+                    }
+                }
+                None => {
+                    log::warn!(
+                        "agent templates: 无法解析模板配置 {}（缺失/损坏/未知版本，回落 Default-only）",
+                        path.display()
+                    );
+                    Vec::new()
+                }
+            }
+        };
+        self.workspace = Some(dir);
+        self.custom_templates = loaded;
+        self.publish_templates();
+        Ok(())
+    }
+
+    /// 持久化自定义模板（Default 永不写入）。未绑定工作区 → Err。
+    fn persist_templates(&self) -> Result<(), String> {
+        let Some(dir) = &self.workspace else {
+            return Err("no workspace bound".to_string());
+        };
+        let path = service_config::path(dir, "agent");
+        service_config::save(&path, &self.custom_templates)
+    }
+
+    /// 模板保存（创建 / 更新）：服务端校验（trim 后非空、唯一、不可叫
+    /// Default、不可改删 Default）；写失败保留内存变更并回 Err（notice 由
+    /// 调用侧点名）。
+    pub fn core_save_template(&mut self, draft: TemplateDraft) -> ControlResult<TemplateView> {
+        if self.workspace.is_none() {
+            return Err(ControlErr("no workspace bound".to_string()));
+        }
+        let name = draft.name.trim().to_string();
+        if name.is_empty() {
+            return Err(ControlErr("template name must not be empty".to_string()));
+        }
+        if name == "Default" {
+            return Err(ControlErr("template name 'Default' is reserved".to_string()));
+        }
+        let updating_idx = match draft.id {
+            Some(id) if id.is_default() => {
+                return Err(ControlErr("Default template is read-only".to_string()));
+            }
+            Some(id) => Some(
+                self.custom_templates
+                    .iter()
+                    .position(|t| t.id == id)
+                    .ok_or_else(|| ControlErr(format!("no such template: {id}")))?,
+            ),
+            None => None,
+        };
+        if self
+            .custom_templates
+            .iter()
+            .enumerate()
+            .any(|(i, t)| Some(i) != updating_idx && t.name.trim() == name)
+        {
+            return Err(ControlErr(format!("duplicate template name: {name}")));
+        }
+        let template = match updating_idx {
+            Some(idx) => {
+                let id = self.custom_templates[idx].id;
+                let updated = AgentTemplate {
+                    id,
+                    name,
+                    kind: draft.kind,
+                    system_prompt: draft.system_prompt,
+                    tools: draft.tools,
+                    trusted: draft.trusted,
+                };
+                self.custom_templates[idx] = updated.clone();
+                updated
+            }
+            None => {
+                let next_id = self
+                    .custom_templates
+                    .iter()
+                    .map(|t| t.id.0)
+                    .max()
+                    .unwrap_or(0)
+                    + 1;
+                let created = AgentTemplate {
+                    id: TemplateId(next_id),
+                    name,
+                    kind: draft.kind,
+                    system_prompt: draft.system_prompt,
+                    tools: draft.tools,
+                    trusted: draft.trusted,
+                };
+                self.custom_templates.push(created.clone());
+                created
+            }
+        };
+        // 内存变更先行：写失败也必须保留内存并推快照（spec: Write failure
+        // keeps memory and reports）。
+        self.publish_templates();
+        let view = TemplateView::from_template(&template, false);
+        match self.persist_templates() {
+            Ok(()) => Ok(view),
+            Err(e) => {
+                log::warn!("agent templates: 写入 .balabala.agent.json 失败: {e}");
+                Err(ControlErr(format!("write .balabala.agent.json failed: {e}")))
+            }
+        }
+    }
+
+    /// 模板删除：仅影响后续会话创建，运行中会话不受影响。
+    pub fn core_delete_template(&mut self, id: TemplateId) -> ControlResult<()> {
+        if self.workspace.is_none() {
+            return Err(ControlErr("no workspace bound".to_string()));
+        }
+        if id.is_default() {
+            return Err(ControlErr("Default template is read-only".to_string()));
+        }
+        let Some(idx) = self.custom_templates.iter().position(|t| t.id == id) else {
+            return Err(ControlErr(format!("no such template: {id}")));
+        };
+        self.custom_templates.remove(idx);
+        self.publish_templates();
+        match self.persist_templates() {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                log::warn!("agent templates: 写入 .balabala.agent.json 失败: {e}");
+                Err(ControlErr(format!("write .balabala.agent.json failed: {e}")))
+            }
+        }
+    }
+
     // ---------- 控制核心（同步；typed handler 与测试共用同一份判决） ----------
 
     /// `select`：id 存在 → active 归属（D4 唯一权威）；未知 id → Err。
@@ -295,13 +546,18 @@ impl AgentService {
     fn core_create(
         &mut self,
         root: PathBuf,
-        trust: LaunchTrust,
+        template_id: TemplateId,
         location: SessionLocation,
     ) -> ControlResult<CreateOk> {
         debug_assert_eq!(
             location.working_dir, root,
             "Create.location.working_dir 必须与 root 同值"
         );
+        let Some(template) = self.resolve_template(template_id) else {
+            return Err(ControlErr(format!(
+                "template not found (maybe deleted): {template_id}"
+            )));
+        };
         let n = self.counters.entry(root.clone()).or_insert(0);
         *n += 1;
         // 显示名 = `<project>/pi-N` (project name = root 末段 — spec:
@@ -316,7 +572,7 @@ impl AgentService {
             name.clone(),
             LaunchOpts {
                 root: root.clone(),
-                trust,
+                recipe: template.recipe(),
                 location: location.clone(),
             },
         ) {
@@ -509,6 +765,59 @@ impl AgentService {
         client.show(DlgKey::Rename(id), spec, RENAME_TIMEOUT).is_some()
     }
 
+    /// 发起模板选择框（change `add-agent-templates` D4）：Default 居首，
+    /// 自定义按列表序；同 `DlgKey::Create` 单槽覆盖在途框。
+    pub fn begin_create(&mut self, location: SessionLocation) -> bool {
+        let options: Vec<DialogOption> = self
+            .template_views()
+            .into_iter()
+            .map(|t| DialogOption {
+                id: t.id.0.to_string(),
+                label: t.name,
+            })
+            .collect();
+        let Some(client) = self.dialog.as_mut() else {
+            log::warn!("dialog: 模板选择框发起失败: dialog 未装配");
+            return false;
+        };
+        let spec = DialogSpec::Select {
+            title: "创建会话".to_string(),
+            message: "选择 agent 模板".to_string(),
+            options,
+        };
+        if client
+            .show(DlgKey::Create, spec, CREATE_PICKER_TIMEOUT)
+            .is_some()
+        {
+            self.pending_create_location = Some(location);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 服务自发失败 notice（change `add-agent-templates`：选择框确认后
+    /// 模板已删 / 创建失败走 Notice 框；无 dialog_domain 时仅留日志）。
+    fn notify_failure(&self, text: String) {
+        log::info!("[notice] {text}");
+        let Some(vm) = &self.dialog_vm else {
+            return;
+        };
+        let show = dialog_subsystem::Show {
+            id: DialogId::next(),
+            spec: DialogSpec::Notice {
+                level: MessageLevel::Error,
+                title: "操作失败".to_string(),
+                message: text,
+            },
+            timeout: NOTICE_TIMEOUT,
+            reply: Arc::new(|_| {}),
+        };
+        if vm.tell(show).try_send().is_err() {
+            log::warn!("dialog: 通知框投递失败 (DialogVM 不可达), 丢弃");
+        }
+    }
+
     /// 改会话显示名（change `add-agent-rename` D6）：trim 后非空写
     /// `Some(trimmed)`，空/`None` 清回 `None`（回落自动名）；未知会话只留日志
     /// 零动作（不 publish 脏数据）。
@@ -557,8 +866,57 @@ impl AgentService {
             }
             // 取消 / 超时兜底 ({Cancel, None}) → 零动作
             (DlgKey::Rename(_), _) => {}
+            // 模板选择：确认才建会话；取消/超时零动作（清在途位置）
+            (
+                DlgKey::Create,
+                Answer::Select {
+                    decision: InputDecision::Confirm,
+                    id: Some(raw),
+                },
+            ) => {
+                let Some(location) = self.pending_create_location.take() else {
+                    log::warn!("dialog: 模板选择回执无在途位置, 忽略");
+                    return;
+                };
+                let Ok(raw_id) = raw.parse::<u64>() else {
+                    let msg = format!("创建会话失败: invalid template id {raw}");
+                    log::warn!("{msg}");
+                    self.notify_failure(msg);
+                    return;
+                };
+                let template_id = TemplateId(raw_id);
+                if let Err(err) = self.core_create(
+                    location.working_dir.clone(),
+                    template_id,
+                    location,
+                ) {
+                    let msg = format!("创建会话失败: {}", err.0);
+                    log::warn!("{msg}");
+                    self.notify_failure(msg);
+                }
+            }
+            (DlgKey::Create, _) => {
+                self.pending_create_location = None;
+            }
         }
     }
+}
+
+/// 加载期语义校验（change `add-agent-templates` D2）：id 非 0 且唯一、
+/// 名称 trim 后非空、非 `Default` 且唯一；任一违反 → 整体回落 Default。
+fn validate_loaded_templates(list: &[AgentTemplate]) -> bool {
+    let mut ids = std::collections::HashSet::new();
+    let mut names = std::collections::HashSet::new();
+    for t in list {
+        if t.id.is_default() || !ids.insert(t.id) {
+            return false;
+        }
+        let name = t.name.trim();
+        if name.is_empty() || name == "Default" || !names.insert(name.to_string()) {
+            return false;
+        }
+    }
+    true
 }
 
 /// 空投影（推口首版快照 —— 读者 spawn 即可读，不等第一帧）。
@@ -588,6 +946,7 @@ impl Actor for AgentService {
         let mut svc = Self::with_session_factory(factory);
         // change add-dialog-module task 4.2: 回执口 = "包一个 tell" ——
         // wrap = `AgentMsg::DialogFb`（消息构造器，design D2）。
+        svc.dialog_vm = dialog.clone();
         svc.dialog = dialog.map(|vm| DialogClient::new(vm, me.clone(), AgentMsg::DialogFb));
         // 状态轮询：25ms **typed 自投**（D4 —— 自寻址信封 → 自消息；
         // 首拍跳过与旧 start() 同：此刻尚未转 available，自投会被拒）。
@@ -634,7 +993,63 @@ impl Message<Create> for AgentService {
         msg: Create,
         _ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
-        self.core_create(msg.root, msg.trust, msg.location)
+        self.core_create(msg.root, msg.template_id, msg.location)
+    }
+}
+
+impl Message<BindWorkspace> for AgentService {
+    type Reply = ControlResult<()>;
+    async fn handle(
+        &mut self,
+        msg: BindWorkspace,
+        _ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.core_bind_workspace(msg.0)
+    }
+}
+
+impl Message<QueryTemplates> for AgentService {
+    type Reply = ControlResult<TemplatesSnapshot>;
+    async fn handle(
+        &mut self,
+        _msg: QueryTemplates,
+        _ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        Ok(self.templates_snapshot())
+    }
+}
+
+impl Message<SaveTemplate> for AgentService {
+    type Reply = ControlResult<TemplateView>;
+    async fn handle(
+        &mut self,
+        msg: SaveTemplate,
+        _ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.core_save_template(msg.0)
+    }
+}
+
+impl Message<DeleteTemplate> for AgentService {
+    type Reply = ControlResult<()>;
+    async fn handle(
+        &mut self,
+        msg: DeleteTemplate,
+        _ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.core_delete_template(msg.0)
+    }
+}
+
+impl Message<WatchTemplates> for AgentService {
+    type Reply = ();
+    async fn handle(
+        &mut self,
+        msg: WatchTemplates,
+        _ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let current = self.templates_snapshot();
+        self.template_push.attach(msg.deliver, current);
     }
 }
 
@@ -725,6 +1140,9 @@ impl Message<AgentMsg> for AgentService {
             AgentMsg::BeginRename(id) => {
                 self.begin_rename(id);
             }
+            AgentMsg::BeginCreate(location) => {
+                self.begin_create(location);
+            }
         }
     }
 }
@@ -797,6 +1215,7 @@ mod tests {
     use super::*;
     use shared_vocab::project_node_id;
     use crate::contract::AttachReq;
+    use crate::contract::TemplateKind;
     use crate::testkit::{stub_factory, StubScript, StubSession};
     use std::sync::Mutex;
 
@@ -859,7 +1278,7 @@ mod tests {
         let created = actor
             .ask(Create {
                 root: PathBuf::from("/p0"),
-                trust: LaunchTrust::Default,
+                template_id: TemplateId::DEFAULT,
                 location: SessionLocation::from_working_dir(PathBuf::from("/p0")),
             })
             .await
@@ -942,7 +1361,7 @@ mod tests {
 
         // create 成功 → 新 id + 置 active + 入清单
         let created = svc
-            .core_create(PathBuf::from("/p3"), LaunchTrust::Default, SessionLocation::from_working_dir(PathBuf::from("/p3")))
+            .core_create(PathBuf::from("/p3"), TemplateId::DEFAULT, SessionLocation::from_working_dir(PathBuf::from("/p3")))
             .expect("create ok")
             .0;
         assert_eq!(svc.active(), Some(created), "新建即 active");
@@ -975,7 +1394,7 @@ mod tests {
 
         // 全部关完再建同 root → p3/pi-2: 名额计数不随关闭回退
         // (N 每项目起 1, 同项目内不复用 — spec)
-        svc.core_create(PathBuf::from("/p3"), LaunchTrust::Default, SessionLocation::from_working_dir(PathBuf::from("/p3"))).expect("second create ok");
+        svc.core_create(PathBuf::from("/p3"), TemplateId::DEFAULT, SessionLocation::from_working_dir(PathBuf::from("/p3"))).expect("second create ok");
         let view = svc.session_view();
         assert_eq!(view.sessions.len(), 1, "只剩新会话");
         assert_eq!(view.sessions[0].name, "p3/pi-2", "名额递增不复用 (spec)");
@@ -989,7 +1408,7 @@ mod tests {
         let mut svc = AgentService::with_session_factory(failing);
 
         let err = svc
-            .core_create(PathBuf::from("/p"), LaunchTrust::Default, SessionLocation::from_working_dir(PathBuf::from("/p")))
+            .core_create(PathBuf::from("/p"), TemplateId::DEFAULT, SessionLocation::from_working_dir(PathBuf::from("/p")))
             .expect_err("工厂失败必须 Err");
         assert!(err.0.contains("pi missing"), "点名工厂错误: {}", err.0);
         assert!(svc.session_view().sessions.is_empty(), "失败无新行");
@@ -1029,7 +1448,7 @@ mod tests {
 
         // create → 注册表 + active 变化
         let created = svc
-            .core_create(PathBuf::from("/p2"), LaunchTrust::Default, SessionLocation::from_working_dir(PathBuf::from("/p2")))
+            .core_create(PathBuf::from("/p2"), TemplateId::DEFAULT, SessionLocation::from_working_dir(PathBuf::from("/p2")))
             .expect("create ok")
             .0;
         let vs = views(&got);
@@ -1082,7 +1501,7 @@ mod tests {
         let created = actor
             .ask(Create {
                 root: PathBuf::from("/p"),
-                trust: LaunchTrust::Default,
+                template_id: TemplateId::DEFAULT,
                 location: SessionLocation::from_working_dir(PathBuf::from("/p")),
             })
             .await
@@ -1739,7 +2158,7 @@ mod tests {
         let CreateOk(id) = agent
             .ask(Create {
                 root: PathBuf::from(format!("/repos/{tag}")),
-                trust: LaunchTrust::Default,
+                template_id: TemplateId::DEFAULT,
                 location: SessionLocation::from_working_dir(PathBuf::from(format!(
                     "/repos/{tag}"
                 ))),
@@ -2025,7 +2444,7 @@ mod tests {
         let id = svc
             .core_create(
                 raw.clone(),
-                LaunchTrust::Default,
+                TemplateId::DEFAULT,
                 SessionLocation::from_working_dir(raw.clone()),
             )
             .expect("create")
@@ -2061,7 +2480,7 @@ mod tests {
             };
             svc.factory = factory;
             let info = svc
-                .core_create(PathBuf::from(root), LaunchTrust::Default, loc)
+                .core_create(PathBuf::from(root), TemplateId::DEFAULT, loc)
                 .expect("create")
                 .0;
             let view = svc.session_view();
@@ -2127,4 +2546,354 @@ mod tests {
             "其他会话不受影响"
         );
     }
+    // ---------------- change add-agent-templates: 模板存储 / 校验 / 持久化 ----------------
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let n = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "agent-templates-{tag}-{}-{n}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        dir
+    }
+
+    fn draft(name: &str) -> TemplateDraft {
+        let mut tools = crate::contract::ToolSwitches::default();
+        tools.read = true;
+        TemplateDraft::new(name, TemplateKind::Explorer, "be brief", tools, false)
+    }
+
+    #[test]
+    fn template_store_fresh_workspace_round_trip_and_id_preservation() {
+        let script = Arc::new(Mutex::new(StubScript::default()));
+        let mut svc = rig(Arc::clone(&script));
+        let snap = svc.templates_snapshot();
+        assert_eq!(snap.templates.len(), 1, "fresh 只有 Default");
+        assert_eq!(snap.templates[0].id, TemplateId::DEFAULT);
+        assert!(snap.templates[0].read_only);
+
+        let err = svc.core_save_template(draft("Reader")).expect_err("无工作区拒绝");
+        assert!(err.0.contains("workspace"), "原因点名: {}", err.0);
+        assert_eq!(svc.templates_snapshot().templates.len(), 1, "拒绝不变");
+
+        let ws = temp_dir("bind");
+        svc.core_bind_workspace(ws.clone()).expect("bind ok");
+        assert_eq!(svc.templates_snapshot().templates.len(), 1, "空目录 Default");
+
+        let saved = svc.core_save_template(draft("Reader")).expect("save ok");
+        assert_eq!(saved.id, TemplateId(1), "create 分配新 id");
+        assert!(!saved.read_only);
+        let path = service_config::path(&ws, "agent");
+        let text = std::fs::read_to_string(&path).expect("file created");
+        assert!(!text.contains("\"Default\""), "Default 永不落盘: {text}");
+        let on_disk: Vec<AgentTemplate> = service_config::load(&path).expect("valid envelope");
+        assert_eq!(on_disk.len(), 1);
+        assert_eq!(on_disk[0].name, "Reader");
+
+        let renamed = svc
+            .core_save_template(draft("Reader Renamed").with_id(Some(TemplateId(1))))
+            .expect("update ok");
+        assert_eq!(renamed.id, TemplateId(1), "更新保留 id");
+        assert_eq!(renamed.name, "Reader Renamed");
+
+        let mut svc2 = rig(Arc::new(Mutex::new(StubScript::default())));
+        svc2.core_bind_workspace(ws.clone()).expect("rebind");
+        let snap = svc2.templates_snapshot();
+        assert_eq!(snap.templates.len(), 2, "Default + 1 custom");
+        assert_eq!(snap.templates[0].id, TemplateId::DEFAULT);
+        assert_eq!(snap.templates[1].id, TemplateId(1));
+        assert_eq!(snap.templates[1].name, "Reader Renamed");
+        assert_eq!(snap.templates[1].system_prompt, "be brief");
+        assert!(!snap.templates[1].trusted);
+        assert_eq!(snap.templates[1].tools.allowlist(), vec!["read"]);
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn template_validation_rejects_invalid_names_and_default_edits() {
+        let ws = temp_dir("validate");
+        let mut svc = rig(Arc::new(Mutex::new(StubScript::default())));
+        svc.core_bind_workspace(ws.clone()).expect("bind");
+        let first = svc.core_save_template(draft("Reader")).expect("save");
+        let before = svc.templates_snapshot();
+
+        let e = svc.core_save_template(draft("   ")).expect_err("空名");
+        assert!(e.0.contains("empty"), "{}", e.0);
+        let e = svc.core_save_template(draft(" Default ")).expect_err("Default 名");
+        assert!(e.0.contains("Default"), "{}", e.0);
+        let e = svc.core_save_template(draft(" Reader ")).expect_err("重名");
+        assert!(e.0.contains("duplicate"), "{}", e.0);
+        let e = svc
+            .core_save_template(draft("x").with_id(Some(TemplateId::DEFAULT)))
+            .expect_err("Default 只读");
+        assert!(e.0.contains("read-only"), "{}", e.0);
+        let e = svc.core_delete_template(TemplateId::DEFAULT).expect_err("Default 不可删");
+        assert!(e.0.contains("read-only"), "{}", e.0);
+        let e = svc
+            .core_save_template(draft("x").with_id(Some(TemplateId(99))))
+            .expect_err("未知模板");
+        assert!(e.0.contains("no such"), "{}", e.0);
+        let e = svc.core_delete_template(TemplateId(99)).expect_err("未知删除");
+        assert!(e.0.contains("no such"), "{}", e.0);
+
+        let after = svc.templates_snapshot();
+        assert_eq!(before, after, "所有拒绝不改状态");
+        let on_disk: Vec<AgentTemplate> =
+            service_config::load(&service_config::path(&ws, "agent")).expect("file");
+        assert_eq!(on_disk.len(), 1);
+        assert_eq!(on_disk[0].id, first.id);
+
+        let script = Arc::new(Mutex::new(StubScript::default()));
+        let mut svc = rig(Arc::clone(&script));
+        svc.core_bind_workspace(ws.clone()).expect("bind2");
+        let sid = svc
+            .core_create(
+                PathBuf::from("/p-tpl"),
+                TemplateId(1),
+                SessionLocation::from_working_dir(PathBuf::from("/p-tpl")),
+            )
+            .expect("create from template")
+            .0;
+        svc.core_delete_template(TemplateId(1)).expect("delete ok");
+        assert!(svc.session_status(sid).is_some(), "删除模板不影响运行中会话");
+        assert_eq!(svc.templates_snapshot().templates.len(), 1, "模板已消失");
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn template_store_falls_back_on_corrupt_unknown_version_and_semantic_invalid() {
+        let ws = temp_dir("fallback");
+        let path = service_config::path(&ws, "agent");
+        let mut svc = rig(Arc::new(Mutex::new(StubScript::default())));
+
+        std::fs::write(&path, "{oops").unwrap();
+        svc.core_bind_workspace(ws.clone()).expect("bind 不阻断");
+        assert_eq!(svc.templates_snapshot().templates.len(), 1, "坏 JSON → Default-only");
+
+        std::fs::write(&path, r#"{"version": 99, "value": []}"#).unwrap();
+        svc.core_bind_workspace(ws.clone()).expect("bind 不阻断");
+        assert_eq!(svc.templates_snapshot().templates.len(), 1, "未知版本 → Default-only");
+
+        let good = vec![AgentTemplate {
+            id: TemplateId(1),
+            name: "Dup".into(),
+            kind: TemplateKind::Explorer,
+            system_prompt: String::new(),
+            tools: crate::template::ToolSwitches::default(),
+            trusted: false,
+        }];
+        service_config::save(&path, &good).unwrap();
+        svc.core_bind_workspace(ws.clone()).expect("bind 不阻断");
+        assert_eq!(svc.templates_snapshot().templates.len(), 2, "合法语义保留");
+
+        let invalid = vec![AgentTemplate {
+            id: TemplateId::DEFAULT,
+            name: "Sneaky".into(),
+            kind: TemplateKind::Explorer,
+            system_prompt: String::new(),
+            tools: crate::template::ToolSwitches::default(),
+            trusted: false,
+        }];
+        service_config::save(&path, &invalid).unwrap();
+        svc.core_bind_workspace(ws.clone()).expect("bind 不阻断");
+        assert_eq!(svc.templates_snapshot().templates.len(), 1, "语义非法 → Default-only");
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn template_write_failure_keeps_memory_and_reports() {
+        let base = temp_dir("write-fail");
+        let missing = base.join("not-created-yet");
+        let mut svc = rig(Arc::new(Mutex::new(StubScript::default())));
+        svc.core_bind_workspace(missing.clone()).expect("bind missing dir");
+        let err = svc
+            .core_save_template(draft("Keep Me"))
+            .expect_err("写失败必须报错");
+        assert!(err.0.contains("write"), "失败点名写操作: {}", err.0);
+        let snap = svc.templates_snapshot();
+        assert_eq!(snap.templates.len(), 2, "内存变更保留");
+        assert_eq!(snap.templates[1].name, "Keep Me");
+        assert!(!service_config::path(&missing, "agent").exists(), "文件未写出");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    // ---------------- change add-agent-templates: 模板选择框（task 4.2） ----------------
+
+    async fn picker_rig(
+        tag: &str,
+    ) -> (
+        dialog_subsystem::DialogDomain,
+        ActorRef<AgentService>,
+        Arc<Mutex<StubScript>>,
+        PathBuf,
+        PathBuf,
+    ) {
+        let handle = tokio::runtime::Handle::current();
+        let dialog = dialog_subsystem::DialogDomain::spawn(&handle);
+        let script = Arc::new(Mutex::new(StubScript::default()));
+        let agent = spawn_service_with(
+            &handle,
+            || {},
+            stub_factory(Arc::clone(&script)),
+            Some(dialog.vm()),
+        )
+        .expect("agent");
+        let ws = temp_dir(&format!("picker-ws-{tag}"));
+        agent
+            .ask(BindWorkspace(ws.clone()))
+            .await
+            .expect("bind ok");
+        let root = std::env::temp_dir().join(format!("picker-{tag}-{}", std::process::id()));
+        (dialog, agent, script, ws, root)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn create_picker_lists_default_first_and_confirm_creates_with_chosen_template() {
+        let (dialog, agent, script, ws, root) = picker_rig("confirm").await;
+        let a = agent
+            .ask(SaveTemplate(draft("Reader")))
+            .await
+            .expect("save ok");
+        let _b = agent
+            .ask(SaveTemplate(draft("Reviewer")))
+            .await
+            .expect("save ok2");
+
+        let loc = SessionLocation::from_working_dir(root.clone());
+        agent
+            .tell(AgentMsg::BeginCreate(loc))
+            .try_send()
+            .expect("begin create");
+        let (dlg, spec) = wait_dialog_open(&dialog).await;
+        match &spec {
+            dialog_subsystem::DialogSpec::Select { options, .. } => {
+                let ids: Vec<&str> = options.iter().map(|o| o.id.as_str()).collect();
+                assert_eq!(ids, vec!["0", "1", "2"], "Default 居首后按存储序");
+                assert_eq!(options[0].label, "Default");
+                assert_eq!(options[1].label, "Reader");
+            }
+            other => panic!("应为 Select 框: {other:?}"),
+        }
+        assert!(dialog.answer(
+            dlg,
+            dialog_subsystem::Answer::Select {
+                decision: dialog_subsystem::InputDecision::Confirm,
+                id: Some(a.id.0.to_string()),
+            }
+        ));
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            if session_names(&agent).await.len() == 1 {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "确认后应建会话");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let launches = script.lock().expect("script").launches.clone();
+        assert_eq!(launches.len(), 1);
+        assert_eq!(launches[0].system_prompt, "be brief");
+        assert!(!launches[0].trusted);
+        assert_eq!(launches[0].tools.allowlist(), vec!["read"]);
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn create_picker_cancel_and_timeout_change_nothing() {
+        let (dialog, agent, _script, ws, root) = picker_rig("cancel").await;
+        agent
+            .tell(AgentMsg::BeginCreate(SessionLocation::from_working_dir(
+                root.clone(),
+            )))
+            .try_send()
+            .expect("begin create");
+        let (dlg, _spec) = wait_dialog_open(&dialog).await;
+        assert!(dialog.answer(
+            dlg,
+            dialog_subsystem::Answer::Select {
+                decision: dialog_subsystem::InputDecision::Cancel,
+                id: None,
+            }
+        ));
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        assert!(session_names(&agent).await.is_empty(), "取消不建会话");
+
+        agent
+            .tell(AgentMsg::BeginCreate(SessionLocation::from_working_dir(
+                root.clone(),
+            )))
+            .try_send()
+            .expect("begin create");
+        let (_dlg2, _spec2) = wait_dialog_open(&dialog).await;
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            if dialog
+                .peek_effects()
+                .iter()
+                .any(|e| matches!(e, dialog_subsystem::Effect::Close { .. }))
+            {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "选择框应超时关闭");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(session_names(&agent).await.is_empty(), "超时不建会话");
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn create_picker_deleted_template_fails_with_notice() {
+        let (dialog, agent, _script, ws, root) = picker_rig("deleted").await;
+        let saved = agent
+            .ask(SaveTemplate(draft("Doomed")))
+            .await
+            .expect("save ok");
+        agent
+            .tell(AgentMsg::BeginCreate(SessionLocation::from_working_dir(
+                root.clone(),
+            )))
+            .try_send()
+            .expect("begin create");
+        let (dlg, _spec) = wait_dialog_open(&dialog).await;
+        agent
+            .ask(DeleteTemplate(saved.id))
+            .await
+            .expect("delete ok");
+        assert!(dialog.answer(
+            dlg,
+            dialog_subsystem::Answer::Select {
+                decision: dialog_subsystem::InputDecision::Confirm,
+                id: Some(saved.id.0.to_string()),
+            }
+        ));
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut saw_notice = None;
+        while std::time::Instant::now() < deadline {
+            for e in dialog.take_effects() {
+                if let dialog_subsystem::Effect::Open {
+                    spec: dialog_subsystem::DialogSpec::Notice { message, .. },
+                    ..
+                } = e
+                {
+                    saw_notice = Some(message);
+                }
+            }
+            if saw_notice.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let msg = saw_notice.expect("失败 notice 必须上浮");
+        assert!(
+            msg.contains("创建会话失败") && msg.contains("template"),
+            "notice 点名操作与原因: {msg}"
+        );
+        assert!(session_names(&agent).await.is_empty(), "无会话行");
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
 }

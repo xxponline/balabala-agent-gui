@@ -260,7 +260,7 @@ mod forward_orchestration {
         Actor, ActorType, CompleteReq, CreateReq, MissiveType, OpCall, OpError, Status,
     };
     use agent_subsystem::contract::{
-        Create, CreateOk, LaunchTrust, SessionId, SessionInfo, SessionLocation, SessionStatus,
+        Create, CreateOk, TemplateId, SessionId, SessionInfo, SessionLocation, SessionStatus,
         SessionView,
     };
     use agent_subsystem::inject::{AnswerOutbox, FeedbackSink};
@@ -426,7 +426,7 @@ mod forward_orchestration {
         let CreateOk(id) = agent
             .ask(Create {
                 root: PathBuf::from(root),
-                trust: LaunchTrust::Default,
+                template_id: TemplateId::DEFAULT,
                 location: SessionLocation::from_working_dir(PathBuf::from(root)),
             })
             .await

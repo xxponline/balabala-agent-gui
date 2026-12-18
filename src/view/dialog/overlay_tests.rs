@@ -431,7 +431,6 @@ fn spawn_echo(
 /// 显示名不变（spec `agent-subsystem` / `workspace-overview` / `dialog`）。
 #[gpui_kit::test]
 fn rename_agent_end_to_end_from_event_to_sidebar_and_cancel(cx: &mut TestAppContext) {
-    use agent_subsystem::contract::LaunchTrust;
 
     let (handle, app) = open_app(cx);
     // 注入最小工作区 + 项目树（会话 root 落在该 workspace → 侧栏有 agent 行）
@@ -449,7 +448,7 @@ fn rename_agent_end_to_end_from_event_to_sidebar_and_cancel(cx: &mut TestAppCont
             assert!(
                 app.domains.sessions.create(
                     root.clone(),
-                    LaunchTrust::Default,
+                    agent_subsystem::contract::TemplateId::DEFAULT,
                     agent_subsystem::contract::SessionLocation::from_working_dir(root.clone()),
                 ),
                 "create 受理"

@@ -415,3 +415,108 @@ fn general_panel_lists_in_menu_and_opens_via_action(cx: &mut TestAppContext) {
         "再选中 → 聚焦既有签 (spec: re-selecting focuses it)"
     );
 }
+
+// ---------- change add-agent-templates D6: Agent Templates 面板 ----------
+
+#[gpui_kit::test]
+fn agent_templates_panel_opens_and_mirror_updates_without_restart(cx: &mut TestAppContext) {
+    use agent_subsystem::contract::{TemplateDraft, TemplateKind, ToolSwitches};
+
+    let (handle, app) = open_app(cx);
+    let panel = settings::panel_by_id("agent.templates")
+        .expect("装配后注册表含 Agent Templates 面板");
+    assert_eq!(panel.title, "Agent Templates");
+
+    cx.update_window(handle, |_, window, _| window.activate_window())
+        .expect("activate");
+    cx.update(|cx| {
+        cx.dispatch_action(&OpenConfigPanel {
+            id: "agent.templates".to_string(),
+        })
+    });
+    cx.run_until_parked();
+    let _ = render(handle, cx);
+    let panel_id = cx.update(|cx| {
+        app.read(cx)
+            .tab_panel_id(crate::vm::tabs::TabKind::ConfigPanel, "agent.templates", cx)
+            .expect("Agent Templates 签打开")
+    });
+    let (panels, active) = center_tabs(cx, &app);
+    assert_eq!(panels.len(), 2, "console + 面板签");
+    assert_eq!(panels[0], console_id(cx, &app), "面板尾插 console 后");
+    assert!(panels.contains(&panel_id));
+    assert_eq!(active, 1, "新签激活");
+    let entity = panel_entity(cx, &app, "agent.templates");
+    let title = cx.update(|cx| entity.read(cx).title.clone());
+    assert_eq!(title.as_str(), "Agent Templates");
+
+    // 绑定工作区并保存自定义模板 → 镜像无需重启即更新
+    let ws = std::env::temp_dir().join(format!(
+        "agent-templates-app-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&ws).unwrap();
+    app.update(cx, |app, _| {
+        assert!(app.domains.sessions.bind_workspace(ws.clone()));
+    });
+    // 等绑定落定（模板镜像含 Default）
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        cx.run_until_parked();
+        app.update(cx, |app, cx| {
+            app.poll_sessions(cx);
+        });
+        let bound = app.read_with(cx, |app, _| {
+            app.domains.sessions.snapshot().templates.is_some()
+        });
+        if bound {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "模板镜像未就绪");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let mut tools = ToolSwitches::default();
+    tools.read = true;
+    app.update(cx, |app, _| {
+        assert!(app.submit_agent_template_save(TemplateDraft::new(
+            "Reader",
+            TemplateKind::Explorer,
+            "be brief",
+            tools,
+            false,
+        )));
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        cx.run_until_parked();
+        app.update(cx, |app, cx| {
+            app.poll_sessions(cx);
+        });
+        let has = app.read_with(cx, |app, _| {
+            app.domains
+                .sessions
+                .snapshot()
+                .templates
+                .as_ref()
+                .is_some_and(|s| s.templates.iter().any(|t| t.name == "Reader"))
+        });
+        if has {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "保存后镜像未更新");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(
+        cx.update(|cx| app.read(cx).tab_open(
+            crate::vm::tabs::TabKind::ConfigPanel,
+            "agent.templates",
+            cx
+        )),
+        "面板签保持打开 (无需重启)"
+    );
+    let _ = std::fs::remove_dir_all(&ws);
+}

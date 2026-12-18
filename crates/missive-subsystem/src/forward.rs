@@ -227,7 +227,7 @@ pub async fn forward_confirmed(
 mod tests {
     use super::*;
     use agent_subsystem::contract::{
-        Create, CreateOk, LaunchTrust, SessionId, SessionView,
+        Create, CreateOk, TemplateId, SessionId, SessionView,
     };
     use agent_subsystem::inject::FeedbackSink;
     use agent_subsystem::session::{LaunchOpts, Liveness, SessionFactory, SessionIo};
@@ -421,7 +421,7 @@ mod tests {
         let created = agent
             .ask(Create {
                 root: PathBuf::from(ROOT),
-                trust: LaunchTrust::Default,
+                template_id: TemplateId::DEFAULT,
                 location: agent_subsystem::contract::SessionLocation::from_working_dir(
                     PathBuf::from(ROOT),
                 ),

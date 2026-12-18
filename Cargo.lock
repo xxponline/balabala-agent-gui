@@ -123,6 +123,7 @@ dependencies = [
  "pi-shell-rs",
  "serde",
  "serde_json",
+ "service-config",
  "shared-vocab",
  "tokio",
  "vt100",

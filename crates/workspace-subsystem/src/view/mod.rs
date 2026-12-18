@@ -52,8 +52,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::contract::{
-    ACTION_AGENT_CREATE, ACTION_AGENT_CREATE_TRUSTED, ACTION_AGENT_RENAME, ExecutedBy, RepoState,
-    agent_actions, badge_key, project_node_id,
+    ACTION_AGENT_CREATE, ACTION_AGENT_RENAME, ExecutedBy, RepoState, agent_actions, badge_key,
+    project_node_id,
 };
 use crate::vm::{AgentRow, ProjectRow, SolutionRow, WsView, WorktreeRow};
 use shared_vocab::{SessionId, SessionLocation, SessionStatus};
@@ -118,12 +118,9 @@ pub enum WorkspaceOverviewEvent {
     ToggleSolutionCollapse(String),
     /// 点 project 行: 只切该行折叠 (spec: Project row collapse toggle)。
     ToggleProjectCollapse(PathBuf),
-    /// 激活容器行的会话入口 (载荷 = 会话归属位置：solution / project /
-    /// worktree / 工作目录；change `iterate-handoff-forward-dialog` D1 由
-    /// 拥有工作区树的视图在创建时确定)。`trusted` = 启动口径（change
-    /// `agent-launch-trust-menu` D4：此处用 bool 而非 `LaunchTrust` ——
-    /// workspace 域不依赖 agent-subsystem，口径在 app 缝翻译）。
-    NewAgent(SessionLocation, bool),
+    /// 激活容器行的会话入口 (载荷 = 会话归属位置；change
+    /// `add-agent-templates` D4：单入口 → 打开模板选择器，信任由模板决定)。
+    NewAgent(SessionLocation),
     SelectAgent(SessionId),
     CloseAgent(SessionId),
     /// agent 行右键「重命名…」（change `add-agent-rename` D4）：翻译成
@@ -190,16 +187,15 @@ impl WorkspaceOverviewPanel {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let trusted = match action_id {
-            ACTION_AGENT_CREATE => false,
-            ACTION_AGENT_CREATE_TRUSTED => true,
+        match action_id {
+            ACTION_AGENT_CREATE => {}
             other => {
                 log::debug!("视图执行动作未实现: {other}");
                 return;
             }
-        };
+        }
         self.host.dispatch(
-            WorkspaceOverviewEvent::NewAgent(location.clone(), trusted),
+            WorkspaceOverviewEvent::NewAgent(location.clone()),
             window,
             cx,
         );

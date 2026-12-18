@@ -37,7 +37,7 @@ pub(crate) struct StubScript {
     pub quits: Vec<(bool, u128)>,
     /// 工厂收到的启动口径序列（change `agent-launch-trust-menu` D4）：
     /// 按创建序记录，测试据此断言入口选定值**原样抵达**工厂。
-    pub launches: Vec<crate::contract::LaunchTrust>,
+    pub launches: Vec<crate::contract::LaunchRecipe>,
     /// 关闭链**顺序**见证（design D4：`publish` 先于 `quit`）：桩 `quit`
     /// 追加 `"quit"`，测试侧投影 recorder 追加 `"publish"`，同一 Arc 见先后。
     pub log: Arc<Mutex<Vec<&'static str>>>,
@@ -125,7 +125,7 @@ pub(crate) fn stub_factory(script: Arc<Mutex<StubScript>>) -> SessionFactory {
             .lock()
             .expect("stub script")
             .launches
-            .push(opts.trust);
+            .push(opts.recipe);
         Ok(Box::new(StubSession::new(Arc::clone(&script))) as Box<dyn SessionIo>)
     })
 }

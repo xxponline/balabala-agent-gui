@@ -9,7 +9,7 @@
 //! 二进制名含 `rpc` 进 rpc 分支）。预期 PATH 由 `launch_env` 的公开纯核心
 //! `merge_path`/`bin_dirs` 计算 —— 判据与生产同源，不漂移。
 
-use agent_subsystem::contract::LaunchTrust;
+use agent_subsystem::template::default_template;
 use agent_subsystem::launch_env;
 use agent_subsystem::rpc_io::RpcSessionIo;
 use std::fs;
@@ -92,7 +92,7 @@ fn native_pi_child_receives_augmented_path_without_shell_probe() {
     fs::write(cwd.join("rpc-env-dump"), "").expect("取证标记应写出");
     assert!(!launch_env::shell_path_probed(), "前置：本进程尚未探测过 shell");
 
-    let io = RpcSessionIo::spawn_with_bin(bin.to_str().unwrap(), &cwd, LaunchTrust::Default)
+    let io = RpcSessionIo::spawn_with_bin(bin.to_str().unwrap(), &cwd, default_template().recipe())
         .expect("spawn 应成功");
     // 探活返回 ⇒ 取证已落盘（夹具时序保证）。
     let got = fs::read_to_string(cwd.join("path-env.txt")).expect("path-env 取证应落盘");
@@ -127,7 +127,7 @@ fn script_shim_pi_child_receives_augmented_path_without_shell_probe() {
     fs::write(cwd.join("rpc-env-dump"), "").expect("取证标记应写出");
     assert!(!launch_env::shell_path_probed(), "前置：本进程尚未探测过 shell");
 
-    let io = RpcSessionIo::spawn_with_bin(shim.to_str().unwrap(), &cwd, LaunchTrust::Default)
+    let io = RpcSessionIo::spawn_with_bin(shim.to_str().unwrap(), &cwd, default_template().recipe())
         .expect("shim spawn 应成功");
     let got = fs::read_to_string(cwd.join("path-env.txt")).expect("path-env 取证应落盘");
     assert_eq!(got, expected_path(&shim), "子进程 PATH 应含 shim 目录");

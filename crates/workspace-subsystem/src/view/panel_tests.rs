@@ -21,7 +21,7 @@ use super::solution_config::{SolutionConfigHost, SolutionConfigPanel};
 use super::{
     SidebarSnapshot, WorkspaceOverviewEvent, WorkspaceOverviewHost, WorkspaceOverviewPanel,
 };
-use crate::contract::{ACTION_AGENT_CREATE, ACTION_AGENT_CREATE_TRUSTED, SolutionItem, TreeSnapshot};
+use crate::contract::{ACTION_AGENT_CREATE, SolutionItem, TreeSnapshot};
 use crate::vm::{AgentRow, ProjectRow, SolutionRow, WsView};
 use shared_vocab::{SessionId, SessionLocation, SessionStatus};
 
@@ -139,14 +139,14 @@ fn render_texts(handle: AnyWindowHandle, cx: &mut TestAppContext) -> Vec<String>
         activate(ACTION_AGENT_CREATE, "/ws/foo");
         assert_eq!(
             lock(&host.dispatched).as_slice(),
-            &[r#"NewAgent(SessionLocation { solution: None, project: "project:///ws/foo", worktree: None, working_dir: "/ws/foo" }, false)"#.to_string()],
-            "plain 入口 → 事件，口径 false"
+            &[r#"NewAgent(SessionLocation { solution: None, project: "project:///ws/foo", worktree: None, working_dir: "/ws/foo" })"#.to_string()],
+            "单入口 → NewAgent(location) 事件"
         );
-        activate(ACTION_AGENT_CREATE_TRUSTED, "/ws/.balabala.worktrees/feat");
+        activate(ACTION_AGENT_CREATE, "/ws/.balabala.worktrees/feat");
         assert_eq!(
             lock(&host.dispatched)[1..],
-            [r#"NewAgent(SessionLocation { solution: None, project: "project:///ws/.balabala.worktrees/feat", worktree: None, working_dir: "/ws/.balabala.worktrees/feat" }, true)"#.to_string()],
-            "trust 入口 → 同一事件形态, 口径 true"
+            [r#"NewAgent(SessionLocation { solution: None, project: "project:///ws/.balabala.worktrees/feat", worktree: None, working_dir: "/ws/.balabala.worktrees/feat" })"#.to_string()],
+            "再次激活同一事件形态"
         );
         // 构造点（project 根 / worktree 行）归属正确：worktree 仍归 project 根。
         let proj_loc = super::session_location(
