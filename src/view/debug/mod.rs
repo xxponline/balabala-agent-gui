@@ -187,10 +187,10 @@ impl TerminalApp {
         };
         let mut visible = false;
         tree.root().walk(&mut |node| {
-            if let gpui_kit::base::dock::layout::PaneRef::Tabs { panels, active_ix } = node.kind() {
-                if panels.get(active_ix) == Some(&panel) {
-                    visible = true;
-                }
+            if let gpui_kit::base::dock::layout::PaneRef::Tabs { panels, active_ix } = node.kind()
+                && panels.get(active_ix) == Some(&panel)
+            {
+                visible = true;
             }
         });
         visible

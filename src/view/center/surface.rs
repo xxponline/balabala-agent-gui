@@ -25,6 +25,11 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
+/// 摘除闭包（typed 摘除动作；`BuiltPanel.remove` / `SiteEntry.remove` 同型）。
+pub type RemoveFn = Rc<dyn Fn(&mut DockArea, &mut Window, &mut Context<DockArea>)>;
+/// 交焦闭包（`BuiltPanel.focus` / `SiteEntry.focus` 同型）。
+pub type FocusFn = Rc<dyn Fn(&mut Window, &mut App)>;
+
 use gpui_kit::base::dock::layout::PaneRef;
 use gpui_kit::base::dock::{DockArea, DockEvent, PanelId, PanelView};
 use gpui_kit::component::dock::DockPlacement;
@@ -58,8 +63,8 @@ pub struct BootViews {
 /// 建面器产物: 视图 + typed 摘除闭包 + 交焦闭包。
 pub struct BuiltPanel {
     pub view: Arc<dyn PanelView>,
-    pub remove: Rc<dyn Fn(&mut DockArea, &mut Window, &mut Context<DockArea>)>,
-    pub focus: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    pub remove: RemoveFn,
+    pub focus: Option<FocusFn>,
     /// 数据变更重绘通道 (替代今天 `notify_panels` 里逐 Entity 手写:
     /// 签在 site 在场即被 notify, 关签自动消失, 无陈句柄)。
     pub notify: Rc<dyn Fn(&mut App)>,
@@ -74,7 +79,7 @@ impl BuiltPanel {
     {
         let view = gpui_kit::component::dock::panel_handle(panel.clone());
         let for_remove = panel.clone();
-        let remove: Rc<dyn Fn(&mut DockArea, &mut Window, &mut Context<DockArea>)> =
+        let remove: RemoveFn =
             Rc::new(move |area: &mut DockArea, window: &mut Window, cx| {
                 area.remove_panel(for_remove.clone(), window, cx);
             });
@@ -83,7 +88,7 @@ impl BuiltPanel {
         // 实体默认 Focusable handle 不等价: 面板可覆写为内层视图 handle
         // (DebugSectionPanel/SettingsPanel 皆然 —— 测试钉的就是它)。
         let for_focus = view.clone();
-        let focus: Option<Rc<dyn Fn(&mut Window, &mut App)>> = Some(Rc::new(
+        let focus: Option<FocusFn> = Some(Rc::new(
             move |window: &mut Window, cx: &mut App| {
                 let handle = for_focus.focus_handle(cx);
                 handle.focus(window, cx);
@@ -105,8 +110,8 @@ impl BuiltPanel {
 /// site 表条目: 账本键 → 现场句柄。
 pub(crate) struct SiteEntry {
     panel_id: PanelId,
-    remove: Rc<dyn Fn(&mut DockArea, &mut Window, &mut Context<DockArea>)>,
-    focus: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    remove: RemoveFn,
+    focus: Option<FocusFn>,
     notify: Rc<dyn Fn(&mut App)>,
 }
 
@@ -132,6 +137,7 @@ pub struct TabSurface {
 }
 
 impl TabSurface {
+    #[allow(clippy::too_many_arguments)] // 九件装配事实一次性下发 (D8: 构造期域句柄面)
     pub fn new(
         slot: Slot,
         dock: Entity<DockArea>,
@@ -300,20 +306,20 @@ impl TabSurface {
             })
             .cloned()
             .collect();
-        if !removed.is_empty() {
-            if let Some(detail) = self.handles.detail.clone() {
-                for key in removed {
-                    match key.kind {
-                        crate::vm::tabs::TabKind::File => {
-                            detail.close(std::path::PathBuf::from(&key.key));
-                        }
-                        crate::vm::tabs::TabKind::MissiveChain => {
-                            if let Ok(anchor) = key.key.parse::<i64>() {
-                                detail.close_missive(anchor);
-                            }
-                        }
-                        _ => {}
+        if !removed.is_empty()
+            && let Some(detail) = self.handles.detail.clone()
+        {
+            for key in removed {
+                match key.kind {
+                    crate::vm::tabs::TabKind::File => {
+                        detail.close(std::path::PathBuf::from(&key.key));
                     }
+                    crate::vm::tabs::TabKind::MissiveChain => {
+                        if let Ok(anchor) = key.key.parse::<i64>() {
+                            detail.close_missive(anchor);
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
@@ -357,12 +363,11 @@ impl TabSurface {
         let tree = area.layout(placement_of(self.slot))?;
         let mut found: Option<TabKey> = None;
         tree.root().walk(&mut |node| {
-            if found.is_none() {
-                if let PaneRef::Tabs { panels, active_ix } = node.kind() {
-                    if let Some(id) = panels.get(active_ix) {
-                        found = self.by_panel.get(id).cloned();
-                    }
-                }
+            if found.is_none()
+                && let PaneRef::Tabs { panels, active_ix } = node.kind()
+                && let Some(id) = panels.get(active_ix)
+            {
+                found = self.by_panel.get(id).cloned();
             }
         });
         found

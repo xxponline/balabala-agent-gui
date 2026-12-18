@@ -26,7 +26,7 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, Window, anchored, deferred, div, point, px,
 };
 
-use crate::{Answer, DialogDomain, DialogId, DialogSpec, InputDecision, MessageLevel};
+use crate::{Answer, DialogDomain, DialogId, DialogSpec, InputDecision};
 
 /// 当前呈现的弹框（单槽；`DialogVM` 保证同时至多一个 `Open` 在途）。
 #[derive(Clone, Debug, PartialEq)]
@@ -224,7 +224,12 @@ impl Render for DialogView {
         let message = frame.spec.message().to_string();
         let theme_border = cx.theme().border;
         let theme_bg = cx.theme().background;
-        let theme_fg = cx.theme().foreground;
+        // 错误通知框恒 theme.danger（级别退出 dialog 词汇后无配色分支可言）。
+        let theme_fg = if matches!(frame.spec, DialogSpec::NoticeError { .. }) {
+            cx.theme().danger
+        } else {
+            cx.theme().foreground
+        };
 
         let on_cancel = cx.listener(|view, _ev, _window, cx| view.cancel(cx));
         let on_confirm = cx.listener(|view, _ev, _window, cx| view.confirm(cx));
@@ -256,22 +261,6 @@ impl Render for DialogView {
                     .child(message.clone())
                     .test_text(message),
             );
-        if let Some(level) = frame.spec.level() {
-            let level_color = match level {
-                MessageLevel::Info => theme_fg,
-                MessageLevel::Warning => cx.theme().warning,
-                MessageLevel::Error => cx.theme().danger,
-            };
-            card = card.child(
-                div()
-                    .id("dialog-level")
-                    .text_xs()
-                    .text_color(level_color)
-                    .child(level.as_str())
-                    .test_text(level.as_str()),
-            );
-        }
-
         match &frame.spec {
             DialogSpec::Confirm { .. } => {
                 // 反馈框只给明确的确认/取消两键 (design D6: 结构上保证必须给答案)
@@ -407,7 +396,7 @@ impl Render for DialogView {
                             ),
                     );
             }
-            DialogSpec::Notice { .. } => {
+            DialogSpec::NoticeError { .. } => {
                 // 通知框只有 dismiss (无回执, spec「通知框无回执」)
                 card = card.child(
                     div()

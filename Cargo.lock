@@ -5686,6 +5686,7 @@ dependencies = [
  "gpui-kit",
  "kameo",
  "log",
+ "notice-subsystem",
  "op-schema",
  "rusqlite",
  "schemars 1.2.3",

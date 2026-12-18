@@ -358,30 +358,26 @@ impl ClosePort for SessionsClosePort {
     }
 }
 
-/// 失败反馈转发内核（change `retire-notice-merge-dialog` D1）：
-/// `[notice]` 日志镜像（冒烟可复制）+ dialog 通知框直投（超时 =
-/// [`dialog_subsystem::NOTICE_TIMEOUT`]，出队不铸回执）。
+/// 瞬态提示条直投（change `migrate-notice-to-notice-subsystem` design D5）：
+/// `[notice]` 日志镜像 + notice 域 `Show` 直投（级别决定通道与时限：
+/// info/warning 5s、error 10s，上屏起算）。
 ///
-/// **业务键零入 dialog crate**（contract D10）：本函数只搬运文案；路由
-/// 判归属在调用方 [`Domains::notify_dialog`]（那里天然持有 `action_id`）。
-/// `Show.reply` 是必填字段，通知框用不到 —— 铸一个空口（VM 对 `Notice`
-/// 不会调用它）。`DialogVM` 不可达 → 日志留痕即弃，不阻塞（spec:
-/// 目标不可达时发起动作静默失败并留日志）。
-pub(crate) fn tell_notice(dialog: &dialog_subsystem::DialogDomain, text: String) {
-    // 冒烟可复制: 失败文案同步落日志 (debug 控制台镜像; release 落文件)。
+/// **空口直投，不接 `NoticeClient`**（D5）：`Show.reply` 铸空闭包 —— 反馈
+/// v1 不消费，与现状同形；`NoticeVM` 不可达 → 日志留痕即弃，不阻塞（spec:
+/// 通知域不可达时发起动作静默失败并留日志）。
+pub(crate) fn tell_notice(
+    notice: &notice_subsystem::NoticeDomain,
+    level: notice_subsystem::NoticeLevel,
+    text: String,
+) {
     log::info!("[notice] {text}");
-    let show = dialog_subsystem::Show {
-        id: dialog_subsystem::DialogId::next(),
-        spec: dialog_subsystem::DialogSpec::Notice {
-            level: dialog_subsystem::MessageLevel::Error,
-            title: "操作失败".to_string(),
-            message: text,
-        },
-        timeout: dialog_subsystem::NOTICE_TIMEOUT,
+    let show = notice_subsystem::Show {
+        id: notice_subsystem::NoticeId::next(),
+        spec: notice_subsystem::NoticeSpec::new(level, text),
         reply: Arc::new(|_| {}),
     };
-    if dialog.vm().tell(show).try_send().is_err() {
-        log::warn!("dialog: 通知框投递失败 (DialogVM 不可达), 丢弃");
+    if notice.vm().tell(show).try_send().is_err() {
+        log::warn!("notice: 提示条投递失败 (NoticeVM 不可达), 丢弃");
     }
 }
 
@@ -592,12 +588,10 @@ impl Domains {
         ask_timeouts: usize,
     ) -> bool {
         #[cfg(not(test))]
-        let mut cx = cx;
-        #[cfg(not(test))]
         {
             let mut changed = false;
             self.metrics
-                .update(cx.as_deref_mut().expect("生产侧采样须带 cx"), |vm, cx| {
+                .update(cx.expect("生产侧采样须带 cx"), |vm, cx| {
                     if vm.sample_actor(domain, send_fails, ask_timeouts) {
                         cx.notify();
                         changed = true;
@@ -734,6 +728,8 @@ impl Domains {
                 sessions: Some(sessions.clone()),
                 outbox: Some(answer_outbox.clone()),
                 dialog: Some(dialog.vm()),
+                // change migrate-notice… 4.2: 转发提示条直投 notice (D7)
+                notice: Some(notice.clone()),
             },
         );
         // detail-content 域（D9）: 内容数据主权住 VM；开签口 = 排队
@@ -743,13 +739,13 @@ impl Domains {
         // add-agent-ask-tool D6: 宿主回答口（送达 → 记录 → 死路点名）。
         // add-handoff-to-implement D5/D6: 转发口同构（outbox 同一份 ——
         // 工厂登记的注入通道两流共用；agent 句柄直持供 IDLE 二次闸精查）。
-        // change retire-notice-merge-dialog 2.4: 持 `DialogDomain` 直投
-        // (kameo `tell` 线程安全, `Arc<Mutex<Vec>>` 传送带退役)。
+        // change migrate-notice-to-notice-subsystem 4.1: 持 `NoticeDomain` 直投
+        // (kameo `tell` 线程安全, 死会话未送达 → notice Error 级)。
         let answer_port = Arc::new(answer::HostAnswerPort::new(
             answer_outbox.clone(),
             sessions.clone(),
             missive_actor.clone(),
-            dialog.clone(),
+            notice.clone(),
             handle.clone(),
         ));
         // 测试缝: missive 服务句柄（真工具执行器造书信, add-handoff 7.1）。
@@ -834,33 +830,66 @@ impl Domains {
         !self.dispatch(None).is_empty()
     }
 
-    /// 失败反馈转发口（change `retire-notice-merge-dialog` D1/D2）：
-    /// 路由判归属 → `[notice]` 日志镜像 → `dialog.tell(Show{Notice})`。
+    /// 用户动作当场失败的**居中错误卡**（change
+    /// `migrate-notice-to-notice-subsystem` 5.1 收口：12 处 B1/B2 直调专用 ——
+    /// `action` 恒 `None` 故删除，`form_fail` 路由已随迁
+    /// [`Self::notify_notice`]）：`[notice]` 日志镜像 +
+    /// `dialog.tell(Show{NoticeError})`（超时 =
+    /// [`dialog_subsystem::NOTICE_TIMEOUT`]，出队不铸回执）。
     ///
-    /// **D2 路由迁位**：表单在途且动作是 `create` → 同步行内错误
-    /// （`workspace.form_fail`）—— 「路由按 `action_id` 不按文案」的语义
-    /// 原样保留，而 `action_id` 等业务键**只出现在这里**，永不进 dialog
-    /// crate（contract D10 不破）。
+    /// **业务键零入 dialog crate**（contract D10）：本口只搬运文案。
+    /// `Show.reply` 铸空口（通知框用不到）；`DialogVM` 不可达 → 日志留痕
+    /// 即弃，不阻塞（spec: 目标不可达时发起动作静默失败并留日志）。
+    pub fn notify_dialog(&mut self, text: String) {
+        // 冒烟可复制: 文案同步落日志 (debug 控制台镜像; release 落文件)。
+        log::info!("[notice] {text}");
+        let show = dialog_subsystem::Show {
+            id: dialog_subsystem::DialogId::next(),
+            spec: dialog_subsystem::DialogSpec::NoticeError {
+                title: "操作失败".to_string(),
+                message: text,
+            },
+            timeout: dialog_subsystem::NOTICE_TIMEOUT,
+            reply: Arc::new(|_| {}),
+        };
+        if self.dialog.vm().tell(show).try_send().is_err() {
+            log::warn!("dialog: 通知框投递失败 (DialogVM 不可达), 丢弃");
+        }
+    }
+
+    /// 瞬态反馈转发口（change `migrate-notice-to-notice-subsystem` D2/D4）：
+    /// `form_fail` 路由**原样随迁**（表单在途且动作是 `create` → 同步行内
+    /// 错误，「路由按 `action_id` 不按文案」不破），再直投 notice 提示条。
     ///
-    /// 串行队列一条不丢（旧的「泵拍取最新一条」会丢同拍多条）。
-    pub fn notify_dialog(&mut self, action: Option<&str>, text: String) {
+    /// 级别不硬编码 —— 由**发起点**（效果泵按效果变体）给出（D4）：
+    /// `Completed` → `Info`、`Retrying` → `Warning`、真故障 → `Error`。
+    pub fn notify_notice(
+        &mut self,
+        action: Option<&str>,
+        level: notice_subsystem::NoticeLevel,
+        text: String,
+    ) {
         let form_inflight = self.workspace.snapshot().sol_config_inflight;
         if form_inflight && action == Some(workspace_subsystem::ACTION_CREATE) {
             self.workspace.form_fail(text.clone());
         }
-        tell_notice(&self.dialog, text);
+        tell_notice(&self.notice, level, text);
     }
 
     pub fn dispatch(&mut self, cx: Option<&mut App>) -> Vec<(Option<String>, String)> {
-        // change `retire-notice-merge-dialog` D1: `VmEffect::Notice` 发出端
-        // 不动, 消费点改调 [`Self::notify_dialog`] (转发 dialog 通知框)。
+        // change `migrate-notice-to-notice-subsystem` 3.4: `VmEffect::Notice`
+        // 消费点改调 [`Self::notify_notice`] (notice 提示条, 真故障 → Error)。
         let _ = cx;
         // sessions 域效果 → 本拍转发 (typed 通路回执/失败 —— 每拍必取)。
         for eff in self.sessions.take_effects() {
             let agent_subsystem::vm::VmEffect::Notice(action, text) = eff;
-            self.notify_dialog(action.as_deref(), text);
+            self.notify_notice(
+                action.as_deref(),
+                notice_subsystem::NoticeLevel::Error,
+                text,
+            );
         }
-        // 回答未送达 → answer port 已直投 dialog 通知框 (2.4 传送带退役)。
+        // 回答未送达 → answer port 已直投 (4.1 起走 notice 提示条)。
         Vec::new()
     }
 
@@ -1623,51 +1652,42 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// change `retire-notice-merge-dialog` 2.1 / design D2: 转发口两分支 ——
-    /// 路由命中（表单在途 + `create`）→ `workspace.form_fail` 行内错误
-    /// **且**出 Show；未命中 → 只出 Show。`action_id` 只出现在这里，
-    /// dialog crate 零业务词汇（contract D10）。
+    /// change `migrate-notice-to-notice-subsystem` 2.1 / design D2：新口
+    /// `notify_notice` 路由两分支 —— 命中（表单在途 + `create`）→
+    /// `workspace.form_fail` 行内错误 **且** 出 notice `Effect::Show`；
+    /// 未命中 → 只出 `Effect::Show`。级别由发起点给（此处 Error），
+    /// `action_id` 仍只出现在转发口（dialog/notice crate 零业务词汇）。
     #[test]
-    fn notify_dialog_routes_form_failure_and_tells_dialog() {
-        let mut layer = Domains::bootstrap(None).expect("bootstrap");
-        let _ = layer.dialog.take_effects();
+    fn notify_notice_routes_form_failure_and_tells_notice() {
+        use notice_subsystem::NoticeLevel;
 
-        // 分支 2: 未命中路由 (表单不在途) —— 只出通知框, 表单不动
-        layer.notify_dialog(
+        let mut layer = Domains::bootstrap(None).expect("bootstrap");
+        let _ = layer.notice.take_effects();
+
+        // 分支 2: 未命中路由 (表单不在途) —— 只出提示条, 表单不动
+        layer.notify_notice(
             Some(workspace_subsystem::contract::ACTION_PULL),
+            NoticeLevel::Error,
             "拉取失败: 目标不存在".to_string(),
         );
         assert!(
-            wait_until(|| layer.dialog.pending_effects() == 1, Duration::from_secs(3)),
-            "未命中 → 恰一个通知框"
+            wait_until(|| layer.notice.pending_effects() == 1, Duration::from_secs(3)),
+            "未命中 → 恰一条提示条"
         );
-        let effs = layer.dialog.take_effects();
-        let open_id = match effs.first() {
-            Some(dialog_subsystem::Effect::Open { id, spec, .. }) => {
-                assert!(
-                    matches!(spec, dialog_subsystem::DialogSpec::Notice { .. }),
-                    "失败反馈 = 通知框: {spec:?}"
-                );
-                assert_eq!(spec.message(), "拉取失败: 目标不存在", "文案原样上框");
-                assert!(!spec.needs_feedback(), "通知框无回执");
-                *id
+        let effs = layer.notice.take_effects();
+        match effs.first() {
+            Some(notice_subsystem::Effect::Show { spec, .. }) => {
+                assert_eq!(spec.level, NoticeLevel::Error, "级别由发起点给");
+                assert_eq!(spec.message, "拉取失败: 目标不存在", "文案原样上屏");
             }
-            other => panic!("应为开框效果: {other:?}"),
-        };
+            other => panic!("应为上屏效果: {other:?}"),
+        }
         assert!(
             layer.workspace.snapshot().sol_config_error.is_none(),
             "表单不在途 → 不落行内错误"
         );
 
-        // 单槽纪律: 不关首框, 第二个框只排队不开框 —— 先 dismiss 它。
-        assert!(layer.dialog.cancel(open_id), "关闭首框");
-        assert!(
-            wait_until(|| layer.dialog.pending_effects() >= 1, Duration::from_secs(3)),
-            "关框效果落地"
-        );
-        let _ = layer.dialog.take_effects();
-
-        // 分支 1: 表单在途 + create → 行内错误 (D7 路由迁位) + Show
+        // 分支 1: 表单在途 + create → 行内错误 (路由随迁) + Show
         assert!(layer.workspace.form_start(), "表单乐观态受理");
         assert!(
             wait_until(
@@ -1676,13 +1696,14 @@ mod tests {
             ),
             "在途位落起"
         );
-        layer.notify_dialog(
+        layer.notify_notice(
             Some(workspace_subsystem::ACTION_CREATE),
+            NoticeLevel::Error,
             "添加 solution失败: boom".to_string(),
         );
         assert!(
-            wait_until(|| layer.dialog.pending_effects() == 1, Duration::from_secs(3)),
-            "路由命中仍出通知框"
+            wait_until(|| layer.notice.pending_effects() == 1, Duration::from_secs(3)),
+            "路由命中仍出提示条"
         );
         assert!(
             wait_until(
@@ -1698,14 +1719,16 @@ mod tests {
             "行内错误带原文案"
         );
         assert!(!snap.sol_config_inflight, "失败清在途位 (签保留)");
-        let effs = layer.dialog.take_effects();
-        assert_eq!(effs.len(), 1, "通知框恰一条: {effs:?}");
+        let effs = layer.notice.take_effects();
+        assert_eq!(effs.len(), 1, "提示条恰一条: {effs:?}");
     }
 
     /// change agent-subsystem task 3.1 (spec delta 场景 1 的 reply 路径):
     /// 控制回执 Err → notice 点名操作 + 无重复（change
     /// agent-sessions-kameo-migration 3.3 改代钉）：typed 命令 → VM ask →
-    /// `HandlerError` → 域效果 → notice 队列。断言期望值零改写。
+    /// `HandlerError` → 域效果 → notice 队列。change
+    /// `migrate-notice-to-notice-subsystem` 3.4 改道后断言改查 **notice
+    /// 效果队列**（文案与级别期望值不变：真故障 → Error）。
     #[test]
     fn failed_control_reply_shows_notice() {
         use agent_subsystem::contract::SessionId;
@@ -1721,29 +1744,33 @@ mod tests {
         assert!(
             wait_until(
                 || {
-                    layer.pump(); // dispatch: 效果转发 dialog 通知框
-                    layer.dialog.pending_effects() > 0
+                    layer.pump(); // dispatch: 效果转发 notice 提示条
+                    layer.notice.pending_effects() > 0
                 },
                 Duration::from_secs(3)
             ),
-            "失败回执必须产生通知框"
+            "失败回执必须产生提示条"
         );
 
-        let effs = layer.dialog.take_effects();
-        assert_eq!(effs.len(), 1, "单框单效果: {effs:?}");
+        let effs = layer.notice.take_effects();
+        assert_eq!(effs.len(), 1, "单条单效果: {effs:?}");
         let msg = match effs.first() {
-            Some(dialog_subsystem::Effect::Open { spec, .. }) => {
-                assert!(!spec.needs_feedback(), "通知框无回执");
-                spec.message().to_string()
+            Some(notice_subsystem::Effect::Show { spec, .. }) => {
+                assert_eq!(
+                    spec.level,
+                    notice_subsystem::NoticeLevel::Error,
+                    "真故障 → Error 级"
+                );
+                spec.message.clone()
             }
-            other => panic!("应为开框效果: {other:?}"),
+            other => panic!("应为上屏效果: {other:?}"),
         };
-        assert!(msg.contains("切换会话"), "通知框点名操作: {msg}");
+        assert!(msg.contains("切换会话"), "提示条点名操作: {msg}");
         assert!(msg.contains("no such session"), "携带服务错误文案: {msg}");
 
         // 效果已取空: 后续 pump 无重复通知
         layer.pump();
-        assert_eq!(layer.dialog.pending_effects(), 0, "无重复通知");
+        assert_eq!(layer.notice.pending_effects(), 0, "无重复通知");
         std::fs::remove_dir_all(&dir).ok();
     }
 

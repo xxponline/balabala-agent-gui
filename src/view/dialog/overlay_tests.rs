@@ -139,8 +139,7 @@ fn input_spec(tag: &str, prefill: &str) -> DialogSpec {
 }
 
 fn notice_spec(tag: &str) -> DialogSpec {
-    DialogSpec::Notice {
-        level: dialog_subsystem::MessageLevel::Info,
+    DialogSpec::NoticeError {
         title: format!("通知-{tag}"),
         message: format!("正文-{tag}"),
     }

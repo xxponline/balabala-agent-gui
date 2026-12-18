@@ -74,9 +74,8 @@ fn confirm(tag: &str) -> DialogSpec {
     }
 }
 
-fn notice(tag: &str) -> DialogSpec {
-    DialogSpec::Notice {
-        level: crate::contract::MessageLevel::Info,
+fn notice_error(tag: &str) -> DialogSpec {
+    DialogSpec::NoticeError {
         title: format!("t-{tag}"),
         message: format!("m-{tag}"),
     }
@@ -256,10 +255,9 @@ async fn notice_dismiss_dequeues_without_receipt_or_clock() {
     let got = receipts();
     let port = recording_port(&got);
 
-    // 通知框给长超时 —— 观察窗内不会被超时钟抢先关掉；用 **Error 级别**
-    // (spec「级别不带来回执」: 关闭/出队语义与级别无关)。
-    let spec = DialogSpec::Notice {
-        level: crate::contract::MessageLevel::Error,
+    // 通知框给长超时 —— 观察窗内不会被超时钟抢先关掉；
+    // 级别已退出 dialog 词汇（变体名 NoticeError 即级别）。
+    let spec = DialogSpec::NoticeError {
         title: "t-N".into(),
         message: "m-N".into(),
     };
@@ -267,9 +265,12 @@ async fn notice_dismiss_dequeues_without_receipt_or_clock() {
     let opened = wait_effects(&dom, |e| has_open(e, n)).await;
     match opened.first() {
         Some(Effect::Open { spec: got, .. }) => assert_eq!(
-            got.level(),
-            Some(crate::contract::MessageLevel::Error),
-            "开框效果携带该通知框规格与级别 (spec)"
+            *got,
+            DialogSpec::NoticeError {
+                title: "t-N".into(),
+                message: "m-N".into(),
+            },
+            "开框效果携带该通知框规格 (spec)"
         ),
         other => panic!("应为开框效果: {other:?}"),
     }
@@ -303,7 +304,7 @@ async fn notice_timeout_closes_and_dequeues_without_receipt() {
     let got = receipts();
     let port = recording_port(&got);
 
-    let n = show(&dom, notice("N"), Duration::from_millis(40), port.clone());
+    let n = show(&dom, notice_error("N"), Duration::from_millis(40), port.clone());
     wait_effects(&dom, |e| has_open(e, n)).await;
     let q = show(&dom, confirm("Q"), Duration::from_secs(60), port);
 
@@ -330,7 +331,7 @@ async fn queued_notice_clock_starts_only_on_open() {
     wait_effects(&dom, |e| has_open(e, a)).await;
 
     // 排队的通知框: 短超时 —— 若在发起时起钟, 观察窗内必已关掉
-    let n = show(&dom, notice("N"), Duration::from_millis(40), port);
+    let n = show(&dom, notice_error("N"), Duration::from_millis(40), port);
     settle(Duration::from_millis(150)).await;
     assert!(
         dom.take_effects().is_empty(),

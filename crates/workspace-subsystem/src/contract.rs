@@ -215,7 +215,7 @@ fn branch_safe_segment(raw: &str) -> String {
             last_dot = false;
         }
     }
-    let trimmed = out.trim_end_matches(|c| c == '-' || c == '.');
+    let trimmed = out.trim_end_matches(['-', '.']);
     if trimmed.is_empty() {
         "worktree".into()
     } else {

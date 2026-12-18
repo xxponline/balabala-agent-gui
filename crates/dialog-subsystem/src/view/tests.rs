@@ -301,8 +301,7 @@ fn notice_view_dismisses_without_receipt(cx: &mut TestAppContext) {
     let dom = test_domain();
     let got = receipts();
     let (handle, view) = open_view(cx, dom.clone());
-    let spec = DialogSpec::Notice {
-        level: crate::contract::MessageLevel::Info,
+    let spec = DialogSpec::NoticeError {
         title: "通知-n".into(),
         message: "正文-n".into(),
     };
@@ -348,8 +347,7 @@ fn stale_close_does_not_dismiss_newer_frame(cx: &mut TestAppContext) {
     let dom = test_domain();
     let got = receipts();
     let (_handle, view) = open_view(cx, dom.clone());
-    let spec = DialogSpec::Notice {
-        level: crate::contract::MessageLevel::Info,
+    let spec = DialogSpec::NoticeError {
         title: "通知-s".into(),
         message: "正文-s".into(),
     };
@@ -451,14 +449,14 @@ fn select_renders_labels_and_confirm_returns_hidden_id(cx: &mut TestAppContext) 
     );
 }
 
-/// Notice 级别呈现（change 2.2）：级别词面上屏（info/warning/error）。
+/// NoticeError 型（change `migrate-notice-to-notice-subsystem` 1.2）：
+/// 级别由变体名承担，级别词面不再上屏；标题/正文/关闭键照常渲染。
 #[gpui_kit::test]
-fn notice_renders_message_level(cx: &mut TestAppContext) {
+fn notice_error_renders_without_level_word(cx: &mut TestAppContext) {
     let dom = test_domain();
     let got = receipts();
     let (handle, view) = open_view(cx, dom.clone());
-    let spec = DialogSpec::Notice {
-        level: crate::contract::MessageLevel::Error,
+    let spec = DialogSpec::NoticeError {
         title: "出错了".into(),
         message: "查询失败".into(),
     };
@@ -466,8 +464,16 @@ fn notice_renders_message_level(cx: &mut TestAppContext) {
     let spec = take_open(&dom, id);
     cx.update(|c| view.update(c, |v, cx| v.open(id, spec, cx)));
     let texts = render_texts(handle, cx);
-    assert!(
-        texts.iter().any(|t| t == "error"),
-        "级别词面上屏: {texts:?}"
-    );
+    for want in ["出错了", "查询失败", "关闭"] {
+        assert!(
+            texts.iter().any(|t| t.contains(want)),
+            "NoticeError 要素缺 {want:?}: {texts:?}"
+        );
+    }
+    for level in ["info", "warning", "error"] {
+        assert!(
+            !texts.iter().any(|t| t == level),
+            "级别词面已退出 dialog 词汇: {texts:?}"
+        );
+    }
 }

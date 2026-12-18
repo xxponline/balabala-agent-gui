@@ -139,6 +139,55 @@
         }
     }
 
+    /// 等 notice 域上屏指定级别的提示条（队列相位或屏上相位），返回文案 ——
+    /// change `migrate-notice-to-notice-subsystem` 6.2：反馈**去处**（右下角
+    /// notice vs 居中 dialog）的判据面；双域读口 `test_kit::wait_notice`
+    /// 分不出去处，冒烟样本要钉到域 + 级别。
+    fn wait_notice_show_text(
+        cx: &mut TestAppContext,
+        app: &gpui_kit::Entity<TerminalApp>,
+        level: notice_subsystem::NoticeLevel,
+        pred: impl Fn(&str) -> bool,
+        what: &str,
+    ) -> String {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            cx.executor().advance_clock(std::time::Duration::from_millis(
+                crate::app::NOTICE_WAKE_INTERVAL_MS + 5,
+            ));
+            cx.run_until_parked();
+            app.update(cx, |app, cx| app.poll_sessions(cx));
+            let hit = cx.update(|c| {
+                let a = app.read(c);
+                a.domains
+                    .notice
+                    .peek_effects()
+                    .into_iter()
+                    .find_map(|e| match e {
+                        notice_subsystem::Effect::Show { spec, .. }
+                            if spec.level == level && pred(&spec.message) =>
+                        {
+                            Some(spec.message)
+                        }
+                        _ => None,
+                    })
+                    .or_else(|| {
+                        a.notice_view
+                            .read(c)
+                            .rows()
+                            .iter()
+                            .find(|r| r.spec.level == level && pred(&r.spec.message))
+                            .map(|r| r.spec.message.clone())
+                    })
+            });
+            if let Some(msg) = hit {
+                return msg;
+            }
+            assert!(std::time::Instant::now() < deadline, "{what}");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
     fn enumerate_starts(app: &TerminalApp, _cx: &gpui_kit::App) -> u64 {
         #[cfg(test)]
         {
@@ -871,15 +920,17 @@
             app.domains.kill_asset_for_test();
         });
 
-        // ⟳ → VM ask 失败 → 效果消息
+        // ⟳ → VM ask 失败 → **notice 域 Error 提示条**（6.2 样本①：
+        // 右下角红条 —— 去处与级别都钉到域，双域读口分不出去处）
         app.update(cx, |app, cx| app.refresh_assets(cx));
-        // wake 拍取件 (前台任务 drain 效果 → dialog 通知框)
-        crate::view::test_kit::wait_notice(
+        let text = wait_notice_show_text(
             cx,
             &app,
-            |text| text.contains("刷新资产失败"),
-            "效果消息须达通知框 (点名操作)",
+            notice_subsystem::NoticeLevel::Error,
+            |t| t.contains("刷新资产失败"),
+            "刷新失败的 Error 提示条须落 notice 域",
         );
+        assert!(text.contains("刷新资产失败"), "点名刷新操作: {text}");
         // 观测口: ask 失败计数进 MetricsVM 采样 (泵拍)
         let fails0 = cx.update(|cx| app.read(cx).domains.asset.counters().failed_sends);
         assert!(fails0 >= 1, "投递/ask 失败计入薄观测口");
@@ -895,6 +946,43 @@
             assert_eq!(vm.actor_counts.get("asset").map(|c| c.send_fails).unwrap_or(0), fails0, "debug 面读数 = actor 计数");
         });
         let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    /// change `migrate-notice-to-notice-subsystem` 3.3 / design D4.1：注册
+    /// 自愈重试中的失败 → **notice Warning 级**提示条（级别由效果变体
+    /// `Retrying` 携带、bin 泵唯一映射），而非居中红卡。
+    #[gpui_kit::test]
+    fn register_failure_surfaces_as_warning_notice(cx: &mut TestAppContext) {
+        let (_handle, app) = open_app(cx);
+        let ws = temp_ws("reg-warn");
+        std::fs::write(ws.join("f.txt"), "x").unwrap();
+        register_ws(&app, &ws, cx);
+        wait_asset_state(
+            cx,
+            &app,
+            |st| matches!(st, AssetState::Forest { .. }),
+            "首注册落地",
+        );
+
+        // 故障注入: kill asset 服务 (VM 持旧句柄 ⇒ 下一次 ask 即败)
+        app.update(cx, |app, _| {
+            app.domains.kill_asset_for_test();
+        });
+        // 新输入注册 → ask 失败 → register_failed → Retrying 效果 → 泵 → Warning
+        let ws2 = temp_ws("reg-warn-2");
+        std::fs::write(ws2.join("f.txt"), "x").unwrap();
+        register_ws(&app, &ws2, cx);
+
+        let warn = wait_notice_show_text(
+            cx,
+            &app,
+            notice_subsystem::NoticeLevel::Warning,
+            |t| t.contains("资产注册失败"),
+            "注册失败的 Warning 提示条未落",
+        );
+        assert!(warn.contains("资产注册失败"), "点名注册失败: {warn}");
+        let _ = std::fs::remove_dir_all(&ws);
+        let _ = std::fs::remove_dir_all(&ws2);
     }
 
     /// 5.x (spec: In-flight enumeration is not restarted by notifications):

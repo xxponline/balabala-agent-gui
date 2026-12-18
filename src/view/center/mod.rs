@@ -35,11 +35,10 @@ pub fn active_center_panel_id(area: &DockArea) -> Option<PanelId> {
     let tree = area.layout(DockPlacement::Center)?;
     let mut active = None;
     tree.root().walk(&mut |node| {
-        if active.is_none() {
-            if let gpui_kit::base::dock::layout::PaneRef::Tabs { panels, active_ix } = node.kind()
-            {
-                active = panels.get(active_ix).copied();
-            }
+        if active.is_none()
+            && let gpui_kit::base::dock::layout::PaneRef::Tabs { panels, active_ix } = node.kind()
+        {
+            active = panels.get(active_ix).copied();
         }
     });
     active

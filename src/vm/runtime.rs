@@ -28,7 +28,7 @@ impl ActorRuntime {
 
     /// 运行时句柄（bootstrap 直起面：`spawn_service(&handle, …)`）。
     pub fn handle(&self) -> &tokio::runtime::Handle {
-        &self.rt.as_ref().expect("actor runtime alive").handle()
+        self.rt.as_ref().expect("actor runtime alive").handle()
     }
 }
 
