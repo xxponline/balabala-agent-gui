@@ -65,6 +65,10 @@ pub enum VmEffect {
     /// 失败点名回显（红条文案；ask 超时/投递失败/服务结构化错误）。
     /// **点名操作**（spec "Failures remain observable" / task 3.2）。
     Notice(String),
+    /// 注册自愈重试中（文案同点名）—— 50ms 重试仍在跑, 非终局（change
+    /// `migrate-notice-to-notice-subsystem` D4.1：变体名表达"发生了什么"，
+    /// 级别由 bin 泵唯一映射到 Warning，不按文案前缀判）。
+    Retrying(String),
 }
 
 /// actor 面计数（task 5.1 薄观测口的数据源；GUI 泵每拍采样）。
@@ -118,6 +122,14 @@ impl Shared {
             .expect("asset effects poisoned")
             .push(VmEffect::Notice(msg.clone()));
         // 冒烟可复制: 同步落日志 (debug 控制台镜像 + 文件, 主 crate 同款)
+        log::info!("[notice] {msg}");
+    }
+    /// 注册自愈重试效果（D4.1 新增面；刷新/动作失败仍走 [`Self::notice`]）。
+    fn retrying(&self, msg: String) {
+        self.effects
+            .lock()
+            .expect("asset effects poisoned")
+            .push(VmEffect::Retrying(msg.clone()));
         log::info!("[notice] {msg}");
     }
     fn counters(&self) -> AssetCounters {
@@ -257,17 +269,18 @@ impl AssetVM {
     }
 
     fn register_failed(&mut self, text: String) {
-        // 点名回显一次（重试期间不刷屏; D9 不留暗账）
+        // 点名回显一次（重试期间不刷屏; D9 不留暗账）。效果 = Retrying
+        // (自愈重试仍在跑, 非终局 —— bin 泵映射 Warning, D4.1)。
         if !self.noticed {
             self.noticed = true;
-            self.shared.notice(text);
+            self.shared.retrying(text);
         }
         self.schedule_retry();
     }
 
     /// 自愈重试拍（50ms; 旧"每泵拍重试"的等价物, 与 GUI 节拍解耦）。
     fn schedule_retry(&self) {
-        let _ = self.me.tell(VmRetry).send_after(VM_RETRY_DELAY);
+        drop(self.me.tell(VmRetry).send_after(VM_RETRY_DELAY));
     }
 }
 
@@ -674,7 +687,7 @@ mod tests {
         let deadline = std::time::Instant::now() + Duration::from_secs(2);
         loop {
             let effs = dom2.take_effects();
-            if let Some(VmEffect::Notice(text)) = effs.first() {
+            if let Some(VmEffect::Retrying(text)) = effs.first() {
                 assert!(text.contains("资产注册失败") && text.contains("超时"), "点名操作: {text}");
                 assert!(dom2.counters().ask_timeouts >= 1, "超时计入观测口");
                 break;
@@ -722,6 +735,47 @@ mod tests {
             matches!(&effs[0], VmEffect::Notice(t) if t.contains("刷新资产失败")),
             "点名刷新操作: {effs:?}"
         );
+    }
+
+    /// change `migrate-notice-to-notice-subsystem` 3.2 / design D4.1：
+    /// 注册自愈重试中 → **`Retrying`**（bin 泵映射 Warning）；刷新失败
+    /// 仍 → `Notice`（原变体零改写，Error）。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn register_failure_pushes_retrying_refresh_stays_notice() {
+        let (dir, dom, _gate) = bridged_domain_gated("retrying");
+        // 服务停摆 ⇒ ask 挂起; 逐实例 0 时长截止覆写缝 ⇒ 必超时
+        *dom.shared.ask_timeout.lock().unwrap() = Some(Duration::ZERO);
+        assert!(dom.register(reg_for(&dir)));
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        let first = loop {
+            let effs = dom.take_effects();
+            if let Some(e) = effs.into_iter().next() {
+                break e;
+            }
+            assert!(std::time::Instant::now() < deadline, "注册失败效果未落地");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        };
+        assert!(
+            matches!(&first, VmEffect::Retrying(t) if t.contains("资产注册失败")),
+            "注册失败推 Retrying: {first:?}"
+        );
+
+        // 刷新失败仍走原变体 (既有断言面)
+        assert!(dom.refresh());
+        let eff = loop {
+            let effs = dom.take_effects();
+            if let Some(e) = effs.into_iter().next() {
+                break e;
+            }
+            assert!(std::time::Instant::now() < deadline, "刷新失败效果未落地");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        };
+        assert!(
+            matches!(&eff, VmEffect::Notice(t) if t.contains("刷新资产失败")),
+            "刷新失败仍推 Notice: {eff:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// task 3.3 wake 竞态: **两道门** —— watcher 比对版本决定

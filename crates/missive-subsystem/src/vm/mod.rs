@@ -36,9 +36,10 @@ use agent_subsystem::service::AgentService;
 use agent_subsystem::vm::SessionsDomain;
 use dialog_subsystem::client::DialogClient;
 use dialog_subsystem::contract::{
-    Answer, DialogOption, DialogSpec, Feedback, InputDecision, MessageLevel,
+    Answer, DialogOption, DialogSpec, Feedback, InputDecision,
 };
 use dialog_subsystem::DialogVM;
+use notice_subsystem::{NoticeDomain, NoticeId, NoticeLevel, NoticeSpec};
 
 use crate::contract::{
     MissiveSnapshot, MissivesChanged, OpCall, OpError, OpResult, SetWorkspaceReq, VmHandle, WatchReq,
@@ -91,8 +92,12 @@ pub struct MissiveVmDeps {
     pub sessions: Option<SessionsDomain>,
     /// 注入通道（会话创建时工厂登记；转发注入共用同一份）。
     pub outbox: Option<AnswerOutbox>,
-    /// dialog 域句柄（发起提示/选择框）。
+    /// dialog 域句柄（发起单选框）。
     pub dialog: Option<ActorRef<DialogVM>>,
+    /// notice 域句柄（发起转发提示条 —— change
+    /// `migrate-notice-to-notice-subsystem` 4.2 / design D7：直投、
+    /// 无 `DlgKey` 簿记、无同键撤旧）。
+    pub notice: Option<NoticeDomain>,
 }
 
 /// 版本化快照（读面单元）：不可变，整体替换。
@@ -186,8 +191,10 @@ pub struct MissiveVM {
     /// 会话投影与注入通道（转发投递）。
     sessions: Option<SessionsDomain>,
     outbox: Option<AnswerOutbox>,
-    /// dialog 脚手架（转发提示/选择框；回执 tell 回本 actor mailbox）。
+    /// dialog 脚手架（转发单选框；回执 tell 回本 actor mailbox）。
     dialog: Option<DialogClient<DlgKey>>,
+    /// notice 域句柄（转发提示条直投；D7：无簿记无撤旧）。
+    notice: Option<NoticeDomain>,
 }
 
 /// 入站命令（GUI → VM；均 tell —— 受理与否由 try_send 同步判定）。
@@ -238,6 +245,7 @@ impl Actor for MissiveVM {
             sessions: deps.sessions,
             outbox: deps.outbox,
             dialog,
+            notice: deps.notice,
         })
     }
 }
@@ -311,13 +319,31 @@ impl MissiveVM {
 
     /// 自愈重试拍（50ms; 与 GUI 节拍解耦）。
     fn schedule_retry(&self) {
-        let _ = self.me.tell(VmRetry).send_after(VM_RETRY_DELAY);
+        drop(self.me.tell(VmRetry).send_after(VM_RETRY_DELAY));
     }
 
-    /// 发起转发提示/选择框（同键 `Forward(id)` 自动撤旧）。
-    fn show_forward_dialog(&mut self, missive_id: i64, spec: DialogSpec) {
+    /// 发起转发提示条（直投 notice；design D7：**无 `DlgKey` 簿记、无同键
+    /// 撤旧** —— notice 本就发起即忘，重复激活时先前提示条不被撤走）。
+    fn show_forward_notice(&mut self, level: NoticeLevel, text: String) {
+        let Some(notice) = self.notice.clone() else {
+            log::warn!("missive forward: notice 未装配，跳过提示条");
+            return;
+        };
+        // 空口直投 (change migrate-notice… D5 同款): 反馈 v1 不消费。
+        let show = notice_subsystem::Show {
+            id: NoticeId::next(),
+            spec: NoticeSpec::new(level, text),
+            reply: Arc::new(|_| {}),
+        };
+        if notice.vm().tell(show).try_send().is_err() {
+            log::warn!("notice: 转发提示条投递失败 (NoticeVM 不可达), 丢弃");
+        }
+    }
+
+    /// 发起转发单选框（同键 `Forward(id)` 自动撤旧；dialog 对账仍需要）。
+    fn show_forward_select(&mut self, missive_id: i64, spec: DialogSpec) {
         let Some(client) = self.dialog.as_mut() else {
-            log::warn!("missive forward: dialog 未装配，跳过弹框");
+            log::warn!("missive forward: dialog 未装配，跳过选择框");
             return;
         };
         let _ = client.show(DlgKey::Forward(missive_id), spec, FORWARD_DIALOG_TIMEOUT);
@@ -339,24 +365,17 @@ impl MissiveVM {
         });
         let Some(project) = project else {
             log::info!("missive forward: 书信 #{missive_id} 未记录 project，按无可用会话处理");
-            self.show_forward_dialog(
-                missive_id,
-                DialogSpec::Notice {
-                    level: MessageLevel::Info,
-                    title: "没有可用的会话".to_string(),
-                    message: "该交接书信未记录所属 project，无法找到可转发的空闲会话。".to_string(),
-                },
+            // notice 无标题（spec「无标题单段文案」）—— 单段 = 原 message
+            self.show_forward_notice(
+                NoticeLevel::Info,
+                "该交接书信未记录所属 project，无法找到可转发的空闲会话。".to_string(),
             );
             return;
         };
         let Some(agent) = self.agent.clone() else {
-            self.show_forward_dialog(
-                missive_id,
-                DialogSpec::Notice {
-                    level: MessageLevel::Error,
-                    title: "查询会话失败".to_string(),
-                    message: "会话服务不可用，无法获取有效会话。".to_string(),
-                },
+            self.show_forward_notice(
+                NoticeLevel::Error,
+                "会话服务不可用，无法获取有效会话。".to_string(),
             );
             return;
         };
@@ -386,28 +405,20 @@ impl MissiveVM {
         tokio::spawn(fut);
     }
 
-    /// 查询结果落地：空 → Info 提示；失败 → Error 提示；有 → 单选 dialog。
+    /// 查询结果落地：空 → Info 提示条；失败 → Error 提示条；有 → 单选 dialog。
     fn land_forward_agents(&mut self, missive_id: i64, result: Result<Vec<AgentInfo>, String>) {
         match result {
             Err(reason) => {
                 log::warn!("missive forward: 书信 #{missive_id} 查询有效会话失败: {reason}");
-                self.show_forward_dialog(
-                    missive_id,
-                    DialogSpec::Notice {
-                        level: MessageLevel::Error,
-                        title: "查询会话失败".to_string(),
-                        message: format!("获取有效会话失败：{reason}"),
-                    },
+                self.show_forward_notice(
+                    NoticeLevel::Error,
+                    format!("获取有效会话失败：{reason}"),
                 );
             }
             Ok(list) if list.is_empty() => {
-                self.show_forward_dialog(
-                    missive_id,
-                    DialogSpec::Notice {
-                        level: MessageLevel::Info,
-                        title: "没有可用的会话".to_string(),
-                        message: "该项目下没有空闲会话，无法转发。".to_string(),
-                    },
+                self.show_forward_notice(
+                    NoticeLevel::Info,
+                    "该项目下没有空闲会话，无法转发。".to_string(),
                 );
             }
             Ok(list) => {
@@ -418,7 +429,7 @@ impl MissiveVM {
                         label: a.name,
                     })
                     .collect();
-                self.show_forward_dialog(
+                self.show_forward_select(
                     missive_id,
                     DialogSpec::Select {
                         title: "选择目标会话".to_string(),

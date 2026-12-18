@@ -7,7 +7,7 @@
 //!
 //! | 词汇 | 方向 | 形态 |
 //! |---|---|---|
-//! | [`DialogSpec`] `Confirm\|Input\|Select\|Notice` | 发起 → VM → GUI | 弹框规格（含预填文本 / 确认框默认值 / 单选项 / 通知级别） |
+//! | [`DialogSpec`] `Confirm\|Input\|Select\|NoticeError` | 发起 → VM → GUI | 弹框规格（含预填文本 / 确认框默认值 / 单选项 / 错误通知） |
 //! | [`Answer`] `Confirm\|Input\|Select` | 载荷 | 答复值（输入框带判决位与可选文本；单选框带判决位与隐藏标识） |
 //! | [`Feedback`] `{id, answer}` | GUI → VM（人答）**与** VM → 发起方（回执），**双向同型** | 点名弹框的答复 |
 //! | [`DialogId`] | 全链路 | 进程级唯一弹框标识 |
@@ -58,26 +58,6 @@ impl std::fmt::Display for DialogId {
 
 // ---------- 规格与答复 ----------
 
-/// 通知框的消息级别（change `iterate-handoff-forward-dialog` 2.1）：
-/// 供呈现面区分信息 / 警告 / 错误；不改变无回执与超时自动关闭语义。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MessageLevel {
-    Info,
-    Warning,
-    Error,
-}
-
-impl MessageLevel {
-    /// 级别的词面（呈现与测试读口）：`info` / `warning` / `error`。
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            MessageLevel::Info => "info",
-            MessageLevel::Warning => "warning",
-            MessageLevel::Error => "error",
-        }
-    }
-}
-
 /// 单选弹框的选项（change `iterate-handoff-forward-dialog` 2.1）：
 /// `label` 展示、`id` 隐藏并随确认回执返回。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -88,7 +68,7 @@ pub struct DialogOption {
     pub label: String,
 }
 
-/// 弹框规格（呈现词汇；`Notice` = 无需反馈的通知框）。
+/// 弹框规格（呈现词汇；`NoticeError` = 无需反馈的错误通知框）。
 ///
 /// **默认反馈分散在两处**：`Confirm.default` 是发起时指定的布尔值（取消/
 /// 超时的回执值）；`Input.prefill` 只是输入框的初始文本，**不是**回执值 ——
@@ -118,11 +98,10 @@ pub enum DialogSpec {
         message: String,
         options: Vec<DialogOption>,
     },
-    /// 通知框：带消息级别，**无回执**；呈现时起超时钟，超时关框出队、
-    /// 不铸回执（spec: 通知框无回执 —— 用户关闭与超时出队不可区分），
-    /// 出队后立即呈现下一个。
-    Notice {
-        level: MessageLevel,
+    /// 错误通知框（级别由变体名承担 —— dialog 只剩错误级一型）：
+    /// **无回执**；呈现时起超时钟，超时关框出队、不铸回执（spec: 通知框无回执
+    /// —— 用户关闭与超时出队不可区分），出队后立即呈现下一个。
+    NoticeError {
         title: String,
         message: String,
     },
@@ -135,7 +114,7 @@ impl DialogSpec {
             DialogSpec::Confirm { title, .. }
             | DialogSpec::Input { title, .. }
             | DialogSpec::Select { title, .. }
-            | DialogSpec::Notice { title, .. } => title,
+            | DialogSpec::NoticeError { title, .. } => title,
         }
     }
 
@@ -145,15 +124,7 @@ impl DialogSpec {
             DialogSpec::Confirm { message, .. }
             | DialogSpec::Input { message, .. }
             | DialogSpec::Select { message, .. }
-            | DialogSpec::Notice { message, .. } => message,
-        }
-    }
-
-    /// 通知框消息级别（非通知框 = `None`）。
-    pub fn level(&self) -> Option<MessageLevel> {
-        match self {
-            DialogSpec::Notice { level, .. } => Some(*level),
-            _ => None,
+            | DialogSpec::NoticeError { message, .. } => message,
         }
     }
 
@@ -165,13 +136,13 @@ impl DialogSpec {
         }
     }
 
-    /// 是否需要反馈（`Notice` = 否 —— 无回执；超时对它同样生效，
+    /// 是否需要反馈（`NoticeError` = 否 —— 无回执；超时对它同样生效，
     /// 但只关框出队、不铸回执）。
     pub fn needs_feedback(&self) -> bool {
-        !matches!(self, DialogSpec::Notice { .. })
+        !matches!(self, DialogSpec::NoticeError { .. })
     }
 
-    /// 该框型的默认反馈（`Notice` = `None`）。
+    /// 该框型的默认反馈（`NoticeError` = `None`）。
     ///
     /// 超时兜底与"取消/X"都走它 —— 两者对发起方不可区分（spec）。确认框取
     /// 发起时指定的布尔值；输入框与单选框固定 `{Cancel, None}`（`prefill`
@@ -187,7 +158,7 @@ impl DialogSpec {
                 decision: InputDecision::Cancel,
                 id: None,
             }),
-            DialogSpec::Notice { .. } => None,
+            DialogSpec::NoticeError { .. } => None,
         }
     }
 }
@@ -254,7 +225,7 @@ pub struct Show {
     /// 超时触发 = 关框出队、不铸回执；发起点可用 [`NOTICE_TIMEOUT`] 作
     /// 统一默认值，也可逐次覆盖。
     pub timeout: Duration,
-    /// 回执口（裁决时调用；`Notice` 忽略 —— 通知框无回执）。
+    /// 回执口（裁决时调用；`NoticeError` 忽略 —— 通知框无回执）。
     pub reply: ReplyPort,
 }
 
@@ -301,7 +272,7 @@ mod tests {
         assert!(client_a.iter().all(|id| !client_b.contains(id)), "两 client 不撞号");
     }
 
-    /// task 1.2：类型形状符合 spec「跨边界词汇最小集」—— 三型规格、
+    /// task 1.3：类型形状符合 spec「跨边界词汇最小集」—— 四型规格、
     /// 两值答复、通知框无默认值（穷举 match = 新增变体在此编译失败）。
     #[test]
     fn vocabulary_shape_matches_minimal_set() {
@@ -323,17 +294,14 @@ mod tests {
                 label: "选项一".into(),
             }],
         };
-        let notice = DialogSpec::Notice {
-            level: MessageLevel::Info,
+        let notice = DialogSpec::NoticeError {
             title: "t".into(),
             message: "m".into(),
         };
 
-        // 四型齐备: needs_feedback 只有 Notice 为否。
+        // 四型齐备: needs_feedback 只有 NoticeError 为否。
         assert!(confirm.needs_feedback() && input.needs_feedback() && select.needs_feedback());
         assert!(!notice.needs_feedback(), "通知框无回执无超时");
-        assert_eq!(notice.level(), Some(MessageLevel::Info), "通知级别读口");
-        assert_eq!(confirm.level(), None);
         assert_eq!(
             select.options().map(|o| o[0].label.as_str()),
             Some("选项一"),
@@ -396,7 +364,8 @@ mod tests {
         assert_eq!(input.message(), "m");
         assert_eq!(select.title(), "t");
         assert_eq!(select.message(), "m");
-        assert_eq!(notice.level(), Some(MessageLevel::Info));
+        assert_eq!(notice.title(), "t");
+        assert_eq!(notice.message(), "m");
 
         // Effect 穷举 (Open|Close) —— 加变体在此编译失败。
         let effects = [

@@ -57,8 +57,7 @@ mod tests {
     fn open(id: u64) -> Effect {
         Effect::Open {
             id: DialogId(id),
-            spec: DialogSpec::Notice {
-                level: crate::contract::MessageLevel::Info,
+            spec: DialogSpec::NoticeError {
                 title: "t".into(),
                 message: "m".into(),
             },

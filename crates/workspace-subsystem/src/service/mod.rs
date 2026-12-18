@@ -243,6 +243,12 @@ pub struct WorkspaceService {
     pub(crate) gate_rx: Option<oneshot::Receiver<()>>,
 }
 
+impl Default for WorkspaceService {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl WorkspaceService {
     /// 生产构造（tokio::spawn 投放口；self_ref 由工厂/裸起注入）。
     pub fn new() -> Self {

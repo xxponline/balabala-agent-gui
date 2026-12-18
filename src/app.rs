@@ -452,13 +452,29 @@ impl TerminalApp {
                     cx.background_executor()
                         .timer(std::time::Duration::from_millis(ASSET_WAKE_INTERVAL_MS))
                         .await;
-                    // 效果消息: 失败点名回显 → dialog 通知框 (retire-notice-merge-dialog D1)
+                    // 效果消息: 失败点名回显 → notice 提示条 (change
+                    // `migrate-notice-to-notice-subsystem` 3.3 改道)
                     for effect in asset.take_effects() {
                         match effect {
                             asset_subsystem::vm::VmEffect::Notice(text) => {
                                 // 转发口 (kameo tell 线程安全) + 根重绘。
                                 let _ = this.update(cx, |app, cx| {
-                                    app.domains.notify_dialog(None, text);
+                                    app.domains.notify_notice(
+                                        None,
+                                        notice_subsystem::NoticeLevel::Error,
+                                        text,
+                                    );
+                                    cx.notify();
+                                });
+                            }
+                            // 注册自愈重试中 (D4.1): 非终局 → Warning
+                            asset_subsystem::vm::VmEffect::Retrying(text) => {
+                                let _ = this.update(cx, |app, cx| {
+                                    app.domains.notify_notice(
+                                        None,
+                                        notice_subsystem::NoticeLevel::Warning,
+                                        text,
+                                    );
                                     cx.notify();
                                 });
                             }
@@ -564,7 +580,11 @@ impl TerminalApp {
                         match effect {
                             lua_language_subsystem::vm::LuaEffect::Notice(text) => {
                                 let _ = this.update(cx, |app, cx| {
-                                    app.domains.notify_dialog(None, text);
+                                    app.domains.notify_notice(
+                                        None,
+                                        notice_subsystem::NoticeLevel::Error,
+                                        text,
+                                    );
                                     cx.notify();
                                 });
                             }
@@ -587,7 +607,11 @@ impl TerminalApp {
                         match effect {
                             cpp_language_subsystem::vm::CppEffect::Notice(text) => {
                                 let _ = this.update(cx, |app, cx| {
-                                    app.domains.notify_dialog(None, text);
+                                    app.domains.notify_notice(
+                                        None,
+                                        notice_subsystem::NoticeLevel::Error,
+                                        text,
+                                    );
                                     cx.notify();
                                 });
                             }
@@ -613,10 +637,10 @@ impl TerminalApp {
                     for effect in dialog.take_effects() {
                         match effect {
                             dialog_subsystem::Effect::Open { id, spec } => {
-                                let _ = view.update(cx, |v, cx| v.open(id, spec, cx));
+                                view.update(cx, |v, cx| v.open(id, spec, cx));
                             }
                             dialog_subsystem::Effect::Close { id } => {
-                                let _ = view.update(cx, |v, cx| v.close(id, cx));
+                                view.update(cx, |v, cx| v.close(id, cx));
                             }
                         }
                     }
@@ -640,10 +664,10 @@ impl TerminalApp {
                     for effect in notice.take_effects() {
                         match effect {
                             notice_subsystem::Effect::Show { id, spec } => {
-                                let _ = view.update(cx, |v, cx| v.show(id, spec, cx));
+                                view.update(cx, |v, cx| v.show(id, spec, cx));
                             }
                             notice_subsystem::Effect::Close { id } => {
-                                let _ = view.update(cx, |v, cx| v.close(id, cx));
+                                view.update(cx, |v, cx| v.close(id, cx));
                             }
                         }
                     }
@@ -814,7 +838,7 @@ impl TerminalApp {
             self.kick_input_drain(cx); // 快泵: 回执尽快达
         } else {
             self.domains
-                .notify_dialog(None, "创建会话失败: route: target not available".to_string());
+                .notify_dialog("创建会话失败: route: target not available".to_string());
         }
     }
 
@@ -848,7 +872,7 @@ impl TerminalApp {
             self.pending_idle_op = Some((id, IdleOp::Close));
         } else {
             self.domains
-                .notify_dialog(None, "关闭会话失败: route: target not available".to_string());
+                .notify_dialog("关闭会话失败: route: target not available".to_string());
             cx.notify();
         }
     }
@@ -862,7 +886,7 @@ impl TerminalApp {
             self.pending_idle_op = Some((id, IdleOp::Quit));
         } else {
             self.domains
-                .notify_dialog(None, "退出会话失败: route: target not available".to_string());
+                .notify_dialog("退出会话失败: route: target not available".to_string());
             cx.notify();
         }
     }
@@ -908,7 +932,7 @@ impl TerminalApp {
             self.kick_input_drain(cx);
         } else {
             self.domains
-                .notify_dialog(None, "关闭会话失败: route: target not available".to_string());
+                .notify_dialog("关闭会话失败: route: target not available".to_string());
         }
     }
 
@@ -920,7 +944,7 @@ impl TerminalApp {
             self.kick_input_drain(cx);
         } else {
             self.domains
-                .notify_dialog(None, "退出会话失败: route: target not available".to_string());
+                .notify_dialog("退出会话失败: route: target not available".to_string());
         }
     }
 
@@ -1067,8 +1091,8 @@ impl TerminalApp {
         self.open_fatal = None; // 上一次的延后对话框作废
         if !self.domains.workspace.open(path.clone()) {
             // 投递即败 (信箱满/actor 停): 点名 (fail-fast 口) —— 转发口落日志
-            let msg = format!("打开工作区失败: workspace vm 不可达");
-            self.domains.notify_dialog(None, msg);
+            let msg = "打开工作区失败: workspace vm 不可达".to_string();
+            self.domains.notify_dialog(msg);
         }
         let _ = cx;
         0
@@ -1101,15 +1125,25 @@ impl TerminalApp {
     }
 
     /// workspace 域效果取件（wake 每拍调用; asset 效果同款通路）：
-    /// `Notice` → notice 红条; `OpenLanded` → shell 半边; `Fatal` →
+    /// `Notice` → notice 红条（Error）; `Completed` → notice 提示条（Info,
+    /// D4.1）; `OpenLanded` → shell 半边; `Fatal` →
     /// 记 `open_fatal`（lease 外消费点弹框）; `FormSuccess` → 表单自关。
     fn on_workspace_effects(&mut self, cx: &mut Context<Self>) {
         for effect in self.domains.workspace.take_effects() {
             match effect {
                 workspace_subsystem::vm::VmEffect::Notice(action, text) => {
-                    // 转发 dialog 通知框 —— 路由判归属 + `[notice]` 日志镜像
-                    // 都收口在转发口 (retire-notice-merge-dialog D1/D2)。
-                    self.domains.notify_dialog(action.as_deref(), text);
+                    // 转发 notice 提示条 —— 路由判归属 + `[notice]` 日志镜像
+                    // 都收口在转发口 (change migrate-notice… D2)。
+                    self.domains
+                        .notify_notice(action.as_deref(), notice_subsystem::NoticeLevel::Error, text);
+                }
+                workspace_subsystem::vm::VmEffect::Completed(action, text) => {
+                    // 成功完成 → Info (D4.1: 级别由变体携带, 不按文案前缀判)
+                    self.domains.notify_notice(
+                        action.as_deref(),
+                        notice_subsystem::NoticeLevel::Info,
+                        text,
+                    );
                 }
                 workspace_subsystem::vm::VmEffect::OpenLanded(path) => {
                     self.on_open_landed(path, cx);
@@ -1168,7 +1202,7 @@ impl TerminalApp {
             };
             if let Some(reason) = reason {
                 self.domains
-                    .notify_dialog(None, format!("{label}失败: {reason}"));
+                    .notify_dialog(format!("{label}失败: {reason}"));
                 cx.notify();
                 self.notify_panels(cx);
                 return;
@@ -1190,7 +1224,7 @@ impl TerminalApp {
         if !ok {
             // 投递即败 (信箱满/actor 停): 点名 (fail-fast 口) —— 转发口落日志
             let msg = format!("{label}失败: workspace vm 不可达");
-            self.domains.notify_dialog(None, msg);
+            self.domains.notify_dialog(msg);
         }
         cx.notify();
         self.notify_panels(cx);
@@ -1250,7 +1284,7 @@ impl TerminalApp {
             // 在途位本未置, 行内错误显式落 (转发口的路由只对在途表单生效)
             let msg = "添加 solution 失败: workspace vm 不可达".to_string();
             self.domains.workspace.form_fail(msg.clone());
-            self.domains.notify_dialog(None, msg);
+            self.domains.notify_dialog(msg);
         }
     }
 
@@ -1314,7 +1348,7 @@ impl TerminalApp {
         };
         if let Some(reason) = reason {
             let msg = format!("配置 solution失败: {reason}");
-            self.domains.notify_dialog(None, msg);
+            self.domains.notify_dialog(msg);
             cx.notify();
             self.notify_panels(cx);
             return; // 不发 invoke: 拒绝的提交什么也不改
@@ -1334,7 +1368,7 @@ impl TerminalApp {
         if !ok {
             // 投递即败 (信箱满/actor 停): 点名 (fail-fast 口, 同 create)
             let msg = "配置 solution 失败: workspace vm 不可达".to_string();
-            self.domains.notify_dialog(None, msg);
+            self.domains.notify_dialog(msg);
         }
         cx.notify();
         self.notify_panels(cx);
@@ -1457,10 +1491,9 @@ impl TerminalApp {
         focus.focus(window, cx);
     }
 
-    /// 把当前工作区交给书信服务（存储 = `<ws>/.balabala.missive.db`）。
-    ///
-    /// 同值零动作；服务尚未 Available 时 tell 失败且**不记状态** ⇒ 下个
-    /// pump 周期自动重试（asset 注册同款自愈纪律）。
+    // 把当前工作区交给书信服务（存储 = `<ws>/.balabala.missive.db`）：
+    // 同值零动作；服务尚未 Available 时 tell 失败且**不记状态** ⇒ 下个
+    // pump 周期自动重试（asset 注册同款自愈纪律）。
     // ---- task 5.3 (spec R2): 宿主窄缝的 ask 收口 ----
     //
     // `App*Host` 是"面板只表达语义"的出站窄缝 (D9); 它要发 ask 就必须
@@ -1584,6 +1617,7 @@ impl TerminalApp {
     ///   命中臂的逐字语义; 焦点走 D22 位, 不在 align 里抢);
     /// - 未记 → `TabsVM::open` + 本槽 surface 立即对齐 (建签走库默认:
     ///   当前组尾插 + activate; 观察器随后还会对齐一次, 幂等)。
+    ///
     /// 返回 `true` = 成员在账本 (新开或已开)。
     pub(crate) fn open_tab(
         &mut self,
@@ -1784,7 +1818,7 @@ impl TerminalApp {
             let entity_id = cx.entity().entity_id();
             cx.defer(move |app| {
                 app.with_window(entity_id, move |window, cx| {
-                    let _ = app_entity.update(cx, |app, cx| {
+                    app_entity.update(cx, |app, cx| {
                         app.open_tab(crate::vm::tabs::TabKind::File, key, window, cx);
                     });
                 });
@@ -1802,7 +1836,7 @@ impl TerminalApp {
             let entity_id = cx.entity().entity_id();
             cx.defer(move |app| {
                 app.with_window(entity_id, move |window, cx| {
-                    let _ = app_entity.update(cx, |app, cx| {
+                    app_entity.update(cx, |app, cx| {
                         app.open_tab(crate::vm::tabs::TabKind::MissiveChain, key, window, cx);
                     });
                 });
@@ -1872,9 +1906,7 @@ impl TerminalApp {
                 if self.domains.sessions.select(id) {
                     self.kick_input_drain(cx);
                 } else {
-                    self.domains.notify_dialog(
-                        None,
-                        "切换会话失败: route: target not available".to_string(),
+                    self.domains.notify_dialog("切换会话失败: route: target not available".to_string(),
                     );
                 }
             }
@@ -6521,6 +6553,173 @@ pub(crate) mod tests {
             );
         })
         .expect("刷新后徽标");
+
+        // git 操作成功 → notice Effect::Show 携带 **Info** (change
+        // `migrate-notice-to-notice-subsystem` 3.3 / design D4.1: 级别由
+        // 效果变体 `Completed` 携带, bin 泵唯一映射 —— 不再是居中红卡)
+        let info = {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                let hit = cx.update(|c| {
+                    let a = app_entity.read(c);
+                    a.domains
+                        .notice
+                        .peek_effects()
+                        .into_iter()
+                        .find_map(|e| match e {
+                            notice_subsystem::Effect::Show { spec, .. }
+                                if spec.level == notice_subsystem::NoticeLevel::Info =>
+                            {
+                                Some(spec)
+                            }
+                            _ => None,
+                        })
+                        .or_else(|| {
+                            a.notice_view
+                                .read(c)
+                                .rows()
+                                .iter()
+                                .map(|r| r.spec.clone())
+                                .find(|s| s.level == notice_subsystem::NoticeLevel::Info)
+                        })
+                });
+                if let Some(spec) = hit {
+                    break spec;
+                }
+                cx.executor().advance_clock(std::time::Duration::from_millis(
+                    crate::app::NOTICE_WAKE_INTERVAL_MS + 5,
+                ));
+                cx.run_until_parked();
+                app_entity.update(cx, |app, cx| app.poll_sessions(cx));
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "成功完成的 Info 提示条未落"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        assert!(
+            info.message.contains("完成"),
+            "成功完成文案上屏: {}",
+            info.message
+        );
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    /// change `migrate-notice-to-notice-subsystem` 6.2 样本② / design D4：
+    /// **git 拉取成功** → 右下角 `NoticeLevel::Info`「拉取完成」提示条
+    /// （`GitOpFinished ok=true` → `Completed` → 泵映射 Info —— 不再是
+    /// 居中红卡）。服务端真跑 `git pull`（bare origin + upstream）。
+    #[gpui_kit::test]
+    fn git_pull_success_shows_info_notice(cx: &mut TestAppContext) {
+        use std::time::Duration;
+
+        let history = fresh_history_path();
+        let (_handle, app_entity) = open_app(cx, history, None);
+
+        let ws = temp_dir("git-pull-info");
+        project_model::create_workspace_files(&ws).unwrap();
+
+        // 目标仓: bare origin + `push -u` → `git pull` 必成功
+        let origin = ws.join("origin.git");
+        fs::create_dir_all(&origin).unwrap();
+        let g_origin = |args: &[&str]| {
+            block_on_git(workspace_subsystem::git::run_ok_async(args, &origin))
+                .unwrap_or_else(|e| panic!("git {args:?}: {e}"))
+        };
+        g_origin(&["init", "-q", "--bare"]);
+
+        let repo = ws.join("proj-pull");
+        fs::create_dir_all(&repo).unwrap();
+        let g = |args: &[&str]| {
+            block_on_git(workspace_subsystem::git::run_ok_async(args, &repo))
+                .unwrap_or_else(|e| panic!("git {args:?}: {e}"))
+        };
+        g(&["init", "-q"]);
+        g(&["config", "user.email", "t@t"]);
+        g(&["config", "user.name", "t"]);
+        fs::write(repo.join("f.txt"), "v1").unwrap();
+        g(&["add", "f.txt"]);
+        g(&["commit", "-q", "-m", "init"]);
+        g(&["branch", "-M", "main"]);
+        let origin_s = origin.display().to_string();
+        g(&["remote", "add", "origin", &origin_s]);
+        g(&["push", "-q", "-u", "origin", "main"]);
+
+        let items = serde_json::json!([{
+            "type": "simple",
+            "path": repo.display().to_string()
+        }]);
+        fs::write(
+            project_model::files::solutions_path(&ws),
+            items.to_string(),
+        )
+        .unwrap();
+
+        app_entity.update(cx, |app, cx| app.begin_open(ws.clone(), cx));
+        wait_sol_settled(
+            cx,
+            &app_entity,
+            |a| a.domains.workspace_of(None).workspace.is_some(),
+            "工作区打开",
+        );
+        cx.run_until_parked();
+
+        // invoke 拉取 → 服务真跑 git pull → GitOpFinished ok → Completed → Info
+        app_entity.update(cx, |app, cx| {
+            app.invoke_solution_action(
+                &workspace_subsystem::project_node_id(&repo),
+                workspace_subsystem::contract::ACTION_PULL,
+                "拉取",
+                None,
+                cx,
+            );
+        });
+
+        let deadline = Instant::now() + Duration::from_secs(10); // git 子进程留余量
+        let info = loop {
+            cx.executor().advance_clock(Duration::from_millis(
+                crate::app::NOTICE_WAKE_INTERVAL_MS + 5,
+            ));
+            cx.run_until_parked();
+            app_entity.update(cx, |app, cx| app.poll_sessions(cx));
+            let hit = cx.update(|c| {
+                let a = app_entity.read(c);
+                a.domains
+                    .notice
+                    .peek_effects()
+                    .into_iter()
+                    .find_map(|e| match e {
+                        notice_subsystem::Effect::Show { spec, .. }
+                            if spec.level == notice_subsystem::NoticeLevel::Info
+                                && spec.message.contains("拉取完成") =>
+                        {
+                            Some(spec.message)
+                        }
+                        _ => None,
+                    })
+                    .or_else(|| {
+                        a.notice_view
+                            .read(c)
+                            .rows()
+                            .iter()
+                            .find(|r| {
+                                r.spec.level == notice_subsystem::NoticeLevel::Info
+                                    && r.spec.message.contains("拉取完成")
+                            })
+                            .map(|r| r.spec.message.clone())
+                    })
+            });
+            if let Some(msg) = hit {
+                break msg;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "拉取完成的 Info 提示条未落"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert!(info.contains("拉取完成"), "成功文案: {info}");
         let _ = fs::remove_dir_all(&ws);
     }
 
@@ -8260,6 +8459,146 @@ pub(crate) mod tests {
                 "放行路径不在 view 层出通知框"
             );
         });
+    }
+
+    /// change `migrate-notice-to-notice-subsystem` 6.2 样本③ / design D1：
+    /// B2 门拒（目标仓下有 agent 会话）→ **居中 `NoticeError` 卡**（留
+    /// dialog：无回执、需手动点「关闭」），且门拒文案**不落** notice 域 ——
+    /// 与右下角提示条的 37 点分派相对（注：仓内唯一带此门的 worktree 动作
+    /// 是「删除 worktree」，`git.pull` 无会话门）。
+    #[gpui_kit::test]
+    fn worktree_gate_rejection_opens_centered_notice_error(cx: &mut TestAppContext) {
+        use agent_subsystem::contract::{SessionId, SessionInfo, SessionStatus, SessionView};
+        use std::time::Duration;
+        use workspace_subsystem::ACTION_DELETE_WORKTREE;
+
+        let history = fresh_history_path();
+        let (_handle, app_entity) = open_app(cx, history, None);
+        cx.run_until_parked();
+
+        // 假路径即可 —— 门只比对字符串 (canonicalize 失败回退原值), 不碰盘
+        let proj_root = std::env::temp_dir().join(format!("wt-gate-card-{}", std::process::id()));
+        let wt_path = proj_root.join(".balabala.worktrees").join("feat");
+
+        // 树镜像: project 带 worktree 层 (门的属主解析源) + 会话投影命中
+        app_entity.update(cx, |app, _cx| {
+            inject_test_workspace(app, "wt-gate-card");
+            use workspace_subsystem::{
+                ProjectDesc, ProjectNode, SolutionItem, SolutionNode, TreeSnapshot, WorktreeNode,
+            };
+            let name = proj_root
+                .file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let item = SolutionItem::Simple {
+                name: name.clone(),
+                paths: vec![proj_root.clone()],
+                register_to_asset_manager: true,
+                git_enabled: true,
+            };
+            app.domains.set_tree_view_for_test(TreeSnapshot {
+                solutions: std::sync::Arc::from(vec![item.clone()]),
+                hierarchy: std::sync::Arc::from(vec![SolutionNode {
+                    item,
+                    projects: std::sync::Arc::from(vec![ProjectNode {
+                        desc: ProjectDesc {
+                            name: "proj".into(),
+                            root: proj_root.clone(),
+                            is_git: true,
+                        },
+                        worktrees: std::sync::Arc::from(vec![WorktreeNode {
+                            path: wt_path.clone(),
+                            branch: Some("feat".into()),
+                            actions: workspace_subsystem::worktree_actions(),
+                        }]),
+                        actions: workspace_subsystem::project_actions(&[]),
+                    }]),
+                    actions: std::sync::Arc::from([]),
+                }]),
+            });
+            app.domains
+                .workspace
+                .set_workspace_for_test(Some(Workspace::new(proj_root.clone())));
+            app.domains.set_sessions_view_for_test(SessionView {
+                sessions: std::sync::Arc::from(vec![SessionInfo {
+                    id: SessionId(42),
+                    name: "pi-1".into(),
+                    display_name: None,
+                    location: agent_subsystem::contract::SessionLocation::from_working_dir(
+                        proj_root.clone(),
+                    ),
+                    status: SessionStatus::Running,
+                    busy: false,
+                }]),
+                active: None,
+            });
+        });
+
+        // invoke 被门拒 → notify_dialog → 居中 NoticeError 卡 (不发消息)
+        app_entity.update(cx, |app, cx| {
+            app.invoke_solution_action(
+                &wt_path.to_string_lossy(),
+                ACTION_DELETE_WORKTREE,
+                "删除 worktree",
+                None,
+                cx,
+            );
+        });
+
+        // 等 dialog 单槽上屏 (泵拍驱动; 真实线程 VM 落效果 → 墙钟轮询)
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let spec = loop {
+            cx.executor().advance_clock(Duration::from_millis(
+                crate::app::DIALOG_WAKE_INTERVAL_MS + 5,
+            ));
+            cx.run_until_parked();
+            app_entity.update(cx, |app, cx| app.poll_sessions(cx));
+            let hit = cx.update(|c| {
+                app_entity
+                    .read(c)
+                    .dialog_view
+                    .read(c)
+                    .frame()
+                    .map(|f| f.spec.clone())
+            });
+            if let Some(spec) = hit {
+                break spec;
+            }
+            assert!(Instant::now() < deadline, "门拒错误卡未上屏");
+            std::thread::sleep(Duration::from_millis(3));
+        };
+        match spec {
+            dialog_subsystem::DialogSpec::NoticeError { title, message } => {
+                assert_eq!(title, "操作失败", "B1/B2 卡标题不变");
+                assert!(
+                    message.contains("下有 agent 会话"),
+                    "点名门拒理由: {message}"
+                );
+                assert!(message.contains("删除 worktree"), "点名动作: {message}");
+                assert!(
+                    !dialog_subsystem::DialogSpec::NoticeError {
+                        title,
+                        message
+                    }
+                    .needs_feedback(),
+                    "错误卡无回执 (需手动点关闭)"
+                );
+            }
+            other => panic!("门拒应为居中 NoticeError 卡: {other:?}"),
+        }
+        // 分派对面: 门拒文案不得落 notice 提示条 (右下角归 37 点)
+        cx.update(|c| {
+            let a = app_entity.read(c);
+            let leaked = a
+                .domains
+                .notice
+                .peek_effects()
+                .iter()
+                .any(|e| matches!(e, notice_subsystem::Effect::Show { spec, .. }
+                    if spec.message.contains("下有 agent 会话")));
+            assert!(!leaked, "门拒不得同时落 notice 提示条");
+        });
+        let _ = std::fs::remove_dir_all(&proj_root);
     }
 
     /// change solution-git-worktree 5.3: hierarchy 第三层渲染 ——

@@ -266,8 +266,9 @@ mod forward_orchestration {
     use agent_subsystem::inject::{AnswerOutbox, FeedbackSink};
     use agent_subsystem::service::AgentService;
     use agent_subsystem::session::{LaunchOpts, Liveness, SessionFactory, SessionIo};
-    use dialog_subsystem::contract::{Answer, DialogSpec, InputDecision, MessageLevel};
+    use dialog_subsystem::contract::{Answer, DialogSpec, InputDecision};
     use dialog_subsystem::{DialogDomain, Effect};
+    use notice_subsystem::{NoticeDomain, NoticeId, NoticeLevel, NoticeSpec};
     use serde_json::Value;
     use std::sync::{Arc, Mutex};
     use std::time::Instant;
@@ -468,10 +469,26 @@ mod forward_orchestration {
         }
     }
 
+    /// 等 notice 提示条上屏效果（change `migrate-notice-to-notice-subsystem`
+    /// 4.2：转发提示条走 notice 域，`Effect::Show` 携带级别）。
+    async fn wait_notice_show(notice: &NoticeDomain) -> (NoticeId, NoticeSpec) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            for e in notice.take_effects() {
+                if let notice_subsystem::Effect::Show { id, spec } = e {
+                    return (id, spec);
+                }
+            }
+            assert!(Instant::now() < deadline, "提示条效果未达");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
     struct Rig {
         dir: PathBuf,
         svc: ActorRef<MissiveService>,
         dialog: DialogDomain,
+        notice: NoticeDomain,
         dom: MissiveDomain,
     }
 
@@ -484,6 +501,7 @@ mod forward_orchestration {
         let dir = temp_ws(tag);
         let svc = service();
         let dialog = DialogDomain::spawn(&tokio::runtime::Handle::current());
+        let notice = NoticeDomain::spawn(&tokio::runtime::Handle::current());
         let outbox = outbox.unwrap_or_default();
         let dom = MissiveDomain::spawn_with_deps(
             Some(svc.clone()),
@@ -492,6 +510,7 @@ mod forward_orchestration {
                 sessions,
                 outbox: Some(outbox.clone()),
                 dialog: Some(dialog.vm()),
+                notice: Some(notice.clone()),
             },
         );
         assert!(dom.bind_workspace(dir.clone()), "绑定工作区命令受理");
@@ -500,7 +519,13 @@ mod forward_orchestration {
             "绑定后 VM 视图镜像就绪"
         );
         let _ = &outbox;
-        Rig { dir, svc, dialog, dom }
+        Rig {
+            dir,
+            svc,
+            dialog,
+            notice,
+            dom,
+        }
     }
 
     async fn wait_view_has(dom: &MissiveDomain, id: i64) {
@@ -520,7 +545,8 @@ mod forward_orchestration {
         shared_vocab::composite_id(std::path::Path::new("/proj"), name)
     }
 
-    /// 无有效会话 → Info 级 messagebox（无反馈），missive 保持 new。
+    /// 无有效会话 → Info 级 notice 提示条（无反馈），missive 保持 new。
+    /// change `migrate-notice-to-notice-subsystem` 4.2：改查 notice 域。
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn forward_without_idle_sessions_opens_info_notice() {
         let agent = spawn_agent();
@@ -530,20 +556,19 @@ mod forward_orchestration {
         wait_view_has(&rig.dom, id).await;
 
         assert!(rig.dom.begin_forward(id), "触发受理");
-        let (dlg, spec) = wait_dialog_open(&rig.dialog).await;
-        match spec {
-            DialogSpec::Notice { level, .. } => {
-                assert_eq!(level, MessageLevel::Info, "空列表 → Info 提示");
-            }
-            other => panic!("应弹 Info 通知框: {other:?}"),
-        }
-        assert!(!spec.needs_feedback(), "通知框无反馈");
-        rig.dialog.cancel(dlg);
+        let (_nid, spec) = wait_notice_show(&rig.notice).await;
+        assert_eq!(spec.level, NoticeLevel::Info, "无会话 → Info 提示条");
+        assert!(
+            spec.message.contains("空闲会话"),
+            "文案点明无会话: {}",
+            spec.message
+        );
         assert_eq!(handoff_of(&rig.svc, id).await.status, Status::New);
         let _ = std::fs::remove_dir_all(&rig.dir);
     }
 
-    /// 查询失败（agent 缺位/不可达）→ Error 级 messagebox。
+    /// 查询失败（agent 缺位/不可达）→ Error 级 notice 提示条。
+    /// change `migrate-notice-to-notice-subsystem` 4.2：改查 notice 域。
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn forward_query_failure_opens_error_notice() {
         let rig = rig("err", None, None, None).await;
@@ -551,14 +576,56 @@ mod forward_orchestration {
         wait_view_has(&rig.dom, id).await;
 
         assert!(rig.dom.begin_forward(id));
-        let (_dlg, spec) = wait_dialog_open(&rig.dialog).await;
-        match spec {
-            DialogSpec::Notice { level, .. } => {
-                assert_eq!(level, MessageLevel::Error, "查询失败 → Error 提示");
-            }
-            other => panic!("应弹 Error 通知框: {other:?}"),
-        }
+        let (_nid, spec) = wait_notice_show(&rig.notice).await;
+        assert_eq!(spec.level, NoticeLevel::Error, "查询失败 → Error 提示条");
         assert_eq!(handoff_of(&rig.svc, id).await.status, Status::New);
+        let _ = std::fs::remove_dir_all(&rig.dir);
+    }
+
+    /// spec delta「Repeated activation leaves a prior notice on screen」：
+    /// notice 域无 per-missive 簿记 —— 再次激活**不撤走**先前提示条（无
+    /// `Close` 效果），新提示条与先前的并列存在。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn repeated_forward_activation_leaves_prior_notice_on_screen() {
+        let agent = spawn_agent();
+        let sessions = SessionsDomain::spawn(None);
+        let rig = rig("stack", Some(agent), Some(sessions), None).await;
+        let id = create_handoff(&rig.svc, "project:///proj").await;
+        wait_view_has(&rig.dom, id).await;
+
+        // 第一次激活 → Info 提示条（取走 = 模拟泵已上屏）
+        assert!(rig.dom.begin_forward(id), "首次触发受理");
+        let (first, spec1) = wait_notice_show(&rig.notice).await;
+        assert_eq!(spec1.level, NoticeLevel::Info);
+
+        // 第二次激活（先前提示条仍在屏）→ 新提示条；先前的不得被撤走
+        assert!(rig.dom.begin_forward(id), "再次触发受理");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let second = loop {
+            let mut got_close_for_first = false;
+            let mut found = None;
+            for e in rig.notice.take_effects() {
+                match e {
+                    notice_subsystem::Effect::Show { id: nid, spec: _ } if nid != first => {
+                        found = Some(nid);
+                    }
+                    notice_subsystem::Effect::Close { id: nid } if nid == first => {
+                        got_close_for_first = true;
+                    }
+                    _ => {}
+                }
+            }
+            assert!(
+                !got_close_for_first,
+                "先前提示条不得被后续激活撤走 (spec delta)"
+            );
+            if let Some(nid) = found {
+                break nid;
+            }
+            assert!(Instant::now() < deadline, "第二条提示条未达");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        };
+        assert_ne!(second, first, "两条提示条并列（各自独立 id）");
         let _ = std::fs::remove_dir_all(&rig.dir);
     }
 

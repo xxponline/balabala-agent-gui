@@ -830,12 +830,12 @@ fn walk_chain(store: &mut dyn MissiveStore, id: i64) -> ChainResult {
                 OpError::PredecessorMissing(cid)
             });
         };
-        if let Some(prev) = node.prev {
-            if prev >= node.id {
-                return Err(OpError::Store(format!(
-                    "chain predecessor {prev} of {cid} is not monotonic"
-                )));
-            }
+        if let Some(prev) = node.prev
+            && prev >= node.id
+        {
+            return Err(OpError::Store(format!(
+                "chain predecessor {prev} of {cid} is not monotonic"
+            )));
         }
         cursor = node.prev;
         chain.push(MissiveInfo::from(node));

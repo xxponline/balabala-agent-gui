@@ -85,11 +85,11 @@ pub fn load_at(path: &Path) -> ThemePreference {
 /// 写偏好: 建父目录 + pretty JSON (失败返回描述, 调用方按便利数据
 /// 语义只记日志 —— spec 面向的是偏好内容, 不是写失败的 UI 呈现)。
 pub fn save_at(mode: ThemePreference, path: &Path) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
-        }
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
     }
     let stored = StoredPreference {
         version: PREFERENCE_VERSION,

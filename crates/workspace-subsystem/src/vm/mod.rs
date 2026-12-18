@@ -256,6 +256,10 @@ pub fn worktree_gate(
 pub enum VmEffect {
     /// 失败提示（(路由键, 文案)）→ notice 红条。
     Notice(Option<String>, String),
+    /// 成功完成提示（(路由键, 文案)）→ notice 提示条 Info 级（change
+    /// `migrate-notice-to-notice-subsystem` D4.1：级别必须随效果走 ——
+    /// 变体名表达"发生了什么"，级别由 bin 泵唯一映射，不按文案前缀判）。
+    Completed(Option<String>, String),
     /// 打开落地 → shell 执行 IO 副作用（MRU push / asset 注册 / 书信绑定 /
     /// notify，D25：IO 在壳、事实作参数）。
     OpenLanded(PathBuf),
@@ -392,6 +396,14 @@ impl Shared {
             .expect("workspace effects poisoned")
             .push(VmEffect::Notice(action, text.clone()));
         // 冒烟可复制: 同步落日志 (asset Shared::notice 同款)
+        log::info!("[notice] {text}");
+    }
+    /// 成功完成效果（D4.1 新增面；失败仍走 [`Self::notice`]）。
+    fn completed(&self, action: Option<String>, text: String) {
+        self.effects
+            .lock()
+            .expect("workspace effects poisoned")
+            .push(VmEffect::Completed(action, text.clone()));
         log::info!("[notice] {text}");
     }
     fn counters(&self) -> WorkspaceCounters {
@@ -696,7 +708,7 @@ impl WorkspaceVM {
         let Some(svc) = self.ensure_service() else {
             // 句柄缺位: 挂回 pending, 定时重试; 死线在 VmRetry 臂判
             self.pending_open = Some(p);
-            let _ = self.me.tell(VmRetry).send_after(SERVICE_RETRY_DELAY);
+            drop(self.me.tell(VmRetry).send_after(SERVICE_RETRY_DELAY));
             return;
         };
         let me = self.me.clone();
@@ -864,7 +876,12 @@ impl Message<GitOpFinished> for WorkspaceVM {
         };
         let action = Some(msg.action_id.clone());
         self.touch();
-        self.shared.notice(action, text);
+        // 按 ok 分流 (D4.1): 成功 → Completed (Info), 失败仍 → Notice (Error)
+        if msg.ok {
+            self.shared.completed(action, text);
+        } else {
+            self.shared.notice(action, text);
+        }
     }
 }
 
@@ -1692,6 +1709,56 @@ mod tests {
         };
         assert_eq!(notice.0.as_deref(), Some("git.push"));
         assert!(notice.1.contains("rejected"), "{}", notice.1);
+        vm.kill();
+    }
+
+    /// change `migrate-notice-to-notice-subsystem` 3.1 / design D4.1：
+    /// `GitOpFinished` 按 `ok` 分流 —— **成功 → `Completed`**（bin 泵映射
+    /// Info），失败仍 → `Notice`（既有断言 `git_finished_badges_and_label`
+    /// 零改写）。
+    #[test]
+    fn git_finished_success_pushes_completed() {
+        let rt = vm_runtime();
+        let _guard = rt.enter();
+        let shared = Arc::new(Shared::default());
+        shared
+            .published
+            .store(Some(Arc::new(WorkspaceSnapshot::default())));
+        let vm = WorkspaceVM::spawn_with_mailbox(
+            (None, shared.clone(), None),
+            mailbox::bounded::<WorkspaceVM>(VM_MAILBOX_BOUND),
+        );
+        assert!(
+            vm.tell(GitOpFinished {
+                action_id: "git.pull".into(),
+                target: "/repo/wt".into(),
+                ok: true,
+                detail: "3 files changed".into(),
+                statuses: vec![RepoStatus {
+                    path: "/repo/wt".into(),
+                    state: RepoState::Clean,
+                }],
+            })
+            .try_send()
+            .is_ok(),
+            "typed tell 受理"
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let done = loop {
+            if let Some(VmEffect::Completed(id, text)) = shared
+                .effects
+                .lock()
+                .expect("effects")
+                .drain(..)
+                .find(|e| matches!(e, VmEffect::Completed(_, _)))
+            {
+                break (id, text);
+            }
+            assert!(Instant::now() < deadline, "成功完成效果未落地");
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        assert_eq!(done.0.as_deref(), Some("git.pull"), "路由键 = action_id");
+        assert!(done.1.contains("完成"), "成功文案: {}", done.1);
         vm.kill();
     }
 

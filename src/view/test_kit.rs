@@ -133,16 +133,26 @@ pub fn render(handle: AnyWindowHandle, cx: &mut TestAppContext) {
     cx.run_until_parked();
 }
 
-// ---------------- 失败反馈读口 (change `retire-notice-merge-dialog`) ----------------
+// ---------------- 失败反馈读口 (change `retire-notice-merge-dialog`)
+// → 双域窥视 (change `migrate-notice-to-notice-subsystem` design D6) ----------------
 //
-// 失败反馈已并入 dialog 通知框 —— 观测面两相位：
-// - **队列相位**：`dialog_wake` 前台泵还没走拍（多数测试不 `advance_clock`），
-//   通知框文案躺在共享效果队列里，窥视（非破坏）即读；
-// - **上屏相位**：泵走拍后效果被取进 overlay 单槽，读 `DialogView::frame`。
+// 37 点迁 notice 后失败反馈分居两域, 但读口**签名与语义不变**("最新一条
+// 失败反馈") —— 45 个调用点零改写。观测面两相位 × 两域：
+// - **队列相位**：前台泵还没走拍（多数测试不 `advance_clock`），文案躺在
+//   共享效果队列里，窥视（非破坏）即读；
+// - **上屏相位**：泵走拍后 dialog 进 overlay 单槽（读 `DialogView::frame`）、
+//   notice 进右下堆叠（读 `NoticeView::rows`）。
 
-/// 效果队列里**最新一条**通知框文案（非破坏窥视；泵未走拍时的读口）。
+/// 效果队列里**最新一条**失败反馈文案（非破坏窥视；泵未走拍时的读口）。
 pub fn queued_notice(app: &TerminalApp) -> Option<String> {
-    app.domains
+    queued_notices(app).pop()
+}
+
+/// 效果队列里全部失败反馈文案：dialog 非反馈条目在前、notice `Show` 条目
+/// 在后（同域内按产生时序 = 队列序；跨域合并取此定序，末条 = 最新）。
+fn queued_notices(app: &TerminalApp) -> Vec<String> {
+    let mut out: Vec<String> = app
+        .domains
         .dialog
         .peek_effects()
         .into_iter()
@@ -152,11 +162,22 @@ pub fn queued_notice(app: &TerminalApp) -> Option<String> {
             }
             _ => None,
         })
-        .last()
+        .collect();
+    out.extend(
+        app.domains
+            .notice
+            .peek_effects()
+            .into_iter()
+            .filter_map(|e| match e {
+                notice_subsystem::Effect::Show { spec, .. } => Some(spec.message),
+                _ => None,
+            }),
+    );
+    out
 }
 
 /// 失败反馈读口（多条相位）：屏上那条（泵已走拍）在前、队列里未被泵取走
-/// 的按产生时序在后 —— 末条 = 最新一条。
+/// 的按产生时序在后 —— 末条 = 最新一条。dialog 与 notice 两域同拍合并。
 pub fn notice_texts(app: &TerminalApp, cx: &App) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     if let Some(msg) = app
@@ -169,17 +190,13 @@ pub fn notice_texts(app: &TerminalApp, cx: &App) -> Vec<String> {
         out.push(msg);
     }
     out.extend(
-        app.domains
-            .dialog
-            .peek_effects()
-            .into_iter()
-            .filter_map(|e| match e {
-                dialog_subsystem::Effect::Open { spec, .. } if !spec.needs_feedback() => {
-                    Some(spec.message().to_string())
-                }
-                _ => None,
-            }),
+        app.notice_view
+            .read(cx)
+            .rows()
+            .iter()
+            .map(|r| r.spec.message.clone()),
     );
+    out.extend(queued_notices(app));
     out
 }
 
@@ -189,8 +206,10 @@ pub fn notice_text(app: &TerminalApp, cx: &App) -> Option<String> {
     notice_texts(app, cx).pop()
 }
 
-/// 等失败反馈上屏/入队：泵拍 + `poll_sessions` 冲一轮，直到**任一条**通知框
-/// 文案满足 `pred`（超时 panic，带 `what`）。
+/// 等失败反馈上屏/入队：两条前台泵同拍推进（`DIALOG_WAKE_INTERVAL_MS` 与
+/// `NOTICE_WAKE_INTERVAL_MS` 取大者 —— 漏推任一条会让断言超时, D6）+
+/// `poll_sessions` 冲一轮，直到**任一条**反馈文案满足 `pred`（超时 panic，
+/// 带 `what`）。
 pub fn wait_notice(
     cx: &mut TestAppContext,
     app: &Entity<TerminalApp>,
@@ -198,13 +217,12 @@ pub fn wait_notice(
     what: &str,
 ) -> String {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let step = crate::app::DIALOG_WAKE_INTERVAL_MS.max(crate::app::NOTICE_WAKE_INTERVAL_MS) + 5;
     loop {
         // 推虚拟时钟跑前台泵 (overlay_tests `drive()` 同款): 效果由真实线程
         // 上的 VM 落队, 泵拍要 advance_clock 才会走。
         cx.executor()
-            .advance_clock(std::time::Duration::from_millis(
-                crate::app::DIALOG_WAKE_INTERVAL_MS + 5,
-            ));
+            .advance_clock(std::time::Duration::from_millis(step));
         cx.run_until_parked();
         app.update(cx, |app, cx| {
             app.poll_sessions(cx);
@@ -224,17 +242,20 @@ pub fn wait_notice(
     }
 }
 
-/// 换场清场：关掉当前呈现与排队的通知框（多场景测试里"上一条已被用户
-/// 关掉"的等价）。**会连带取走效果队列** —— 只用于纯失败反馈的测试场。
+/// 换场清场：关掉当前呈现与排队的失败反馈（多场景测试里"上一条已被用户
+/// 关掉"的等价）—— **两域都清**（D6）：dialog 走 `cancel(id)`，notice 走
+/// 出槽（`notice.click` → VM discharge → `Close` 效果补位关屏）。
+/// **会连带取走两边效果队列** —— 只用于纯失败反馈的测试场。
 pub fn dismiss_notices(cx: &mut TestAppContext, app: &Entity<TerminalApp>) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let step = crate::app::DIALOG_WAKE_INTERVAL_MS.max(crate::app::NOTICE_WAKE_INTERVAL_MS) + 5;
+    // 上一轮点过名 → 这轮先不退（`click` 是异步 tell，VM 可能还没落 `Close`）。
+    let mut clicked_last_round = false;
     loop {
         cx.executor()
-            .advance_clock(std::time::Duration::from_millis(
-                crate::app::DIALOG_WAKE_INTERVAL_MS + 5,
-            ));
+            .advance_clock(std::time::Duration::from_millis(step));
         cx.run_until_parked();
-        // 取件（含开框 id）；屏上的通知框也算在场。
+        // dialog 侧: 取件（含开框 id）；屏上的通知框也算在场。
         let open = cx.update(|c| {
             let a = app.read(c);
             a.domains
@@ -253,6 +274,32 @@ pub fn dismiss_notices(cx: &mut TestAppContext, app: &Entity<TerminalApp>) {
                         .map(|f| f.id)
                 })
         });
+        // notice 侧: 取件（Show = 泵未走拍的待上屏 → 点名出槽; Close = 已出
+        // 槽但取走了, 自己补关屏）；屏上行同样点名出槽。
+        let (notice_clicks, notice_closes) = cx.update(|c| {
+            let a = app.read(c);
+            let mut clicks: Vec<notice_subsystem::NoticeId> = Vec::new();
+            let mut closes: Vec<notice_subsystem::NoticeId> = Vec::new();
+            for e in a.domains.notice.take_effects() {
+                match e {
+                    notice_subsystem::Effect::Show { id, .. } => clicks.push(id),
+                    notice_subsystem::Effect::Close { id } => closes.push(id),
+                }
+            }
+            clicks.extend(a.notice_view.read(c).rows().iter().map(|r| r.id));
+            (clicks, closes)
+        });
+        let clicked_now = !notice_clicks.is_empty();
+        for id in notice_closes {
+            app.update(cx, |a, cx| {
+                let _ = a.notice_view.update(cx, |v, cx| v.close(id, cx));
+            });
+        }
+        for id in notice_clicks {
+            app.update(cx, |a, _| {
+                a.domains.notice.click(id);
+            });
+        }
         match open {
             Some(id) => {
                 app.update(cx, |a, _| {
@@ -260,14 +307,21 @@ pub fn dismiss_notices(cx: &mut TestAppContext, app: &Entity<TerminalApp>) {
                 });
             }
             None => {
-                if cx.update(|c| app.read(c).domains.dialog.pending_effects() == 0) {
-                    return; // 队列与屏上都无通知框
+                let clean = cx.update(|c| {
+                    let a = app.read(c);
+                    a.domains.dialog.pending_effects() == 0
+                        && a.domains.notice.pending_effects() == 0
+                        && a.notice_view.read(c).is_empty()
+                });
+                if clean && !clicked_last_round && !clicked_now {
+                    return; // 两域队列与屏上都无失败反馈
                 }
+                clicked_last_round = clicked_now;
             }
         }
         assert!(
             std::time::Instant::now() < deadline,
-            "通知框清场超时"
+            "失败反馈清场超时"
         );
         std::thread::sleep(std::time::Duration::from_millis(3));
     }

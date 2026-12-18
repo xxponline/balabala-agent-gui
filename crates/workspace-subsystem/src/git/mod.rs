@@ -3,7 +3,7 @@
 //! 全 crate 的 git 子进程**只准经本模块**（不散落裸 `Command`）：统一
 //! 防挂三件套 —— `stdin = null`（绝不读输入）、`GIT_TERMINAL_PROMPT=0`
 //! + `GIT_ASKPASS=:`（凭证请求即失败而非挂死后台任务）、stderr 截断
-//! **保留尾部**（git 的错误信息在尾部）。
+//!   **保留尾部**（git 的错误信息在尾部）。
 //!
 //! # 无 git 在 worker 上（change solution-git-offload, design D1）
 //!
@@ -202,7 +202,7 @@ fn run_program(program: &str, args: &[&str], cwd: &Path) -> Result<GitOutput, Gi
     // D:\Balabala 冒烟: worktree add 必炸于 "could not create leading
     // directories …"; 探针同形复现)。cwd 不走 argv 转换 (CreateProcess
     // 直收, pull 在带前缀仓上实测通过) —— 只剥 argv, cwd 不动。
-    let args: Vec<&str> = args.iter().map(|a| strip_extended_prefix(*a)).collect();
+    let args: Vec<&str> = args.iter().map(|a| strip_extended_prefix(a)).collect();
     let out = Command::new(program)
         .args(&args)
         .current_dir(cwd)

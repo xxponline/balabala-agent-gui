@@ -580,13 +580,14 @@ fn dialog_spec_of(
     cx.update(|c| view.read(c).frame().map(|f| f.spec.clone()))
 }
 
-/// 右键 handoff 行并激活 `转发`，等 dialog overlay 打开，返回其规格。
-fn trigger_forward_and_read_dialog(
+/// 右键 handoff 行并激活 `转发`（观测按域分流：单选框 → dialog overlay，
+/// 提示条 → notice 域）。
+fn trigger_forward(
     cx: &mut TestAppContext,
     handle: AnyWindowHandle,
     app: &Entity<TerminalApp>,
     missive_id: i64,
-) -> dialog_subsystem::DialogSpec {
+) {
     use gpui_kit::Role;
     use gpui_kit::test::TestQueryExt;
 
@@ -619,8 +620,62 @@ fn trigger_forward_and_read_dialog(
     })
     .expect("click 转发");
     cx.run_until_parked();
+}
+
+/// 右键 handoff 行并激活 `转发`，等 dialog overlay 打开，返回其规格。
+fn trigger_forward_and_read_dialog(
+    cx: &mut TestAppContext,
+    handle: AnyWindowHandle,
+    app: &Entity<TerminalApp>,
+    missive_id: i64,
+) -> dialog_subsystem::DialogSpec {
+    trigger_forward(cx, handle, app, missive_id);
     drive_overlay(cx, app, true);
     dialog_spec_of(cx, app).expect("overlay frame 在场")
+}
+
+/// 等 notice 域出现指定级别的提示条（队列相位或屏上相位，取回文案）——
+/// change `migrate-notice-to-notice-subsystem` 4.2：转发提示条改查 notice 域。
+fn wait_notice_level(
+    cx: &mut TestAppContext,
+    app: &Entity<TerminalApp>,
+    level: notice_subsystem::NoticeLevel,
+    what: &str,
+) -> String {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        cx.executor().advance_clock(Duration::from_millis(
+            crate::app::NOTICE_WAKE_INTERVAL_MS + 5,
+        ));
+        cx.run_until_parked();
+        app.update(cx, |app, cx| app.poll_sessions(cx));
+        let hit = cx.update(|c| {
+            let a = app.read(c);
+            a.domains
+                .notice
+                .peek_effects()
+                .into_iter()
+                .find_map(|e| match e {
+                    notice_subsystem::Effect::Show { spec, .. } if spec.level == level => {
+                        Some(spec.message)
+                    }
+                    _ => None,
+                })
+                .or_else(|| {
+                    a.notice_view
+                        .read(c)
+                        .rows()
+                        .iter()
+                        .find(|r| r.spec.level == level)
+                        .map(|r| r.spec.message.clone())
+                })
+        });
+        if let Some(msg) = hit {
+            return msg;
+        }
+        assert!(Instant::now() < deadline, "{what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 /// 绑定工作区 + 等镜像落地（各端到端用例共用样板）。
@@ -675,8 +730,9 @@ fn wait_missive_view(
     );
 }
 
-/// 无有效会话端到端：`转发` → dialog 模块提示 `Info` messagebox（无反馈）→
-/// 关闭后 missive 保持 `new`。
+/// 无有效会话端到端：`转发` → notice 模块 **Info 提示条**（无反馈）→
+/// missive 保持 `new`（change `migrate-notice-to-notice-subsystem` 4.2 /
+/// spec delta 场景 `No valid session opens an info notification`）。
 #[gpui_kit::test]
 fn handoff_forward_without_idle_sessions_opens_info_notice(cx: &mut TestAppContext) {
     use crate::vm::ask_tool::{AskContext, HANDOFF, session_tool_executor};
@@ -738,18 +794,18 @@ fn handoff_forward_without_idle_sessions_opens_info_notice(cx: &mut TestAppConte
         })
     });
 
-    let spec = trigger_forward_and_read_dialog(cx, handle, &app, missive_id);
-    match spec {
-        dialog_subsystem::DialogSpec::Notice { level, .. } => {
-            assert_eq!(level, dialog_subsystem::MessageLevel::Info, "无会话 → Info messagebox");
-        }
-        other => panic!("应弹 Info messagebox: {other:?}"),
-    }
-    assert!(!spec.needs_feedback(), "messagebox 无反馈");
-    // 点关闭（无回执）→ 关框
-    let view = dialog_view_of(cx, &app);
-    cx.update(|c| view.update(c, |v, cx| v.cancel(cx)));
-    drive_overlay(cx, &app, false);
+    trigger_forward(cx, handle, &app, missive_id);
+    // 改查 notice 域: Info 提示条 (原 dialog Info 断言随迁)
+    let info = wait_notice_level(
+        cx,
+        &app,
+        notice_subsystem::NoticeLevel::Info,
+        "无会话 → Info 提示条未落",
+    );
+    assert!(
+        info.contains("空闲会话"),
+        "文案点明无会话: {info}"
+    );
     assert!(
         wait_until(
             || {
@@ -766,7 +822,7 @@ fn handoff_forward_without_idle_sessions_opens_info_notice(cx: &mut TestAppConte
             },
             Duration::from_secs(2),
         ),
-        "关闭提示后 missive 仍 new"
+        "提示条呈现后 missive 仍 new"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

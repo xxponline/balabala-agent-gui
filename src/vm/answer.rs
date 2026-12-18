@@ -216,16 +216,16 @@ pub async fn record_answer(
 }
 
 /// 宿主回答口（`detail_content_subsystem::AnswerPort` 实现；bootstrap 注入 detail 域）：
-/// 送达 → 记录 → 死路点名通知框（design D6 全序；change
-/// `retire-notice-merge-dialog` 2.4：直投 `DialogDomain`，后台入队的
-/// 传送带退役）。`submit` 立即回 receiver，流水线在自有运行时上跑 ——
-/// 域信箱永不挂等待。
+/// 送达 → 记录 → 死路点名提示条（design D6 全序；change
+/// `migrate-notice-to-notice-subsystem` 4.1：直投 `NoticeDomain`，级别
+/// `Error` —— 死会话未送达是真故障）。`submit` 立即回 receiver，流水线在
+/// 自有运行时上跑 —— 域信箱永不挂等待。
 #[derive(Clone)]
 pub struct HostAnswerPort {
     outbox: AnswerOutbox,
     sessions: SessionsDomain,
     missive: ActorRef<MissiveService>,
-    dialog: dialog_subsystem::DialogDomain,
+    notice: notice_subsystem::NoticeDomain,
     runtime: tokio::runtime::Handle,
 }
 
@@ -234,14 +234,14 @@ impl HostAnswerPort {
         outbox: AnswerOutbox,
         sessions: SessionsDomain,
         missive: ActorRef<MissiveService>,
-        dialog: dialog_subsystem::DialogDomain,
+        notice: notice_subsystem::NoticeDomain,
         runtime: tokio::runtime::Handle,
     ) -> Self {
         Self {
             outbox,
             sessions,
             missive,
-            dialog,
+            notice,
             runtime,
         }
     }
@@ -251,12 +251,13 @@ impl HostAnswerPort {
         match deliver(&self.outbox, &self.sessions, &self.missive, id, text).await {
             Delivery::Delivered => record_answer(&self.missive, id, text).await,
             Delivery::Dead { session } => {
-                // 死路：照记（记录是承诺）→ 通知框点名未送达（送达是尽力）。
-                // kameo `tell` 线程安全 —— 后台流水线直投，传送带退役
-                // (change retire-notice-merge-dialog D3)。
+                // 死路：照记（记录是承诺）→ notice 提示条点名未送达（送达是
+                // 尽力）。kameo `tell` 线程安全 —— 后台流水线直投，
+                // 传送带退役 (change migrate-notice… 4.1)。
                 record_answer(&self.missive, id, text).await?;
                 crate::vm::tell_notice(
-                    &self.dialog,
+                    &self.notice,
+                    notice_subsystem::NoticeLevel::Error,
                     format!("书信 #{id} 的答案已记录，但会话 {session} 已关闭 — 未送达"),
                 );
                 Ok(())
@@ -327,18 +328,21 @@ mod tests {
     const ROOT: &str = "/repos/a/foo";
     const NAME: &str = "foo/pi-1";
 
-    /// 等 dialog 通知框效果落地（`DialogVM` 异步受理）并取回文案。
-    async fn wait_notice_text(dialog: &dialog_subsystem::DialogDomain) -> String {
+    /// 等 notice 提示条效果落地（`NoticeVM` 异步受理）并取回文案。
+    async fn wait_notice_text(notice: &notice_subsystem::NoticeDomain) -> String {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
-            for e in dialog.take_effects() {
-                if let dialog_subsystem::Effect::Open { spec, .. } = e
-                    && !spec.needs_feedback()
-                {
-                    return spec.message().to_string();
+            for e in notice.take_effects() {
+                if let notice_subsystem::Effect::Show { spec, .. } = e {
+                    assert_eq!(
+                        spec.level,
+                        notice_subsystem::NoticeLevel::Error,
+                        "死会话未送达 → Error 级"
+                    );
+                    return spec.message;
                 }
             }
-            assert!(Instant::now() < deadline, "通知框效果未落地");
+            assert!(Instant::now() < deadline, "提示条效果未落地");
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     }
@@ -732,12 +736,12 @@ mod tests {
         let recording = RecordingSink::handle();
         let outbox = AnswerOutbox::new();
         outbox.register(composite(), recording.clone());
-        let dialog = dialog_subsystem::DialogDomain::spawn(&tokio::runtime::Handle::current());
+        let notice = notice_subsystem::NoticeDomain::spawn(&tokio::runtime::Handle::current());
         let port = HostAnswerPort::new(
             outbox,
             sessions,
             svc.clone(),
-            dialog.clone(),
+            notice.clone(),
             tokio::runtime::Handle::current(),
         );
 
@@ -748,7 +752,7 @@ mod tests {
         assert_eq!(outcome, Ok(()), "{outcome:?}");
         assert!(recording.payloads().is_empty(), "死路不触通道");
 
-        let text = wait_notice_text(&dialog).await;
+        let text = wait_notice_text(&notice).await;
         assert!(text.contains(NAME), "点名会话: {text}");
         assert!(text.contains("未送达"), "点明未送达: {text}");
         assert!(text.contains(&format!("#{q}")), "点名书信: {text}");
@@ -772,12 +776,12 @@ mod tests {
         let recording = RecordingSink::handle();
         let outbox = AnswerOutbox::new();
         outbox.register(composite(), recording.clone());
-        let dialog = dialog_subsystem::DialogDomain::spawn(&tokio::runtime::Handle::current());
+        let notice = notice_subsystem::NoticeDomain::spawn(&tokio::runtime::Handle::current());
         let port = HostAnswerPort::new(
             outbox,
             sessions,
             svc.clone(),
-            dialog.clone(),
+            notice.clone(),
             tokio::runtime::Handle::current(),
         );
 
@@ -789,7 +793,7 @@ mod tests {
         assert_eq!(recording.payloads().len(), 1, "送达恰好一次");
         // 送达不留反馈 (让时给通知框若误投也来得及入队)
         tokio::time::sleep(Duration::from_millis(60)).await;
-        assert!(dialog.take_effects().is_empty(), "送达不产生通知框");
+        assert!(notice.take_effects().is_empty(), "送达不产生提示条");
 
         let all = all_missives(&svc).await;
         assert_eq!(all.len(), 2, "Q + A: {all:?}");
@@ -891,12 +895,12 @@ mod tests {
         let recording = RecordingSink::handle();
         let outbox = AnswerOutbox::new();
         outbox.register(composite(), recording.clone());
-        let dialog = dialog_subsystem::DialogDomain::spawn(&tokio::runtime::Handle::current());
+        let notice = notice_subsystem::NoticeDomain::spawn(&tokio::runtime::Handle::current());
         let port = HostAnswerPort::new(
             outbox,
             sessions,
             svc.clone(),
-            dialog.clone(),
+            notice.clone(),
             tokio::runtime::Handle::current(),
         );
         let outcome = port
@@ -929,7 +933,7 @@ mod tests {
         assert_eq!(payloads.len(), 1, "送达恰一次: {payloads:?}");
         assert_eq!(payloads[0], feedback_payload(q, &flat), "载荷精确");
         tokio::time::sleep(Duration::from_millis(60)).await;
-        assert!(dialog.take_effects().is_empty(), "送达不产通知框");
+        assert!(notice.take_effects().is_empty(), "送达不产提示条");
 
         // 5) 链读含答案成员（head→tail: Q → A）
         let chain = chain_of(&svc, q).await.expect("链读");

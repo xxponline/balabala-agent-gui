@@ -18,6 +18,7 @@
 //! - 1/2/3 由本 section **可见时**回灌 (`sample_env`: OS 真值作参数传入,
 //!   D27 VM 零 IO) —— OS 查询仍受可见性门控 (spec *sampled only while
 //!   the section is visible*)。
+//!
 //! 两拍各带**脏门**: 逐项同值不 notify (D14 —— 同拍重复由 gpui 合并,
 //! 跨拍同值靠 VM 内的脏门)。原先的 `cfg(test) OVERRIDE` 静态注入缝随之
 //! **退役**: 测试无头喂 VM 即可 (见 `threads_pipeline_tests`)。
