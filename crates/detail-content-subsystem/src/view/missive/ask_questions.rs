@@ -1,6 +1,6 @@
 //! `ask_questions` 分支（add-structured-ask-questions 3.1/3.2）：结构化
 //! 问题的渲染分支 —— 共享 context 一次在题前，逐题 `[index] title` 题头与
-//! md 正文；**解析失败落 [`super::default`] 兜底**（spec: unparsable
+//! md 正文；**解析失败落 [`super::common`] 兜底**（spec: unparsable
 //! typed content falls back to the default branch）。
 //!
 //! 表单态（3.2，仅链内 `new` 目标成员）：suggestions 单选预设 + 多行
@@ -32,7 +32,7 @@ pub(crate) fn body(
     form: Option<&AskFormRender>,
 ) -> AnyElement {
     let Ok(payload) = parse_ask(&m.content) else {
-        return super::default::body(m, cx);
+        return super::common::body(m, cx);
     };
     let form = form.filter(|f| f.target == m.id);
     let mut container = div()

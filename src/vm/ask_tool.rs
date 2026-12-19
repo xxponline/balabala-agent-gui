@@ -60,6 +60,10 @@ pub const ASK_USER: &str = "ask_user";
 /// 不带 `mcp__` 前缀）。
 pub const HANDOFF: &str = "handoff_to_implement";
 
+/// `common_missive` 工具名（change add-common-missive 4.1）：不撞 pi 内置、
+/// 不带 `mcp__` 前缀。
+pub const COMMON_MISSIVE: &str = "common_missive";
+
 /// `ask_user` 的模型可见面（change add-structured-ask-questions design D5）：
 /// 参数 = 结构化载荷 `{title, context?, questions[{index?, title, content,
 /// suggestions?}]}` —— questions 收进 missive content JSON（与服务侧同一份
@@ -138,6 +142,32 @@ pub fn handoff_spec() -> ToolSpec {
     }
 }
 
+/// `common_missive` 的模型可见面（change add-common-missive 4.1）：参数 =
+/// `{title, content}` 双参（content = 平铺 md 文本），**无 prompt 面**
+/// （`prompt_snippet` / `prompt_guidelines` 均不给，与 handoff 同款）——
+/// 描述本身限定只在用户明确要求创建 CommonMissive 时使用。
+///
+/// 输入: 无
+/// 输出: 名字/描述/参数 schema 齐全、无 prompt 面的 [`ToolSpec`]
+pub fn common_spec() -> ToolSpec {
+    ToolSpec {
+        name: COMMON_MISSIVE.to_string(),
+        label: Some("创建普通书信".to_string()),
+        description: "仅当用户明确要求创建 CommonMissive（普通书信）时使用：创建一封自由文本的书信交给操作者，会话随即空闲等待处理。title 是一句话标题；content 是平铺 markdown 正文。".to_string(),
+        parameters: json!({
+            "type": "object",
+            "properties": {
+                "title": {"type": "string", "description": "书信标题（一句话）"},
+                "content": {"type": "string", "description": "书信正文（平铺 markdown）"}
+            },
+            "required": ["title", "content"],
+            "additionalProperties": false
+        }),
+        prompt_snippet: None,
+        prompt_guidelines: None,
+    }
+}
+
 /// 操作者侧不透明 id（design D5；回答 missive 的 from 同用）。
 pub const OPERATOR_ID: &str = "operator";
 
@@ -161,8 +191,9 @@ pub struct AskContext {
 }
 
 /// 构造注入桥的执行器（design D4/D5；change add-handoff-to-implement
-/// design D2 扩为双工具）：清单 = [`ask_user_spec`] + [`handoff_spec`]，
-/// 执行 = 本闭包按名分派；每次调用一个桥线程，同步阻塞到回执/截止。
+/// design D2 扩为双工具；change add-common-missive 4.1 加 `common_missive`）：
+/// 清单 = [`ask_user_spec`] + [`handoff_spec`] + [`common_spec`]，执行 = 本
+/// 闭包按名分派；每次调用一个桥线程，同步阻塞到回执/截止。
 ///
 /// 输入: ctx — 会话上下文（工厂侧组装）
 /// 输出: 交 `ToolInjection` 的 [`ToolExecutor`]
@@ -170,6 +201,7 @@ pub fn session_tool_executor(ctx: AskContext) -> ToolExecutor {
     Arc::new(move |name, args| match name {
         ASK_USER => execute_ask(&ctx, args),
         HANDOFF => execute_handoff(&ctx, args),
+        COMMON_MISSIVE => execute_common(&ctx, args),
         // 桥侧已按清单拦截；防御臂与上游 message_box 同款。
         other => ToolExecResult::error(format!("unknown tool: {other}")),
     })
@@ -309,6 +341,44 @@ fn execute_handoff(ctx: &AskContext, args: Value) -> ToolExecResult {
     match submit_create(ctx, raw) {
         Ok(id) => ToolExecResult::ok(format!(
             "已创建交接书信 #{id}，实现工作已移交操作者（会话将暂停，待操作者转发）"
+        ))
+        .with_terminate(),
+        Err(message) => ToolExecResult::error(message),
+    }
+}
+
+/// 单次 `common_missive` 执行（change add-common-missive 4.1；spec: A
+/// common_missive call records one missive / A successful common_missive call
+/// ends the turn）。
+///
+/// 双参数当场点名（`title` / `content` 必须是字符串），体裁与身份由宿主
+/// 填：type = `common`、content 原文照存（平铺 md 不校验）、
+/// `project = ctx.project`（转发查候选会话的前提）、solution 不填。成功 →
+/// 报新书信 id + `terminate` 转 idle；任何失败 → 错误结果、零记录、不
+/// `terminate`（spec: failure leaves the turn to the model）。
+fn execute_common(ctx: &AskContext, args: Value) -> ToolExecResult {
+    let mut raw = args;
+    if !raw.is_object() {
+        return ToolExecResult::error("arguments must be a JSON object");
+    }
+    let mut errors: Vec<String> = Vec::new();
+    for field in ["title", "content"] {
+        match raw.get(field) {
+            Some(Value::String(_)) => {}
+            Some(_) => errors.push(format!("{field}: expected string")),
+            None => errors.push(format!("{field}: missing required field")),
+        }
+    }
+    if !errors.is_empty() {
+        return ToolExecResult::error(errors.join("; "));
+    }
+    raw["type"] = json!("common");
+    // 归属归一：直接记会话创建时确定的属主 project（与 handoff 同口径；
+    // 转发按 missive.project 查空闲会话）。
+    host_overrides(ctx, &mut raw, json!(ctx.project));
+    match submit_create(ctx, raw) {
+        Ok(id) => ToolExecResult::ok(format!(
+            "已创建书信 #{id}，内容已交给操作者（会话将暂停）"
         ))
         .with_terminate(),
         Err(message) => ToolExecResult::error(message),
@@ -480,7 +550,9 @@ mod tests {
     // ---- task 1.3: 执行器对真服务的三条验证 ----
 
     use crate::vm::runtime::ActorRuntime;
-    use missive_subsystem::contract::{ActorType, GetState, SetWorkspaceReq, Status};
+    use missive_subsystem::contract::{
+        ActorType, GetState, MissiveSnapshot, SetWorkspaceReq, Status,
+    };
     use std::time::Instant;
 
     /// 起独立运行时 + missive 服务（crash 空钩；每测自持，互不干扰）。
@@ -871,6 +943,315 @@ mod tests {
         assert_eq!(owning, "project:///ws/proj", "记属主 project 节点 id");
         let fallback = handoff_project_of("project:///repos/a/foo");
         assert_eq!(fallback, "project:///repos/a/foo", "缺省口径由工厂传入");
+    }
+
+    // ---- change add-common-missive task 4.1 ----
+
+    /// spec: The session declares the tool / The description restricts use to
+    /// explicit requests：common spec 形状 —— `{title, content}` 双参、
+    /// 描述限定仅在用户明确要求创建 CommonMissive 时使用、**无 prompt 面**、
+    /// 过保留名。
+    #[test]
+    fn common_spec_is_minimal_restricted_and_reserved_safe() {
+        let spec = common_spec();
+        assert_eq!(spec.name, COMMON_MISSIVE);
+        assert!(
+            pi_shell_rs::rpc::bridge::reserved_tool_name(&spec.name).is_none(),
+            "不得撞内置名/mcp__ 前缀"
+        );
+        assert!(
+            spec.description.contains("明确要求") && spec.description.contains("CommonMissive"),
+            "描述须限定只在明确要求时使用: {}",
+            spec.description
+        );
+        assert_eq!(spec.parameters["required"], json!(["title", "content"]));
+        let props = spec.parameters["properties"]
+            .as_object()
+            .expect("properties 是对象");
+        assert_eq!(props.len(), 2, "恰双参");
+        assert_eq!(props["title"]["type"], json!("string"));
+        assert_eq!(props["content"]["type"], json!("string"));
+        assert_eq!(spec.parameters["additionalProperties"], json!(false));
+        assert!(spec.prompt_snippet.is_none(), "无 prompt 面");
+        assert!(spec.prompt_guidelines.is_none(), "无 guidelines");
+    }
+
+    /// spec: A common_missive call records one missive / A successful
+    /// common_missive call ends the turn：成功造且仅造一封 —— type/from/to/
+    /// status/project/solution 全断言，正文原样，结果点名 id + `terminate`。
+    #[test]
+    fn common_executor_records_one_missive_and_ends_turn() {
+        use missive_subsystem::contract::MissiveType;
+
+        let rt = ActorRuntime::new();
+        let svc = spawn_missive(&rt);
+        let dir = temp_dir("common");
+        bind(&svc, &dir);
+        let exec = session_tool_executor(ctx_for(&rt, &svc));
+
+        let md = "# 说明\n\n- [ ] 一条待办\n正文原样";
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let result = loop {
+            let r = exec(
+                COMMON_MISSIVE,
+                json!({"title": "给操作者的信", "content": md}),
+            );
+            if r.is_error && r.text.contains("no workspace bound") && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(20)); // 绑定在途
+                continue;
+            }
+            break r;
+        };
+        assert!(!result.is_error, "创建必须成功: {}", result.text);
+        assert!(result.terminate, "成功必须收束（spec: becomes idle）");
+        assert!(result.text.contains("操作者"), "结果点明交给操作者: {}", result.text);
+
+        let snap = snapshot(&rt, &svc);
+        assert_eq!(snap.missives.len(), 1, "恰好一封");
+        assert!(snap.finished.is_empty());
+        let m = &snap.missives[0];
+        assert_eq!(m.missive_type, MissiveType::Common, "体裁 common");
+        assert_eq!(m.status, Status::New, "状态 new");
+        assert!(m.prev.is_none(), "无前驱");
+        assert_eq!(m.from.kind, ActorType::Agent);
+        let composite = composite_id(Path::new("/repos/a/foo"), "foo/pi-1");
+        assert_eq!(m.from.id, composite, "from = 复合身份");
+        assert_eq!(m.from_session.as_deref(), Some(composite.as_str()), "会话对");
+        assert_eq!(m.to.kind, ActorType::User);
+        assert_eq!(m.to.id, OPERATOR_ID, "to = user:operator");
+        assert_eq!(m.to_session, None, "操作者不是会话");
+        assert_eq!(m.title, "给操作者的信");
+        assert_eq!(m.content, md, "平铺正文原样存取");
+        assert_eq!(
+            m.project.as_deref(),
+            Some(
+                workspace_subsystem::contract::project_node_id(Path::new("/repos/a/foo"))
+                    .as_str()
+            ),
+            "补填 project = ctx.project（转发前提）"
+        );
+        assert!(m.solution.is_none(), "solution 不填");
+        assert!(
+            result.text.contains(&format!("#{}", m.id)),
+            "结果必须点名 id: {}",
+            result.text
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// spec: A failed call stores nothing and says why / Failure leaves the
+    /// turn to the model：失败点名原因、零记录、不 terminate；结构错点名
+    /// 字段。
+    #[test]
+    fn common_failure_is_named_stores_nothing_and_keeps_the_turn() {
+        let rt = ActorRuntime::new();
+        let svc = spawn_missive(&rt); // 不绑工作区
+        let exec = session_tool_executor(ctx_for(&rt, &svc));
+
+        let result = exec(COMMON_MISSIVE, json!({"title": "t", "content": "c"}));
+        assert!(result.is_error, "无工作区必须错误结果");
+        assert!(
+            result.text.contains("no workspace bound"),
+            "点名原因: {}",
+            result.text
+        );
+        assert!(!result.terminate, "失败不收束（spec: turn stays with model）");
+
+        let missing = exec(COMMON_MISSIVE, json!({"title": "t"}));
+        assert!(missing.is_error, "缺 content 必须错误");
+        assert!(missing.text.contains("content"), "点名字段: {}", missing.text);
+        assert!(!missing.terminate);
+
+        let wrong = exec(COMMON_MISSIVE, json!({"title": "t", "content": 42}));
+        assert!(wrong.is_error && wrong.text.contains("content"), "{wrong:?}");
+
+        // 事后绑定：快照仍空 —— 失败零记录。
+        let dir = temp_dir("common-unbound");
+        bind(&svc, &dir);
+        std::thread::sleep(Duration::from_millis(100));
+        let snap = snapshot(&rt, &svc);
+        assert!(snap.missives.is_empty(), "失败创建不得留记录");
+        assert!(snap.finished.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// spec: A failed call stores nothing and says why：停服路径 —— 快速
+    /// 失败、不等满截止、不收束（与 ask/handoff 同口径）。
+    #[test]
+    fn common_stopped_service_errors_promptly() {
+        let rt = ActorRuntime::new();
+        let svc = spawn_missive(&rt);
+        svc.kill();
+        let exec = session_tool_executor(ctx_for(&rt, &svc));
+
+        let started = Instant::now();
+        let result = exec(COMMON_MISSIVE, json!({"title": "t", "content": "c"}));
+        let elapsed = started.elapsed();
+        assert!(result.is_error, "停服必须错误结果: {}", result.text);
+        assert!(!result.terminate);
+        assert!(elapsed < Duration::from_secs(2), "不得等满截止: {elapsed:?}");
+    }
+
+    /// change add-common-missive 4.2：注入候选清单（ask_user + handoff +
+    /// common_missive）经模板开关过滤 —— 启用模板声明含 common_missive，
+    /// 禁用模板整个剔除（描述限制随候选下发给模型）。
+    #[test]
+    fn manifest_includes_common_missive_through_template_switch() {
+        use agent_subsystem::template::{LaunchRecipe, default_template};
+
+        let names = |recipe: &LaunchRecipe| -> Vec<String> {
+            let candidates = vec![ask_user_spec(), handoff_spec(), common_spec()];
+            agent_subsystem::rpc_io::filter_injected_tools(recipe, candidates)
+                .into_iter()
+                .map(|t| t.name)
+                .collect()
+        };
+        let enabled = default_template().recipe();
+        assert_eq!(
+            names(&enabled),
+            vec!["ask_user", "handoff_to_implement", "common_missive"],
+            "启用模板声明 common_missive"
+        );
+        let mut disabled = enabled.clone();
+        disabled.tools.common_missive = false;
+        assert_eq!(
+            names(&disabled),
+            vec!["ask_user", "handoff_to_implement"],
+            "禁用模板剔除 common_missive"
+        );
+        let spec = common_spec();
+        assert!(
+            spec.description.contains("CommonMissive"),
+            "模型可见描述限定显式请求"
+        );
+    }
+
+    /// change add-common-missive 5.1：模板 → 工具创建 → 发布行描述符 →
+    /// `完成` 集成流。Default 模板启用 common_missive，工具造出的 common
+    /// 行带 打开/转发/完成 描述符；`完成` 后移入历史面且只剩 打开；转发
+    /// 前置（新鲜读）对该行成立（逐字节注入与记录见 missive-subsystem
+    /// `common_missive_forwards_verbatim_and_records`）。
+    #[test]
+    fn common_missive_flows_from_template_tool_to_actions_and_complete() {
+        use agent_subsystem::template::default_template;
+        use missive_subsystem::contract::MissiveType;
+        use missive_subsystem::forward::fresh_new_forwardable;
+        use missive_subsystem::vm::MissiveDomain;
+
+        let rt = ActorRuntime::new();
+        let svc = spawn_missive(&rt);
+        let dir = temp_dir("integration");
+        let dom = MissiveDomain::spawn(Some(svc.clone()));
+        assert!(dom.bind_workspace(dir.clone()), "绑定命令受理");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while dom.view().is_none() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(dom.view().is_some(), "绑定推送落镜像");
+
+        // 模板开关决定注入清单：Default 启用 common_missive，关闭则剔除。
+        let recipe = default_template().recipe();
+        let candidates = vec![ask_user_spec(), handoff_spec(), common_spec()];
+        let names: Vec<String> =
+            agent_subsystem::rpc_io::filter_injected_tools(&recipe, candidates.clone())
+                .into_iter()
+                .map(|t| t.name)
+                .collect();
+        assert!(
+            names.iter().any(|n| n == COMMON_MISSIVE),
+            "Default 模板声明 common_missive: {names:?}"
+        );
+        let mut off = recipe.clone();
+        off.tools.common_missive = false;
+        assert!(
+            !agent_subsystem::rpc_io::filter_injected_tools(&off, candidates)
+                .iter()
+                .any(|t| t.name == COMMON_MISSIVE),
+            "禁用模板剔除 common_missive"
+        );
+
+        let exec = session_tool_executor(ctx_for(&rt, &svc));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let first = loop {
+            let r = exec(
+                COMMON_MISSIVE,
+                json!({"title": "第一封", "content": "正文甲"}),
+            );
+            if r.is_error && r.text.contains("no workspace bound") && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(20));
+                continue;
+            }
+            break r;
+        };
+        assert!(!first.is_error, "{}", first.text);
+        let second = exec(
+            COMMON_MISSIVE,
+            json!({"title": "第二封", "content": "正文乙"}),
+        );
+        assert!(!second.is_error, "{}", second.text);
+
+        let wait_for = |cond: &dyn Fn(&MissiveSnapshot) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline {
+                if dom.view().is_some_and(|v| cond(&v)) {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            false
+        };
+        assert!(wait_for(&|v| v.missives.len() == 2), "两封落行动面");
+
+        let labels = |m: &missive_subsystem::contract::MissiveInfo| -> Vec<String> {
+            m.actions.iter().map(|d| d.label.clone()).collect()
+        };
+        let view = dom.view().expect("view");
+        let first_row = view
+            .missives
+            .iter()
+            .find(|m| m.title == "第一封")
+            .expect("第一封在行动面");
+        assert_eq!(first_row.missive_type, MissiveType::Common);
+        assert_eq!(first_row.status, Status::New);
+        assert_eq!(labels(first_row), vec!["打开", "转发", "完成"]);
+        let second_row = view
+            .missives
+            .iter()
+            .find(|m| m.title == "第二封")
+            .expect("第二封在行动面");
+        assert_eq!(labels(second_row), vec!["打开", "转发", "完成"]);
+        let second_id = second_row.id;
+
+        // 转发前置：工具造出的 common-new 行通过新鲜读（可转发）。
+        assert!(
+            rt.handle()
+                .block_on(fresh_new_forwardable(&svc, second_id))
+                .expect("读")
+                .is_some(),
+            "common-new 可转发"
+        );
+
+        // 完成 → 历史面 PhaseDone，离开活跃面，行描述符只剩 打开。
+        assert!(dom.complete(second_id), "完成命令受理");
+        assert!(
+            wait_for(&|v| v
+                .finished
+                .iter()
+                .any(|m| m.id == second_id && m.status == Status::PhaseDone)),
+            "完成 → 历史面 PhaseDone"
+        );
+        let view = dom.view().expect("view");
+        assert!(
+            !view.missives.iter().any(|m| m.id == second_id),
+            "离开活跃面"
+        );
+        let finished_row = view
+            .finished
+            .iter()
+            .find(|m| m.id == second_id)
+            .expect("已完成行");
+        assert_eq!(labels(finished_row), vec!["打开"], "完成行只带 打开");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// task 2.2：停服路径 —— 快速失败、不等满截止、不收束（与 ask 同口径）。

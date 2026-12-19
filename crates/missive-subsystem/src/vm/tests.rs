@@ -799,3 +799,46 @@ mod forward_orchestration {
         let _ = std::fs::remove_dir_all(&rig.dir);
     }
 }
+
+/// change add-common-missive 2.3（spec: Completing a new common row moves it
+/// to PhaseDone）：面板 `完成` 入口经域提交 complete 操作 → 真实快照推进为
+/// PhaseDone 并离开活跃面进历史面（无本地乐观变更）。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn complete_command_moves_new_common_missive_to_phase_done() {
+    use crate::contract::{MissiveType, Status};
+    let dir = temp_ws("complete");
+    let dom = bridged_domain();
+    assert!(dom.bind_workspace(dir.clone()), "绑定受理");
+    assert!(wait_until(|| dom.view().is_some(), 5).await, "绑定推送落位");
+
+    assert!(dom.debug_op(create_op("待完成")), "创建操作受理");
+    assert!(
+        wait_until(
+            || dom.view().is_some_and(|v| v.missives.len() == 1),
+            5
+        )
+        .await,
+        "新 common 书信落镜像"
+    );
+    let id = dom.view().expect("view").missives[0].id;
+    assert_eq!(
+        dom.view().expect("view").missives[0].missive_type,
+        MissiveType::Common
+    );
+
+    assert!(dom.complete(id), "完成命令受理");
+    assert!(
+        wait_until(
+            || dom.view().is_some_and(|v| v
+                .finished
+                .iter()
+                .any(|m| m.id == id && m.status == Status::PhaseDone)),
+            5
+        )
+        .await,
+        "完成 → 历史面 PhaseDone"
+    );
+    let view = dom.view().expect("view");
+    assert!(view.missives.is_empty(), "离开活跃面");
+    let _ = std::fs::remove_dir_all(&dir);
+}

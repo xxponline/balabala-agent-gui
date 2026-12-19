@@ -42,7 +42,8 @@ use dialog_subsystem::DialogVM;
 use notice_subsystem::{NoticeDomain, NoticeId, NoticeLevel, NoticeSpec};
 
 use crate::contract::{
-    MissiveSnapshot, MissivesChanged, OpCall, OpError, OpResult, SetWorkspaceReq, VmHandle, WatchReq,
+    CompleteReq, MissiveSnapshot, MissivesChanged, OpCall, OpError, OpResult, SetWorkspaceReq,
+    VmHandle, WatchReq,
 };
 use crate::forward;
 use crate::ops::ParsedRequest;
@@ -72,7 +73,8 @@ const FORWARD_DIALOG_TIMEOUT: Duration = Duration::from_secs(30);
 /// 出本 crate —— dialog 只认 `DialogId` 与 `DialogSpec`）。
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum DlgKey {
-    /// 交接书信转发（确认框/提示框按 missive id 同键撤旧）。
+    /// 书信转发（确认框/提示框按 missive id 同键撤旧；覆盖 handoff 与
+    /// common 两种可转发体裁）。
     Forward(i64),
 }
 
@@ -210,6 +212,9 @@ struct VmRetry;
 /// 面板 `转发` 触发（tell）。
 #[derive(Clone)]
 struct VmBeginForward(i64);
+/// 面板 `完成` 触发（tell；change add-common-missive 2.3）。
+#[derive(Clone)]
+struct VmComplete(i64);
 /// 会话查询结果自投（spawn 任务 → 信箱）。
 #[derive(Clone)]
 struct VmForwardAgents {
@@ -322,9 +327,10 @@ impl MissiveVM {
         drop(self.me.tell(VmRetry).send_after(VM_RETRY_DELAY));
     }
 
-    /// 发起转发提示条（直投 notice；design D7：**无 `DlgKey` 簿记、无同键
+    /// 发起提示条（直投 notice；design D7：**无 `DlgKey` 簿记、无同键
     /// 撤旧** —— notice 本就发起即忘，重复激活时先前提示条不被撤走）。
-    fn show_forward_notice(&mut self, level: NoticeLevel, text: String) {
+    /// 转发的各类降级提示与 `完成` 失败提示共用。
+    fn show_notice(&mut self, level: NoticeLevel, text: String) {
         let Some(notice) = self.notice.clone() else {
             log::warn!("missive forward: notice 未装配，跳过提示条");
             return;
@@ -366,14 +372,14 @@ impl MissiveVM {
         let Some(project) = project else {
             log::info!("missive forward: 书信 #{missive_id} 未记录 project，按无可用会话处理");
             // notice 无标题（spec「无标题单段文案」）—— 单段 = 原 message
-            self.show_forward_notice(
+            self.show_notice(
                 NoticeLevel::Info,
-                "该交接书信未记录所属 project，无法找到可转发的空闲会话。".to_string(),
+                "该书信未记录所属 project，无法找到可转发的空闲会话。".to_string(),
             );
             return;
         };
         let Some(agent) = self.agent.clone() else {
-            self.show_forward_notice(
+            self.show_notice(
                 NoticeLevel::Error,
                 "会话服务不可用，无法获取有效会话。".to_string(),
             );
@@ -410,13 +416,13 @@ impl MissiveVM {
         match result {
             Err(reason) => {
                 log::warn!("missive forward: 书信 #{missive_id} 查询有效会话失败: {reason}");
-                self.show_forward_notice(
+                self.show_notice(
                     NoticeLevel::Error,
                     format!("获取有效会话失败：{reason}"),
                 );
             }
             Ok(list) if list.is_empty() => {
-                self.show_forward_notice(
+                self.show_notice(
                     NoticeLevel::Info,
                     "该项目下没有空闲会话，无法转发。".to_string(),
                 );
@@ -433,7 +439,7 @@ impl MissiveVM {
                     missive_id,
                     DialogSpec::Select {
                         title: "选择目标会话".to_string(),
-                        message: format!("选择接收交接书信 #{missive_id} 的会话"),
+                        message: format!("选择接收书信 #{missive_id} 的会话"),
                         options,
                     },
                 );
@@ -489,6 +495,50 @@ impl MissiveVM {
             }
             // 取消 / 超时默认（{Cancel, None}）/ 无 id：零动作
             (DlgKey::Forward(_), _) => {}
+        }
+    }
+
+    /// 直接完成一封书信（面板 `完成` 入口；change add-common-missive 2.3）：
+    /// 提交一次 `Complete`（`new → PhaseDone`），成功由服务推送刷新视图，
+    /// 失败留日志 + Error 提示条（无本地乐观变更）。
+    async fn pump_complete(&mut self, missive_id: i64) {
+        let Some(svc) = self.ensure_service() else {
+            self.show_notice(
+                NoticeLevel::Error,
+                format!("完成书信 #{missive_id} 失败：书信服务不可用。"),
+            );
+            return;
+        };
+        let (tx, rx) = oneshot::channel();
+        let call = OpCall {
+            op: ParsedRequest::Complete(CompleteReq { id: missive_id }),
+            reply: tx,
+        };
+        if svc.tell(call).try_send().is_err() {
+            self.shared.c_failed.fetch_add(1, Ordering::Relaxed);
+            self.show_notice(
+                NoticeLevel::Error,
+                format!("完成书信 #{missive_id} 失败：书信服务不可达。"),
+            );
+            return;
+        }
+        let outcome = match tokio::time::timeout(self.shared.ask_timeout(), rx).await {
+            Ok(Ok(result)) => result.map(|_| ()),
+            Ok(Err(_)) => {
+                self.shared.c_failed.fetch_add(1, Ordering::Relaxed);
+                Err(OpError::Store("missive service stopped".into()))
+            }
+            Err(_) => {
+                self.shared.c_timeout.fetch_add(1, Ordering::Relaxed);
+                Err(OpError::Store("missive operation timed out".into()))
+            }
+        };
+        if let Err(e) = outcome {
+            log::warn!("missive complete: 书信 #{missive_id} 未完成：{e}");
+            self.show_notice(
+                NoticeLevel::Error,
+                format!("完成书信 #{missive_id} 失败：{e}"),
+            );
         }
     }
 
@@ -603,6 +653,17 @@ impl Message<VmBeginForward> for MissiveVM {
         _ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
         self.begin_forward(msg.0);
+    }
+}
+
+impl Message<VmComplete> for MissiveVM {
+    type Reply = ();
+    async fn handle(
+        &mut self,
+        msg: VmComplete,
+        _ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.pump_complete(msg.0).await;
     }
 }
 
@@ -740,6 +801,12 @@ impl MissiveDomain {
     /// 回执确认后走流水线）。`false` = 投递即败（信箱满/已停）。
     pub fn begin_forward(&self, missive_id: i64) -> bool {
         self.send(VmBeginForward(missive_id))
+    }
+
+    /// 直接完成一封 `new` 书信（面板 `完成` 入口；change
+    /// add-common-missive 2.3）。`false` = 投递即败（信箱满/已停）。
+    pub fn complete(&self, missive_id: i64) -> bool {
+        self.send(VmComplete(missive_id))
     }
 
     fn send<M>(&self, msg: M) -> bool

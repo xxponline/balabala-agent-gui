@@ -41,13 +41,13 @@ them.
 
 Template tool switches SHALL cover the pi built-in tools `read`, `bash`,
 `powershell`, `edit`, `write`, `grep`, `find`, `ls` and the externally
-injected tools `ask_user` and `handoff_to_implement`, each independently
-enabled or disabled.
+injected tools `ask_user`, `handoff_to_implement`, and `common_missive`,
+each independently enabled or disabled.
 
 #### Scenario: Every switch round-trips
 
 - **WHEN** a template is saved with an arbitrary on/off combination across
-  all ten switches
+  all eleven switches
 - **THEN** reading it back preserves every built-in and injected switch
   value individually
 
@@ -55,10 +55,10 @@ enabled or disabled.
 
 The agent service SHALL always provide an in-memory Default template with
 reserved id 0 and name `Default`. It SHALL have type `customization`, an empty
-system prompt, `read`/`bash`/`edit`/`write` plus `ask_user` and
-`handoff_to_implement` enabled, the remaining built-in tools disabled, and
-trust enabled. Default SHALL NOT be persisted, edited, renamed, or deleted,
-and no custom template SHALL take the name `Default`.
+system prompt, `read`/`bash`/`edit`/`write` plus `ask_user`,
+`handoff_to_implement`, and `common_missive` enabled, the remaining built-in
+tools disabled, and trust enabled. Default SHALL NOT be persisted, edited,
+renamed, or deleted, and no custom template SHALL take the name `Default`.
 
 #### Scenario: Default exists in a fresh workspace
 

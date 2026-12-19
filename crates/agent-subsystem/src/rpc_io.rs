@@ -58,14 +58,17 @@ fn stage_prompt_file(prompt: &str) -> Result<StagedPromptFile, String> {
     Ok(StagedPromptFile { path })
 }
 
-/// 过滤注入工具清单（change `add-agent-templates` task 3.3）：只保留模板
-/// 开关启用的 `ask_user` / `handoff_to_implement`；其余（未知/关闭）剔除。
+/// 过滤注入工具清单（change `add-agent-templates` task 3.3；change
+/// add-common-missive 3.1 加 `common_missive`）：只保留模板开关启用的
+/// `ask_user` / `handoff_to_implement` / `common_missive`；其余（未知/
+/// 关闭）剔除。
 pub fn filter_injected_tools(recipe: &LaunchRecipe, tools: Vec<ToolSpec>) -> Vec<ToolSpec> {
     tools
         .into_iter()
         .filter(|t| match t.name.as_str() {
             "ask_user" => recipe.tools.ask_user,
             "handoff_to_implement" => recipe.tools.handoff_to_implement,
+            "common_missive" => recipe.tools.common_missive,
             _ => true,
         })
         .collect()

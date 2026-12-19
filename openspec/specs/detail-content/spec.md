@@ -281,7 +281,7 @@ their status or view side.
 
 While the opened chain holds a missive in `new`, the chain viewer SHALL
 render an answering surface for it branching by the missive's type: for
-`ask_questions` the structured question form, for `default` a bottom answer
+`ask_questions` the structured question form, for `common` a bottom answer
 box with a submit control, and for `handoff_to_implement` no answering
 surface — its action surface is the missive panel's forward entry. When the
 chain holds no missive in `new`, no answering surface SHALL be shown.
@@ -291,7 +291,7 @@ viewer SHALL NOT record or deliver by itself.
 
 #### Scenario: An unanswered question gets an answer box
 
-- **WHEN** a chain tab is open for a chain whose unanswered `default`
+- **WHEN** a chain tab is open for a chain whose unanswered `common`
   question is in `new`
 - **THEN** a bottom answer box with a submit control is rendered below the
   chain
@@ -347,14 +347,14 @@ retried.
 - **THEN** the tab shows an error naming the reason, the answering surface
   keeps its entered text, and the question is still displayed as unanswered
 
-### Requirement: Chain members render by a per-type branch
+### Requirement: Chain members render through type-specific branches
 
 The chain viewer SHALL render each chain member through a rendering branch
 selected by the member's type: `ask_questions`, `ack_questions`, and
-`default` each have their own branch, and any member whose type has no
-dedicated branch SHALL render through the `default` branch, which shows the
+`common` each have their own branch, and any member whose type has no
+dedicated branch SHALL render through the `common` branch, which shows the
 raw text body as markdown. Members with unparsable typed content SHALL also
-render through the `default` branch instead of failing.
+render through the `common` branch instead of failing.
 
 #### Scenario: An ask_questions member renders its question form
 
@@ -366,15 +366,15 @@ render through the `default` branch instead of failing.
 - **WHEN** a chain member has type `ack_questions`
 - **THEN** its flat question/answer text is rendered as markdown
 
-#### Scenario: A default member renders as markdown
+#### Scenario: A common member renders as markdown
 
-- **WHEN** a chain member has type `default` or carries older untyped data
+- **WHEN** a chain member has type `common` or carries older untyped data
 - **THEN** its raw text body is rendered as markdown
 
-#### Scenario: Unparsable typed content falls back to the default branch
+#### Scenario: Unparsable typed content falls back to the common branch
 
 - **WHEN** a typed member's content fails its type's schema at render time
-- **THEN** the member renders through the `default` branch showing the raw
+- **THEN** the member renders through the `common` branch showing the raw
   content text, and no error state is shown
 
 ### Requirement: Chain members are visually separated

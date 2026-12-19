@@ -463,10 +463,27 @@ fn published_rows_carry_exactly_one_open_descriptor() {
     }
 
     let (mut svc, _cap) = service();
-    // A(PhaseDone) → B(new)：活跃侧与已完成侧同帧非空。
-    let a = create_id(&mut svc, None);
+    // A(PhaseDone) → B(new)：活跃侧与已完成侧同帧非空。用 `ask_questions`
+    // 体裁（恒只带 `打开` 一条），避开 common-new 的 转发/完成 附加项。
+    let typed = |prev: Option<i64>| {
+        let mut req = create_req(prev);
+        req.missive_type = MissiveType::AskQuestions;
+        req.content = r#"{"questions":[{"title":"t","content":"c"}]}"#.into();
+        ParsedRequest::Create(req)
+    };
+    let a = op(&mut svc, typed(None))
+        .expect("create accepted")
+        .missives
+        .last()
+        .expect("new missive visible")
+        .id;
     complete(&mut svc, a).expect("a phase done");
-    let b = create_id(&mut svc, Some(a));
+    let b = op(&mut svc, typed(Some(a)))
+        .expect("create accepted")
+        .missives
+        .last()
+        .expect("new missive visible")
+        .id;
 
     let state = get_state(&svc);
     assert_eq!(state.missives.len(), 1, "活跃侧一行");

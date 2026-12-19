@@ -138,6 +138,14 @@ impl MissiveHost for AppMissiveHost {
             .update(cx, |app, _| app.begin_forward(missive_id))
             .ok();
     }
+
+    /// 直接完成一封 `new` 书信（change add-common-missive 2.3）：面板
+    /// `完成` 入口只发一个 `missive_id`，complete 操作与失败提示在书信域。
+    fn request_complete(&self, missive_id: i64, cx: &mut App) {
+        self.app
+            .update(cx, |app, _| app.complete_missive(missive_id))
+            .ok();
+    }
 }
 
 /// `WorkspaceOverviewPanel` 出站窄缝的 GUI 实现（change

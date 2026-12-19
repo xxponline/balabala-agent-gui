@@ -56,7 +56,7 @@ pub(crate) async fn create_missive(
     prev: Option<i64>,
     title: &str,
 ) -> i64 {
-    create_typed_missive(svc, prev, title, MissiveType::Default, &format!("{title} content"))
+    create_typed_missive(svc, prev, title, MissiveType::Common, &format!("{title} content"))
         .await
 }
 

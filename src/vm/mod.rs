@@ -129,8 +129,13 @@ fn spawn_pi_session(
         runtime,
         project,
     };
-    // change `add-agent-templates` task 3.3: 注入工具清单按模板开关过滤。
-    let candidates = vec![ask_tool::ask_user_spec(), ask_tool::handoff_spec()];
+    // change `add-agent-templates` task 3.3: 注入工具清单按模板开关过滤；
+    // change add-common-missive 4.2 加 common_missive 候选。
+    let candidates = vec![
+        ask_tool::ask_user_spec(),
+        ask_tool::handoff_spec(),
+        ask_tool::common_spec(),
+    ];
     let tools = agent_subsystem::rpc_io::filter_injected_tools(&recipe, candidates);
     let injection = pi_shell_rs::rpc::ToolInjection {
         tools,

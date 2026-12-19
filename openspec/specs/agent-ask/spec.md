@@ -107,19 +107,14 @@ that account.
 - **THEN** the model receives an error result and may continue its turn
   normally instead of going idle
 
-### Requirement: The answer is recorded as a successor missive
+### Requirement: A submitted answer records a successor missive
 
-Submitting an answer SHALL deliver first and record second: after the
-reply is injected into the asking session, the question moves
-`new → PhaseDone` and an answer missive (sender operator, recipient the
-asking session, predecessor the question) is created and immediately
-completed, its type mirroring the question's type: an `ask_questions`
-question records an `ack_questions` answer whose content is a flat text
-reconciliation carrying, for every question item, the item's index and
-title followed by the submitted answer text (the shared context SHALL NOT
-appear in it), and a `default` question records a `default` answer whose
-content is the submitted text verbatim. At most one answer SHALL be
-recorded per question.
+Submitting an answer SHALL deliver first and record second: after the reply
+reaches the asking session, the question moves `new → PhaseDone` and an
+answer missive (sender operator, recipient the asking session, predecessor
+the question) is created and immediately completed. Its type SHALL mirror
+the question's type and its content SHALL follow that type's answer form.
+At most one answer SHALL be recorded per question.
 
 #### Scenario: A successful answer completes the pair
 
@@ -127,15 +122,7 @@ recorded per question.
   whose asking session is live
 - **THEN** the reply reaches the session first, the question is `PhaseDone`,
   and a completed `ack_questions` answer missive with the question as
-  predecessor exists in the same chain, its content listing every question
-  with the submitted answer text
-
-#### Scenario: A default question's answer is recorded verbatim
-
-- **WHEN** the operator submits a free-text answer for an unanswered
-  `default` question
-- **THEN** a completed `default` answer missive is recorded in the same
-  chain with the submitted text stored verbatim as its content
+  predecessor exists in the same chain
 
 #### Scenario: A racing second submission records one answer
 
@@ -189,3 +176,24 @@ naming the session.
 - **WHEN** the question's sender no longer exists in the session registry
 - **THEN** the answer is recorded, delivery is skipped, and the notice
   states the answer was not delivered
+
+### Requirement: Answer content follows the question's type
+
+An `ask_questions` answer's content SHALL be a flat text reconciliation
+carrying, for every question item, the item's index and title followed by
+the submitted answer text, with the shared context excluded. A `common`
+answer's content SHALL be the submitted text verbatim.
+
+#### Scenario: An ack_questions answer lists every question with its answer
+
+- **WHEN** the operator answers an `ask_questions` question with multiple
+  items
+- **THEN** the recorded `ack_questions` answer lists every item's index and
+  title followed by its answer text and carries no shared context
+
+#### Scenario: A common question's answer is recorded verbatim
+
+- **WHEN** the operator submits a free-text answer for an unanswered
+  `common` question
+- **THEN** a completed `common` answer missive is recorded in the same
+  chain with the submitted text stored verbatim as its content

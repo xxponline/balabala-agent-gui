@@ -87,7 +87,7 @@ pub struct Missive {
     pub id: i64,
     pub title: String,
     pub content: String,
-    /// 体裁（`type` 列；老行读作 [`MissiveType::Default`]）。
+    /// 体裁（`type` 列；老行读作 [`MissiveType::Common`]）。
     pub missive_type: MissiveType,
     pub from: Actor,
     pub to: Actor,

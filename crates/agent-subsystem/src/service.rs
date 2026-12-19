@@ -28,7 +28,7 @@ use crate::template::{AgentTemplate, default_template};
 // `DialogClient<DlgKey>` (design D2 形态 1: 回执 tell 回本 actor mailbox)。
 use dialog_subsystem::client::DialogClient;
 use dialog_subsystem::contract::{
-    Answer, DialogId, DialogOption, DialogSpec, Feedback, InputDecision, MessageLevel,
+    Answer, DialogId, DialogOption, DialogSpec, Feedback, InputDecision,
     NOTICE_TIMEOUT,
 };
 use dialog_subsystem::DialogVM;
@@ -805,8 +805,9 @@ impl AgentService {
         };
         let show = dialog_subsystem::Show {
             id: DialogId::next(),
-            spec: DialogSpec::Notice {
-                level: MessageLevel::Error,
+            // change `migrate-notice-to-notice-subsystem`: dialog 的通知框
+            // 只剩错误级一型, 级别由变体名 `NoticeError` 承担 (无 `MessageLevel`)。
+            spec: DialogSpec::NoticeError {
                 title: "操作失败".to_string(),
                 message: text,
             },
@@ -2875,7 +2876,7 @@ mod tests {
         while std::time::Instant::now() < deadline {
             for e in dialog.take_effects() {
                 if let dialog_subsystem::Effect::Open {
-                    spec: dialog_subsystem::DialogSpec::Notice { message, .. },
+                    spec: dialog_subsystem::DialogSpec::NoticeError { message, .. },
                     ..
                 } = e
                 {

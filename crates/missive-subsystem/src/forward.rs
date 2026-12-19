@@ -1,14 +1,15 @@
 //! 转发交付流水线与确认后二次校验（change `iterate-handoff-forward-dialog`
 //! D4：自 bin `src/vm/handoff.rs` 迁入 missive-subsystem）。
 //!
-//! **送达先行、记录第二**：新鲜读 missive 必须仍是 `new` 交接 →
+//! **送达先行、记录第二**：新鲜读 missive 必须仍是可转发的 `new` 书信
+//! （`handoff_to_implement` 或 `common`；change add-common-missive 2.2）→
 //! 目标会话二次有效性验证（新鲜投影 + `IsIdle` 精查 + outbox 注入通道）→
 //! 注入 `[交付 <id>]\n<正文>` → 记录（`UpdateReq(to = 目标)` →
 //! `Complete`：`new → PhaseDone`）。
 //!
 //! **无效目标零变更**（spec: An invalid target changes nothing）：任何一步
 //! 不成立都返回 `Err(reason)` 且零注入、零记录、无用户可见通知，调用方
-//! 只记日志；handoff 留在 `new` 可重试。不建后继书信、不 finalize。
+//! 只记日志；书信留在 `new` 可重试。不建后继书信、不 finalize。
 
 use agent_subsystem::contract::{IsIdle, SessionInfo, SessionStatus};
 use agent_subsystem::inject::AnswerOutbox;
@@ -68,8 +69,9 @@ async fn op_call(
 }
 
 /// 确认后的二次校验 + 取信：新鲜读 missive（`GetState`），仅当仍是
-/// `new` 且体裁 `handoff_to_implement` 时返回 `Some`；否则 `None`（零动作）。
-pub async fn fresh_new_handoff(
+/// `new` 且体裁为 `handoff_to_implement` 或 `common` 时返回 `Some`；否则
+/// `None`（零动作）。
+pub async fn fresh_new_forwardable(
     missive: &ActorRef<MissiveService>,
     forward_id: i64,
 ) -> Result<Option<MissiveInfo>, String> {
@@ -83,13 +85,17 @@ pub async fn fresh_new_handoff(
         .chain(snapshot.finished)
         .find(|m| m.id == forward_id);
     Ok(found.filter(|m| {
-        m.status == Status::New && m.missive_type == MissiveType::HandoffToImplement
+        m.status == Status::New
+            && matches!(
+                m.missive_type,
+                MissiveType::Common | MissiveType::HandoffToImplement
+            )
     }))
 }
 
 /// 送达一步（spec: Forwarding delivers first and records second 的**前一半**）。
 ///
-/// 顺序：二次读 missive（必须仍 `new` 交接）→ 投影路由 + 存活闸 →
+/// 顺序：二次读 missive（必须仍 `new` 且体裁可转发）→ 投影路由 + 存活闸 →
 /// 新鲜投影 + `IsIdle` 精查 → outbox 取通道 → 注入。任何一步失败返回
 /// `Err(reason)`，零记录、零注入（调用方只记日志）。
 pub async fn deliver_first(
@@ -100,9 +106,9 @@ pub async fn deliver_first(
     forward_id: i64,
     target_id: &str,
 ) -> Result<(), String> {
-    // 1) 二次读 missive：必须仍是 new 交接（否则零动作）
-    let Some(handoff) = fresh_new_handoff(missive, forward_id).await? else {
-        return Err(format!("书信 #{forward_id} 已不是 new 交接，未转发"));
+    // 1) 二次读 missive：必须仍是可转发的 new 书信（否则零动作）
+    let Some(handoff) = fresh_new_forwardable(missive, forward_id).await? else {
+        return Err(format!("书信 #{forward_id} 已不是 new 可转发书信，未转发"));
     };
 
     // 2) 路由 + 存活闸：找不到 / Exited = 无效目标（零变更）
@@ -205,7 +211,7 @@ pub async fn record_forward(
             from: Status::PhaseDone,
             ..
         }) => Ok(()),
-        Err(e) => Err(format!("完成交接失败：{e}")),
+        Err(e) => Err(format!("完成书信失败：{e}")),
     }
 }
 
@@ -293,12 +299,25 @@ mod tests {
     }
 
     async fn create_handoff(svc: &ActorRef<MissiveService>, content: &str) -> i64 {
+        create_typed(svc, MissiveType::HandoffToImplement, "交接：转发闭环", content).await
+    }
+
+    async fn create_common(svc: &ActorRef<MissiveService>, content: &str) -> i64 {
+        create_typed(svc, MissiveType::Common, "普通书信", content).await
+    }
+
+    async fn create_typed(
+        svc: &ActorRef<MissiveService>,
+        missive_type: MissiveType,
+        title: &str,
+        content: &str,
+    ) -> i64 {
         send_create(
             svc,
             CreateReq {
-                title: "交接：转发闭环".into(),
+                title: title.into(),
                 content: content.to_string(),
-                missive_type: MissiveType::HandoffToImplement,
+                missive_type,
                 from_session: Some(composite()),
                 to_session: None,
                 from: Actor {
@@ -671,14 +690,115 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// 新鲜读判定辅助：new + handoff 返回 Some，其余 None。
+    /// 新鲜读判定辅助（change add-common-missive 2.2）：new + handoff/common
+    /// 返回 Some，其余（含 ask/ack 体裁、非 new）None。
     #[tokio::test]
-    async fn fresh_new_handoff_only_matches_new_handoff() {
+    async fn fresh_new_forwardable_only_matches_new_common_or_handoff() {
         let (svc, dir) = bound_missive().await;
-        let id = create_handoff(&svc, "# 任务").await;
-        assert!(fresh_new_handoff(&svc, id).await.expect("读").is_some());
-        record_forward(&svc, id, &composite()).await.expect("记录");
-        assert!(fresh_new_handoff(&svc, id).await.expect("读").is_none());
+        let handoff_id = create_handoff(&svc, "# 任务").await;
+        assert!(
+            fresh_new_forwardable(&svc, handoff_id)
+                .await
+                .expect("读")
+                .is_some()
+        );
+        let common_id = create_common(&svc, "自由文本").await;
+        assert!(
+            fresh_new_forwardable(&svc, common_id)
+                .await
+                .expect("读")
+                .is_some()
+        );
+        let ask_id = create_typed(
+            &svc,
+            MissiveType::AskQuestions,
+            "问题",
+            r#"{"questions":[{"title":"t","content":"c"}]}"#,
+        )
+        .await;
+        assert!(
+            fresh_new_forwardable(&svc, ask_id).await.expect("读").is_none(),
+            "ask_questions 不可转发"
+        );
+        let ack_id = create_typed(
+            &svc,
+            MissiveType::AckQuestions,
+            "对账",
+            "[1] t\n答",
+        )
+        .await;
+        assert!(
+            fresh_new_forwardable(&svc, ack_id).await.expect("读").is_none(),
+            "ack_questions 不可转发"
+        );
+        record_forward(&svc, common_id, &composite()).await.expect("记录");
+        assert!(
+            fresh_new_forwardable(&svc, common_id)
+                .await
+                .expect("读")
+                .is_none(),
+            "离开 new 后不可转发"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// change add-common-missive 2.2（spec: A new common missive can be
+    /// forwarded to an agent）：common 正文原样送达 `[交付 <id>]` 前缀，
+    /// 记录后收件人改为目标、状态 PhaseDone、恰好一封不建后继。
+    #[tokio::test]
+    async fn common_missive_forwards_verbatim_and_records() {
+        let (svc, dir) = bound_missive().await;
+        let text = "# 说明\n\n- [ ] 一条待办\n正文原样 [1] 非题头";
+        let id = create_common(&svc, text).await;
+
+        let sessions = SessionsDomain::spawn(None);
+        project(&sessions, SessionStatus::Running, false).await;
+        let agent = spawn_agent(Script::default()).await;
+        let recording = RecordingSink::handle();
+        let outbox = AnswerOutbox::new();
+        outbox.register(composite(), recording.clone());
+
+        let outcome =
+            deliver_first(&outbox, &sessions, &agent, &svc, id, &composite()).await;
+        assert_eq!(outcome, Ok(()), "送达成功");
+        let payloads = recording.payloads();
+        assert_eq!(payloads.len(), 1);
+        assert_eq!(payloads[0], handoff_payload(id, text), "前缀 + 正文原样");
+        assert_eq!(handoff_of(&svc, id).await.status, Status::New, "送达先行");
+
+        record_forward(&svc, id, &composite()).await.expect("记录成功");
+        let all = all_missives(&svc).await;
+        assert_eq!(all.len(), 1, "恰好一封（不建后继）");
+        assert_eq!(all[0].status, Status::PhaseDone);
+        assert_eq!(all[0].to.kind, ActorType::Agent);
+        assert_eq!(all[0].to.id, composite());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// change add-common-missive 2.2（spec: A failed forward leaves the
+    /// common missive retryable）：目标非空闲 → 零注入、零记录，仍 new 且
+    /// 收件人不变。
+    #[tokio::test]
+    async fn failed_common_forward_leaves_it_new_and_unchanged() {
+        let (svc, dir) = bound_missive().await;
+        let id = create_common(&svc, "自由文本").await;
+        let before = handoff_of(&svc, id).await;
+
+        let sessions = SessionsDomain::spawn(None);
+        project(&sessions, SessionStatus::Running, true).await;
+        let agent = spawn_agent(Script::default()).await;
+        let recording = RecordingSink::handle();
+        let outbox = AnswerOutbox::new();
+        outbox.register(composite(), recording.clone());
+
+        let err = forward_confirmed(&outbox, &sessions, &agent, &svc, id, &composite())
+            .await
+            .expect_err("busy 必须失败");
+        assert!(err.contains("非空闲"), "{err}");
+        assert!(recording.payloads().is_empty(), "零注入");
+        let after = handoff_of(&svc, id).await;
+        assert_eq!(after.status, Status::New, "仍 new");
+        assert_eq!(after.to, before.to, "收件人不变");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

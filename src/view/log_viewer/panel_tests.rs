@@ -258,6 +258,9 @@ fn record_level_control_updates_authoritative_filter(cx: &mut TestAppContext) {
 
     cx.update(|cx| panel.update(cx, |p, cx| p.set_record_level(log::LevelFilter::Error, cx)));
     assert_eq!(logging::level_filter(), Some(log::LevelFilter::Error));
+
+    // 全局漏斗是进程级 OnceLock：还原宽松级，避免污染后续测试的记录抓取。
+    logging::set_level_filter(log::LevelFilter::Trace);
 }
 
 // ---------- 过滤条渲染 + 记录行 ----------
@@ -273,6 +276,8 @@ fn render_shows_filter_bar_and_records(cx: &mut TestAppContext) {
         keep: logging::DEFAULT_KEEP,
         console: false,
     });
+    // 全局漏斗可能被同进程其它测试调过级：显式放开再打探针。
+    logging::set_level_filter(log::LevelFilter::Trace);
     // 开签前打一条 → 构造时 since(0) 快照收录
     log::info!(target: "log_viewer", "viewer render probe 4.2");
 

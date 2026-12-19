@@ -4,7 +4,7 @@
 //! change add-agent-ask-tool：链尾携带**回答框**（内容仍只读 —— 输入是
 //! 动作面不是编辑器，spec: All viewers are read-only 已修订）。
 //! change add-structured-ask-questions：成员按体裁分派渲染分支
-//! （`default` / `ask_questions` / `ack_questions`；解析失败落 default
+//! （`common` / `ask_questions` / `ack_questions`；解析失败落 common
 //! 兜底），成员间画分割线（spec: Chain members are visually separated）。
 //!
 //! **构造期零读取**（与文件 viewer 同纪律）：链数据经 `DetailDomain`
@@ -22,7 +22,7 @@ use missive_subsystem::contract::{MissiveInfo, MissiveType, Status};
 
 mod ack_questions;
 mod ask_questions;
-mod default;
+mod common;
 
 use gpui_kit::base::{Scrollbar, TestTextExt};
 use gpui_kit::base::dock::PanelEvent;
@@ -36,7 +36,7 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement, Styled, Subscription, TestSupportExt, Window, div, px,
 };
 
-use crate::view::common;
+use crate::view::common as view_common;
 use crate::vm::{AnswerFlow, DetailDomain, EntryBody, EntryState, ObjectKey};
 
 /// 书信链只读 viewer 实体（spec: missive chain viewer）。
@@ -80,7 +80,7 @@ impl MissiveChainView {
         cx: &mut Context<Self>,
     ) -> Self {
         let focus = cx.focus_handle();
-        let wake = common::spawn_wake(cx, detail.clone());
+        let wake = view_common::spawn_wake(cx, detail.clone());
         Self {
             title: SharedString::from(format!("书信 #{anchor}")),
             anchor,
@@ -350,10 +350,10 @@ fn node(m: &MissiveInfo, cx: &Context<'_, MissiveChainView>, form: Option<&AskFo
         .into_any_element()
 }
 
-/// 正文分派（design D8：每体裁一个分支文件，default 兜底）。
+/// 正文分派（design D8：每体裁一个分支文件，common 兜底）。
 ///
 /// change add-handoff-to-implement D9：`handoff_to_implement` 无专属渲染
-/// 分支 —— 平铺 md 正文自动落 `default` 分支（raw text as markdown）。
+/// 分支 —— 平铺 md 正文自动落 `common` 分支（raw text as markdown）。
 fn node_body(
     m: &MissiveInfo,
     cx: &Context<'_, MissiveChainView>,
@@ -362,7 +362,7 @@ fn node_body(
     match m.missive_type {
         MissiveType::AskQuestions => ask_questions::body(m, cx, form),
         MissiveType::AckQuestions => ack_questions::body(m, cx),
-        MissiveType::Default | MissiveType::HandoffToImplement => default::body(m, cx),
+        MissiveType::Common | MissiveType::HandoffToImplement => common::body(m, cx),
     }
 }
 
@@ -409,7 +409,7 @@ impl Render for MissiveChainView {
                 pct: 0,
             });
         let body = match &state {
-            EntryState::Loading { pct, .. } => common::loading_bar(*pct, cx),
+            EntryState::Loading { pct, .. } => view_common::loading_bar(*pct, cx),
             EntryState::Failed { reason } => error_page(reason, cx),
             // Ready：链体全量渲染（Dirty 不可能落书信形态）+ 回答框
             _ => {

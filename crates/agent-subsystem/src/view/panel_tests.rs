@@ -165,7 +165,7 @@ fn create_edit_delete_dispatch_through_host(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn form_exposes_ten_tool_switches_and_trust(cx: &mut TestAppContext) {
+fn form_exposes_eleven_tool_switches_and_trust(cx: &mut TestAppContext) {
     let (handle, view, host) = open_panel(cx);
     *lock(&host.snapshot) = Some(snapshot_with(vec![]));
     cx.update_window(handle, |_, _w, cx| {
@@ -175,7 +175,7 @@ fn form_exposes_ten_tool_switches_and_trust(cx: &mut TestAppContext) {
     let texts = render_texts(handle, cx);
     for name in [
         "read", "bash", "powershell", "edit", "write", "grep", "find", "ls", "ask_user",
-        "handoff_to_implement",
+        "handoff_to_implement", "common_missive",
     ] {
         assert!(
             texts.iter().any(|t| *t == format!("{name}=off")),

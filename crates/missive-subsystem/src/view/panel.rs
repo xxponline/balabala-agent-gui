@@ -19,7 +19,9 @@ use gpui_kit::component::dock::{BasePanel, Panel, PanelEvent};
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::*;
 
-use crate::contract::{ACTION_FORWARD, MissiveInfo, MissiveSnapshot, Status};
+use crate::contract::{
+    ACTION_COMPLETE, ACTION_FORWARD, MissiveInfo, MissiveSnapshot, Status,
+};
 
 /// 面板 → GUI 宿主的**窄缝**（形态对齐 `AssetHost` / `LuaHost`）：
 /// 面板只表达语义，不触 `TerminalApp` 类型 —— 因此可以住在库 crate 里。
@@ -44,6 +46,10 @@ pub trait MissiveHost: Send + Sync + 'static {
     /// 入口只向书信域发起请求；视图不查候选、不弹框、不自行送达/记录 ——
     /// 选择/提示框由 dialog 模块 overlay 呈现，行状态随快照回来。
     fn request_forward(&self, missive_id: i64, cx: &mut App);
+
+    /// 直接完成一封 `new` 书信（change add-common-missive 2.3）：`完成`
+    /// 入口只提交一次 complete 操作，状态随快照回来；失败由域内提示条报出。
+    fn request_complete(&self, missive_id: i64, cx: &mut App);
 }
 
 /// 右槽书信面板实体。
@@ -371,12 +377,15 @@ fn missive_row(
                 let host = host.clone();
                 let open_id = id;
                 let label = desc.label.clone();
-                let is_forward = desc.id == ACTION_FORWARD;
+                let action_id = desc.id.clone();
                 menu = menu.item(
                     PopupMenuItem::new(label).on_click(move |_event, _window, cx| {
-                        if is_forward {
+                        if action_id == ACTION_FORWARD {
                             // `转发`：只向书信域发起请求（弹框/校验/投递在域内）。
                             host.request_forward(open_id, cx);
+                        } else if action_id == ACTION_COMPLETE {
+                            // `完成`：只提交一次 complete 操作（状态随快照回来）。
+                            host.request_complete(open_id, cx);
                         } else {
                             host.open_missive(open_id, cx);
                         }

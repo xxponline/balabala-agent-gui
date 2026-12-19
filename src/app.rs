@@ -1835,6 +1835,12 @@ impl TerminalApp {
         self.domains.missive.begin_forward(id);
     }
 
+    /// 直接完成一封 `new` 书信（change add-common-missive 2.3：面板 `完成`
+    /// 入口只向书信域提交一次 complete 操作；状态随快照回来）。
+    pub fn complete_missive(&self, id: i64) {
+        self.domains.missive.complete(id);
+    }
+
     /// 开签口排水（detail_wake 泵调用）：队列项 → `open_tab`（唯一开签
     /// 实现不旁路；defer + with_window 取窗 —— close_tab 同款租约纪律）。
     fn enqueue_detail_opens(

@@ -162,6 +162,7 @@ impl AgentTemplatesView {
             "ls" => t.ls = !t.ls,
             "ask_user" => t.ask_user = !t.ask_user,
             "handoff_to_implement" => t.handoff_to_implement = !t.handoff_to_implement,
+            "common_missive" => t.common_missive = !t.common_missive,
             _ => return,
         }
         cx.notify();
@@ -215,7 +216,7 @@ impl AgentTemplatesView {
     }
 }
 
-const TOOL_LABELS: [(&str, &str); 10] = [
+const TOOL_LABELS: [(&str, &str); 11] = [
     ("read", "read"),
     ("bash", "bash"),
     ("powershell", "powershell"),
@@ -226,6 +227,7 @@ const TOOL_LABELS: [(&str, &str); 10] = [
     ("ls", "ls"),
     ("ask_user", "ask_user"),
     ("handoff_to_implement", "handoff_to_implement"),
+    ("common_missive", "common_missive"),
 ];
 
 fn tool_on(tools: &ToolSwitches, name: &str) -> bool {
@@ -240,6 +242,7 @@ fn tool_on(tools: &ToolSwitches, name: &str) -> bool {
         "ls" => tools.ls,
         "ask_user" => tools.ask_user,
         "handoff_to_implement" => tools.handoff_to_implement,
+        "common_missive" => tools.common_missive,
         _ => false,
     }
 }

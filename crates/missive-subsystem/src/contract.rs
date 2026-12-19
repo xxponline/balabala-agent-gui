@@ -51,9 +51,14 @@ pub const KIND_DELETE: &str = "missive.delete";
 /// `configure.open` 同族；回执/路由按 id 不按文案。
 pub const ACTION_OPEN: &str = "open";
 
-/// 书信行右键菜单的 `转发` 动作 id（change add-handoff-to-implement D7）：
-/// 只有 `handoff_to_implement` 且 `new` 的行携带，label 同样归服务。
+/// 书信行右键菜单的 `转发` 动作 id（change add-handoff-to-implement D7；
+/// change add-common-missive 2.1 放宽）：`handoff_to_implement` 或
+/// `common` 且 `new` 的行携带，label 同样归服务。
 pub const ACTION_FORWARD: &str = "forward";
+
+/// 书信行右键菜单的 `完成` 动作 id（change add-common-missive 2.1）：
+/// 只有 `common` 且 `new` 的行携带，label 同样归服务。
+pub const ACTION_COMPLETE: &str = "complete";
 
 /// `打开` 描述符（所有行恒附；view-executed —— 开签是视图能力，服务无
 /// 状态参与 ⇒ 视图执行不发 invoke；label 归服务）。
@@ -67,7 +72,7 @@ fn open_desc() -> ActionDesc {
     }
 }
 
-/// `转发` 描述符（仅 `handoff_to_implement` 且 `new` 的行；同样
+/// `转发` 描述符（`handoff_to_implement` 或 `common` 且 `new` 的行；同样
 /// view-executed ⇒ 激活不发 invoke，菜单零往返）。
 fn forward_desc() -> ActionDesc {
     ActionDesc {
@@ -79,19 +84,37 @@ fn forward_desc() -> ActionDesc {
     }
 }
 
-/// 按行构造书信行右键菜单动作（spec: Published missive rows declare an
-/// open action —— 每行恒附 `打开`；`handoff_to_implement` 且 `new` 的行
-/// 再附 `转发`，其余行不带）。
+/// `完成` 描述符（仅 `common` 且 `new` 的行；view-executed ⇒ 菜单零往返）。
+fn complete_desc() -> ActionDesc {
+    ActionDesc {
+        id: ACTION_COMPLETE.to_string(),
+        label: "完成".to_string(),
+        checked: None,
+        execution: ExecutedBy::View,
+        children: Arc::from([]),
+    }
+}
+
+/// 按行构造书信行右键菜单动作（change add-common-missive 2.1；spec:
+/// Published missive rows carry action descriptors —— 每行恒附 `打开`；
+/// `handoff_to_implement` / `common` 且 `new` 的行再附 `转发`；`common`
+/// 且 `new` 的行另附 `完成`，其余行不带）。
 ///
-/// 共享两份 `OnceLock`（asset `view_row_actions` 同款）：`打开` 全行同
-/// 一条 ⇒ 非 handoff 行 `Arc` 克隆只 bump 引用计数（每行零分配）；
-/// `转发` 只在 handoff-new 行二次分配。label 归服务：视图不需认识 id
-/// 就能显示；描述符随快照下传 ⇒ 菜单构建零往返。
+/// 共享三份 `OnceLock`（asset `view_row_actions` 同款）：`打开` 全行同
+/// 一条 ⇒ 无附加动作的行 `Arc` 克隆只 bump 引用计数（每行零分配）；
+/// `转发` 只在 handoff-new 行二次分配，`转发 + 完成` 只在 common-new 行。
+/// label 归服务：视图不需认识 id 就能显示；描述符随快照下传 ⇒ 菜单构建
+/// 零往返。
 pub fn missive_actions(missive_type: MissiveType, status: Status) -> Arc<[ActionDesc]> {
     static OPEN: OnceLock<Arc<[ActionDesc]>> = OnceLock::new();
     static OPEN_FORWARD: OnceLock<Arc<[ActionDesc]>> = OnceLock::new();
+    static OPEN_FORWARD_COMPLETE: OnceLock<Arc<[ActionDesc]>> = OnceLock::new();
     let open = OPEN.get_or_init(|| Arc::from(vec![open_desc()]));
-    if missive_type == MissiveType::HandoffToImplement && status == Status::New {
+    if missive_type == MissiveType::Common && status == Status::New {
+        OPEN_FORWARD_COMPLETE
+            .get_or_init(|| Arc::from(vec![open_desc(), forward_desc(), complete_desc()]))
+            .clone()
+    } else if missive_type == MissiveType::HandoffToImplement && status == Status::New {
         OPEN_FORWARD
             .get_or_init(|| Arc::from(vec![open_desc(), forward_desc()]))
             .clone()
@@ -176,27 +199,29 @@ impl fmt::Display for ActorType {
     }
 }
 
-/// 书信体裁（列值即枚举串；旧数据无体裁 → `default`）。
+/// 书信体裁（列值即枚举串；旧数据无体裁 / 未识别旧值 → `common`）。
 ///
 /// change add-structured-ask-questions design D2：`type` 与 `content` 同构
 /// —— `ask_questions` 的 content 是结构化 JSON、`ack_questions` 是平铺对账
-/// 文本、`default` 永远裸文本不解析。change add-handoff-to-implement D1：
-/// `handoff_to_implement` 与 `default` 同口径 —— 平铺 md 裸文本不校验。
+/// 文本、`common` 永远裸文本不解析。change add-handoff-to-implement D1：
+/// `handoff_to_implement` 与 `common` 同口径 —— 平铺 md 裸文本不校验。
+/// change add-common-missive D1：`Default` 更名 `Common`（wire 名 `common`，
+/// 兼容读取旧值 `default`）。
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema,
 )]
 pub enum MissiveType {
     /// 自由文本正文（v1 旧书信与无体裁记录的兜底）。
     #[default]
-    #[serde(rename = "default")]
-    Default,
+    #[serde(rename = "common", alias = "default")]
+    Common,
     /// 结构化问题（content = `{context?, questions[]}` JSON 对象）。
     #[serde(rename = "ask_questions")]
     AskQuestions,
     /// 平铺对账正文（回答记录，content 不含 context）。
     #[serde(rename = "ack_questions")]
     AckQuestions,
-    /// 工作交接正文（平铺 md 裸文本，与 `default` 同解析口径；
+    /// 工作交接正文（平铺 md 裸文本，与 `common` 同解析口径；
     /// change add-handoff-to-implement D1）。
     #[serde(rename = "handoff_to_implement")]
     HandoffToImplement,
@@ -205,7 +230,7 @@ pub enum MissiveType {
 impl fmt::Display for MissiveType {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            MissiveType::Default => "default",
+            MissiveType::Common => "common",
             MissiveType::AskQuestions => "ask_questions",
             MissiveType::AckQuestions => "ack_questions",
             MissiveType::HandoffToImplement => "handoff_to_implement",
@@ -239,7 +264,7 @@ pub struct CreateReq {
     pub title: String,
     /// 正文。
     pub content: String,
-    /// 体裁（wire 名 `type`；缺省 = `default`，兼容旧调用方）。
+    /// 体裁（wire 名 `type`；缺省 = `common`，兼容旧调用方）。
     #[serde(rename = "type", default)]
     pub missive_type: MissiveType,
     /// 发起方。
@@ -374,7 +399,7 @@ pub struct MissiveInfo {
     pub title: String,
     /// 正文。
     pub content: String,
-    /// 体裁（旧数据 = `default`）。
+    /// 体裁（旧数据 = `common`）。
     pub missive_type: MissiveType,
     /// 发起方。
     pub from: Actor,
@@ -399,7 +424,8 @@ pub struct MissiveInfo {
     /// 行右键菜单动作描述符（spec: menu items come from the descriptors
     /// the service attached to that row in the published view）——
     /// 随快照下传，菜单构建零往返；按行构造（[`missive_actions`]）：
-    /// 恒含 `打开`，`handoff_to_implement` 且 `new` 的行另含 `转发`。
+    /// 恒含 `打开`，`handoff_to_implement` / `common` 且 `new` 的行另含
+    /// `转发`，`common` 且 `new` 的行再含 `完成`。
     pub actions: Arc<[ActionDesc]>,
 }
 
@@ -561,7 +587,7 @@ mod tests {
     /// CreateReq 的体裁 wire 名 = `type`（serde rename），且旧调用方载荷
     /// （无 type / 会话对）仍可解析为缺省值。
     #[test]
-    fn create_req_type_wire_name_and_legacy_default() {
+    fn create_req_type_wire_name_and_legacy_common() {
         let req = CreateReq {
             title: "t".into(),
             content: "c".into(),
@@ -594,14 +620,14 @@ mod tests {
                 .is_some_and(|p| p.get("type").is_some()),
             "schema 属性含 type"
         );
-        // 旧调用方载荷：无 type / 会话对 → 缺省 default + None。
+        // 旧调用方载荷：无 type / 会话对 → 缺省 common + None。
         let legacy_value = serde_json::json!({
             "title": "t", "content": "c",
             "from": {"type": "agent", "id": "a"},
             "to": {"type": "user", "id": "u"}
         });
         let legacy: CreateReq = serde_json::from_value(legacy_value).expect("legacy parses");
-        assert_eq!(legacy.missive_type, MissiveType::Default);
+        assert_eq!(legacy.missive_type, MissiveType::Common);
         assert_eq!(legacy.from_session, None);
         assert_eq!(legacy.to_session, None);
     }
@@ -628,23 +654,23 @@ mod tests {
 
     /// change add-handoff-to-implement 1.1（spec: Missive record shape）：
     /// 体裁 wire 名 `handoff_to_implement` round-trip；旧数据（无 type）
-    /// 缺省 `default` 不受影响。
+    /// 缺省 `common` 不受影响。
     #[test]
-    fn handoff_type_round_trips_and_legacy_stays_default() {
+    fn handoff_type_round_trips_and_legacy_stays_common() {
         let value = serde_json::to_value(MissiveType::HandoffToImplement).expect("serialize");
         assert_eq!(value, serde_json::json!("handoff_to_implement"));
         let back: MissiveType =
             serde_json::from_value(serde_json::json!("handoff_to_implement")).expect("parse");
         assert_eq!(back, MissiveType::HandoffToImplement);
         assert_eq!(back.to_string(), "handoff_to_implement");
-        // 旧调用方载荷无 type → 缺省 default（既有语义不破）。
+        // 旧调用方载荷无 type → 缺省 common（既有语义不破）。
         let legacy: CreateReq = serde_json::from_value(serde_json::json!({
             "title": "t", "content": "c",
             "from": {"type": "agent", "id": "a"},
             "to": {"type": "user", "id": "u"}
         }))
         .expect("legacy parses");
-        assert_eq!(legacy.missive_type, MissiveType::Default);
+        assert_eq!(legacy.missive_type, MissiveType::Common);
         // schemars 规格同样携带新词（debug 视图/工具共享这份规格）。
         let schema = serde_json::to_value(schemars::schema_for!(CreateReq)).expect("schema json");
         assert!(
@@ -653,45 +679,101 @@ mod tests {
         );
     }
 
-    /// change add-handoff-to-implement 1.2（spec: Published missive rows
-    /// declare an open action）：恒附 `打开`；仅 `handoff_to_implement` 且
-    /// `new` 的行附 `转发`；label 归服务、view-executed、零往返。
+    /// change add-common-missive 1.1（spec: Missive type vocabulary and
+    /// legacy fallback）：体裁 wire 名 `common` round-trip；旧值 `default`
+    /// 兼容读作 `common`。
     #[test]
-    fn forward_descriptor_only_on_new_handoff_rows() {
+    fn common_type_round_trips_and_accepts_legacy_default() {
+        let value = serde_json::to_value(MissiveType::Common).expect("serialize");
+        assert_eq!(value, serde_json::json!("common"));
+        let back: MissiveType =
+            serde_json::from_value(serde_json::json!("common")).expect("parse");
+        assert_eq!(back, MissiveType::Common);
+        assert_eq!(back.to_string(), "common");
+        let legacy: MissiveType =
+            serde_json::from_value(serde_json::json!("default")).expect("legacy alias parses");
+        assert_eq!(legacy, MissiveType::Common);
+        assert_eq!(MissiveType::default(), MissiveType::Common);
+    }
+
+    /// change add-common-missive 2.1（spec: Published missive rows carry
+    /// action descriptors / Forward and complete descriptors follow type and
+    /// status）：动作描述符全矩阵 —— 每行恒附 `打开`；`new` 的
+    /// `handoff_to_implement` 与 `common` 行附 `转发`；`new` 的 `common`
+    /// 行另附 `完成`；其余行只有 `打开`。label 归服务、view-executed。
+    #[test]
+    fn action_descriptors_follow_type_and_status() {
         let labels = |m: MissiveType, s: Status| -> Vec<String> {
             missive_actions(m, s)
                 .iter()
                 .map(|d| d.label.clone())
                 .collect()
         };
+        // common + new → 打开 / 转发 / 完成
+        assert_eq!(
+            labels(MissiveType::Common, Status::New),
+            vec!["打开", "转发", "完成"],
+            "common-new 行三项"
+        );
+        // handoff + new → 打开 / 转发
         assert_eq!(
             labels(MissiveType::HandoffToImplement, Status::New),
             vec!["打开", "转发"],
             "handoff-new 行两项"
         );
-        for (m, s) in [
-            (MissiveType::HandoffToImplement, Status::Processing),
-            (MissiveType::HandoffToImplement, Status::PhaseDone),
-            (MissiveType::Default, Status::New),
-            (MissiveType::AskQuestions, Status::New),
-            (MissiveType::AckQuestions, Status::New),
+        // 其余一切组合 → 只有 打开
+        for m in [
+            MissiveType::Common,
+            MissiveType::HandoffToImplement,
+            MissiveType::AskQuestions,
+            MissiveType::AckQuestions,
         ] {
-            assert_eq!(labels(m, s), vec!["打开"], "{m} / {s} 只有打开");
+            for s in [Status::Processing, Status::PhaseDone, Status::Done] {
+                assert_eq!(labels(m, s), vec!["打开"], "{m} / {s} 只有打开");
+            }
         }
-        // 描述符语义面：id 稳定、label 归服务、view-executed（激活不发 invoke）。
-        let actions = missive_actions(MissiveType::HandoffToImplement, Status::New);
-        assert_eq!(actions[0].id, ACTION_OPEN);
-        assert_eq!(actions[1].id, ACTION_FORWARD);
-        assert!(actions
-            .iter()
-            .all(|d| d.execution == ExecutedBy::View && d.checked.is_none()));
-        // 非 handoff 行与恒附行共享同一份 Arc（零分配锚）。
+        for m in [MissiveType::AskQuestions, MissiveType::AckQuestions] {
+            assert_eq!(labels(m, Status::New), vec!["打开"], "{m} / new 只有打开");
+        }
+        // 描述符语义面：id 稳定、label 归服务、全部 view-executed（激活不发 invoke）。
+        let common_new = missive_actions(MissiveType::Common, Status::New);
+        assert_eq!(common_new[0].id, ACTION_OPEN);
+        assert_eq!(common_new[1].id, ACTION_FORWARD);
+        assert_eq!(common_new[2].id, ACTION_COMPLETE);
+        for m in [
+            MissiveType::Common,
+            MissiveType::HandoffToImplement,
+            MissiveType::AskQuestions,
+            MissiveType::AckQuestions,
+        ] {
+            for s in [
+                Status::New,
+                Status::Processing,
+                Status::PhaseDone,
+                Status::Done,
+            ] {
+                assert!(
+                    missive_actions(m, s)
+                        .iter()
+                        .all(|d| d.execution == ExecutedBy::View && d.checked.is_none()),
+                    "{m} / {s} 描述符必须 view-executed"
+                );
+            }
+        }
+        // 无附加动作的行共享同一份 Arc（零分配锚）。
         assert!(
             std::ptr::eq(
-                Arc::as_ptr(&missive_actions(MissiveType::Default, Status::New)),
-                Arc::as_ptr(&missive_actions(MissiveType::AskQuestions, Status::Done))
+                Arc::as_ptr(&missive_actions(MissiveType::AskQuestions, Status::New)),
+                Arc::as_ptr(&missive_actions(MissiveType::Common, Status::Processing))
             ),
-            "非 handoff 行共享打开描述符"
+            "无附加动作行共享打开描述符"
+        );
+        assert!(
+            std::ptr::eq(
+                Arc::as_ptr(&missive_actions(MissiveType::Common, Status::New)),
+                Arc::as_ptr(&missive_actions(MissiveType::Common, Status::New))
+            ),
+            "common-new 行共享同一份描述符"
         );
     }
 }

@@ -9,21 +9,14 @@ snapshots, and persistence behind a swappable store abstraction.
 
 ## Requirements
 
-### Requirement: Missive record shape
+### Requirement: Missive record carries its full field set
 
-The service SHALL store each missive as a record carrying a monotonic
-identifier, a title, a content body, a sender, a recipient, a status, a
-type, the solution and project it belongs to, optional source and target
-session identifiers, an optional predecessor identifier, and
-creation/update timestamps. Sender and recipient SHALL each carry a type
-(`agent` or `user`) and an identifier string the service treats as opaque.
-The solution and project SHALL be recorded but SHALL NOT influence which
-missives any view shows. The type SHALL be one of `ask_questions`,
-`ack_questions`, `handoff_to_implement`, or `default`; a record without a
-type (older data) SHALL be treated as `default`. The session identifiers
-SHALL be recorded but SHALL NOT influence validation or routing. The
-content body SHALL be raw text for `default` and `handoff_to_implement`
-records and a structured JSON payload for typed records.
+Each missive record SHALL carry a monotonic id, title, content, sender,
+recipient, status, type, solution, project, optional source/target session
+ids, optional predecessor id, and timestamps. Sender and recipient SHALL be
+a type (`agent` or `user`) plus an opaque id string. Solution, project, and
+session ids SHALL be recorded without influencing validation, routing, or
+view selection.
 
 #### Scenario: Created missive round-trips all fields
 
@@ -39,22 +32,36 @@ records and a structured JSON payload for typed records.
 - **THEN** both are stored verbatim without parsing or validation of the id
   content
 
+#### Scenario: Session identifiers do not influence views
+
+- **WHEN** missives carry different source session identifiers
+- **THEN** every view still shows exactly the missives its workspace and
+  status rules define, unchanged by the session identifiers
+
+### Requirement: Missive type vocabulary and legacy fallback
+
+The type SHALL be one of `ask_questions`, `ack_questions`,
+`handoff_to_implement`, or `common`. A record without a type (older data) or
+carrying any unrecognized legacy type string SHALL be read as `common`. The
+content body SHALL be raw text for `common` and `handoff_to_implement`
+records and a structured JSON payload for typed records.
+
 #### Scenario: Type and session identifiers round-trip
 
 - **WHEN** a missive is created with type `ask_questions` and both session
   identifiers set, and is then read back
 - **THEN** the type and both session identifiers are present unchanged
 
-#### Scenario: Older records without a type are treated as default
+#### Scenario: Older records without a type are treated as common
 
 - **WHEN** a record stored before the type field existed is read
-- **THEN** it is reported with type `default` and its content is raw text
+- **THEN** it is reported with type `common` and its content is raw text
 
-#### Scenario: Session identifiers do not influence views
+#### Scenario: Unrecognized legacy type strings are treated as common
 
-- **WHEN** missives carry different source session identifiers
-- **THEN** every view still shows exactly the missives its workspace and
-  status rules define, unchanged by the session identifiers
+- **WHEN** a stored record carries a type string the service does not
+  recognize, or the legacy string `default`
+- **THEN** it is reported with type `common` and its content is raw text
 
 #### Scenario: A handoff record round-trips its type and raw content
 
@@ -239,28 +246,12 @@ side. A chain read SHALL NOT publish any view update.
   `PhaseDone` and `Done`
 - **THEN** the reply carries all three members with their current statuses
 
-### Requirement: Chain reads fail explicitly for unknown or unbound targets
-
-A chain read naming an id the service does not hold, or arriving while no
-workspace is bound, SHALL reply an explicit error naming the reason. No
-partial chain SHALL be replied on failure.
-
-#### Scenario: Unknown id is an explicit error
-
-- **WHEN** a chain read names an id that does not exist
-- **THEN** the reply is an explicit error naming the id and no chain
-
-#### Scenario: Unbound workspace is an explicit error
-
-- **WHEN** a chain read arrives while no workspace is bound
-- **THEN** the reply is an explicit error and no chain
-
-### Requirement: Content validates against its type
+### Requirement: Content is validated against its type
 
 The service SHALL validate a typed record's content against its type's
 schema whenever content is written (creation or content update) and SHALL
 reject content that does not match with an explicit error, storing
-nothing. `default` and `handoff_to_implement` records carry raw text and
+nothing. `common` and `handoff_to_implement` records carry raw text and
 SHALL NOT be schema-checked.
 
 #### Scenario: A well-formed questions payload is accepted
@@ -283,9 +274,9 @@ SHALL NOT be schema-checked.
 - **THEN** the update fails with an explicit error and the record is
   unchanged
 
-#### Scenario: Default content is stored verbatim
+#### Scenario: Common content is stored verbatim
 
-- **WHEN** a missive is created with type `default` and arbitrary text
+- **WHEN** a missive is created with type `common` and arbitrary text
 - **THEN** the text is stored verbatim with no schema check
 
 #### Scenario: Handoff content is stored verbatim
@@ -294,16 +285,30 @@ SHALL NOT be schema-checked.
   arbitrary markdown text
 - **THEN** the text is stored verbatim with no schema check
 
-### Requirement: Published missive rows declare an open action
+### Requirement: Chain reads fail explicitly for unknown or unbound targets
 
-The service SHALL attach to every missive row it publishes an action
-descriptor offering `打开`, marked as executed by the view, with the
-display label owned by the service. A row whose type is
-`handoff_to_implement` and whose status is `new` SHALL carry one additional
-action descriptor offering `转发`, likewise view-executed and label-owned;
-no other row carries it. The descriptors SHALL ride the published snapshot
-the view already reads, so building a row's menu requires no round trip to
-the service. Activating a descriptor SHALL send the service no invoke
+A chain read naming an id the service does not hold, or arriving while no
+workspace is bound, SHALL reply an explicit error naming the reason. No
+partial chain SHALL be replied on failure.
+
+#### Scenario: Unknown id is an explicit error
+
+- **WHEN** a chain read names an id that does not exist
+- **THEN** the reply is an explicit error naming the id and no chain
+
+#### Scenario: Unbound workspace is an explicit error
+
+- **WHEN** a chain read arrives while no workspace is bound
+- **THEN** the reply is an explicit error and no chain
+
+### Requirement: Published missive rows carry action descriptors
+
+The service SHALL attach to every published missive row an action
+descriptor offering `打开`. A `new` row of type `handoff_to_implement` or
+`common` SHALL also carry `转发`; a `new` `common` row SHALL also carry
+`完成`. Every descriptor SHALL be view-executed with its label owned by the
+service. Descriptors SHALL ride the published snapshot so building a menu
+needs no round trip, and activating one SHALL send the service no invoke
 message.
 
 #### Scenario: Every published row carries the descriptor
@@ -313,12 +318,13 @@ message.
 - **THEN** each row in both sides carries an action descriptor labelled
   `打开` and declared as view-executed
 
-#### Scenario: Only new handoff rows carry the forward descriptor
+#### Scenario: Forward and complete descriptors follow type and status
 
-- **WHEN** the service publishes a snapshot containing a
-  `handoff_to_implement` row in `new` and rows of other types or statuses
-- **THEN** only the `handoff_to_implement` row in `new` carries the `转发`
-  descriptor, and the other rows carry only `打开`
+- **WHEN** the service publishes a snapshot containing new and finished
+  rows of type `common`, `handoff_to_implement`, and other types
+- **THEN** only rows in `new` status of type `handoff_to_implement` or
+  `common` carry `转发`, and only `new` `common` rows carry `完成`, while
+  every other row carries only `打开`
 
 #### Scenario: Menu builds from the snapshot without a round trip
 

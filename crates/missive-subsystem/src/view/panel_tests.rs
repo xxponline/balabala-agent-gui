@@ -26,6 +26,8 @@ struct FakeHost {
     /// 转发请求记录（change `iterate-handoff-forward-dialog` D5：只发
     /// `missive_id`，弹框/选择/投递全在书信域）。
     forwards: Mutex<Vec<i64>>,
+    /// 完成请求记录（change add-common-missive 2.3：只发 `missive_id`）。
+    completes: Mutex<Vec<i64>>,
 }
 
 impl FakeHost {
@@ -36,6 +38,7 @@ impl FakeHost {
             closed: Mutex::new(0),
             opens: Mutex::new(Vec::new()),
             forwards: Mutex::new(Vec::new()),
+            completes: Mutex::new(Vec::new()),
         }
     }
 
@@ -46,6 +49,11 @@ impl FakeHost {
     /// 收到的转发请求（missive_id 序列）。
     fn forwards(&self) -> Vec<i64> {
         lock(&self.forwards).clone()
+    }
+
+    /// 收到的完成请求（missive_id 序列）。
+    fn completes(&self) -> Vec<i64> {
+        lock(&self.completes).clone()
     }
 }
 
@@ -72,6 +80,11 @@ impl MissiveHost for FakeHost {
     fn request_forward(&self, missive_id: i64, _cx: &mut App) {
         lock(&self.forwards).push(missive_id);
     }
+
+    /// 完成请求：只记账（视图不自行改状态，随快照回来）。
+    fn request_complete(&self, missive_id: i64, _cx: &mut App) {
+        lock(&self.completes).push(missive_id);
+    }
 }
 
 /// `handoff_to_implement` 行（带 project —— 候选查询的入参来源）。
@@ -79,18 +92,19 @@ fn handoff(id: i64, title: &str, status: Status) -> MissiveInfo {
     MissiveInfo {
         missive_type: MissiveType::HandoffToImplement,
         project: Some("project:///p".into()),
-        // 描述符按行构造：base helper 用的是 default 体裁，这里重算。
+        // 描述符按行构造：base helper 用的是 common 体裁，这里重算。
         actions: missive_actions(MissiveType::HandoffToImplement, status),
         ..missive(id, title, status)
     }
 }
 
+/// 普通（无附加动作）行：`ask_questions` 体裁只有 `打开`。
 fn missive(id: i64, title: &str, status: Status) -> MissiveInfo {
     MissiveInfo {
         id,
         title: title.into(),
         content: "body".into(),
-        missive_type: Default::default(),
+        missive_type: MissiveType::AskQuestions,
         from_session: None,
         to_session: None,
         from: Actor {
@@ -107,7 +121,16 @@ fn missive(id: i64, title: &str, status: Status) -> MissiveInfo {
         prev: None,
         created_at: 1,
         updated_at: 1,
-        actions: missive_actions(Default::default(), status),
+        actions: missive_actions(MissiveType::AskQuestions, status),
+    }
+}
+
+/// `common` 行（描述符按行构造：new 带 `转发` + `完成`）。
+fn common(id: i64, title: &str, status: Status) -> MissiveInfo {
+    MissiveInfo {
+        missive_type: MissiveType::Common,
+        actions: missive_actions(MissiveType::Common, status),
+        ..missive(id, title, status)
     }
 }
 
@@ -641,4 +664,94 @@ fn forward_request_stays_retryable_while_row_is_new(cx: &mut TestAppContext) {
         texts.iter().any(|t| t == "new"),
         "行仍显示 new: {texts:?}"
     );
+}
+
+// ---- change add-common-missive task 2.3 ----
+
+/// change add-common-missive 2.3（spec: A new common missive can be completed
+/// directly / Other rows carry no completion action）：菜单项与描述符同构 ——
+/// common-new 行三项（打开/转发/完成），common-processing 与其它体裁只有
+/// 打开；激活 `完成` 只调 request_complete 缝，不改行、不发转发。
+#[gpui_kit::test]
+fn new_common_row_menu_offers_forward_and_complete(cx: &mut TestAppContext) {
+    use gpui_kit::Role;
+    use gpui_kit::test::{TestQueryExt, TestWindowExt};
+
+    let (handle, _panel, host) = open_panel(cx, true);
+    host.set(MissiveSnapshot {
+        missives: vec![
+            common(1, "普通新信", Status::New),
+            common(2, "处理中信", Status::Processing),
+            missive(3, "结构化问题", Status::New),
+        ],
+        finished: Vec::new(),
+        generation: 1,
+    });
+
+    let open_menu = |cx: &mut TestAppContext, row: String| -> Vec<String> {
+        cx.update_window(handle, |_, window, cx| window.right_click(row, cx))
+            .expect("right click row");
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window
+                .find_all_by_role(Role::MenuItem)
+                .iter()
+                .map(|item| item.label().unwrap_or_default().to_string())
+                .collect()
+        })
+        .expect("menu labels")
+    };
+    let click_menu_item = |cx: &mut TestAppContext, label: &str| {
+        let item_id = cx
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                let items = window.find_all_by_role(Role::MenuItem);
+                items
+                    .iter()
+                    .find(|item| item.label() == Some(label))
+                    .unwrap_or_else(|| panic!("菜单缺 {label}: {items:?}"))
+                    .path()
+                    .last()
+                    .expect("菜单项路径")
+                    .clone()
+            })
+            .expect("find menu item");
+        cx.update_window(handle, |_, window, cx| {
+            let mut menu = window.within("popup-menu");
+            menu.click(item_id, cx);
+        })
+        .expect("click menu item");
+        cx.run_until_parked();
+    };
+
+    assert_eq!(
+        open_menu(cx, "missive-row-1".to_string()),
+        vec!["打开", "转发", "完成"],
+        "common-new 行三项"
+    );
+
+    // 激活 `完成` → 只一次完成请求；行状态等快照（仍 new）。
+    click_menu_item(cx, "完成");
+    assert_eq!(host.completes(), vec![1], "恰一次完成请求");
+    assert!(host.forwards().is_empty(), "完成不触发转发");
+    assert!(lock(&host.opens).is_empty(), "完成不触发开签");
+    let texts = render_texts(handle, cx);
+    assert!(
+        texts.iter().any(|t| t == "new"),
+        "行状态不本地改写，仍随快照显示 new: {texts:?}"
+    );
+
+    // 激活 `转发` 仍走既有转发缝。
+    assert_eq!(
+        open_menu(cx, "missive-row-1".to_string()),
+        vec!["打开", "转发", "完成"]
+    );
+    click_menu_item(cx, "转发");
+    assert_eq!(host.forwards(), vec![1], "转发缝照常");
+
+    // common-processing 行与其它体裁行没有 `完成`。
+    assert_eq!(open_menu(cx, "missive-row-2".to_string()), vec!["打开"]);
+    assert_eq!(open_menu(cx, "missive-row-3".to_string()), vec!["打开"]);
+    assert_eq!(host.completes(), vec![1], "无完成入口 ⇒ 零额外完成请求");
 }

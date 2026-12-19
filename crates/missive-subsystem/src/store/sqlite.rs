@@ -340,7 +340,7 @@ fn actor_kind_from_db(text: &str) -> rusqlite::Result<ActorType> {
 
 fn type_to_db(missive_type: MissiveType) -> &'static str {
     match missive_type {
-        MissiveType::Default => "default",
+        MissiveType::Common => "common",
         MissiveType::AskQuestions => "ask_questions",
         MissiveType::AckQuestions => "ack_questions",
         MissiveType::HandoffToImplement => "handoff_to_implement",
@@ -349,13 +349,17 @@ fn type_to_db(missive_type: MissiveType) -> &'static str {
 
 fn type_from_db(text: &str) -> rusqlite::Result<MissiveType> {
     match text {
-        "default" => Ok(MissiveType::Default),
+        "common" | "default" => Ok(MissiveType::Common),
         "ask_questions" => Ok(MissiveType::AskQuestions),
         "ack_questions" => Ok(MissiveType::AckQuestions),
         "handoff_to_implement" => Ok(MissiveType::HandoffToImplement),
-        other => Err(rusqlite::Error::InvalidParameterName(format!(
-            "unknown missive type: {other}"
-        ))),
+        other => {
+            // change add-common-missive D1 / spec: Unrecognized legacy type
+            // strings are treated as common —— 未识别的旧值读作 common，
+            // 留一条 warn 便于排查，不报错。
+            log::warn!("unrecognized stored missive type {other:?}; reading as common");
+            Ok(MissiveType::Common)
+        }
     }
 }
 
@@ -383,7 +387,7 @@ mod tests {
         NewMissive {
             title: title.to_string(),
             content: format!("content of {title}"),
-            missive_type: MissiveType::Default,
+            missive_type: MissiveType::Common,
             from: actor(ActorType::Agent, "agent-7"),
             to: actor(ActorType::User, "opaque / id"),
             from_session: Some("project:///tmp/p\x1fsession".into()),
@@ -463,6 +467,58 @@ mod tests {
         assert_eq!(row.missive_type, MissiveType::HandoffToImplement);
         assert_eq!(row.content, md);
         assert_eq!(row.status, Status::New);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// change add-common-missive 1.3（spec: Missive type vocabulary and
+    /// legacy fallback）：库里旧值 `default` 与未识别串都读作 `common`；
+    /// 新写入落 `common`。
+    #[test]
+    fn legacy_and_unknown_types_read_as_common() {
+        let path = temp_db("legacy-type");
+        {
+            let mut store = SqliteStore::open(&path).expect("open");
+            let created = store.create(new_missive("fresh", None)).expect("create");
+            assert_eq!(created.missive_type, MissiveType::Common);
+        }
+        {
+            let conn = Connection::open(&path).expect("raw open");
+            let stored: String = conn
+                .query_row(
+                    "SELECT type FROM missives WHERE title = 'fresh'",
+                    [],
+                    |r| r.get(0),
+                )
+                .expect("select type");
+            assert_eq!(stored, "common", "new writes emit common");
+            conn.execute(
+                "INSERT INTO missives (title, content, type, from_kind, from_id, to_kind, to_id, \
+                 status, created_at, updated_at) \
+                 VALUES ('legacy-default', 'b', 'default', 'agent', 'a', 'user', 'u', 'new', 1, 1)",
+                [],
+            )
+            .expect("seed default");
+            conn.execute(
+                "INSERT INTO missives (title, content, type, from_kind, from_id, to_kind, to_id, \
+                 status, created_at, updated_at) \
+                 VALUES ('legacy-weird', 'b', 'something_old', 'agent', 'a', 'user', 'u', 'new', 1, 1)",
+                [],
+            )
+            .expect("seed unknown");
+        }
+        let mut store = SqliteStore::open(&path).expect("reopen");
+        let rows = store.list_active().expect("list");
+        let legacy = rows
+            .iter()
+            .find(|m| m.title == "legacy-default")
+            .expect("legacy row");
+        assert_eq!(legacy.missive_type, MissiveType::Common);
+        assert_eq!(legacy.content, "b", "raw text intact");
+        let weird = rows
+            .iter()
+            .find(|m| m.title == "legacy-weird")
+            .expect("unknown row");
+        assert_eq!(weird.missive_type, MissiveType::Common);
         let _ = std::fs::remove_file(&path);
     }
 
@@ -577,7 +633,7 @@ mod tests {
     /// add-structured-ask-questions 1.1: v1 老库补列 —— 老行读作
     /// `default`、会话对为 None，且重开迁移幂等。
     #[test]
-    fn v1_database_gains_columns_and_reads_default_type() {
+    fn v1_database_gains_columns_and_reads_common_type() {
         let path = temp_db("migrate");
         {
             let conn = Connection::open(&path).expect("create v1 db");
@@ -598,8 +654,8 @@ mod tests {
         let legacy = &rows[0];
         assert_eq!(
             legacy.missive_type,
-            MissiveType::Default,
-            "old rows fall back to default"
+            MissiveType::Common,
+            "old rows fall back to common"
         );
         assert_eq!(legacy.from_session, None);
         assert_eq!(legacy.to_session, None);

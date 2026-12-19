@@ -130,7 +130,7 @@ fn bridge_reaches_child_argv_and_env_and_drop_stops_listener() {
     assert!(!lines.contains(&"--no-approve"));
     assert_eq!(
         arg_value(&lines, "--tools"),
-        Some("read,bash,edit,write,ask_user,handoff_to_implement"),
+        Some("read,bash,edit,write,ask_user,handoff_to_implement,common_missive"),
         "允许列表含内置与注入工具: {argv}"
     );
     assert!(!lines.contains(&"--no-builtin-tools"));
@@ -260,7 +260,8 @@ fn tool_switches_build_allowlist_or_no_builtin_tools() {
     let _ = fs::remove_dir_all(&cwd);
 }
 
-/// task 3.3: 注入工具清单按模板开关过滤（禁用的 ask_user/handoff 从 manifest 剔除）。
+/// task 3.3 / change add-common-missive 3.1: 注入工具清单按模板开关过滤
+/// （禁用的 ask_user / handoff / common_missive 从 manifest 剔除）。
 #[test]
 fn injected_manifest_filters_disabled_tools() {
     let specs = || {
@@ -281,6 +282,14 @@ fn injected_manifest_filters_disabled_tools() {
                 prompt_snippet: None,
                 prompt_guidelines: None,
             },
+            ToolSpec {
+                name: "common_missive".to_string(),
+                label: None,
+                description: "common".to_string(),
+                parameters: serde_json::json!({}),
+                prompt_snippet: None,
+                prompt_guidelines: None,
+            },
         ]
     };
     let names = |recipe: &LaunchRecipe| -> Vec<String> {
@@ -290,20 +299,31 @@ fn injected_manifest_filters_disabled_tools() {
             .collect()
     };
 
-    // 两个都开
+    // 三个都开（Default 配方）
     let default = default_template().recipe();
-    assert_eq!(names(&default), vec!["ask_user", "handoff_to_implement"]);
+    assert_eq!(
+        names(&default),
+        vec!["ask_user", "handoff_to_implement", "common_missive"]
+    );
     // 仅 ask_user
     let mut r = default.clone();
     r.tools.handoff_to_implement = false;
+    r.tools.common_missive = false;
     assert_eq!(names(&r), vec!["ask_user"]);
     // 仅 handoff
     let mut r = default.clone();
     r.tools.ask_user = false;
+    r.tools.common_missive = false;
     assert_eq!(names(&r), vec!["handoff_to_implement"]);
+    // 仅 common_missive
+    let mut r = default.clone();
+    r.tools.ask_user = false;
+    r.tools.handoff_to_implement = false;
+    assert_eq!(names(&r), vec!["common_missive"]);
     // 全关
     let mut r = default.clone();
     r.tools.ask_user = false;
     r.tools.handoff_to_implement = false;
+    r.tools.common_missive = false;
     assert!(names(&r).is_empty());
 }

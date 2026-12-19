@@ -793,14 +793,14 @@ fn typed_chain_with_port(
     (detail, ws, ids)
 }
 
-/// add-structured-ask-questions 3.1: 按体裁分派渲染分支 —— default 成员
-/// 落 default 分支、合法 ask 成员落 ask 分支并渲染结构（spec: Chain
-/// members render by a per-type branch）。
+/// add-structured-ask-questions 3.1 / add-common-missive 1.4: 按体裁分派
+/// 渲染分支 —— common 成员落 common 分支、合法 ask 成员落 ask 分支并渲染
+/// 结构（spec: Chain members render through type-specific branches）。
 #[gpui_kit::test]
 fn chain_members_render_by_type_branch(cx: &mut TestAppContext) {
     let ask_content = r#"{"context":"共享背景","questions":[{"index":"1","title":"选哪个方案？","content":"正文 A"}]}"#;
     let (detail, _ws, ids) = typed_chain(&[
-        ("老问题", MissiveType::Default, "老问题 content"),
+        ("老问题", MissiveType::Common, "老问题 content"),
         ("新问题", MissiveType::AskQuestions, ask_content),
     ]);
     let anchor = ids[1];
@@ -817,8 +817,8 @@ fn chain_members_render_by_type_branch(cx: &mut TestAppContext) {
             .expect("read window")
     };
     assert!(
-        found(cx, format!("missive-default-{}", ids[0])),
-        "default 成员落 default 分支"
+        found(cx, format!("missive-common-{}", ids[0])),
+        "common 成员落 common 分支"
     );
     assert!(
         found(cx, format!("missive-ask-{}", ids[1])),
@@ -832,13 +832,13 @@ fn chain_members_render_by_type_branch(cx: &mut TestAppContext) {
     }
     assert!(
         texts.iter().any(|x| x.contains("老问题 content")),
-        "default 正文按 md 在场: {texts:?}"
+        "common 正文按 md 在场: {texts:?}"
     );
 }
 
 /// change add-handoff-to-implement 6.1（spec: An unanswered handoff gets no
-/// answer box / body falls to the default branch）：new handoff 链**无回答
-/// 面**（无底部答案框、无表单），正文照常按 `default` 分支渲染。
+/// answer box / body falls to the common branch）：new handoff 链**无回答
+/// 面**（无底部答案框、无表单），正文照常按 `common` 分支渲染。
 #[gpui_kit::test]
 fn unanswered_handoff_renders_body_without_an_answer_surface(cx: &mut TestAppContext) {
     let md = "# 交接任务\n\n- [ ] 第一步\n正文原样";
@@ -862,7 +862,7 @@ fn unanswered_handoff_renders_body_without_an_answer_surface(cx: &mut TestAppCon
         .update_window(handle, |_, window, _| {
             (
                 window
-                    .try_find(format!("missive-default-{anchor}"))
+                    .try_find(format!("missive-common-{anchor}"))
                     .is_some(),
                 window.try_find("answer-box").is_some(),
                 window
@@ -871,7 +871,7 @@ fn unanswered_handoff_renders_body_without_an_answer_surface(cx: &mut TestAppCon
             )
         })
         .expect("read window");
-    assert!(in_default, "正文落 default 渲染分支");
+    assert!(in_default, "正文落 common 渲染分支");
     assert!(!has_answer_box, "handoff 待答无底部答案框");
     assert!(!has_form, "handoff 待答无表单");
     assert!(
@@ -880,10 +880,11 @@ fn unanswered_handoff_renders_body_without_an_answer_surface(cx: &mut TestAppCon
     );
 }
 
-/// add-structured-ask-questions 3.1: 解析失败的 ask 成员落 default 兜底
-/// （spec: Unparsable typed content falls back to the default branch）。
+/// add-structured-ask-questions 3.1 / add-common-missive 1.4: 解析失败的
+/// ask 成员落 common 兜底（spec: Unparsable typed content falls back to the
+/// common branch）。
 #[gpui_kit::test]
-fn unparsable_ask_content_falls_back_to_default_branch(cx: &mut TestAppContext) {
+fn unparsable_ask_content_falls_back_to_common_branch(cx: &mut TestAppContext) {
     // 服务创建面已按体裁校验（1.4）—— 坏载荷直插模拟存量/外部写入行。
     let (detail, ws, _ids) = typed_chain(&[]);
     let anchor = insert_raw_missive(
@@ -907,13 +908,13 @@ fn unparsable_ask_content_falls_back_to_default_branch(cx: &mut TestAppContext) 
                     .try_find(format!("missive-ask-{}", anchor))
                     .is_some(),
                 window
-                    .try_find(format!("missive-default-{}", anchor))
+                    .try_find(format!("missive-common-{}", anchor))
                     .is_some(),
             )
         })
         .expect("read window");
     assert!(!in_ask, "不合 schema 不落 ask 分支");
-    assert!(in_default, "落 default 兜底");
+    assert!(in_default, "落 common 兜底");
     assert!(
         texts.iter().any(|x| x.contains("不是数组")),
         "兜底面渲染原始 content: {texts:?}"
@@ -925,9 +926,9 @@ fn unparsable_ask_content_falls_back_to_default_branch(cx: &mut TestAppContext) 
 #[gpui_kit::test]
 fn chain_members_are_visually_divided(cx: &mut TestAppContext) {
     let (detail, _ws, ids) = typed_chain(&[
-        ("甲", MissiveType::Default, "甲 content"),
-        ("乙", MissiveType::Default, "乙 content"),
-        ("丙", MissiveType::Default, "丙 content"),
+        ("甲", MissiveType::Common, "甲 content"),
+        ("乙", MissiveType::Common, "乙 content"),
+        ("丙", MissiveType::Common, "丙 content"),
     ]);
     let anchor = ids[0];
     let (handle, view) = open_chain_panel(cx, anchor, detail.clone());
@@ -1354,12 +1355,12 @@ fn inside(pane: Bounds<Pixels>, b: Bounds<Pixels>) -> bool {
 /// （spec: Chain content beyond the pane height is scrollable）。
 #[gpui_kit::test]
 fn chain_body_scrolls_to_tail(cx: &mut TestAppContext) {
-    // 八个 default 成员撑高链体（600px pane 装不下）+ 链尾回答框。
+    // 八个 common 成员撑高链体（600px pane 装不下）+ 链尾回答框。
     let owned: Vec<(String, MissiveType, String)> = (0..8)
         .map(|i| {
             (
                 format!("滚动成员 {i}"),
-                MissiveType::Default,
+                MissiveType::Common,
                 format!("滚动成员 {i} 的正文：一段用于撑高链体的示例文本，用来钉滚动位移。"),
             )
         })

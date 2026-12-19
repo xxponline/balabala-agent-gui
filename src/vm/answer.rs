@@ -183,7 +183,7 @@ pub async fn record_answer(
         title: format!("Re: {}", q.title),
         content: text.to_string(),
         // 答案体裁由问题派生（spec: type mirroring）：ask_questions → 对账
-        // 平铺文本；default → 原文照存。会话对：操作者不是会话，接收方 =
+        // 平铺文本；common → 原文照存。会话对：操作者不是会话，接收方 =
         // 提问会话（复合身份，仅记录）。
         missive_type: match q.missive_type {
             MissiveType::AskQuestions => MissiveType::AckQuestions,
@@ -652,8 +652,8 @@ mod tests {
         assert_eq!(a_rec.content, "答：用 A");
         assert_eq!(
             a_rec.missive_type,
-            MissiveType::Default,
-            "default 问题 → default 答案（原文照存）"
+            MissiveType::Common,
+            "common 问题 → common 答案（原文照存）"
         );
         assert_eq!(a_rec.from.kind, ActorType::User);
         assert_eq!(a_rec.from.id, OPERATOR_ID);
