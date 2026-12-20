@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use crate::contract::{
     Actor, ActorType, CompleteReq, CreateReq, GetChain, GetState, MissiveSnapshot,
-    MissivesChanged, OpCall, OpError, PushPort, SetWorkspaceReq, Status, VmHandle, WatchReq,
+    MissivesChanged, OpCall, OpError, MissiveEvents, SetWorkspaceReq, Status, WatchReq,
 };
 use crate::ops::ParsedRequest;
 use crate::service::{Fill, Gate, MissiveService, SERVICE_MAILBOX_BOUND};
@@ -25,8 +25,8 @@ use app_core::kameo::mailbox;
 /// 捕获型推口（同步断言面）。
 struct Probe(Mutex<Vec<MissivesChanged>>);
 
-impl PushPort for Probe {
-    fn push(&self, event: MissivesChanged) {
+impl MissiveEvents for Probe {
+    fn push_missives(&self, event: MissivesChanged) {
         self.0.lock().expect("probe poisoned").push(event);
     }
 }
@@ -227,7 +227,7 @@ async fn watch_op_push_end_to_end() {
     let me = spawn_with(Box::new(SqliteStore::open_in_memory().expect("memory db")));
     let p = probe();
     me.tell(WatchReq {
-        vm: VmHandle(p.clone()),
+        vm: p.clone(),
     })
     .try_send()
     .expect("握手必达");
@@ -286,7 +286,7 @@ async fn workspace_bind_offload_lands() {
     let me = spawn_with(Box::new(SqliteStore::open_in_memory().expect("memory db")));
     let p = probe();
     me.tell(WatchReq {
-        vm: VmHandle(p.clone()),
+        vm: p.clone(),
     })
     .try_send()
     .expect("握手必达");
@@ -350,7 +350,7 @@ async fn chain_read_replies_whole_chain_in_order() {
     let me = spawn_with(Box::new(SqliteStore::open_in_memory().expect("memory db")));
     let p = probe();
     me.tell(WatchReq {
-        vm: VmHandle(p.clone()),
+        vm: p.clone(),
     })
     .try_send()
     .expect("握手必达");

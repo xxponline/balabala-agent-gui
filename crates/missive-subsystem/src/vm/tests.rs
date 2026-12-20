@@ -3,7 +3,7 @@
 //! a window）。服务侧裸起真 actor（同 crate `cfg(test)` 缝）。
 
 use super::*;
-use crate::contract::{MissiveSnapshot, PushPort};
+use crate::contract::{MissiveEvents, MissiveSnapshot};
 use crate::service::MissiveService;
 use crate::store::sqlite::SqliteStore;
 use app_core::kameo::actor::PreparedActor;
@@ -209,13 +209,13 @@ async fn version_gates_coalesce_without_loss() {
         generation: 2,
         ..MissiveSnapshot::default()
     });
-    PushPort::push(&dom.vm, snap1);
-    PushPort::push(&dom.vm, snap2);
+    MissiveEvents::push_missives(&crate::vm::VmEvents(dom.vm.clone()), snap1);
+    MissiveEvents::push_missives(&crate::vm::VmEvents(dom.vm.clone()), snap2);
     assert!(wait_until(|| dom.version() >= 2, 5).await, "burst 两版皆发布");
 
     let decided = dom.version();
-    PushPort::push(
-        &dom.vm,
+    MissiveEvents::push_missives(
+        &crate::vm::VmEvents(dom.vm.clone()),
         MissivesChanged(MissiveSnapshot {
             generation: 3,
             ..MissiveSnapshot::default()

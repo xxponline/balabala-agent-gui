@@ -14,6 +14,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::vocab::{ActionDesc, ExecutedBy};
 
+use super::PortFuture;
+
 // ---------- 操作 id（结构化调用面下拉键；原 `missive.*` kind 家族） ----------
 
 /// 创建书信 —— `CreateReq`。
@@ -454,3 +456,48 @@ pub type OpResult = Result<MissiveSnapshot, OpError>;
 /// [`OpError::Store`]）。链读零视图发布。
 pub type ChainResult = Result<Vec<MissiveInfo>, OpError>;
 
+
+// ---------- 强类型操作请求（原 ops::ParsedRequest） ----------
+
+/// 校验通过后的强类型请求（debug 视图/端口据此分发到对应 verb）。
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum ParsedRequest {
+    Create(CreateReq),
+    Update(UpdateReq),
+    Claim(ClaimReq),
+    Complete(CompleteReq),
+    Finalize(FinalizeReq),
+    Delete(DeleteReq),
+}
+
+// ---------- 效果 / 端口 trait ----------
+
+/// missive 域效果（预留统一效果口；当前 missive 无 VmEffect 队列）。
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum Effect {
+    Notice(Option<String>, String),
+}
+
+/// 服务 → VM 的推送口（命名 trait，取代 `PushPort`/`VmHandle`）。
+pub trait MissiveEvents: Send + Sync + 'static {
+    fn push_missives(&self, event: MissivesChanged);
+}
+
+/// Missive 服务端口（请求-响应 `PortFuture` + tell）。
+pub trait MissiveServicePort: Send + Sync + 'static {
+    fn ops(&self, op: ParsedRequest) -> PortFuture<OpResult>;
+    fn get_state(&self) -> PortFuture<Result<MissiveSnapshot, OpError>>;
+    fn get_chain(&self, id: i64) -> PortFuture<ChainResult>;
+    fn set_workspace(&self, workspace_dir: PathBuf) -> bool;
+}
+
+/// Missive VM 端口（tell 命令 + 快照读口）。
+pub trait MissiveVm: Send + Sync + 'static {
+    fn version(&self) -> u64;
+    fn view(&self) -> Option<MissiveSnapshot>;
+    fn debug_result(&self) -> Option<(u64, OpResult)>;
+    fn bind_workspace(&self, workspace_dir: PathBuf) -> bool;
+    fn debug_op(&self, op: ParsedRequest) -> bool;
+    fn begin_forward(&self, missive_id: i64) -> bool;
+    fn complete(&self, missive_id: i64) -> bool;
+}

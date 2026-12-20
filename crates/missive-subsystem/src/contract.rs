@@ -1,75 +1,31 @@
-//! `missive` 域契约（阶段 A：数据词汇已迁 `app_core::contract::missive`；
-//! 本模块保留 kameo 消息/推口适配与既有路径 re-export）。
+//! `missive` 域契约（阶段 A：数据/端口 trait 迁 `app_core::contract::missive`；
+//! 本模块保留 kameo 内部消息/订阅握手与既有路径 re-export）。
 
 use std::sync::Arc;
 
-pub use app_core::contract::missive::{
-    ACTION_COMPLETE, ACTION_FORWARD, ACTION_OPEN, Actor, ActorType, ChainResult, ClaimReq,
-    CompleteReq, CreateReq, DeleteReq, FinalizeReq, KIND_CLAIM, KIND_COMPLETE, KIND_CREATE,
-    KIND_DELETE, KIND_FINALIZE, KIND_UPDATE, MissiveInfo, MissiveSnapshot, MissivesChanged,
-    MissiveType, OpError, OpResult, SetWorkspaceReq, Status, UpdateReq, missive_actions,
-};
+pub use app_core::contract::missive::*;
 
-/// 视图订阅握手（tell；对齐 asset 的单订阅者推口形态）。
+/// 视图订阅握手（tell；单订阅者推口）。
 #[derive(Clone)]
 pub struct WatchReq {
-    /// 订阅者推口（VM actor 句柄包装）。
-    pub vm: VmHandle,
+    pub vm: Arc<dyn MissiveEvents>,
 }
 
-/// 读当前视图（ask，冷启动补读；无载荷）。
+/// 读当前视图（ask）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GetState;
 
-/// 读整条链（ask，链中任意成员 id —— detail-content 链详情签的取链面，
-/// change add-missive-chain-detail design D1）。
-///
-/// 真 ask + `ctx.spawn` 延迟直答：链读要碰存储，handler 立即返回、走链在
-/// `spawn_blocking` 内完成（spec: Message handler never blocks on storage），
-/// 回执随 future 结算直答调用方 —— 调用方自持截止时限（`VM_ASK_TIMEOUT`
-/// 同款，detail-content design D7）。
+/// 读整条链（ask）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GetChain {
-    /// 链中任意成员 id（未知 id → [`OpError::NotFound`]）。
     pub id: i64,
 }
 
-/// 结构化操作调用（tell + **嵌入式回执通道**，clean-batch design D3/D5）：
-/// 存储 offload 期间信箱不阻塞（spec: Message handler never blocks on
-/// storage），结果经 `reply` oneshot 直答调用方（调用方自持截止时限）。
+/// 结构化操作调用（tell + 嵌入式回执通道）。
 pub struct OpCall {
-    /// 已校验的强类型操作（与 debug 视图分发同一词汇）。
-    pub op: crate::ops::ParsedRequest,
-    /// 回执通道（服务落地/拒绝后发送；接收端 drop = 调用方已走，静默弃）。
+    pub op: ParsedRequest,
     pub reply: app_core::tokio::sync::oneshot::Sender<OpResult>,
 }
-
-// ---------- VM 推口（依赖方向钉死：service 不认识 vm） ----------
-
-/// 视图推送口（asset `PushPort` 同款）：服务侧只依赖本 trait，
-/// 不认识 VM actor 类型。
-pub trait PushPort: Send + Sync + 'static {
-    /// 推一帧视图变更（tell 语义，无回执）。
-    fn push(&self, event: MissivesChanged);
-}
-
-/// 订阅者句柄（`WatchReq` 携带；不透明推口）。
-#[derive(Clone)]
-pub struct VmHandle(pub std::sync::Arc<dyn PushPort>);
-
-/// 通用实现：VM actor 侧直接以 `ActorRef<Vm>` 包进来（Vm 实现
-/// `Message<MissivesChanged, Reply = ()>`）。
-impl<Vm> PushPort for app_core::kameo::actor::ActorRef<Vm>
-where
-    Vm: app_core::kameo::Actor + app_core::kameo::message::Message<MissivesChanged, Reply = ()> + Send + Sync + 'static,
-{
-    fn push(&self, event: MissivesChanged) {
-        // fail-fast: try_send 满即弃（快照单调，下一条必达 ⇒ 无旧态残留）
-        let _ = self.tell(event).try_send();
-    }
-}
-
-// ---------- 契约面测试（change add-missive-chain-detail task 1.1） ----------
 
 #[cfg(test)]
 mod tests {

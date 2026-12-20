@@ -52,9 +52,8 @@ use crate::content;
 use crate::contract::{
     ChainResult, ClaimReq, CompleteReq, CreateReq, DeleteReq, FinalizeReq, GetChain, GetState,
     MissiveInfo, MissiveSnapshot, MissivesChanged, OpCall, OpError, OpResult, SetWorkspaceReq,
-    Status, UpdateReq, VmHandle, WatchReq, missive_actions,
+    MissiveEvents, MissiveServicePort, ParsedRequest, Status, UpdateReq, WatchReq, missive_actions,
 };
-use crate::ops::ParsedRequest;
 use crate::store::{
     Missive, MissivePatch, MissiveStore, NewMissive, sqlite::SqliteStore, store_path,
 };
@@ -108,7 +107,7 @@ pub struct MissiveService {
     /// view publishes nothing）。
     last_published: Option<(Vec<MissiveInfo>, Vec<MissiveInfo>)>,
     /// 单订阅者（watch 握手记录的推口，对齐 asset）。
-    subscriber: Option<VmHandle>,
+    subscriber: Option<Arc<dyn MissiveEvents>>,
     /// 工作区代数：切换即 +1，在途结果按它丢弃。
     seq: u64,
     /// 自身强引用（存储结果 fail-fast 回投自己信箱用）。缺位 = 无 runtime
@@ -159,7 +158,7 @@ impl MissiveService {
     /// 测试缝：直注订阅者（跳过握手消息）。
     #[cfg(test)]
     #[allow(dead_code)]
-    pub(crate) fn set_subscriber(&mut self, vm: VmHandle) {
+    pub(crate) fn set_subscriber(&mut self, vm: Arc<dyn MissiveEvents>) {
         self.subscriber = Some(vm);
     }
 
@@ -182,7 +181,7 @@ impl MissiveService {
     /// 视图变更事件（推订阅者；事件自带快照；无订阅者不发）。
     fn emit(&self) {
         let Some(sub) = &self.subscriber else { return };
-        sub.0.push(MissivesChanged(self.snapshot.clone()));
+        sub.push_missives(MissivesChanged(self.snapshot.clone()));
     }
 
     /// 发布（两个集合都相等则零消息）。
@@ -425,7 +424,7 @@ impl MissiveService {
     }
 
     /// 订阅握手：记推口 + 先推当前快照（不参与"未变不推"判定）。
-    pub(crate) fn on_watch(&mut self, vm: VmHandle) {
+    pub(crate) fn on_watch(&mut self, vm: Arc<dyn MissiveEvents>) {
         self.subscriber = Some(vm);
         self.emit();
     }
@@ -888,3 +887,41 @@ impl From<Missive> for MissiveInfo {
 mod tests;
 #[cfg(test)]
 mod actor_tests;
+
+/// `MissiveServicePort` 适配器（core 端口 trait ← kameo actor 句柄）。
+#[derive(Clone)]
+pub struct MissiveServiceAdapter(pub ActorRef<MissiveService>);
+
+impl app_core::contract::missive::MissiveServicePort for MissiveServiceAdapter {
+    fn ops(&self, op: app_core::contract::missive::ParsedRequest) -> app_core::contract::PortFuture<app_core::contract::missive::OpResult> {
+        let svc = self.0.clone();
+        Box::pin(async move {
+            let (tx, rx) = app_core::tokio::sync::oneshot::channel();
+            if svc.tell(OpCall { op, reply: tx }).try_send().is_err() {
+                return Err(app_core::contract::missive::OpError::Store("missive service unreachable".into()));
+            }
+            rx.await.unwrap_or_else(|_| Err(app_core::contract::missive::OpError::Store("op reply channel closed".into())))
+        })
+    }
+    fn get_state(&self) -> app_core::contract::PortFuture<Result<app_core::contract::missive::MissiveSnapshot, app_core::contract::missive::OpError>> {
+        let svc = self.0.clone();
+        Box::pin(async move {
+            match svc.ask(GetState).await {
+                Ok(snap) => Ok(snap),
+                Err(e) => Err(app_core::contract::missive::OpError::Store(format!("ask failed: {e}"))),
+            }
+        })
+    }
+    fn get_chain(&self, id: i64) -> app_core::contract::PortFuture<app_core::contract::missive::ChainResult> {
+        let svc = self.0.clone();
+        Box::pin(async move {
+            match svc.ask(GetChain { id }).await {
+                Ok(chain) => chain,
+                Err(e) => Err(app_core::contract::missive::OpError::Store(format!("ask failed: {e}"))),
+            }
+        })
+    }
+    fn set_workspace(&self, workspace_dir: std::path::PathBuf) -> bool {
+        self.0.tell(SetWorkspaceReq { workspace_dir }).try_send().is_ok()
+    }
+}

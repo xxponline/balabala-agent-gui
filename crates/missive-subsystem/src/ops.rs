@@ -87,16 +87,7 @@ pub fn template_for(op: &str) -> &'static str {
     }
 }
 
-/// 校验通过后的强类型请求（debug 视图据此分发到对应 verb）。
-#[derive(Clone, Debug, PartialEq)]
-pub enum ParsedRequest {
-    Create(CreateReq),
-    Update(UpdateReq),
-    Claim(ClaimReq),
-    Complete(CompleteReq),
-    Finalize(FinalizeReq),
-    Delete(DeleteReq),
-}
+pub use app_core::contract::missive::ParsedRequest;
 
 /// 按操作 id 校验手写 JSON 并产出强类型请求。
 ///

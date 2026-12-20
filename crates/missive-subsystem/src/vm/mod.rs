@@ -43,7 +43,7 @@ use notice_subsystem::{NoticeDomain, NoticeId, NoticeLevel, NoticeSpec};
 
 use crate::contract::{
     CompleteReq, MissiveSnapshot, MissivesChanged, OpCall, OpError, OpResult, SetWorkspaceReq,
-    VmHandle, WatchReq,
+    MissiveEvents, WatchReq,
 };
 use crate::forward;
 use crate::ops::ParsedRequest;
@@ -224,6 +224,14 @@ struct VmForwardAgents {
 
 // ---------------- Actor ----------------
 
+/// `MissiveEvents` 接收半边：服务推口（命名 trait）→ VM actor tell。
+pub(crate) struct VmEvents(pub(crate) ActorRef<MissiveVM>);
+impl MissiveEvents for VmEvents {
+    fn push_missives(&self, event: MissivesChanged) {
+        let _ = self.0.tell(event).try_send();
+    }
+}
+
 impl Actor for MissiveVM {
     type Args = (Option<ActorRef<MissiveService>>, MissiveVmDeps, Arc<Shared>);
     type Error = Infallible;
@@ -278,7 +286,7 @@ impl MissiveVM {
         let svc = self.svc.clone()?;
         if self.watched_for != Some(svc.id()) {
             let req = WatchReq {
-                vm: VmHandle(Arc::new(self.me.clone())),
+                vm: Arc::new(VmEvents(self.me.clone())),
             };
             match svc.tell(req).try_send() {
                 Ok(()) => self.watched_for = Some(svc.id()),
@@ -828,3 +836,13 @@ impl MissiveDomain {
 
 #[cfg(test)]
 mod tests;
+
+impl app_core::contract::missive::MissiveVm for MissiveDomain {
+    fn version(&self) -> u64 { MissiveDomain::version(self) }
+    fn view(&self) -> Option<MissiveSnapshot> { MissiveDomain::view(self) }
+    fn debug_result(&self) -> Option<(u64, OpResult)> { MissiveDomain::debug_result(self) }
+    fn bind_workspace(&self, workspace_dir: PathBuf) -> bool { MissiveDomain::bind_workspace(self, workspace_dir) }
+    fn debug_op(&self, op: app_core::contract::missive::ParsedRequest) -> bool { MissiveDomain::debug_op(self, op) }
+    fn begin_forward(&self, missive_id: i64) -> bool { MissiveDomain::begin_forward(self, missive_id) }
+    fn complete(&self, missive_id: i64) -> bool { MissiveDomain::complete(self, missive_id) }
+}

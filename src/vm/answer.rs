@@ -811,12 +811,12 @@ mod tests {
     /// 零红条；链读含答案成员。
     #[tokio::test]
     async fn end_to_end_ask_then_answer_through_published_snapshot() {
-        use missive_subsystem::contract::{MissivesChanged, PushPort, VmHandle, WatchReq};
+        use missive_subsystem::contract::{MissiveEvents, MissivesChanged, WatchReq};
 
         /// 发布面记录器（面板的同源读面）。
         struct Recorder(Mutex<Vec<missive_subsystem::contract::MissiveSnapshot>>);
-        impl PushPort for Recorder {
-            fn push(&self, event: MissivesChanged) {
+        impl MissiveEvents for Recorder {
+            fn push_missives(&self, event: MissivesChanged) {
                 self.0.lock().expect("recorder").push(event.0);
             }
         }
@@ -824,7 +824,7 @@ mod tests {
         let (svc, dir) = bound_missive().await;
         let recorder = Arc::new(Recorder(Mutex::new(Vec::new())));
         svc.tell(WatchReq {
-            vm: VmHandle(recorder.clone()),
+            vm: recorder.clone(),
         })
         .try_send()
         .expect("watch 必达");

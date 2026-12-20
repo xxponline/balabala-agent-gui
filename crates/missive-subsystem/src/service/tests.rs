@@ -12,8 +12,8 @@ use app_core::vocab::ExecutedBy;
 
 use crate::contract::{
     ACTION_OPEN, Actor, ActorType, ClaimReq, CompleteReq, CreateReq, DeleteReq, FinalizeReq,
-    MissiveSnapshot, MissiveType, MissivesChanged, OpError, OpResult, PushPort, SetWorkspaceReq,
-    Status, UpdateReq, VmHandle,
+    MissiveSnapshot, MissiveType, MissivesChanged, OpError, OpResult, MissiveEvents, SetWorkspaceReq,
+    Status, UpdateReq,
 };
 use crate::ops::ParsedRequest;
 use crate::service::MissiveService;
@@ -23,8 +23,8 @@ use crate::store::sqlite::SqliteStore;
 #[derive(Clone, Default)]
 struct PushCapture(Arc<Mutex<Vec<MissivesChanged>>>);
 
-impl PushPort for PushCapture {
-    fn push(&self, event: MissivesChanged) {
+impl MissiveEvents for PushCapture {
+    fn push_missives(&self, event: MissivesChanged) {
         self.0.lock().expect("capture poisoned").push(event);
     }
 }
@@ -45,7 +45,7 @@ fn service() -> (MissiveService, PushCapture) {
 }
 
 fn watch(svc: &mut MissiveService, cap: &PushCapture) {
-    svc.on_watch(VmHandle(Arc::new(cap.clone())));
+    svc.on_watch(Arc::new(cap.clone()));
 }
 
 /// 发一个操作并取回执（内联缝：落地同步完成，oneshot 必有值）。
