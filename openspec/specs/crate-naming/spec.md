@@ -27,9 +27,9 @@ crate SHALL 不带该后缀。判据只看「是不是业务域」，不看它�
 
 #### Scenario: Infrastructure crates stay bare
 
-- **WHEN** 查看基础设施 crate（`logging`、`op-schema`、`service-config`、
-  `shared-vocab`）
-- **THEN** 它们的名字不带 `-subsystem` 后缀
+- **WHEN** 查看基础设施 crate（`logging`、`core`、`core-ui`）
+- **THEN** 它们的名字不带 `-subsystem` 后缀；原 `op-schema` /
+  `service-config` / `shared-vocab` 已并入 `core`，不再作为独立 crate 存在
 
 ### Requirement: Crate name matches its capability id
 
@@ -58,6 +58,12 @@ crate 内表示「块」的模块 SHALL 取名自固定词表：`contract`、`se
 - **WHEN** crate 内需要块之外的模块（如 `store`、`git`、`forward`、
   `local_file`）
 - **THEN** 模块名是描述职责的名词，且已列入例外清单
+
+#### Scenario: Infrastructure crates name their parts by responsibility
+
+- **WHEN** 查看基础设施 crate `core` 与 `core-ui` 的模块
+- **THEN** 它们用描述职责的名词（`vocab`、`schema`、`config`、`contract`、
+  `skeleton`；`panel`），不是业务域的块词表，且已列入例外清单
 
 ### Requirement: Test scaffolding names are fixed
 
