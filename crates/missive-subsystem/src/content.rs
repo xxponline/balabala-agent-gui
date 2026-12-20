@@ -1,7 +1,7 @@
 //! content 载荷校验（change add-structured-ask-questions design D4）。
 //!
 //! "type 与 content 同构" 是服务侧数据完整性不变量：每个体裁一份校验器，
-//! schema 文档与校验同源（`schemars` 派生 + `app_core::schema::validate` —— 与
+//! schema 文档与校验同源（`app_core::schemars` 派生 + `app_core::schema::validate` —— 与
 //! [`crate::ops`] 同一范式）。detail-content 渲染端复用这里的解析
 //! （design D4），不另写第二套。
 //!
@@ -17,14 +17,16 @@
 //! 答案是自由短文本，实践中不触发；规范上答案不应逐字复述题头行。
 
 use app_core::schema::{FieldError, OpSpec, validate as shape_validate};
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use app_core::schemars;
+use app_core::schemars::JsonSchema;
+use app_core::serde::{Deserialize, Serialize};
+use app_core::serde_json::Value;
 
 use crate::contract::MissiveType;
 
 /// `ask_questions` 载荷：共享上下文（可选）+ 问题数组。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(crate = "app_core::serde")]
 pub struct AskPayload {
     /// 共享上下文（渲染时题前展示一次；不进对账文本）。
     pub context: Option<String>,
@@ -34,6 +36,7 @@ pub struct AskPayload {
 
 /// 单个问题条目。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(crate = "app_core::serde")]
 pub struct QuestionItem {
     /// 展示标签（宿主可按位补 `"1"`、`"2"`…；仅展示，不作键）。
     pub index: Option<String>,
@@ -47,7 +50,7 @@ pub struct QuestionItem {
 
 /// `ask_questions` 的 JSON Schema —— 文档与校验同源（同一类型派生）。
 pub fn ask_schema() -> Value {
-    serde_json::to_value(schemars::schema_for!(AskPayload)).unwrap_or(Value::Null)
+    app_core::serde_json::to_value(app_core::schemars::schema_for!(AskPayload)).unwrap_or(Value::Null)
 }
 
 /// 各体裁的内容规格（schema 从类型派生；`common` 无规格 = 不校验）。

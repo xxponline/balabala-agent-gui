@@ -44,16 +44,12 @@ pub const VM_MAILBOX_BOUND: usize = 64;
 /// ask 截止时限（调用方持有；对齐 asset `VM_ASK_TIMEOUT`）。
 pub const VM_ASK_TIMEOUT: Duration = Duration::from_secs(5);
 
-// ---------- 认领门 + 分派（决议 #4：一份知识一处收口） ----------
+pub use app_core::contract::detail::{
+    AnswerFlow, DetailCounters, DetailSnapshot, EntryBody, EntryState, EntryView, FileViewKind,
+    ObjectKey,
+};
 
-/// 文件查看种类（认领分派结果；开签口与 registry 委托共用词汇）。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FileViewKind {
-    /// `.rs` / `.lua` → 只读文本 viewer（`PureTextView`）。
-    Text,
-    /// `.md` → markdown viewer（`MdView`）。
-    Markdown,
-}
+// ---------- 认领门 + 分派（决议 #4：一份知识一处收口） ----------
 
 /// 认领门 + 分派纯函数（spec: The domain claims open intents and
 /// dispatches by file type）：`rs`/`lua` → Text、`md` → Markdown、
@@ -67,18 +63,6 @@ pub fn claim_file(path: &Path) -> Option<FileViewKind> {
         "md" => Some(FileViewKind::Markdown),
         _ => None,
     }
-}
-
-// ---------- 对象键（spec: entries 键泛化；design D5） ----------
-
-/// 对象键：快照 entries 的身份（文件 = 路径、书信 = 链锚 id；两族互不
-/// 串键 —— center-tabs 签族命名空间同源）。
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum ObjectKey {
-    /// 文件（绝对路径即身份）。
-    File(PathBuf),
-    /// 书信（链锚 id 即身份；一链一签的锚点）。
-    Missive(i64),
 }
 
 // ---------- Tabs 开签口（决议 #1：接口，壳实现） ----------
@@ -169,97 +153,6 @@ impl TabOpener for QueueOpener {
 /// 旧名 `AnswerPort` / `inert_answer_port` 保留别名，既有引用零改写）。
 pub use app_core::contract::answers::{AnswerDeliveryPort as AnswerPort, inert_answer_port};
 
-// ---------- entry 状态机（spec: state machine） ----------
-
-/// entry 状态（spec 字面：Loading → Ready → Dirty / Failed）。
-#[derive(Clone, Debug, PartialEq)]
-pub enum EntryState {
-    /// 读取中（`handle` = 服务侧句柄；`pct` 0-100，仅慢读有值）。
-    Loading { handle: Option<ReadHandle>, pct: u8 },
-    /// 内容就位（`content` 在 [`EntryView::content`]）。
-    Ready,
-    /// 磁盘上已变（chrome 常驻直到用户重载；无忽略、不自动重载）。
-    Dirty,
-    /// 读失败 / 校验拒绝 / 服务不可达（点名原因，绝不伪装空内容）。
-    Failed { reason: String },
-}
-
-/// 回答流状态（change add-agent-ask-tool；spec: Answer submission is
-/// single-flight / A failed submission keeps the answer for retry）。
-#[derive(Clone, Debug, PartialEq, Default)]
-pub enum AnswerFlow {
-    /// 无在途、无错误（默认）。
-    #[default]
-    Idle,
-    /// 提交在途 —— 域侧单飞闸（在途拒二次；成功后保持到链刷新落地）。
-    InFlight,
-    /// 上次提交失败（点名原因；框留文本由视图自理）。
-    Failed(String),
-}
-
-/// entry 载荷（design D5 分形态：各持所需字段 —— 文件持内容/查看种类，
-/// 书信持链/选中光标/回答流）。
-#[derive(Clone, Debug, PartialEq)]
-pub enum EntryBody {
-    /// 文件形态：域持有的内容（Loading/Failed 为 `None`；关签即丢）+
-    /// 查看种类（认领门分派结果）。
-    File {
-        content: Option<Arc<str>>,
-        view: FileViewKind,
-    },
-    /// 书信形态：head→tail 有序全链 + 选中光标（task 2.2 落地构造）
-    /// + 回答流（add-agent-ask-tool：单飞位/失败点名）。
-    Missive {
-        chain: Vec<MissiveInfo>,
-        selected: i64,
-        answer: AnswerFlow,
-    },
-}
-
-/// 快照中的 entry 视图（view 只读这个）。
-#[derive(Clone, Debug, PartialEq)]
-pub struct EntryView {
-    /// 三态（两形态共用：Loading → Ready/Failed；Dirty 仅文件形态）。
-    pub state: EntryState,
-    /// 形态载荷。
-    pub body: EntryBody,
-}
-
-impl EntryView {
-    /// 文件形态的内容（书信形态 = `None`；文件 viewer 兜底防御）。
-    pub fn file_content(&self) -> Option<Arc<str>> {
-        match &self.body {
-            EntryBody::File { content, .. } => content.clone(),
-            EntryBody::Missive { .. } => None,
-        }
-    }
-
-    /// 文件形态的查看种类（书信形态 = `None`）。
-    pub fn file_kind(&self) -> Option<FileViewKind> {
-        match &self.body {
-            EntryBody::File { view, .. } => Some(*view),
-            EntryBody::Missive { .. } => None,
-        }
-    }
-}
-
-/// 版本化快照（读面单元；不可变，整体替换）。
-#[derive(Clone, Debug, PartialEq)]
-pub struct DetailSnapshot {
-    /// 发布版本：每次落地 +1（单调）；watcher 以 `version > painted`
-    /// 决定是否重绘（第一道门）。
-    pub version: u64,
-    /// 对象键 → entry 视图。
-    pub entries: HashMap<ObjectKey, EntryView>,
-}
-
-impl DetailSnapshot {
-    /// 文件 entry 读口（书信 entry 不落此键；文件 viewer / 测试共用）。
-    pub fn file_entry(&self, path: &Path) -> Option<&EntryView> {
-        self.entries.get(&ObjectKey::File(path.to_path_buf()))
-    }
-}
-
 /// 域内 entry（actor 私有真值）。
 struct Entry {
     state: EntryState,
@@ -288,16 +181,6 @@ pub struct Shared {
     /// 测试缝：链读 ask 截止覆写（并行测试互不串扰；missive Shared 同款）。
     #[cfg(test)]
     ask_timeout: std::sync::Mutex<Option<Duration>>,
-}
-
-/// 观测计数（测试与诊断读口）。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct DetailCounters {
-    pub opens: usize,
-    pub open_asks: usize,
-    pub reloads: usize,
-    pub closes: usize,
-    pub failed_sends: usize,
 }
 
 impl Shared {
@@ -1030,6 +913,33 @@ impl DetailDomain {
     #[cfg(test)]
     pub fn inject(&self, event: FileEvent) {
         let _ = self.vm.tell(event).try_send();
+    }
+}
+
+impl app_core::contract::detail::DetailVm for DetailDomain {
+    fn snapshot(&self) -> Option<std::sync::Arc<DetailSnapshot>> {
+        DetailDomain::snapshot(self)
+    }
+    fn version(&self) -> u64 {
+        DetailDomain::version(self)
+    }
+    fn open(&self, path: PathBuf) {
+        DetailDomain::open(self, path)
+    }
+    fn open_missive(&self, anchor: i64) {
+        DetailDomain::open_missive(self, anchor)
+    }
+    fn close_missive(&self, anchor: i64) {
+        DetailDomain::close_missive(self, anchor)
+    }
+    fn answer(&self, id: i64, text: String) {
+        DetailDomain::answer(self, id, text)
+    }
+    fn reload(&self, path: PathBuf) {
+        DetailDomain::reload(self, path)
+    }
+    fn close(&self, path: PathBuf) {
+        DetailDomain::close(self, path)
     }
 }
 

@@ -1,4 +1,4 @@
-//! `MissiveService` — 书信域的 **kameo actor**（change
+//! `MissiveService` — 书信域的 **app_core::kameo actor**（change
 //! clean-batch-actor-migration design D5，模板对齐 `asset-subsystem::service`）。
 //!
 //! 状态单份归属服务端：存储（[`MissiveStore`]）是持久真值，`snapshot` 是
@@ -7,7 +7,7 @@
 //!
 //! ## actor 通路形态（clean-batch design D3/D5）
 //!
-//! - **写只在自身信箱顺序执行流**（kameo actor = 单写者逻辑执行流，无锁）；
+//! - **写只在自身信箱顺序执行流**（app_core::kameo actor = 单写者逻辑执行流，无锁）；
 //! - 入站 = typed 消息：`OpCall`（六操作 + **嵌入式回执通道** oneshot）/
 //!   `GetState`、`GetChain` ask（链读 = `ctx.spawn` 延迟直答，走链在
 //!   `spawn_blocking` 内）/ `WatchReq`、`SetWorkspaceReq` tell / `StoreDone`、
@@ -20,8 +20,8 @@
 //!
 //! ## 单 worker 纪律（design D5，spec 逐字保留）
 //!
-//! handler **只做分派与出站**；任何存储触摸都在 `tokio::spawn` →
-//! `tokio::task::spawn_blocking` 内完成，结果经 `StoreDone` tell **回投
+//! handler **只做分派与出站**；任何存储触摸都在 `app_core::tokio::spawn` →
+//! `app_core::tokio::task::spawn_blocking` 内完成，结果经 `StoreDone` tell **回投
 //! 自己**再落地 —— 信箱不会被同步 SQLite 独占（spec: Message handler
 //! never blocks on storage / Slow storage does not stall other requests）。
 //! 操作回执经 `OpCall.reply` oneshot 在落地时直答（嵌入式回执通道，
@@ -39,8 +39,8 @@
 //! ## 监督分工（对齐试点 D3/D11）
 //!
 //! [`spawn_service`] 直起真实 actor（有界信箱 + **裸 spawn**，无链接/
-//! 无 supervision 链 ⇒ kameo 自动 restart 结构上不存在）；handler panic
-//! 被 kameo 收敛为 `ActorStopReason::Panicked` → crash 监视 `log::error`
+//! 无 supervision 链 ⇒ app_core::kameo 自动 restart 结构上不存在）；handler panic
+//! 被 app_core::kameo 收敛为 `ActorStopReason::Panicked` → crash 监视 `app_core::log::error`
 //! 留痕 + `on_crash` 回调（登记件 `available → error`，**只上报不拉起**；
 //! change `retire-router-vml` D2/D4）。
 
@@ -58,12 +58,12 @@ use crate::ops::ParsedRequest;
 use crate::store::{
     Missive, MissivePatch, MissiveStore, NewMissive, sqlite::SqliteStore, store_path,
 };
-use kameo::actor::{Actor, ActorRef, PreparedActor};
-use kameo::error::{ActorStopReason, Infallible};
-use kameo::mailbox;
-use kameo::message::{Context, Message};
-use kameo::reply::DelegatedReply;
-use tokio::sync::oneshot;
+use app_core::kameo::actor::{Actor, ActorRef, PreparedActor};
+use app_core::kameo::error::{ActorStopReason, Infallible};
+use app_core::kameo::mailbox;
+use app_core::kameo::message::{Context, Message};
+use app_core::kameo::reply::DelegatedReply;
+use app_core::tokio::sync::oneshot;
 
 /// 自投回环满载时的重试延时（asset 同款；仅故障注入路径能走到 ——
 /// 信箱 64 深，回环消息每操作至多一条在途）。
@@ -238,12 +238,12 @@ impl MissiveService {
             #[cfg(not(test))]
             {
                 let _ = (store, work, reply);
-                log::error!("missive spawn_op without self_ref in production");
+                app_core::log::error!("missive spawn_op without self_ref in production");
             }
             return;
         };
-        tokio::spawn(async move {
-            let outcome = tokio::task::spawn_blocking(move || {
+        app_core::tokio::spawn(async move {
+            let outcome = app_core::tokio::task::spawn_blocking(move || {
                 let mut guard = match store.lock() {
                     Ok(guard) => guard,
                     Err(_) => return Err(OpError::Store("store lock poisoned".into())),
@@ -264,15 +264,15 @@ impl MissiveService {
                     Err(e) => {
                         let msg = e.msg().expect("MailboxFull carries the message back");
                         if me.is_alive() {
-                            log::warn!(
+                            app_core::log::warn!(
                                 "missive store_done mailbox full; retry in {SELF_RETRY_DELAY:?}"
                             );
-                            tokio::time::sleep(SELF_RETRY_DELAY).await;
+                            app_core::tokio::time::sleep(SELF_RETRY_DELAY).await;
                             pending = Some(msg);
                         } else {
                             // actor 已停（disable/重建间隙）：旧事实随实例消亡,
                             // 调用方截止时限会点名 —— 留痕, 不静默。
-                            log::error!("missive store_done dropped: service actor stopped");
+                            app_core::log::error!("missive store_done dropped: service actor stopped");
                         }
                     }
                 }
@@ -482,12 +482,12 @@ impl MissiveService {
             #[cfg(not(test))]
             {
                 let _ = open;
-                log::error!("missive set_workspace without self_ref in production");
+                app_core::log::error!("missive set_workspace without self_ref in production");
             }
             return;
         };
-        tokio::spawn(async move {
-            let outcome = tokio::task::spawn_blocking(open).await;
+        app_core::tokio::spawn(async move {
+            let outcome = app_core::tokio::task::spawn_blocking(open).await;
             let (store, missives, finished) = match outcome {
                 Ok(Ok((store, missives, finished))) => {
                     (Some(Arc::new(Mutex::new(store))), missives, finished)
@@ -507,13 +507,13 @@ impl MissiveService {
                     Err(e) => {
                         let msg = e.msg().expect("MailboxFull carries the message back");
                         if me.is_alive() {
-                            log::warn!(
+                            app_core::log::warn!(
                                 "missive workspace_opened mailbox full; retry in {SELF_RETRY_DELAY:?}"
                             );
-                            tokio::time::sleep(SELF_RETRY_DELAY).await;
+                            app_core::tokio::time::sleep(SELF_RETRY_DELAY).await;
                             pending = Some(msg);
                         } else {
-                            log::error!(
+                            app_core::log::error!(
                                 "missive workspace_opened dropped: service actor stopped"
                             );
                         }
@@ -600,7 +600,7 @@ impl Message<GetState> for MissiveService {
 }
 
 impl Message<GetChain> for MissiveService {
-    // kameo 0.22：链读走 `ctx.spawn` 延迟直答（change add-missive-chain-detail
+    // app_core::kameo 0.22：链读走 `ctx.spawn` 延迟直答（change add-missive-chain-detail
     // D1）—— handler 立即返回，走链在 `spawn_blocking` 内完成（spec:
     // Message handler never blocks on storage），回执随 future 结算直答
     // ask 调用方；调用方自持截止时限（D7）。
@@ -618,7 +618,7 @@ impl Message<GetChain> for MissiveService {
         // 存储（工作区在途切换不产生旧态残留，只影响本次回执的新鲜度）。
         let id = msg.id;
         ctx.spawn(async move {
-            let outcome = tokio::task::spawn_blocking(move || {
+            let outcome = app_core::tokio::task::spawn_blocking(move || {
                 let mut guard = match store.lock() {
                     Ok(guard) => guard,
                     Err(_) => return Err(OpError::Store("store lock poisoned".into())),
@@ -711,7 +711,7 @@ impl Message<Fill> for MissiveService {
 #[cfg(test)]
 impl MissiveService {
     /// 裸起一个已接线自身引用的服务 actor（有界信箱, 工厂同款；
-    /// 需 ambient tokio 上下文）。
+    /// 需 ambient app_core::tokio 上下文）。
     #[allow(dead_code)]
     pub(crate) fn spawn_bridged() -> ActorRef<Self> {
         let pair = mailbox::bounded::<MissiveService>(SERVICE_MAILBOX_BOUND);
@@ -744,13 +744,13 @@ impl MissiveService {
 ///
 /// - 有界信箱 `PreparedActor` + 裸 `handle.spawn`（无 supervision 链 ⇒
 ///   自动 restart 结构上不存在 —— 与工厂同款纪律, D3）；
-/// - **crash 监视随 spawn 走**：`Panicked`/任务级 panic → `log::error`
+/// - **crash 监视随 spawn 走**：`Panicked`/任务级 panic → `app_core::log::error`
 ///   留痕 + `on_crash()` 回调（登记件落 `error` —— **只上报不拉起**, D4）；
 ///   正常停止（kill/stop）与运行时取消（关窗）零动作；
 /// - 装载期句柄登记（`messaging.attach_actor` + SPAWNED）随装配换代退役（D5）——
 ///   调用方（bootstrap）直持返回的 `ActorRef` 注入 VM。
 pub fn spawn_service(
-    handle: &tokio::runtime::Handle,
+    handle: &app_core::tokio::runtime::Handle,
     on_crash: impl FnOnce() + Send + 'static,
 ) -> Result<ActorRef<MissiveService>, String> {
     let pair = mailbox::bounded::<MissiveService>(SERVICE_MAILBOX_BOUND);
@@ -767,7 +767,7 @@ pub fn spawn_service(
             let detail = err
                 .with_str(str::to_string)
                 .unwrap_or_else(|| format!("actor stopped: {:?}", err.reason()));
-            log::error!("missive actor 异常终止: {detail}"); // 日志留痕 (spec: Crash)
+            app_core::log::error!("missive actor 异常终止: {detail}"); // 日志留痕 (spec: Crash)
             on_crash(); // 登记件落 error —— 只上报不拉起 (D4)
         }
     });

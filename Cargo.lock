@@ -1278,6 +1278,7 @@ version = "0.1.0"
 dependencies = [
  "kameo",
  "log",
+ "schemars 1.2.3",
  "serde",
  "serde_json",
  "tokio",
@@ -5693,17 +5694,10 @@ dependencies = [
  "agent-subsystem",
  "arc-swap",
  "core",
+ "core-ui",
  "dialog-subsystem",
- "futures",
- "gpui-kit",
- "kameo",
- "log",
  "notice-subsystem",
  "rusqlite",
- "schemars 1.2.3",
- "serde",
- "serde_json",
- "tokio",
 ]
 
 [[package]]

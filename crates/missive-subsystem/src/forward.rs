@@ -17,7 +17,7 @@ use agent_subsystem::service::AgentService;
 use agent_subsystem::session::IDLE_TIMEOUT;
 use agent_subsystem::vm::SessionsDomain;
 use app_core::vocab::ID_SEPARATOR;
-use kameo::actor::ActorRef;
+use app_core::kameo::actor::ActorRef;
 use crate::contract::{
     Actor, ActorType, CompleteReq, GetState, MissiveInfo, MissiveType, OpCall, OpError, Status,
     UpdateReq,
@@ -25,7 +25,7 @@ use crate::contract::{
 use crate::ops::ParsedRequest;
 use crate::service::MissiveService;
 use crate::vm::VM_ASK_TIMEOUT;
-use serde_json::{Value, json};
+use app_core::serde_json::{Value, json};
 
 /// 注入载荷（spec: The delivered prompt carries the correlated handoff）：
 /// `[交付 <书信id>]` + `\n` + 正文原文 —— **无引导语**；`followUp`：闲开新轮。
@@ -57,11 +57,11 @@ async fn op_call(
     svc: &ActorRef<MissiveService>,
     op: ParsedRequest,
 ) -> Result<crate::contract::MissiveSnapshot, OpError> {
-    let (tx, rx) = tokio::sync::oneshot::channel();
+    let (tx, rx) = app_core::tokio::sync::oneshot::channel();
     if svc.tell(OpCall { op, reply: tx }).try_send().is_err() {
         return Err(OpError::Store("missive service unreachable".to_string()));
     }
-    match tokio::time::timeout(VM_ASK_TIMEOUT, rx).await {
+    match app_core::tokio::time::timeout(VM_ASK_TIMEOUT, rx).await {
         Ok(Ok(result)) => result,
         Ok(Err(_)) => Err(OpError::Store("missive service stopped".to_string())),
         Err(_) => Err(OpError::Store("missive operation timed out".to_string())),
@@ -75,7 +75,7 @@ pub async fn fresh_new_forwardable(
     missive: &ActorRef<MissiveService>,
     forward_id: i64,
 ) -> Result<Option<MissiveInfo>, String> {
-    let snapshot = tokio::time::timeout(VM_ASK_TIMEOUT, missive.ask(GetState))
+    let snapshot = app_core::tokio::time::timeout(VM_ASK_TIMEOUT, missive.ask(GetState))
         .await
         .map_err(|_| "读取书信状态超时".to_string())?
         .map_err(|_| "书信服务不可达".to_string())?;
@@ -146,7 +146,7 @@ pub async fn deliver_first(
             if fresh.busy { "busy" } else { "not running" }
         ));
     }
-    match tokio::time::timeout(IDLE_TIMEOUT, agent.ask(IsIdle(session_id))).await {
+    match app_core::tokio::time::timeout(IDLE_TIMEOUT, agent.ask(IsIdle(session_id))).await {
         Ok(Ok(Some(true))) => {}
         Ok(Ok(Some(false))) => {
             return Err(format!("会话 {name} 正忙，未转发"));
@@ -261,7 +261,7 @@ mod tests {
 
     async fn bound_missive() -> (ActorRef<MissiveService>, PathBuf) {
         let svc = crate::service::spawn_service(
-            &tokio::runtime::Handle::current(),
+            &app_core::tokio::runtime::Handle::current(),
             || {},
         )
         .expect("spawn missive");
@@ -277,21 +277,21 @@ mod tests {
     async fn send_create(svc: &ActorRef<MissiveService>, req: CreateReq) -> i64 {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
-            let (tx, rx) = tokio::sync::oneshot::channel();
+            let (tx, rx) = app_core::tokio::sync::oneshot::channel();
             svc.tell(OpCall {
                 op: ParsedRequest::Create(req.clone()),
                 reply: tx,
             })
             .try_send()
             .expect("create tell");
-            let result = tokio::time::timeout(Duration::from_secs(5), rx)
+            let result = app_core::tokio::time::timeout(Duration::from_secs(5), rx)
                 .await
                 .expect("回执在截止内")
                 .expect("回执通道在");
             match result {
                 Ok(snap) => return snap.missives.last().expect("new 可见").id,
                 Err(OpError::NoWorkspace) if Instant::now() < deadline => {
-                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    app_core::tokio::time::sleep(Duration::from_millis(20)).await;
                 }
                 Err(e) => panic!("create rejected: {e}"),
             }
@@ -431,7 +431,7 @@ mod tests {
             Ok(Box::new(TestSession(script.clone())) as Box<dyn SessionIo>)
         });
         let agent = agent_subsystem::service::spawn_service_with(
-            &tokio::runtime::Handle::current(),
+            &app_core::tokio::runtime::Handle::current(),
             || {},
             factory,
             None,
@@ -473,7 +473,7 @@ mod tests {
                 return;
             }
             assert!(Instant::now() < deadline, "投影必须落地");
-            tokio::time::sleep(Duration::from_millis(5)).await;
+            app_core::tokio::time::sleep(Duration::from_millis(5)).await;
         }
     }
 
@@ -491,7 +491,7 @@ mod tests {
                 return;
             }
             assert!(Instant::now() < deadline, "投影必须落地");
-            tokio::time::sleep(Duration::from_millis(5)).await;
+            app_core::tokio::time::sleep(Duration::from_millis(5)).await;
         }
     }
 
@@ -510,7 +510,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[app_core::tokio::test(crate = "app_core::tokio")]
     async fn delivers_exact_payload_to_idle_target_and_records() {
         let (svc, dir) = bound_missive().await;
         let md = "# 任务\n\n正文";
@@ -544,7 +544,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[tokio::test]
+    #[app_core::tokio::test(crate = "app_core::tokio")]
     async fn invalid_target_changes_nothing() {
         let (svc, dir) = bound_missive().await;
         let id = create_handoff(&svc, "# 任务").await;
@@ -648,7 +648,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[tokio::test]
+    #[app_core::tokio::test(crate = "app_core::tokio")]
     async fn missive_no_longer_new_changes_nothing() {
         let (svc, dir) = bound_missive().await;
         let id = create_handoff(&svc, "# 任务").await;
@@ -675,7 +675,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[tokio::test]
+    #[app_core::tokio::test(crate = "app_core::tokio")]
     async fn racing_second_record_is_tolerated_with_single_record() {
         let (svc, dir) = bound_missive().await;
         let id = create_handoff(&svc, "# 任务").await;
@@ -692,7 +692,7 @@ mod tests {
 
     /// 新鲜读判定辅助（change add-common-missive 2.2）：new + handoff/common
     /// 返回 Some，其余（含 ask/ack 体裁、非 new）None。
-    #[tokio::test]
+    #[app_core::tokio::test(crate = "app_core::tokio")]
     async fn fresh_new_forwardable_only_matches_new_common_or_handoff() {
         let (svc, dir) = bound_missive().await;
         let handoff_id = create_handoff(&svc, "# 任务").await;
@@ -745,7 +745,7 @@ mod tests {
     /// change add-common-missive 2.2（spec: A new common missive can be
     /// forwarded to an agent）：common 正文原样送达 `[交付 <id>]` 前缀，
     /// 记录后收件人改为目标、状态 PhaseDone、恰好一封不建后继。
-    #[tokio::test]
+    #[app_core::tokio::test(crate = "app_core::tokio")]
     async fn common_missive_forwards_verbatim_and_records() {
         let (svc, dir) = bound_missive().await;
         let text = "# 说明\n\n- [ ] 一条待办\n正文原样 [1] 非题头";
@@ -778,7 +778,7 @@ mod tests {
     /// change add-common-missive 2.2（spec: A failed forward leaves the
     /// common missive retryable）：目标非空闲 → 零注入、零记录，仍 new 且
     /// 收件人不变。
-    #[tokio::test]
+    #[app_core::tokio::test(crate = "app_core::tokio")]
     async fn failed_common_forward_leaves_it_new_and_unchanged() {
         let (svc, dir) = bound_missive().await;
         let id = create_common(&svc, "自由文本").await;

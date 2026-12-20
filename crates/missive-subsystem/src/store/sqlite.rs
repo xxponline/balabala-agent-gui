@@ -357,7 +357,7 @@ fn type_from_db(text: &str) -> rusqlite::Result<MissiveType> {
             // change add-common-missive D1 / spec: Unrecognized legacy type
             // strings are treated as common —— 未识别的旧值读作 common，
             // 留一条 warn 便于排查，不报错。
-            log::warn!("unrecognized stored missive type {other:?}; reading as common");
+            app_core::log::warn!("unrecognized stored missive type {other:?}; reading as common");
             Ok(MissiveType::Common)
         }
     }

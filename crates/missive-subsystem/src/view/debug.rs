@@ -15,10 +15,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui_kit::base::TestTextExt;
-use gpui_kit::component::ActiveTheme;
-use gpui_kit::component::input::{Textarea, TextareaState};
-use gpui_kit::{
+use gpui::gpui_kit::base::TestTextExt;
+use gpui::gpui_kit::component::ActiveTheme;
+use gpui::gpui_kit::component::input::{Textarea, TextareaState};
+use gpui::gpui_kit::{
     App, AppContext, ClickEvent, Context, Entity, InteractiveElement, IntoElement, ParentElement,
     Render, StatefulInteractiveElement, Styled, Subscription, Task, TestSupportExt, Window, div,
 };
@@ -70,7 +70,7 @@ impl MissivesDebugView {
     pub fn new(cx: &mut Context<Self>, host: Arc<dyn MissivesDebugHost>) -> Self {
         // 服务回执经宿主异步落地（bus pump）；视图自己按短周期拉取并
         // notify，否则「点 Call → 结果可见」之间缺一次重绘触发。
-        let tick = cx.spawn(async move |this, cx: &mut gpui_kit::AsyncApp| {
+        let tick = cx.spawn(async move |this, cx: &mut gpui::gpui_kit::AsyncApp| {
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(100))
@@ -204,7 +204,7 @@ impl MissivesDebugView {
 }
 
 /// 单行文本（带 test_text 观测锚点）。
-fn row(id: String, text: String) -> gpui_kit::AnyElement {
+fn row(id: String, text: String) -> gpui::gpui_kit::AnyElement {
     div()
         .id(id)
         .test_support()
@@ -225,7 +225,7 @@ impl Render for MissivesDebugView {
         let accent = cx.theme().accent;
         let selected = self.selected;
 
-        let pickers: Vec<gpui_kit::AnyElement> = specs
+        let pickers: Vec<gpui::gpui_kit::AnyElement> = specs
             .iter()
             .enumerate()
             .map(|(ix, spec)| {
@@ -258,7 +258,7 @@ impl Render for MissivesDebugView {
             .map(|spec| spec.description)
             .unwrap_or_default();
 
-        let mut error_rows: Vec<gpui_kit::AnyElement> = self
+        let mut error_rows: Vec<gpui::gpui_kit::AnyElement> = self
             .errors
             .iter()
             .enumerate()

@@ -48,11 +48,11 @@ use crate::contract::{
 use crate::forward;
 use crate::ops::ParsedRequest;
 use crate::service::MissiveService;
-use kameo::actor::{Actor, ActorId, ActorRef, Spawn};
-use kameo::error::Infallible;
-use kameo::mailbox;
-use kameo::message::{Context, Message};
-use tokio::sync::oneshot;
+use app_core::kameo::actor::{Actor, ActorId, ActorRef, Spawn};
+use app_core::kameo::error::Infallible;
+use app_core::kameo::mailbox;
+use app_core::kameo::message::{Context, Message};
+use app_core::tokio::sync::oneshot;
 
 /// VM 信箱容量（容量即失败边界，对齐服务/asset）。
 pub const VM_MAILBOX_BOUND: usize = 64;
@@ -316,7 +316,7 @@ impl MissiveVM {
             }
             Err(_) => {
                 self.shared.c_failed.fetch_add(1, Ordering::Relaxed);
-                log::warn!("missive bind tell failed (mailbox full/stopped); retry next tick");
+                app_core::log::warn!("missive bind tell failed (mailbox full/stopped); retry next tick");
                 self.schedule_retry();
             }
         }
@@ -332,7 +332,7 @@ impl MissiveVM {
     /// 转发的各类降级提示与 `完成` 失败提示共用。
     fn show_notice(&mut self, level: NoticeLevel, text: String) {
         let Some(notice) = self.notice.clone() else {
-            log::warn!("missive forward: notice 未装配，跳过提示条");
+            app_core::log::warn!("missive forward: notice 未装配，跳过提示条");
             return;
         };
         // 空口直投 (change migrate-notice… D5 同款): 反馈 v1 不消费。
@@ -342,14 +342,14 @@ impl MissiveVM {
             reply: Arc::new(notice_subsystem::FnNoticeSink(|_| {})),
         };
         if notice.vm().tell(show).try_send().is_err() {
-            log::warn!("notice: 转发提示条投递失败 (NoticeVM 不可达), 丢弃");
+            app_core::log::warn!("notice: 转发提示条投递失败 (NoticeVM 不可达), 丢弃");
         }
     }
 
     /// 发起转发单选框（同键 `Forward(id)` 自动撤旧；dialog 对账仍需要）。
     fn show_forward_select(&mut self, missive_id: i64, spec: DialogSpec) {
         let Some(client) = self.dialog.as_mut() else {
-            log::warn!("missive forward: dialog 未装配，跳过选择框");
+            app_core::log::warn!("missive forward: dialog 未装配，跳过选择框");
             return;
         };
         let _ = client.show(DlgKey::Forward(missive_id), spec, FORWARD_DIALOG_TIMEOUT);
@@ -358,7 +358,7 @@ impl MissiveVM {
     /// 触发转发：按 missive.project 异步查有效会话，结果自投信箱。
     fn begin_forward(&mut self, missive_id: i64) {
         if self.dialog.is_none() {
-            log::warn!("missive forward: dialog 未装配，转发起点被忽略");
+            app_core::log::warn!("missive forward: dialog 未装配，转发起点被忽略");
             return;
         }
         // 取该 missive 的 project（当前镜像；缺失 → 视为无有效会话）
@@ -370,7 +370,7 @@ impl MissiveVM {
                 .and_then(|m| m.project.clone())
         });
         let Some(project) = project else {
-            log::info!("missive forward: 书信 #{missive_id} 未记录 project，按无可用会话处理");
+            app_core::log::info!("missive forward: 书信 #{missive_id} 未记录 project，按无可用会话处理");
             // notice 无标题（spec「无标题单段文案」）—— 单段 = 原 message
             self.show_notice(
                 NoticeLevel::Info,
@@ -387,7 +387,7 @@ impl MissiveVM {
         };
         let me = self.me.clone();
         let fut = async move {
-            let result = tokio::time::timeout(
+            let result = app_core::tokio::time::timeout(
                 FORWARD_QUERY_TIMEOUT,
                 agent.ask(QueryAgents(AgentFilter {
                     project: Some(project),
@@ -408,14 +408,14 @@ impl MissiveVM {
                 .try_send();
         };
         let _guard = vm_runtime().enter();
-        tokio::spawn(fut);
+        app_core::tokio::spawn(fut);
     }
 
     /// 查询结果落地：空 → Info 提示条；失败 → Error 提示条；有 → 单选 dialog。
     fn land_forward_agents(&mut self, missive_id: i64, result: Result<Vec<AgentInfo>, String>) {
         match result {
             Err(reason) => {
-                log::warn!("missive forward: 书信 #{missive_id} 查询有效会话失败: {reason}");
+                app_core::log::warn!("missive forward: 书信 #{missive_id} 查询有效会话失败: {reason}");
                 self.show_notice(
                     NoticeLevel::Error,
                     format!("获取有效会话失败：{reason}"),
@@ -453,7 +453,7 @@ impl MissiveVM {
             return;
         };
         let Some((key, answer)) = client.received(&fb) else {
-            log::debug!("missive forward: 陈旧回执丢弃: {}", fb.id);
+            app_core::log::debug!("missive forward: 陈旧回执丢弃: {}", fb.id);
             return;
         };
         match (key, answer) {
@@ -465,7 +465,7 @@ impl MissiveVM {
                 },
             ) => {
                 let Some(svc) = self.svc.clone() else {
-                    log::warn!("missive forward: 书信服务不可用，跳过转发 #{missive_id}");
+                    app_core::log::warn!("missive forward: 书信服务不可用，跳过转发 #{missive_id}");
                     return;
                 };
                 let (Some(agent), Some(sessions), Some(outbox)) = (
@@ -473,7 +473,7 @@ impl MissiveVM {
                     self.sessions.clone(),
                     self.outbox.clone(),
                 ) else {
-                    log::warn!("missive forward: 转发依赖缺位，跳过 #{missive_id}");
+                    app_core::log::warn!("missive forward: 转发依赖缺位，跳过 #{missive_id}");
                     return;
                 };
                 let fut = async move {
@@ -487,11 +487,11 @@ impl MissiveVM {
                     )
                     .await
                     {
-                        log::warn!("missive forward: 书信 #{missive_id} 未转发：{reason}");
+                        app_core::log::warn!("missive forward: 书信 #{missive_id} 未转发：{reason}");
                     }
                 };
                 let _guard = vm_runtime().enter();
-                tokio::spawn(fut);
+                app_core::tokio::spawn(fut);
             }
             // 取消 / 超时默认（{Cancel, None}）/ 无 id：零动作
             (DlgKey::Forward(_), _) => {}
@@ -522,7 +522,7 @@ impl MissiveVM {
             );
             return;
         }
-        let outcome = match tokio::time::timeout(self.shared.ask_timeout(), rx).await {
+        let outcome = match app_core::tokio::time::timeout(self.shared.ask_timeout(), rx).await {
             Ok(Ok(result)) => result.map(|_| ()),
             Ok(Err(_)) => {
                 self.shared.c_failed.fetch_add(1, Ordering::Relaxed);
@@ -534,7 +534,7 @@ impl MissiveVM {
             }
         };
         if let Err(e) = outcome {
-            log::warn!("missive complete: 书信 #{missive_id} 未完成：{e}");
+            app_core::log::warn!("missive complete: 书信 #{missive_id} 未完成：{e}");
             self.show_notice(
                 NoticeLevel::Error,
                 format!("完成书信 #{missive_id} 失败：{e}"),
@@ -555,7 +555,7 @@ impl MissiveVM {
             self.land_debug(Err(OpError::Store("missive service unreachable".into())));
             return;
         }
-        match tokio::time::timeout(self.shared.ask_timeout(), rx).await {
+        match app_core::tokio::time::timeout(self.shared.ask_timeout(), rx).await {
             Ok(Ok(result)) => self.land_debug(result),
             Ok(Err(_)) => {
                 // 回执通道关闭（服务 actor 已停 / 结果随实例消亡）。
@@ -691,13 +691,13 @@ impl Message<MissiveMsg> for MissiveVM {
     }
 }
 
-// ---------------- handle（GUI 侧唯一入口；零 kameo 类型外泄） ----------------
+// ---------------- handle（GUI 侧唯一入口；零 app_core::kameo 类型外泄） ----------------
 
 /// 物理宿主：惰性自持的 1-worker runtime（asset 同款先例）。
-fn vm_runtime() -> &'static tokio::runtime::Runtime {
-    static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+fn vm_runtime() -> &'static app_core::tokio::runtime::Runtime {
+    static RT: OnceLock<app_core::tokio::runtime::Runtime> = OnceLock::new();
     RT.get_or_init(|| {
-        tokio::runtime::Builder::new_multi_thread()
+        app_core::tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()
             .thread_name("missive-vm")
@@ -819,7 +819,7 @@ impl MissiveDomain {
             Err(_) => {
                 // fail-fast 留痕（满即失败, 不背压等待）
                 self.shared.c_failed.fetch_add(1, Ordering::Relaxed);
-                log::warn!("missive vm mailbox full/stopped; command dropped");
+                app_core::log::warn!("missive vm mailbox full/stopped; command dropped");
                 false
             }
         }

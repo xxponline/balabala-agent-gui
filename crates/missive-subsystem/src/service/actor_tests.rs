@@ -19,8 +19,8 @@ use crate::service::{Fill, Gate, MissiveService, SERVICE_MAILBOX_BOUND};
 use crate::store::{
     Missive, MissivePatch, MissiveStore, NewMissive, StoreError, sqlite::SqliteStore,
 };
-use kameo::actor::{ActorRef, PreparedActor};
-use kameo::mailbox;
+use app_core::kameo::actor::{ActorRef, PreparedActor};
+use app_core::kameo::mailbox;
 
 /// 捕获型推口（同步断言面）。
 struct Probe(Mutex<Vec<MissivesChanged>>);
@@ -75,8 +75,8 @@ fn create_req(title: &str) -> CreateReq {
 fn call_op(
     me: &ActorRef<MissiveService>,
     req: ParsedRequest,
-) -> tokio::sync::oneshot::Receiver<crate::contract::OpResult> {
-    let (tx, rx) = tokio::sync::oneshot::channel();
+) -> app_core::tokio::sync::oneshot::Receiver<crate::contract::OpResult> {
+    let (tx, rx) = app_core::tokio::sync::oneshot::channel();
     me.tell(OpCall { op: req, reply: tx })
         .try_send()
         .expect("空信箱必达");
@@ -93,7 +93,7 @@ async fn wait_until(mut cond: impl FnMut() -> bool, secs: u64) -> bool {
         if Instant::now() >= deadline {
             return false;
         }
-        tokio::time::sleep(Duration::from_millis(5)).await;
+        app_core::tokio::time::sleep(Duration::from_millis(5)).await;
     }
 }
 
@@ -136,7 +136,7 @@ impl MissiveStore for SlowStore {
 
 /// spec: Slow storage does not stall other requests —— 慢写在途时
 /// get_state 立即直答；慢写最终落地并回执。
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
 async fn slow_storage_does_not_stall_other_requests() {
     let me = spawn_with(Box::new(SlowStore {
         inner: Box::new(SqliteStore::open_in_memory().expect("memory db")),
@@ -145,7 +145,7 @@ async fn slow_storage_does_not_stall_other_requests() {
 
     let create_rx = call_op(&me, ParsedRequest::Create(create_req("slow")));
     // 让 create handler 先跑（offload 已起、写还在睡）。
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    app_core::tokio::time::sleep(Duration::from_millis(50)).await;
 
     // 无关 ask 在慢写完成前立即直答（handler 没被同步 SQLite 独占）。
     let start = Instant::now();
@@ -158,7 +158,7 @@ async fn slow_storage_does_not_stall_other_requests() {
     assert!(state.missives.is_empty(), "slow create has not landed yet");
 
     // 慢写最终落地并回执。
-    let result = tokio::time::timeout(Duration::from_secs(5), create_rx)
+    let result = app_core::tokio::time::timeout(Duration::from_secs(5), create_rx)
         .await
         .expect("create 回执在截止内")
         .expect("回执通道在");
@@ -169,9 +169,9 @@ async fn slow_storage_does_not_stall_other_requests() {
 // ---------------- fail-fast 有界信箱 ----------------
 
 /// 信箱满 → 即刻失败（不背压等待）；消息带回可重试；放行后积压照清。
-#[tokio::test]
+#[app_core::tokio::test(crate = "app_core::tokio")]
 async fn bounded_mailbox_fails_fast_when_full() {
-    let (tx, rx) = tokio::sync::oneshot::channel();
+    let (tx, rx) = app_core::tokio::sync::oneshot::channel();
     let pair = mailbox::bounded::<MissiveService>(4);
     let prepared = PreparedActor::new(pair);
     let me = prepared.actor_ref().clone();
@@ -180,7 +180,7 @@ async fn bounded_mailbox_fails_fast_when_full() {
 
     // handler park 在 Gate 上 → 后续消息全部积压。
     me.tell(Gate).try_send().expect("首条必达");
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    app_core::tokio::time::sleep(Duration::from_millis(20)).await;
 
     let start = Instant::now();
     let mut accepted = 0u32;
@@ -206,7 +206,7 @@ async fn bounded_mailbox_fails_fast_when_full() {
     drop(tx);
     let mut recovered = false;
     for _ in 0..200 {
-        if tokio::time::timeout(Duration::from_millis(50), me.ask(GetState))
+        if app_core::tokio::time::timeout(Duration::from_millis(50), me.ask(GetState))
             .await
             .is_ok_and(|r| r.is_ok())
         {
@@ -222,7 +222,7 @@ async fn bounded_mailbox_fails_fast_when_full() {
 
 /// watch 握手先推当前快照；OpCall create → 回执直答 + 事件落推口；
 /// complete 把行移出活跃面再推一帧。
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
 async fn watch_op_push_end_to_end() {
     let me = spawn_with(Box::new(SqliteStore::open_in_memory().expect("memory db")));
     let p = probe();
@@ -234,7 +234,7 @@ async fn watch_op_push_end_to_end() {
     assert!(wait_until(|| probe_count(&p) >= 1, 5).await, "握手先推当前快照");
 
     let rx = call_op(&me, ParsedRequest::Create(create_req("e2e")));
-    let result = tokio::time::timeout(Duration::from_secs(5), rx)
+    let result = app_core::tokio::time::timeout(Duration::from_secs(5), rx)
         .await
         .expect("回执在截止内")
         .expect("通道在");
@@ -247,7 +247,7 @@ async fn watch_op_push_end_to_end() {
     );
 
     let rx = call_op(&me, ParsedRequest::Complete(CompleteReq { id }));
-    let result = tokio::time::timeout(Duration::from_secs(5), rx)
+    let result = app_core::tokio::time::timeout(Duration::from_secs(5), rx)
         .await
         .expect("回执在截止内")
         .expect("通道在");
@@ -257,7 +257,7 @@ async fn watch_op_push_end_to_end() {
 }
 
 /// 未绑定工作区：操作立即回 NoWorkspace（不阻塞、不落库）。
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
 async fn op_before_workspace_rejects_immediately() {
     let pair = mailbox::bounded::<MissiveService>(SERVICE_MAILBOX_BOUND);
     let prepared = PreparedActor::new(pair);
@@ -266,7 +266,7 @@ async fn op_before_workspace_rejects_immediately() {
     let _join = prepared.spawn(svc);
 
     let rx = call_op(&me, ParsedRequest::Create(create_req("no ws")));
-    let result = tokio::time::timeout(Duration::from_secs(5), rx)
+    let result = app_core::tokio::time::timeout(Duration::from_secs(5), rx)
         .await
         .expect("立即回执")
         .expect("通道在");
@@ -275,7 +275,7 @@ async fn op_before_workspace_rejects_immediately() {
 
 /// 工作区绑定 offload：真 actor 上开库落地（空库清场帧 + 绑定完成帧），
 /// 随后操作落在新库。
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
 async fn workspace_bind_offload_lands() {
     let dir = std::env::temp_dir().join(format!(
         "missive-actor-ws-{}-{}",
@@ -303,7 +303,7 @@ async fn workspace_bind_offload_lands() {
 
     // 绑定完成后操作落在新库（内存库被替换）。
     let rx = call_op(&me, ParsedRequest::Create(create_req("bound")));
-    let result = tokio::time::timeout(Duration::from_secs(5), rx)
+    let result = app_core::tokio::time::timeout(Duration::from_secs(5), rx)
         .await
         .expect("回执在截止内")
         .expect("通道在");
@@ -328,7 +328,7 @@ fn create_prev(title: &str, prev: Option<i64>) -> CreateReq {
 /// 发一个操作并等待回执（超时即失败，不挂死）。
 async fn op_snapshot(me: &ActorRef<MissiveService>, req: ParsedRequest) -> MissiveSnapshot {
     let rx = call_op(me, req);
-    let result = tokio::time::timeout(Duration::from_secs(5), rx)
+    let result = app_core::tokio::time::timeout(Duration::from_secs(5), rx)
         .await
         .expect("回执在截止内")
         .expect("回执通道在");
@@ -337,7 +337,7 @@ async fn op_snapshot(me: &ActorRef<MissiveService>, req: ParsedRequest) -> Missi
 
 /// 一次链读 ask（超时/传输失败即失败，不挂死）。
 async fn ask_chain(me: &ActorRef<MissiveService>, id: i64) -> crate::contract::ChainResult {
-    tokio::time::timeout(Duration::from_secs(5), me.ask(GetChain { id }))
+    app_core::tokio::time::timeout(Duration::from_secs(5), me.ask(GetChain { id }))
         .await
         .expect("链读在截止内")
         .expect("链读 ask 可达")
@@ -345,7 +345,7 @@ async fn ask_chain(me: &ActorRef<MissiveService>, id: i64) -> crate::contract::C
 
 /// spec: Chain reads reply the whole chain in order —— 从中间成员取链：
 /// head→tail 有序、全字段、两面混态成员齐；链读期间订阅者零消息。
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
 async fn chain_read_replies_whole_chain_in_order() {
     let me = spawn_with(Box::new(SqliteStore::open_in_memory().expect("memory db")));
     let p = probe();
@@ -387,13 +387,13 @@ async fn chain_read_replies_whole_chain_in_order() {
     assert_eq!(chain[0].status, Status::PhaseDone, "前驱在历史面");
     assert_eq!(chain[2].status, Status::New, "尾在行动面 —— 两面混态");
 
-    tokio::time::sleep(Duration::from_millis(30)).await;
+    app_core::tokio::time::sleep(Duration::from_millis(30)).await;
     assert_eq!(probe_count(&p), 0, "链读期间订阅者零消息");
 }
 
 /// spec: Chain reads fail explicitly —— 未绑工作区回 NoWorkspace、未知 id
 /// 回 NotFound，均点名原因、不返回部分链。
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
 async fn chain_read_failures_are_explicit() {
     // 未绑工作区（裸 actor，无存储）
     let pair = mailbox::bounded::<MissiveService>(SERVICE_MAILBOX_BOUND);

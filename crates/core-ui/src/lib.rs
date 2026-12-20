@@ -11,6 +11,8 @@ pub mod panel;
 // 第三方 facade re-export。
 pub use app_core;
 pub use gpui_kit;
+// 供 gpui 宏/测试宏展开的 `::gpui::…` 路径（依赖键别名 `gpui` = core-ui）：
+// glob 重导出 gpui-kit 全部条目（含 gpui 宏展开所需的 private/Action 等）。
 pub use gpui_kit::*;
 
 #[cfg(test)]

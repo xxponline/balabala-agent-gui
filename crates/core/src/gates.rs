@@ -49,7 +49,7 @@ fn core_is_the_third_party_facade() {
     let manifest =
         fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml")).expect("read");
     // facade 折叠必须依赖的第三方（T1 §1.2）。
-    for required in ["serde ", "serde_json ", "tokio ", "kameo ", "log "] {
+    for required in ["serde ", "serde_json ", "tokio ", "kameo ", "log ", "schemars "] {
         assert!(
             manifest.lines().any(|l| l.starts_with(required) || l.contains(&format!("{required}="))),
             "core 必须折叠 facade 依赖 {required}"
@@ -67,6 +67,7 @@ fn core_is_the_third_party_facade() {
 #[test]
 fn facade_reexports_are_reachable() {
     let _ = crate::log::Level::Info;
+    let _ = std::mem::size_of::<crate::schemars::Schema>();
     let _ = std::mem::size_of::<crate::kameo::error::Infallible>();
     let _: crate::serde_json::Value = crate::serde_json::json!({});
     let _ = crate::tokio::runtime::Handle::try_current;

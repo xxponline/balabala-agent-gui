@@ -150,9 +150,10 @@ core-ui/                   ← gpui 面（只有带 view 的 crate 与宿主依�
 - **`core` / `core-ui` 是第三方依赖的唯一入口（facade dylib）**：T1 spike
   通过后（§7.4/§7.5，报告 `Docs/t1-dylib-spike-report.md`），进程内只允许
   一份 `core`（无 gpui）与一份 `core-ui`（含 gpui-kit）动态库：
-  - `core` 静态折叠 `tokio` / `kameo` / `log` / `serde` / `serde_json` 并
-    `pub use` re-export（代码用 `app_core::{tokio, kameo, log, serde,
-    serde_json}`）；
+  - `core` 静态折叠 `tokio` / `kameo` / `log` / `serde` / `serde_json` / `schemars`
+    并 `pub use` re-export（代码用 `app_core::{tokio, kameo, log, serde,
+    serde_json, schemars}`；schemars 为 4.2 追加：missive 契约数据带
+    `JsonSchema` 派生）；
   - `core-ui` 静态折叠 `gpui-kit`（及其 gpui 栈）并 `pub use` re-export，
     同时 `pub use app_core`（代码用 `core_ui::gpui_kit::…`）；
   - **宿主与各子系统 crate 只依赖 `core`（带 view 的加 `core-ui`）**，不得

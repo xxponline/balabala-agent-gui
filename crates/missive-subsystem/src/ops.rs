@@ -1,6 +1,6 @@
 //! 结构化操作规格（change add-missive-subsystem design D8/D9）。
 //!
-//! 每个书信操作的 [`OpSpec`] 都由它的请求类型派生（`schemars`）—— schema
+//! 每个书信操作的 [`OpSpec`] 都由它的请求类型派生（`app_core::schemars`）—— schema
 //! 文档与校验类型同源，不会漂移。debug 视图按这里的表列出操作、取 JSON
 //! 模板、校验并分发；未来 agent 工具复用同一份规格与同一个校验器。
 //!
@@ -8,9 +8,10 @@
 //! 业务不变量（前驱状态、链条线性、删除前置）由服务在存储侧拒绝。
 
 use app_core::schema::{FieldError, OpSpec, validate};
-use schemars::JsonSchema;
-use serde::Serialize;
-use serde_json::Value;
+use app_core::schemars;
+use app_core::schemars::JsonSchema;
+use app_core::serde::Serialize;
+use app_core::serde_json::Value;
 
 use crate::contract::{
     ClaimReq, CompleteReq, CreateReq, DeleteReq, FinalizeReq, KIND_CLAIM, KIND_COMPLETE,
@@ -122,7 +123,7 @@ pub fn parse(op: &str, raw: &str) -> Result<ParsedRequest, Vec<FieldError>> {
 }
 
 fn schema_of<T: JsonSchema + Serialize>() -> Value {
-    serde_json::to_value(schemars::schema_for!(T)).unwrap_or(Value::Null)
+    app_core::serde_json::to_value(app_core::schemars::schema_for!(T)).unwrap_or(Value::Null)
 }
 
 #[cfg(test)]

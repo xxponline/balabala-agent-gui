@@ -6,8 +6,8 @@ use super::*;
 use crate::contract::{MissiveSnapshot, PushPort};
 use crate::service::MissiveService;
 use crate::store::sqlite::SqliteStore;
-use kameo::actor::PreparedActor;
-use kameo::mailbox;
+use app_core::kameo::actor::PreparedActor;
+use app_core::kameo::mailbox;
 
 fn temp_ws(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
@@ -71,12 +71,12 @@ async fn wait_until(mut cond: impl FnMut() -> bool, secs: u64) -> bool {
         if std::time::Instant::now() >= deadline {
             return false;
         }
-        tokio::time::sleep(Duration::from_millis(5)).await;
+        app_core::tokio::time::sleep(Duration::from_millis(5)).await;
     }
 }
 
 /// 绑定命令 → 服务清场/开库推送 → 快照版本递增、视图镜像落位。
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
 async fn bind_command_lands_versioned_snapshot() {
     let dir = temp_ws("bind");
     let dom = bridged_domain();
@@ -91,7 +91,7 @@ async fn bind_command_lands_versioned_snapshot() {
 }
 
 /// 同值重绑 → VM 零动作（不重复 tell 服务、不新版本）。
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
 async fn unchanged_bind_is_noop() {
     let dir = temp_ws("noop");
     let dom = bridged_domain();
@@ -104,14 +104,14 @@ async fn unchanged_bind_is_noop() {
     for _ in 0..5 {
         assert!(dom.bind_workspace(dir.clone()), "同值去重返回 true");
     }
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    app_core::tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(dom.version(), v, "同值绑定不得发布");
     assert_eq!(dom.counters().bind_sends, c, "同值重调不得投命令/计数");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// debug 操作 → 回执落 debug_result（序号 +1）+ 视图镜像同帧更新。
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
 async fn debug_op_lands_sequenced_result() {
     let dom = bridged_domain();
     assert!(dom.debug_op(create_op("first")));
@@ -134,7 +134,7 @@ async fn debug_op_lands_sequenced_result() {
 }
 
 /// 服务停摆 → 操作截止命中 → debug 回执点名超时 + 观测计数。
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
 async fn op_timeout_lands_named_error() {
     let _guard = vm_runtime().enter();
     let (svc, _gate) = MissiveService::spawn_bridged_gated();
@@ -158,14 +158,14 @@ async fn op_timeout_lands_named_error() {
 }
 
 /// 服务缺位 → 绑定自愈：set_service 补给后重试拍自动绑定。
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
 async fn bind_self_heals_after_service_arrives() {
     let dir = temp_ws("heal");
     let _guard = vm_runtime().enter();
     let dom = MissiveDomain::spawn(None); // 句柄缺位
     drop(_guard);
     assert!(dom.bind_workspace(dir.clone()));
-    tokio::time::sleep(Duration::from_millis(80)).await;
+    app_core::tokio::time::sleep(Duration::from_millis(80)).await;
     assert!(dom.view().is_none(), "缺位期不得有推送");
 
     let _guard = vm_runtime().enter();
@@ -180,7 +180,7 @@ async fn bind_self_heals_after_service_arrives() {
 }
 
 /// 服务缺位 → debug 操作立即落可见错误（不静默丢）。
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
 async fn op_without_service_lands_visible_error() {
     let _guard = vm_runtime().enter();
     let dom = MissiveDomain::spawn(None);
@@ -198,7 +198,7 @@ async fn op_without_service_lands_visible_error() {
 
 /// wake 竞态（两道门）：burst 推送皆发布；决策后再落版不丢 —— render
 /// 读当下最新并记其版本（asset 同款钉）。
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
 async fn version_gates_coalesce_without_loss() {
     let dom = bridged_domain();
     let snap1 = MissivesChanged(MissiveSnapshot {
@@ -228,7 +228,7 @@ async fn version_gates_coalesce_without_loss() {
 }
 
 /// fail-fast 受理面：VM 信箱满 → 命令立即失败（不等待）, 计数留痕。
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
 async fn command_send_fails_fast_when_vm_mailbox_full() {
     let _guard = vm_runtime().enter();
     let (svc, _gate) = MissiveService::spawn_bridged_gated();
@@ -269,7 +269,7 @@ mod forward_orchestration {
     use dialog_subsystem::contract::{Answer, DialogSpec, InputDecision};
     use dialog_subsystem::{DialogDomain, Effect};
     use notice_subsystem::{NoticeDomain, NoticeId, NoticeLevel, NoticeSpec};
-    use serde_json::Value;
+    use app_core::serde_json::Value;
     use std::sync::{Arc, Mutex};
     use std::time::Instant;
 
@@ -299,11 +299,11 @@ mod forward_orchestration {
         svc: &ActorRef<MissiveService>,
         op: ParsedRequest,
     ) -> Result<crate::contract::MissiveSnapshot, OpError> {
-        let (tx, rx) = tokio::sync::oneshot::channel();
+        let (tx, rx) = app_core::tokio::sync::oneshot::channel();
         svc.tell(OpCall { op, reply: tx })
             .try_send()
             .expect("op tell");
-        tokio::time::timeout(Duration::from_secs(5), rx)
+        app_core::tokio::time::timeout(Duration::from_secs(5), rx)
             .await
             .expect("回执在截止内")
             .expect("回执通道在")
@@ -339,12 +339,12 @@ mod forward_orchestration {
             match op_call(svc, ParsedRequest::Create(req.clone())).await {
                 Ok(snap) => return snap.missives.last().expect("new 可见").id,
                 Err(OpError::NoWorkspace) if Instant::now() < deadline => {
-                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    app_core::tokio::time::sleep(Duration::from_millis(20)).await;
                 }
                 Err(OpError::Store(reason))
                     if reason.contains("workspace changed") && Instant::now() < deadline =>
                 {
-                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    app_core::tokio::time::sleep(Duration::from_millis(20)).await;
                 }
                 Err(e) => panic!("create rejected: {e}"),
             }
@@ -415,7 +415,7 @@ mod forward_orchestration {
             Ok(Box::new(StubSession) as Box<dyn SessionIo>)
         });
         agent_subsystem::service::spawn_service_with(
-            &tokio::runtime::Handle::current(),
+            &app_core::tokio::runtime::Handle::current(),
             || {},
             factory,
             None,
@@ -465,7 +465,7 @@ mod forward_orchestration {
                 }
             }
             assert!(Instant::now() < deadline, "开框效果未达");
-            tokio::time::sleep(Duration::from_millis(5)).await;
+            app_core::tokio::time::sleep(Duration::from_millis(5)).await;
         }
     }
 
@@ -480,7 +480,7 @@ mod forward_orchestration {
                 }
             }
             assert!(Instant::now() < deadline, "提示条效果未达");
-            tokio::time::sleep(Duration::from_millis(5)).await;
+            app_core::tokio::time::sleep(Duration::from_millis(5)).await;
         }
     }
 
@@ -500,8 +500,8 @@ mod forward_orchestration {
     ) -> Rig {
         let dir = temp_ws(tag);
         let svc = service();
-        let dialog = DialogDomain::spawn(&tokio::runtime::Handle::current());
-        let notice = NoticeDomain::spawn(&tokio::runtime::Handle::current());
+        let dialog = DialogDomain::spawn(&app_core::tokio::runtime::Handle::current());
+        let notice = NoticeDomain::spawn(&app_core::tokio::runtime::Handle::current());
         let outbox = outbox.unwrap_or_default();
         let dom = MissiveDomain::spawn_with_deps(
             Some(svc.clone()),
@@ -547,7 +547,7 @@ mod forward_orchestration {
 
     /// 无有效会话 → Info 级 notice 提示条（无反馈），missive 保持 new。
     /// change `migrate-notice-to-notice-subsystem` 4.2：改查 notice 域。
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
     async fn forward_without_idle_sessions_opens_info_notice() {
         let agent = spawn_agent();
         let sessions = SessionsDomain::spawn(None);
@@ -569,7 +569,7 @@ mod forward_orchestration {
 
     /// 查询失败（agent 缺位/不可达）→ Error 级 notice 提示条。
     /// change `migrate-notice-to-notice-subsystem` 4.2：改查 notice 域。
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
     async fn forward_query_failure_opens_error_notice() {
         let rig = rig("err", None, None, None).await;
         let id = create_handoff(&rig.svc, "project:///proj").await;
@@ -585,7 +585,7 @@ mod forward_orchestration {
     /// spec delta「Repeated activation leaves a prior notice on screen」：
     /// notice 域无 per-missive 簿记 —— 再次激活**不撤走**先前提示条（无
     /// `Close` 效果），新提示条与先前的并列存在。
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
     async fn repeated_forward_activation_leaves_prior_notice_on_screen() {
         let agent = spawn_agent();
         let sessions = SessionsDomain::spawn(None);
@@ -623,7 +623,7 @@ mod forward_orchestration {
                 break nid;
             }
             assert!(Instant::now() < deadline, "第二条提示条未达");
-            tokio::time::sleep(Duration::from_millis(5)).await;
+            app_core::tokio::time::sleep(Duration::from_millis(5)).await;
         };
         assert_ne!(second, first, "两条提示条并列（各自独立 id）");
         let _ = std::fs::remove_dir_all(&rig.dir);
@@ -631,7 +631,7 @@ mod forward_orchestration {
 
     /// 有有效会话 → 单选 dialog（选项 = 显示名 + 隐藏复合身份）；确认 →
     /// 注入并记录（to 目标、PhaseDone）。
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
     async fn forward_select_confirm_delivers_and_records() {
         let agent = spawn_agent();
         let _s1 = create_session(&agent, "/proj").await;
@@ -690,13 +690,13 @@ mod forward_orchestration {
                 break;
             }
             assert!(Instant::now() < deadline, "记录应收敛: {h:?}");
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            app_core::tokio::time::sleep(Duration::from_millis(10)).await;
         }
         let _ = std::fs::remove_dir_all(&rig.dir);
     }
 
     /// 取消（{Cancel, None}，同超时默认反馈）→ 零动作。
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
     async fn forward_select_cancel_changes_nothing() {
         let agent = spawn_agent();
         let _s1 = create_session(&agent, "/proj").await;
@@ -718,7 +718,7 @@ mod forward_orchestration {
                 id: None,
             }
         ));
-        tokio::time::sleep(Duration::from_millis(150)).await;
+        app_core::tokio::time::sleep(Duration::from_millis(150)).await;
         assert!(sink.payloads().is_empty(), "取消不注入");
         let h = handoff_of(&rig.svc, id).await;
         assert_eq!(h.status, Status::New, "取消不改状态");
@@ -727,7 +727,7 @@ mod forward_orchestration {
     }
 
     /// 确认后 missive 已非 new → 零动作（不注入、不改收件人）。
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
     async fn forward_confirm_when_missive_not_new_changes_nothing() {
         let agent = spawn_agent();
         let _s1 = create_session(&agent, "/proj").await;
@@ -759,7 +759,7 @@ mod forward_orchestration {
                 id: Some(composite_proj("proj/pi-1")),
             }
         ));
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        app_core::tokio::time::sleep(Duration::from_millis(200)).await;
         assert!(sink.payloads().is_empty(), "非 new 不注入");
         let after = handoff_of(&rig.svc, id).await;
         assert_eq!(after.to, before.to, "收件人不变");
@@ -768,7 +768,7 @@ mod forward_orchestration {
     }
 
     /// 陈旧回执（id 对不上任何在途弹框）→ 丢弃，零动作。
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
     async fn forward_stale_receipt_is_dropped() {
         let agent = spawn_agent();
         let _s1 = create_session(&agent, "/proj").await;
@@ -793,7 +793,7 @@ mod forward_orchestration {
                 id: Some(composite_proj("proj/pi-1")),
             }
         ));
-        tokio::time::sleep(Duration::from_millis(150)).await;
+        app_core::tokio::time::sleep(Duration::from_millis(150)).await;
         assert!(sink.payloads().is_empty(), "陈旧回执不触发转发");
         assert_eq!(handoff_of(&rig.svc, id).await.status, Status::New);
         let _ = std::fs::remove_dir_all(&rig.dir);
@@ -803,7 +803,7 @@ mod forward_orchestration {
 /// change add-common-missive 2.3（spec: Completing a new common row moves it
 /// to PhaseDone）：面板 `完成` 入口经域提交 complete 操作 → 真实快照推进为
 /// PhaseDone 并离开活跃面进历史面（无本地乐观变更）。
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
 async fn complete_command_moves_new_common_missive_to_phase_done() {
     use crate::contract::{MissiveType, Status};
     let dir = temp_ws("complete");

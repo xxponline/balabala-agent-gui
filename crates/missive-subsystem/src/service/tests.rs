@@ -50,7 +50,7 @@ fn watch(svc: &mut MissiveService, cap: &PushCapture) {
 
 /// 发一个操作并取回执（内联缝：落地同步完成，oneshot 必有值）。
 fn op(svc: &mut MissiveService, req: ParsedRequest) -> OpResult {
-    let (tx, mut rx) = tokio::sync::oneshot::channel();
+    let (tx, mut rx) = app_core::tokio::sync::oneshot::channel();
     svc.on_op(req, Some(tx));
     rx.try_recv().expect("纯核内联落地必有回执")
 }
@@ -571,7 +571,7 @@ fn stale_store_done_is_rejected_with_named_error() {
     cap.take();
     let stale_seq = svc.seq;
     svc.seq += 1; // 模拟工作区切换使代数前进
-    let (tx, mut rx) = tokio::sync::oneshot::channel();
+    let (tx, mut rx) = app_core::tokio::sync::oneshot::channel();
     svc.on_store_done(crate::service::StoreDone {
         seq: stale_seq,
         result: Ok(MissiveSnapshot::default()),

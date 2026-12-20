@@ -3,14 +3,14 @@
 //! 做 section 级链路验证（创建 → 出现在发布视图；不变量拒绝不留行；
 //! 删除级联）。
 //!
-//! 显式导入、不用 glob —— 防 `gpui_kit::*` 把 `#[test]` 解析到
-//! `gpui_kit::test`（lua view_tests 同款教训）。
+//! 显式导入、不用 glob —— 防 `gpui::gpui_kit::*` 把 `#[test]` 解析到
+//! `gpui::gpui_kit::test`（lua view_tests 同款教训）。
 
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use gpui_kit::test::TestWindowExt;
-use gpui_kit::{
+use gpui::gpui_kit::test::TestWindowExt;
+use gpui::gpui_kit::{
     AnyWindowHandle, App, AppContext, Bounds, Entity, Point, TestAppContext, WindowBounds,
     WindowOptions, px, size,
 };
@@ -66,11 +66,11 @@ impl MissivesDebugHost for FakeHost {
 fn open_view(
     cx: &mut TestAppContext,
 ) -> (AnyWindowHandle, Entity<MissivesDebugView>, Arc<FakeHost>) {
-    cx.update(gpui_kit::init);
+    cx.update(gpui::gpui_kit::init);
     let host = Arc::new(FakeHost::default());
     let for_view: Arc<dyn MissivesDebugHost> = host.clone();
     let (handle, view) = cx.update(|cx| {
-        gpui_kit::open_window(
+        gpui::gpui_kit::open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds {
                     origin: Point::default(),
@@ -89,7 +89,7 @@ fn open_view(
 fn render_texts(handle: AnyWindowHandle, cx: &mut TestAppContext) -> Vec<String> {
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        gpui_kit::base::test_support::texts(window)
+        gpui::gpui_kit::base::test_support::texts(window)
             .iter()
             .map(|t| t.text().to_string())
             .collect()
@@ -120,7 +120,7 @@ fn submit(handle: AnyWindowHandle, view: &Entity<MissivesDebugView>, cx: &mut Te
 }
 
 /// 回归：异步回执经 tick 落地 —— 点 Call 后**不需要**重绘/切焦点才看到结果。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn result_lands_without_a_render_or_focus_change(cx: &mut TestAppContext) {
     let (handle, view, host) = open_view(cx);
     let _ = render_texts(handle, cx);
@@ -150,7 +150,7 @@ fn result_lands_without_a_render_or_focus_change(cx: &mut TestAppContext) {
 }
 
 /// 6.1: 缺必填字段 → 字段级错误就地显示，分发零消息。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn invalid_input_shows_field_errors_and_dispatches_nothing(cx: &mut TestAppContext) {
     let (handle, view, host) = open_view(cx);
     // 首帧建输入框（模板 = create 的完整示例）。
@@ -170,7 +170,7 @@ fn invalid_input_shows_field_errors_and_dispatches_nothing(cx: &mut TestAppConte
 }
 
 /// 6.1: 合法 JSON → 分发强类型请求；服务拒绝显示为可见错误行。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn valid_input_dispatches_and_service_rejection_is_visible(cx: &mut TestAppContext) {
     let (handle, view, host) = open_view(cx);
     let _ = render_texts(handle, cx);
@@ -212,7 +212,7 @@ fn valid_input_dispatches_and_service_rejection_is_visible(cx: &mut TestAppConte
 }
 
 /// 6.1: 成功后清错误，并展示服务发布的当前视图。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn success_clears_errors_and_shows_published_view(cx: &mut TestAppContext) {
     let (handle, view, host) = open_view(cx);
     let _ = render_texts(handle, cx);
@@ -292,7 +292,7 @@ impl ServiceHost {
 
     fn run(&self, req: ParsedRequest) {
         let mut svc = lock(&self.svc);
-        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        let (tx, mut rx) = app_core::tokio::sync::oneshot::channel();
         svc.on_op(req, Some(tx));
         let result = rx
             .try_recv()
@@ -324,11 +324,11 @@ impl MissivesDebugHost for ServiceHost {
 fn open_service_view(
     cx: &mut TestAppContext,
 ) -> (AnyWindowHandle, Entity<MissivesDebugView>, Arc<ServiceHost>) {
-    cx.update(gpui_kit::init);
+    cx.update(gpui::gpui_kit::init);
     let host = Arc::new(ServiceHost::new());
     let for_view: Arc<dyn MissivesDebugHost> = host.clone();
     let (handle, view) = cx.update(|cx| {
-        gpui_kit::open_window(
+        gpui::gpui_kit::open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds {
                     origin: Point::default(),
@@ -363,7 +363,7 @@ fn select_op(
 
 /// 6.3: 通过 section 创建 → 出现在发布视图；不变量拒绝不留行；删除级联后
 /// 旧前驱确已消失。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn section_manages_missives_through_the_validated_path(cx: &mut TestAppContext) {
     let (handle, view, _host) = open_service_view(cx);
     let _ = render_texts(handle, cx);

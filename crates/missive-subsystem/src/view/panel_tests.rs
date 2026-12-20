@@ -4,8 +4,8 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use gpui_kit::test::TestWindowExt;
-use gpui_kit::{
+use gpui::gpui_kit::test::TestWindowExt;
+use gpui::gpui_kit::{
     AnyWindowHandle, App, AppContext, Bounds, Entity, Point, TestAppContext, WindowBounds,
     WindowOptions, px, size,
 };
@@ -66,9 +66,9 @@ impl MissiveHost for FakeHost {
         lock(&self.snapshot).clone()
     }
 
-    fn focus_active_center_panel(&self, _window: &mut gpui_kit::Window, _cx: &mut App) {}
+    fn focus_active_center_panel(&self, _window: &mut gpui::gpui_kit::Window, _cx: &mut App) {}
 
-    fn close_right_dock(&self, _window: &mut gpui_kit::Window, _cx: &mut App) {
+    fn close_right_dock(&self, _window: &mut gpui::gpui_kit::Window, _cx: &mut App) {
         *lock(&self.closed) += 1;
     }
 
@@ -138,11 +138,11 @@ fn open_panel(
     cx: &mut TestAppContext,
     open: bool,
 ) -> (AnyWindowHandle, Entity<MissivesPanel>, Arc<FakeHost>) {
-    cx.update(gpui_kit::init);
+    cx.update(gpui::gpui_kit::init);
     let host = Arc::new(FakeHost::new(open));
     let for_panel: Arc<dyn MissiveHost> = host.clone();
     let (handle, panel) = cx.update(|cx| {
-        gpui_kit::open_window(
+        gpui::gpui_kit::open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds {
                     origin: Point::default(),
@@ -161,7 +161,7 @@ fn open_panel(
 fn render_texts(handle: AnyWindowHandle, cx: &mut TestAppContext) -> Vec<String> {
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        gpui_kit::base::test_support::texts(window)
+        gpui::gpui_kit::base::test_support::texts(window)
             .iter()
             .map(|t| t.text().to_string())
             .collect()
@@ -170,7 +170,7 @@ fn render_texts(handle: AnyWindowHandle, cx: &mut TestAppContext) -> Vec<String>
 }
 
 /// 4.3: 空态渲染（无书信）。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn empty_workspace_shows_empty_state(cx: &mut TestAppContext) {
     let (handle, _panel, _host) = open_panel(cx, true);
     let texts = render_texts(handle, cx);
@@ -182,7 +182,7 @@ fn empty_workspace_shows_empty_state(cx: &mut TestAppContext) {
 }
 
 /// 4.3: 活跃书信逐行列出（标题/发送方→接收方/状态），`Done` 不在视图。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn active_missives_are_listed_and_done_is_absent(cx: &mut TestAppContext) {
     let (handle, panel, host) = open_panel(cx, true);
     host.set(MissiveSnapshot {
@@ -227,7 +227,7 @@ fn active_missives_are_listed_and_done_is_absent(cx: &mut TestAppContext) {
 }
 
 /// 4.3: 发布变更（新代数）→ 行内容更新，无需重启。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn rows_update_after_a_published_change(cx: &mut TestAppContext) {
     let (handle, panel, host) = open_panel(cx, true);
     host.set(MissiveSnapshot {
@@ -263,7 +263,7 @@ fn rows_update_after_a_published_change(cx: &mut TestAppContext) {
 }
 
 /// 4.3: dock 关闭 = 面板未渲染 → 数据通知零同步工作（重开时惰性补）。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn closed_dock_skips_sync_work(cx: &mut TestAppContext) {
     let (handle, panel, host) = open_panel(cx, false);
     host.set(MissiveSnapshot {
@@ -288,7 +288,7 @@ fn closed_dock_skips_sync_work(cx: &mut TestAppContext) {
 }
 
 /// 8.x: "显示已完成"切换 → 历史面（PhaseDone/Done）出现/消失。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn toggle_reveals_finished_missives(cx: &mut TestAppContext) {
     let (handle, panel, host) = open_panel(cx, true);
     host.set(MissiveSnapshot {
@@ -343,7 +343,7 @@ fn toggle_reveals_finished_missives(cx: &mut TestAppContext) {
 }
 
 /// 8.x: 只显示历史面时（无活跃书信）不显示空态。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn finished_only_view_skips_the_empty_state(cx: &mut TestAppContext) {
     let (handle, panel, host) = open_panel(cx, true);
     host.set(MissiveSnapshot {
@@ -367,7 +367,7 @@ fn finished_only_view_skips_the_empty_state(cx: &mut TestAppContext) {
 /// 4.1（spec: Activating a row opens the missive chain detail / Activation
 /// performs no service operation）：点行 = 一个 open 意图（锚 = 行 id）；
 /// 激活不改面板显示；活跃行与已完成行同权。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn row_click_opens_chain_detail_without_panel_changes(cx: &mut TestAppContext) {
     let (handle, panel, host) = open_panel(cx, true);
     host.set(MissiveSnapshot {
@@ -413,10 +413,10 @@ fn row_click_opens_chain_detail_without_panel_changes(cx: &mut TestAppContext) {
 /// 右键行 → 菜单恰一项 `打开`（label 归服务，从快照描述符同步构建）；
 /// 右键本身不开签；点击 = 与左键同一条 open 意图（恰一条该 id），行列表
 /// 与 `show_finished` 不变；活跃行与已完成行同权。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn right_click_offers_a_single_open_entry_equal_to_left_click(cx: &mut TestAppContext) {
-    use gpui_kit::Role;
-    use gpui_kit::test::{TestQueryExt, TestWindowExt};
+    use gpui::gpui_kit::Role;
+    use gpui::gpui_kit::test::{TestQueryExt, TestWindowExt};
 
     let (handle, panel, host) = open_panel(cx, true);
     host.set(MissiveSnapshot {
@@ -507,8 +507,8 @@ fn right_click_offers_a_single_open_entry_equal_to_left_click(cx: &mut TestAppCo
 
 /// 右键 `missive-row-1` 并激活菜单里的 `转发`（选择栏打开的通用前置）。
 fn open_forward_menu(cx: &mut TestAppContext, handle: AnyWindowHandle) {
-    use gpui_kit::Role;
-    use gpui_kit::test::{TestQueryExt, TestWindowExt};
+    use gpui::gpui_kit::Role;
+    use gpui::gpui_kit::test::{TestQueryExt, TestWindowExt};
 
     cx.update_window(handle, |_, window, cx| window.right_click("missive-row-1", cx))
         .expect("right click handoff row");
@@ -535,10 +535,10 @@ fn open_forward_menu(cx: &mut TestAppContext, handle: AnyWindowHandle) {
 /// task 5.1（spec: The menu offers `打开` on every row, and SHALL additionally
 /// offer `转发` on exactly those rows whose descriptors carry it）：菜单项与
 /// 行描述符**同构** —— handoff-new 行两项、其余一行一项，零往返。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn menu_items_mirror_row_action_descriptors(cx: &mut TestAppContext) {
-    use gpui_kit::Role;
-    use gpui_kit::test::{TestQueryExt, TestWindowExt};
+    use gpui::gpui_kit::Role;
+    use gpui::gpui_kit::test::{TestQueryExt, TestWindowExt};
 
     let (handle, panel, host) = open_panel(cx, true);
     host.set(MissiveSnapshot {
@@ -601,9 +601,9 @@ fn menu_items_mirror_row_action_descriptors(cx: &mut TestAppContext) {
 /// change `iterate-handoff-forward-dialog` 5.1（spec: The forward entry
 /// requests a forward from the missive domain）：激活 `转发` = 恰一次请求、
 /// 面板内不渲染候选/选择 popup（弹框由 dialog 模块 overlay 呈现）。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn forward_entry_requests_forward_without_in_panel_popup(cx: &mut TestAppContext) {
-    use gpui_kit::test::TestWindowExt;
+    use gpui::gpui_kit::test::TestWindowExt;
 
     let (handle, _panel, host) = open_panel(cx, true);
     host.set(MissiveSnapshot {
@@ -643,7 +643,7 @@ fn forward_entry_requests_forward_without_in_panel_popup(cx: &mut TestAppContext
 }
 
 /// 失败/未完成（快照未变 = 行仍 `new`）→ `转发` 仍可再次发起。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn forward_request_stays_retryable_while_row_is_new(cx: &mut TestAppContext) {
     let (handle, _panel, host) = open_panel(cx, true);
     host.set(MissiveSnapshot {
@@ -672,10 +672,10 @@ fn forward_request_stays_retryable_while_row_is_new(cx: &mut TestAppContext) {
 /// directly / Other rows carry no completion action）：菜单项与描述符同构 ——
 /// common-new 行三项（打开/转发/完成），common-processing 与其它体裁只有
 /// 打开；激活 `完成` 只调 request_complete 缝，不改行、不发转发。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn new_common_row_menu_offers_forward_and_complete(cx: &mut TestAppContext) {
-    use gpui_kit::Role;
-    use gpui_kit::test::{TestQueryExt, TestWindowExt};
+    use gpui::gpui_kit::Role;
+    use gpui::gpui_kit::test::{TestQueryExt, TestWindowExt};
 
     let (handle, _panel, host) = open_panel(cx, true);
     host.set(MissiveSnapshot {

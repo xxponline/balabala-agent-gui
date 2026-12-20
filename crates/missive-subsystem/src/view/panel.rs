@@ -13,11 +13,17 @@
 
 use std::sync::Arc;
 
-use gpui_kit::base::TestTextExt;
-use gpui_kit::component::ActiveTheme;
-use gpui_kit::component::dock::{BasePanel, Panel, PanelEvent};
-use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
-use gpui_kit::*;
+use gpui::gpui_kit::base::{TestSupportExt, TestTextExt};
+use gpui::gpui_kit::component::ActiveTheme;
+use gpui::gpui_kit::component::dock::{BasePanel, Panel, PanelEvent};
+use gpui::gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
+use gpui::gpui_kit::{
+    AnyElement, AnyView, App, AppContext, Bounds, ClickEvent, Context, Div, Element, Entity,
+    EventEmitter, FocusHandle,
+    Focusable, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels,
+    Render, SharedString, StatefulInteractiveElement, Styled, Window, anchored, deferred, div,
+    point, px, size,
+};
 
 use crate::contract::{
     ACTION_COMPLETE, ACTION_FORWARD, MissiveInfo, MissiveSnapshot, Status,
@@ -335,8 +341,8 @@ impl Render for MissivesPanel {
 /// + id）。
 fn missive_row(
     missive: &MissiveInfo,
-    muted: gpui_kit::Hsla,
-    accent: gpui_kit::Hsla,
+    muted: gpui::gpui_kit::Hsla,
+    accent: gpui::gpui_kit::Hsla,
     host: Arc<dyn MissiveHost>,
     id: i64,
 ) -> AnyElement {

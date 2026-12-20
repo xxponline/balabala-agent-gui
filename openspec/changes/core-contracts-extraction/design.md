@@ -131,7 +131,10 @@
   gpui-kit）声明 `crate-type = ["dylib", "rlib"]`，第三方静态折叠进这两份
   dylib 并经 `pub use` re-export；宿主与插件只链接 core/core-ui。
 - 本 change 落地的部分：
-  1. `core` 依赖/ re-export `tokio`、`kameo`、`log`、`serde`、`serde_json`；
+  1. `core` 依赖/ re-export `tokio`、`kameo`、`log`、`serde`、`serde_json`、
+     `schemars`（4.2 追加：missive 契约数据带 `JsonSchema` 派生，见 4.2 墙；
+     missive 侧 derive 用 `#[serde(crate = "app_core::serde")]` 与
+     `use app_core::schemars;` 别名解析）；
      `core-ui` re-export `gpui_kit` 与 `app_core`（任务 3.4）；
   2. 各家 crate 在 4.x/5.x 迁移时把第三方 `use` 改走 `app_core::…` /
      `core_ui::gpui_kit::…`，并去掉 `Cargo.toml` 里的直接第三方依赖；

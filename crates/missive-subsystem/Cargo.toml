@@ -2,54 +2,23 @@
 name = "missive-subsystem"
 version.workspace = true
 edition.workspace = true
-description = "书信域总线服务 (change add-missive-subsystem): 记录/状态机/因果链 + SQLite 持久化 + 右槽书信面板 + debug 结构化调用"
+description = "书信子系统：书信服务（SQLite 存储）+ MissiveVM + 面板/调试视图"
 
 [dependencies]
+# facade（T1 定案 §1.2）：第三方依赖只经 app_core / gpui(core-ui)。
 app_core = { package = "core", path = "../core" }
-# design D1: 结构化操作词汇 (OpSpec / 字段级校验) —— 中立 crate, 不依赖
-# schemars; debug 视图与未来 agent 工具共享同一份规格与校验器。
-# design D8: 请求类型的 JSON Schema 由持有类型的本 crate 派生 —— 规格与
-# 类型同源, 不会漂移。
-schemars = "1.2.3"
-serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
-# design D4: 同步 SQLite 实现。**新的下载面** (bundled SQLite) —— 全仓
-# 唯一新增依赖; 无 runtime、无连接池, 与 handler 线程无耦合 (handler 侧
-# 一律经 spawn_blocking, design D5)。
+gpui = { package = "core-ui", path = "../core-ui" }
+# 同步 SQLite 实现（第三方静态编译无跨界状态；不属 facade 折叠清单）。
 rusqlite = { version = "0.43", features = ["bundled"] }
-# 同步 I/O 必须走阻塞池 (asset-subsystem 同款): runtime 是 worker_threads(1),
-# 协作式 spawn_task 扛不住同步 SQLite。
-# **features 与 asset-subsystem / agent-subsystem 完全一致**
-# (同一编译单元; 否则 TypeId 分叉)。
-tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"] }
-# change clean-batch-actor-migration: 服务/VM 本体 = kameo actor。
-# **features 与 asset-subsystem 完全一致**（同一编译单元;
-# 否则 TypeId 分叉）。
-kameo = "0.22.2"
-# vm 块: 版本化快照的无锁读面（asset 同款）。
+# vm 块: 版本化快照的无锁读面。
 arc-swap = "1"
-# 满载重投/终失败留痕: 走 workspace 统一 log 漏斗。
-log = "0.4"
-# design D10: 书信面板住本 crate (asset-overview 形态) —— 仅 panel 用,
-# 服务核心不碰 GPUI。
-gpui-kit = "0.9.0"
-# change missive-row-context-menu D4: `ActionDesc`/`ExecutedBy` 的中立来源
-# (asset / workspace 同款) —— 零依赖, 不引入外部面。
-# change iterate-handoff-forward-dialog D4: 转发编排收口到 MissiveVM ——
-# 内嵌 DialogClient（dialog 框型）并直问 agent-subsystem（QueryAgents/IsIdle/
-# SessionsDomain/AnswerOutbox）。两条边均无环。
-# change migrate-notice-to-notice-subsystem 4.2 (design D7): 转发提示条
-# 直投 notice 域（无 DlgKey 簿记）—— 第三条边，同样无环。
+# 阶段 B 去边前的过渡：跨子系统句柄（dialog/notice/agent）。
 dialog-subsystem = { path = "../dialog-subsystem" }
 notice-subsystem = { path = "../notice-subsystem" }
 agent-subsystem = { path = "../agent-subsystem" }
 
-[dev-dependencies]
-# 实例态测试驱动 Service::handle 返回的 future (executor-agnostic)。
-futures = "0.3"
-# debug 视图渲染行测试 (task 6.3): 无头窗口 + ElementSnapshot (GUI 同款)。
-gpui-kit = { version = "0.9.0", features = ["test-support"] }
-
-# add-core-logging 3.3: 采纳 workspace print 守门
 [lints]
 workspace = true
+
+[dev-dependencies]
+gpui = { package = "core-ui", path = "../core-ui", features = ["test-support"] }
