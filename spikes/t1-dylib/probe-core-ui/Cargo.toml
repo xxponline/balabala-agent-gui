@@ -1,0 +1,11 @@
+[package]
+name = "probe-core-ui"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+crate-type = ["dylib", "rlib"]
+
+[dependencies]
+probe-core.workspace = true
+gpui-kit.workspace = true

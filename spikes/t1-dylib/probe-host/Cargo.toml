@@ -1,0 +1,20 @@
+[package]
+name = "probe-host"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "probe_host"
+path = "src/lib.rs"
+
+[[bin]]
+name = "probe-host"
+path = "src/main.rs"
+
+# ONLY the shared dylibs + host-only dlopen helper. No direct gpui-kit /
+# tokio / log / serde_json / serde / kameo dependency: they are reached through
+# probe-core / probe-core-ui re-exports.
+[dependencies]
+probe-core.workspace = true
+probe-core-ui.workspace = true
+libloading.workspace = true

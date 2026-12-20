@@ -22,3 +22,7 @@ Thumbs.db
 
 #ref
 /ref
+
+# T1 dylib spike build outputs
+/spikes/t1-dylib/target
+/spikes/t1-dylib/bundle

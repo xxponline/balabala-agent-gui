@@ -1,0 +1,15 @@
+[package]
+name = "probe-plugin"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "probe_plugin"
+crate-type = ["cdylib"]
+
+# ONLY the shared dylibs. No direct gpui-kit / tokio / log / serde_json /
+# kameo dependency: those are reached through probe-core / probe-core-ui
+# re-exports so they exist once in the process.
+[dependencies]
+probe-core.workspace = true
+probe-core-ui.workspace = true
