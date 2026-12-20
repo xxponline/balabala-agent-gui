@@ -22,13 +22,19 @@
 use std::collections::HashSet;
 use std::rc::Rc;
 
-use gpui_kit::base::TestTextExt;
-use gpui_kit::component::ActiveTheme;
-use gpui_kit::component::dock::{BasePanel, Panel, PanelEvent};
-use gpui_kit::component::list::ListItem;
-use gpui_kit::component::menu::PopupMenuItem;
-use gpui_kit::component::tree::{TreeEvent, TreeItem, TreeState, tree};
-use gpui_kit::*;
+use gpui::gpui_kit::base::{TestSupportExt, TestTextExt};
+use gpui::gpui_kit::component::ActiveTheme;
+use gpui::gpui_kit::component::dock::{BasePanel, Panel, PanelEvent};
+use gpui::gpui_kit::component::list::ListItem;
+use gpui::gpui_kit::component::menu::PopupMenuItem;
+use gpui::gpui_kit::component::tree::{TreeEvent, TreeItem, TreeState, tree};
+use gpui::gpui_kit::{
+    AnyElement, AnyView, App, AppContext, Bounds, ClickEvent, Context, Div, Element, Entity,
+    EventEmitter, FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement, IntoElement,
+    ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
+    Window,
+    anchored, deferred, div, point, px, size,
+};
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -300,7 +306,7 @@ fn apply_effects(effects: Vec<AssetEffect>, _window: &mut Window, cx: &mut App) 
     for effect in effects {
         match effect {
             AssetEffect::CopyText(text) => {
-                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text));
+                cx.write_to_clipboard(gpui::gpui_kit::ClipboardItem::new_string(text));
             }
             AssetEffect::RevealPath(path) => reveal_in_finder(&path),
         }

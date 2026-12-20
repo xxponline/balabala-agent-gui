@@ -14,10 +14,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui_kit::base::TestTextExt;
-use gpui_kit::component::ActiveTheme;
-use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::{
+use gpui::gpui_kit::base::TestTextExt;
+use gpui::gpui_kit::component::ActiveTheme;
+use gpui::gpui_kit::component::input::{Input, InputState};
+use gpui::gpui_kit::{
     App, AppContext, AsyncApp, Context, Entity, InteractiveElement, IntoElement, ParentElement,
     Render, StatefulInteractiveElement, Styled, Subscription, Task, Window, div,
 };
@@ -220,7 +220,7 @@ fn diag_row(d: &CppDiagnostic) -> String {
 }
 
 /// 单行观测口 (test_text 双挂 — pane/tree 同款)。
-fn row(text: String) -> gpui_kit::AnyElement {
+fn row(text: String) -> gpui::gpui_kit::AnyElement {
     div().child(text.clone()).test_text(text).into_any_element()
 }
 
@@ -290,7 +290,7 @@ impl Render for CppIndexView {
         let theme_border = cx.theme().border;
 
         let head_rows = vec![row(status_row), row(roots_row)];
-        let mut tail_rows: Vec<gpui_kit::AnyElement> = vec![row(hits_head)];
+        let mut tail_rows: Vec<gpui::gpui_kit::AnyElement> = vec![row(hits_head)];
         tail_rows.extend(hit_rows.into_iter().map(row));
         if hits_more > 0 {
             tail_rows.push(row(format!("... {hits_more} more hits")));

@@ -15,16 +15,15 @@ use std::time::Duration;
 use arc_swap::ArcSwapOption;
 
 use crate::contract::{
-    IndexChanged, IndexSnapshot, SearchCall, SetClangdPathReq, SetRootsReq, VmHandle,
-    WatchReq,
+    CppEvents, IndexChanged, IndexSnapshot, SearchCall, SetClangdPathReq, SetRootsReq, WatchReq,
 };
 use crate::service::CppIndexService;
 use crate::types::SymbolHit;
-use kameo::actor::{Actor, ActorId, ActorRef, Spawn};
-use kameo::error::Infallible;
-use kameo::mailbox;
-use kameo::message::{Context, Message};
-use tokio::sync::oneshot;
+use app_core::kameo::actor::{Actor, ActorId, ActorRef, Spawn};
+use app_core::kameo::error::Infallible;
+use app_core::kameo::mailbox;
+use app_core::kameo::message::{Context, Message};
+use app_core::tokio::sync::oneshot;
 
 pub const VM_MAILBOX_BOUND: usize = 64;
 pub const VM_ASK_TIMEOUT: Duration = Duration::from_secs(5);
@@ -38,10 +37,7 @@ pub struct CppVmSnapshot {
 }
 
 /// 效果消息：注入/配置失败点名（搜索失败静默不入队）。
-#[derive(Clone, Debug, PartialEq)]
-pub enum CppEffect {
-    Notice(String),
-}
+pub use app_core::contract::cpp::Effect as CppEffect;
 
 /// actor 面计数。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -81,7 +77,7 @@ impl Shared {
             .lock()
             .expect("cpp effects poisoned")
             .push(CppEffect::Notice(msg.clone()));
-        log::info!("[notice] {msg}");
+        app_core::log::info!("[notice] {msg}");
     }
 
     fn counters(&self) -> CppCounters {
@@ -119,6 +115,14 @@ struct VmSetClangdPath(PathBuf, PathBuf);
 #[derive(Clone)]
 struct VmWatch(Option<PathBuf>);
 
+/// `CppEvents` 接收半边：服务推口（命名 trait）→ VM actor tell。
+pub(crate) struct VmEvents(pub(crate) ActorRef<CppVM>);
+impl CppEvents for VmEvents {
+    fn on_index_changed(&self, event: IndexChanged) {
+        let _ = self.0.tell(event).try_send();
+    }
+}
+
 impl Actor for CppVM {
     type Args = (Option<ActorRef<CppIndexService>>, Arc<Shared>);
     type Error = Infallible;
@@ -151,7 +155,7 @@ impl CppVM {
         let svc = self.svc.clone()?;
         if self.watched_for != Some(svc.id()) {
             let req = WatchReq {
-                vm: VmHandle(Arc::new(self.me.clone())),
+                vm: Arc::new(VmEvents(self.me.clone())),
                 workspace_dir: self.ws.clone(),
             };
             match svc.tell(req).try_send() {
@@ -172,7 +176,7 @@ impl CppVM {
             self.shared.notice("C++ 注入失败: 服务未就绪".to_string());
             return;
         };
-        match tokio::time::timeout(
+        match app_core::tokio::time::timeout(
             self.shared.ask_timeout(),
             svc.ask(SetRootsReq {
                 roots,
@@ -182,7 +186,7 @@ impl CppVM {
         .await
         {
             Ok(Ok(_)) => {}
-            Ok(Err(kameo::error::SendError::HandlerError(msg))) => {
+            Ok(Err(app_core::kameo::error::SendError::HandlerError(msg))) => {
                 self.shared.notice(format!("C++ 注入失败: {msg}"));
             }
             Ok(Err(_)) => {
@@ -213,7 +217,7 @@ impl CppVM {
             self.shared.c_failed.fetch_add(1, Ordering::Relaxed);
             return;
         }
-        match tokio::time::timeout(self.shared.ask_timeout(), rx).await {
+        match app_core::tokio::time::timeout(self.shared.ask_timeout(), rx).await {
             Ok(Ok(hits)) => {
                 self.hits = Some((hits.query, hits.hits));
                 self.publish();
@@ -233,7 +237,7 @@ impl CppVM {
             self.shared.notice("clangd 配置失败: 服务未就绪".to_string());
             return;
         };
-        match tokio::time::timeout(
+        match app_core::tokio::time::timeout(
             self.shared.ask_timeout(),
             svc.ask(SetClangdPathReq {
                 workspace_dir: ws,
@@ -243,7 +247,7 @@ impl CppVM {
         .await
         {
             Ok(Ok(_)) => {}
-            Ok(Err(kameo::error::SendError::HandlerError(msg))) => {
+            Ok(Err(app_core::kameo::error::SendError::HandlerError(msg))) => {
                 self.shared.notice(format!("clangd 配置失败: {msg}"));
             }
             Ok(Err(_)) => {
@@ -267,7 +271,7 @@ impl CppVM {
         // 显式 watch（配置面板开面板绑定）：重置握手位强制重发带 ws。
         self.watched_for = None;
         let req = WatchReq {
-            vm: VmHandle(Arc::new(self.me.clone())),
+            vm: Arc::new(VmEvents(self.me.clone())),
             workspace_dir: ws,
         };
         match svc.tell(req).try_send() {
@@ -327,10 +331,10 @@ impl Message<IndexChanged> for CppVM {
 
 // ---------------- handle ----------------
 
-fn vm_runtime() -> &'static tokio::runtime::Runtime {
-    static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+fn vm_runtime() -> &'static app_core::tokio::runtime::Runtime {
+    static RT: OnceLock<app_core::tokio::runtime::Runtime> = OnceLock::new();
     RT.get_or_init(|| {
-        tokio::runtime::Builder::new_multi_thread()
+        app_core::tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()
             .thread_name("cpp-vm")
@@ -415,7 +419,7 @@ impl CppDomain {
             Ok(()) => true,
             Err(_) => {
                 self.shared.c_failed.fetch_add(1, Ordering::Relaxed);
-                log::warn!("cpp vm mailbox full/stopped; command dropped");
+                app_core::log::warn!("cpp vm mailbox full/stopped; command dropped");
                 false
             }
         }
@@ -424,3 +428,14 @@ impl CppDomain {
 
 #[cfg(test)]
 mod tests;
+
+impl app_core::contract::cpp::CppVm for CppDomain {
+    fn version(&self) -> u64 { CppDomain::version(self) }
+    fn view(&self) -> Option<IndexSnapshot> { CppDomain::view(self) }
+    fn hits(&self) -> Option<(String, Vec<SymbolHit>)> { CppDomain::hits(self) }
+    fn take_effects(&self) -> Vec<app_core::contract::cpp::Effect> { CppDomain::take_effects(self) }
+    fn set_roots(&self, roots: Vec<PathBuf>, workspace_dir: Option<PathBuf>) -> bool { CppDomain::set_roots(self, roots, workspace_dir) }
+    fn search(&self, query: String) -> bool { CppDomain::search(self, query) }
+    fn set_clangd_path(&self, workspace_dir: PathBuf, clangd_dir: PathBuf) -> bool { CppDomain::set_clangd_path(self, workspace_dir, clangd_dir) }
+    fn watch(&self, workspace_dir: Option<PathBuf>) -> bool { CppDomain::watch(self, workspace_dir) }
+}

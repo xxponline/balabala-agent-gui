@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use serde_json::{Value, json};
+use app_core::serde_json::{Value, json};
 
 use crate::types::{ClangdSource, CppDiagnostic, DiagnosticSeverity, SymbolHit, SymbolKind};
 
@@ -353,7 +353,7 @@ fn read_frame(reader: &mut BufReader<impl Read>) -> std::io::Result<Option<Value
     };
     let mut buf = vec![0u8; len];
     reader.read_exact(&mut buf)?;
-    serde_json::from_slice(&buf)
+    app_core::serde_json::from_slice(&buf)
         .map(Some)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, format!("bad json: {e}")))
 }
@@ -386,11 +386,11 @@ pub(crate) trait ReaderPort: Send + Sync + 'static {
     fn post(&self, ev: ReaderEvent);
 }
 
-impl ReaderPort for kameo::actor::ActorRef<crate::service::CppIndexService> {
+impl ReaderPort for app_core::kameo::actor::ActorRef<crate::service::CppIndexService> {
     fn post(&self, ev: ReaderEvent) {
         // fail-fast: 满即弃 + 留痕（actor 已死 = 实例卸载, 进程随 Drop 收尸）。
         if self.tell(ev).try_send().is_err() {
-            log::warn!("cpp reader event dropped (mailbox full/stopped)");
+            app_core::log::warn!("cpp reader event dropped (mailbox full/stopped)");
         }
     }
 }

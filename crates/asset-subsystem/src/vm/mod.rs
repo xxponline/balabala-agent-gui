@@ -1,4 +1,4 @@
-//! asset 域（右槽资产树）：**域 actor** —— change asset-kameo-actor-pilot
+//! asset 域（右槽资产树）：**域 actor** —— change asset-app_core::kameo-actor-pilot
 //! 的模板落点（design D5/D6）。
 //!
 //! 旧实体壳（`Entity<AssetVM>` + `on_event` 镜像）整对退役。新形态三态出口:
@@ -30,13 +30,13 @@ use arc_swap::ArcSwapOption;
 
 use crate::contract::{
     ActionInvoke, AssetRegistration, ProjectRegistration, RefreshReq, TreeChanged, TreeSnapshot,
-    VmHandle, WatchReq,
+    AssetEvents, WatchReq,
 };
 use crate::service::AssetService;
-use kameo::actor::{Actor, ActorId, ActorRef, Spawn};
-use kameo::error::Infallible;
-use kameo::mailbox;
-use kameo::message::{Context, Message};
+use app_core::kameo::actor::{Actor, ActorId, ActorRef, Spawn};
+use app_core::kameo::error::Infallible;
+use app_core::kameo::mailbox;
+use app_core::kameo::message::{Context, Message};
 
 /// VM 信箱容量（design D4：容量即失败边界，对齐服务/旧 outlet）。
 pub const VM_MAILBOX_BOUND: usize = 64;
@@ -58,18 +58,8 @@ pub struct AssetSnapshot {
     pub view: Option<TreeSnapshot>,
 }
 
-/// 效果消息（design D5）：域 actor 需要界面执行/显示的事 —— 主线程
-/// watcher 取件应用。actor 不持窗口、面板、句柄。
-#[derive(Clone, Debug, PartialEq)]
-pub enum VmEffect {
-    /// 失败点名回显（红条文案；ask 超时/投递失败/服务结构化错误）。
-    /// **点名操作**（spec "Failures remain observable" / task 3.2）。
-    Notice(String),
-    /// 注册自愈重试中（文案同点名）—— 50ms 重试仍在跑, 非终局（change
-    /// `migrate-notice-to-notice-subsystem` D4.1：变体名表达"发生了什么"，
-    /// 级别由 bin 泵唯一映射到 Warning，不按文案前缀判）。
-    Retrying(String),
-}
+/// 效果消息（阶段 A 迁 `app_core::contract::asset::Effect`；别名保路径）。
+pub use app_core::contract::asset::Effect as VmEffect;
 
 /// actor 面计数（task 5.1 薄观测口的数据源；GUI 泵每拍采样）。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -122,7 +112,7 @@ impl Shared {
             .expect("asset effects poisoned")
             .push(VmEffect::Notice(msg.clone()));
         // 冒烟可复制: 同步落日志 (debug 控制台镜像 + 文件, 主 crate 同款)
-        log::info!("[notice] {msg}");
+        app_core::log::info!("[notice] {msg}");
     }
     /// 注册自愈重试效果（D4.1 新增面；刷新/动作失败仍走 [`Self::notice`]）。
     fn retrying(&self, msg: String) {
@@ -130,7 +120,7 @@ impl Shared {
             .lock()
             .expect("asset effects poisoned")
             .push(VmEffect::Retrying(msg.clone()));
-        log::info!("[notice] {msg}");
+        app_core::log::info!("[notice] {msg}");
     }
     fn counters(&self) -> AssetCounters {
         AssetCounters {
@@ -181,6 +171,14 @@ struct VmRetry;
 
 // ---------------- Actor ----------------
 
+/// `AssetEvents` 接收半边：服务推口（命名 trait）→ VM actor tell。
+pub(crate) struct VmEvents(pub(crate) ActorRef<AssetVM>);
+impl AssetEvents for VmEvents {
+    fn push_tree(&self, event: TreeChanged) {
+        let _ = self.0.tell(event).try_send();
+    }
+}
+
 impl Actor for AssetVM {
     type Args = (Option<ActorRef<AssetService>>, Arc<Shared>);
     type Error = Infallible;
@@ -220,7 +218,7 @@ impl AssetVM {
         let svc = self.svc.clone()?;
         if self.watched_for != Some(svc.id()) {
             let req = WatchReq {
-                vm: VmHandle(Arc::new(self.me.clone())),
+                vm: Arc::new(VmEvents(self.me.clone())),
             };
             match svc.tell(req).try_send() {
                 Ok(()) => self.watched_for = Some(svc.id()),
@@ -242,10 +240,10 @@ impl AssetVM {
             self.schedule_retry();
             return;
         };
-        // kameo 0.22: `Reply = Result<T, E>` 被扁平化为
+        // app_core::kameo 0.22: `Reply = Result<T, E>` 被扁平化为
         // `Result<T, SendError<M, E>>` —— HandlerError = 服务结构化错误,
         // 其余 Err = 投递/存活面失败 (fail-fast, 点名回显)。
-        match tokio::time::timeout(self.shared.ask_timeout(), svc.ask(reg.clone())).await {
+        match app_core::tokio::time::timeout(self.shared.ask_timeout(), svc.ask(reg.clone())).await {
             // 服务受理 (镜像随 TreeChanged 推送落地); applied 记输入 ⇒
             // 同输入零动作 (spec: no view message … not changed)
             Ok(Ok(_snap)) => {
@@ -253,7 +251,7 @@ impl AssetVM {
                 self.held = None;
                 self.noticed = false;
             }
-            Ok(Err(kameo::error::SendError::HandlerError(op))) => {
+            Ok(Err(app_core::kameo::error::SendError::HandlerError(op))) => {
                 self.register_failed(format!("资产注册失败: {op}"))
             }
             Ok(Err(_)) => {
@@ -335,11 +333,11 @@ impl Message<VmRefresh> for AssetVM {
             self.shared.notice("刷新资产失败: 服务未就绪".to_string());
             return;
         };
-        match tokio::time::timeout(self.shared.ask_timeout(), svc.ask(RefreshReq)).await {
+        match app_core::tokio::time::timeout(self.shared.ask_timeout(), svc.ask(RefreshReq)).await {
             // ⟳ 的结果以推送落地为准 (spec: In-flight enumeration …);
             // 回执仅用于失败点名。
             Ok(Ok(_)) => {}
-            Ok(Err(kameo::error::SendError::HandlerError(op))) => {
+            Ok(Err(app_core::kameo::error::SendError::HandlerError(op))) => {
                 self.shared.notice(format!("刷新资产失败: {op}"))
             }
             Ok(Err(_)) => {
@@ -365,9 +363,9 @@ impl Message<VmAction> for AssetVM {
             self.shared.notice("资产动作失败: 服务未就绪".to_string());
             return;
         };
-        match tokio::time::timeout(self.shared.ask_timeout(), svc.ask(msg.0.clone())).await {
+        match app_core::tokio::time::timeout(self.shared.ask_timeout(), svc.ask(msg.0.clone())).await {
             Ok(Ok(_)) => {}
-            Ok(Err(kameo::error::SendError::HandlerError(op))) => {
+            Ok(Err(app_core::kameo::error::SendError::HandlerError(op))) => {
                 self.shared.notice(format!("资产动作失败: {op}"))
             }
             Ok(Err(_)) => {
@@ -434,14 +432,14 @@ fn mods_eq(
         })
 }
 
-// ---------------- handle（GUI 侧唯一入口；零 kameo 类型外泄） ----------------
+// ---------------- handle（GUI 侧唯一入口；零 app_core::kameo 类型外泄） ----------------
 
-/// 物理宿主：惰性自持的 1-worker runtime（`spawn_sink` 同款先例——kameo
-/// `spawn` 需 tokio 上下文, 而主线程不在任何 runtime 内）。
-fn vm_runtime() -> &'static tokio::runtime::Runtime {
-    static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+/// 物理宿主：惰性自持的 1-worker runtime（`spawn_sink` 同款先例——app_core::kameo
+/// `spawn` 需 app_core::tokio 上下文, 而主线程不在任何 runtime 内）。
+fn vm_runtime() -> &'static app_core::tokio::runtime::Runtime {
+    static RT: OnceLock<app_core::tokio::runtime::Runtime> = OnceLock::new();
     RT.get_or_init(|| {
-        tokio::runtime::Builder::new_multi_thread()
+        app_core::tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()
             .thread_name("asset-vm")
@@ -538,7 +536,7 @@ impl AssetDomain {
             Err(_) => {
                 // fail-fast 留痕（满即失败, 不背压等待; D4/D9）
                 self.shared.c_failed.fetch_add(1, Ordering::Relaxed);
-                log::warn!("asset vm mailbox full/stopped; command dropped");
+                app_core::log::warn!("asset vm mailbox full/stopped; command dropped");
                 false
             }
         }
@@ -552,7 +550,7 @@ mod tests {
     //! without a window）。服务侧经 `vm-bridge` 缝裸起真 actor。
 
     use super::*;
-    use crate::contract::{AssetState, ProjectRegistration, PushPort};
+    use crate::contract::{AssetEvents, AssetState, ProjectRegistration};
 
     /// 唯一实例 id（跨 manager 防串扰：测试不建 ServiceManager）。
     fn unique_tag() -> u64 {
@@ -587,7 +585,7 @@ mod tests {
     /// 得到回执, VM 侧超时分支**确定性**命中（与本机调度无关）。
     fn bridged_domain_gated(
         tag: &str,
-    ) -> (std::path::PathBuf, AssetDomain, tokio::sync::oneshot::Sender<()>) {
+    ) -> (std::path::PathBuf, AssetDomain, app_core::tokio::sync::oneshot::Sender<()>) {
         let dir = temp_root(tag);
         let _guard = vm_runtime().enter();
         let (svc, tx) = AssetService::spawn_bridged_gated();
@@ -623,13 +621,13 @@ mod tests {
             if std::time::Instant::now() >= deadline {
                 return false;
             }
-            tokio::time::sleep(Duration::from_millis(5)).await;
+            app_core::tokio::time::sleep(Duration::from_millis(5)).await;
         }
     }
 
     /// task 3.1/3.2: register 命令 → 服务推达 → 快照版本 +1；枚举落地
     /// 再 +1（ask future 直答, GUI 不再 submit 服务）。
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
     async fn register_command_lands_versioned_snapshot() {
         let (dir, dom) = bridged_domain("reg");
         assert!(dom.snapshot().is_none(), "起点无快照");
@@ -656,7 +654,7 @@ mod tests {
     }
 
     /// task 3.1: 同输入重发 → VM 零动作（不 ask 服务、不新版本）。
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
     async fn unchanged_register_is_noop_in_vm() {
         let (dir, dom) = bridged_domain("noop");
         let reg = reg_for(&dir);
@@ -665,7 +663,7 @@ mod tests {
         let v = dom.version();
         let c = dom.counters();
         dom.register(reg);
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        app_core::tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(dom.version(), v, "输入未变不得发布");
         assert_eq!(dom.counters().register_sends, c.register_sends + 1, "受理计数照常");
         let _ = std::fs::remove_dir_all(&dir);
@@ -673,7 +671,7 @@ mod tests {
 
     /// task 3.2: ask 超时 → **效果消息点名失败**（spec "A domain failure
     /// surfaces as a named effect"）+ 观测计数。
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
     async fn ask_timeout_emits_named_effect() {
         let (dir, dom, _gate) = bridged_domain_gated("timeout");
         // 服务停摆 ⇒ ask 挂起; 逐实例 0 时长截止覆写缝 ⇒ 必超时
@@ -695,19 +693,19 @@ mod tests {
             if std::time::Instant::now() >= deadline {
                 break; // 首轮 notice 已被上面取走: 重试拍必有下一条
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            app_core::tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }
 
     /// 效果消息**不重复刷屏**：同一失败输入, notice 一次（重试期静默）。
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
     async fn failure_notice_fires_once_per_input() {
         let (dir, dom, _gate) = bridged_domain_gated("once");
         *dom.shared.ask_timeout.lock().unwrap() = Some(Duration::ZERO);
         dom.register(reg_for(&dir));
         assert!(wait_until(|| !dom.take_effects().is_empty(), 5).await);
         // 后续重试拍不得再刷同一条 (noticed 位); 计数应继续涨
-        tokio::time::sleep(Duration::from_millis(150)).await;
+        app_core::tokio::time::sleep(Duration::from_millis(150)).await;
         let late = dom.take_effects();
         let _ = std::fs::remove_dir_all(&dir);
         assert!(late.is_empty(), "重试期不重复回显, 实收 {late:?}");
@@ -715,7 +713,7 @@ mod tests {
     }
 
     /// task 3.2: ⟳ 在服务缺位时点名回显（无静默丢）。
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
     async fn refresh_without_service_names_failure() {
         let _guard = vm_runtime().enter();
         let dom = AssetDomain::spawn(None); // 句柄缺位
@@ -740,7 +738,7 @@ mod tests {
     /// change `migrate-notice-to-notice-subsystem` 3.2 / design D4.1：
     /// 注册自愈重试中 → **`Retrying`**（bin 泵映射 Warning）；刷新失败
     /// 仍 → `Notice`（原变体零改写，Error）。
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
     async fn register_failure_pushes_retrying_refresh_stays_notice() {
         let (dir, dom, _gate) = bridged_domain_gated("retrying");
         // 服务停摆 ⇒ ask 挂起; 逐实例 0 时长截止覆写缝 ⇒ 必超时
@@ -754,7 +752,7 @@ mod tests {
                 break e;
             }
             assert!(std::time::Instant::now() < deadline, "注册失败效果未落地");
-            tokio::time::sleep(Duration::from_millis(5)).await;
+            app_core::tokio::time::sleep(Duration::from_millis(5)).await;
         };
         assert!(
             matches!(&first, VmEffect::Retrying(t) if t.contains("资产注册失败")),
@@ -769,7 +767,7 @@ mod tests {
                 break e;
             }
             assert!(std::time::Instant::now() < deadline, "刷新失败效果未落地");
-            tokio::time::sleep(Duration::from_millis(5)).await;
+            app_core::tokio::time::sleep(Duration::from_millis(5)).await;
         };
         assert!(
             matches!(&eff, VmEffect::Notice(t) if t.contains("刷新资产失败")),
@@ -781,7 +779,7 @@ mod tests {
     /// task 3.3 wake 竞态: **两道门** —— watcher 比对版本决定
     /// notify, render 记录所绘版本; "wake 与 paint 之间落地的版本不丢":
     /// 读到的快照版本 >= 决策时所见, 记为 painted 后无需二次唤醒。
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
     async fn version_gates_coalesce_without_loss() {
         let (dir, dom) = bridged_domain("wake");
         // 直投两条服务推送 (模拟 burst; 无服务也走推口)
@@ -790,8 +788,8 @@ mod tests {
             state: AssetState::Forest { nodes: vec![] },
             generation: 2,
         });
-        PushPort::push(&dom.vm, snap1);
-        PushPort::push(&dom.vm, snap2);
+        AssetEvents::push_tree(&crate::vm::VmEvents(dom.vm.clone()), snap1);
+        AssetEvents::push_tree(&crate::vm::VmEvents(dom.vm.clone()), snap2);
         assert!(wait_until(|| dom.version() >= 2, 5).await, "burst 两版皆发布");
 
         // watcher 门: 决策于 v>=2; render 前又有新落地 (register 触发)
@@ -807,7 +805,7 @@ mod tests {
     }
 
     /// fail-fast 受理面: VM 信箱满 → 命令**立即失败**（不等待）, 计数留痕。
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
     async fn command_send_fails_fast_when_vm_mailbox_full() {
         let (dir, dom) = bridged_domain("ff");
         // 灌满 VM 信箱 (64): 用未超时的大 ask_timeout 让首条命令占住在途 ask?
@@ -815,7 +813,7 @@ mod tests {
         // register/refresh; register 在途会阻塞 handler, 正合 fail-fast 场景。
         // 0 ask_timeout 不阻塞太久; 用大 ask_timeout + 停服让在途悬挂。
         *dom.shared.ask_timeout.lock().unwrap() = Some(Duration::from_secs(60));
-        // 停掉服务 actor: ask 挂到超时? kameo ask 对已死 actor 立即失败…
+        // 停掉服务 actor: ask 挂到超时? app_core::kameo ask 对已死 actor 立即失败…
         // 改用纯灌法: 逐条 try_send 直到失败 (循环上限防挂)。
         let start = std::time::Instant::now();
         let mut accepted = 0;
@@ -832,4 +830,13 @@ mod tests {
         assert!(waited < Duration::from_millis(200), "满即失败, 不背压等待: {waited:?}");
         assert!(dom.counters().failed_sends >= 1, "投递失败计入观测口");
     }
+}
+
+impl app_core::contract::asset::AssetVm for AssetDomain {
+    fn version(&self) -> u64 { AssetDomain::version(self) }
+    fn view(&self) -> Option<TreeSnapshot> { AssetDomain::view(self) }
+    fn take_effects(&self) -> Vec<app_core::contract::asset::Effect> { AssetDomain::take_effects(self) }
+    fn register(&self, reg: AssetRegistration) -> bool { AssetDomain::register(self, reg) }
+    fn refresh(&self) -> bool { AssetDomain::refresh(self) }
+    fn action(&self, node: Option<String>, action_id: String) -> bool { AssetDomain::action(self, node, action_id) }
 }

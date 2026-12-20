@@ -28,13 +28,13 @@ use std::time::Duration;
 
 use arc_swap::ArcSwapOption;
 
-use crate::contract::{IndexChanged, IndexSnapshot, SearchReq, SetRootsReq, VmHandle, WatchReq};
+use crate::contract::{IndexChanged, IndexSnapshot, LuaEvents, SearchReq, SetRootsReq, WatchReq};
 use crate::service::LuaIndexService;
 use crate::types::SymbolHit;
-use kameo::actor::{Actor, ActorId, ActorRef, Spawn};
-use kameo::error::Infallible;
-use kameo::mailbox;
-use kameo::message::{Context, Message};
+use app_core::kameo::actor::{Actor, ActorId, ActorRef, Spawn};
+use app_core::kameo::error::Infallible;
+use app_core::kameo::mailbox;
+use app_core::kameo::message::{Context, Message};
 
 /// VM 信箱容量（容量即失败边界）。
 pub const VM_MAILBOX_BOUND: usize = 64;
@@ -54,11 +54,7 @@ pub struct LuaVmSnapshot {
 }
 
 /// 效果消息：注入失败点名回显（主线程 watcher 取件落红条）。
-#[derive(Clone, Debug, PartialEq)]
-pub enum LuaEffect {
-    /// 失败点名回显（注入操作；搜索失败静默不入队）。
-    Notice(String),
-}
+pub use app_core::contract::lua::Effect as LuaEffect;
 
 /// actor 面计数（薄观测口数据源）。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -101,7 +97,7 @@ impl Shared {
             .lock()
             .expect("lua effects poisoned")
             .push(LuaEffect::Notice(msg.clone()));
-        log::info!("[notice] {msg}");
+        app_core::log::info!("[notice] {msg}");
     }
 
     fn counters(&self) -> LuaCounters {
@@ -131,6 +127,14 @@ struct VmSetService(Option<ActorRef<LuaIndexService>>);
 struct VmSetRoots(Vec<PathBuf>);
 #[derive(Clone)]
 struct VmSearch(String);
+
+/// `LuaEvents` 接收半边：服务推口（命名 trait）→ VM actor tell。
+pub(crate) struct VmEvents(pub(crate) ActorRef<LuaVM>);
+impl LuaEvents for VmEvents {
+    fn on_index_changed(&self, event: IndexChanged) {
+        let _ = self.0.tell(event).try_send();
+    }
+}
 
 impl Actor for LuaVM {
     type Args = (Option<ActorRef<LuaIndexService>>, Arc<Shared>);
@@ -166,7 +170,7 @@ impl LuaVM {
         let svc = self.svc.clone()?;
         if self.watched_for != Some(svc.id()) {
             let req = WatchReq {
-                vm: VmHandle(Arc::new(self.me.clone())),
+                vm: Arc::new(VmEvents(self.me.clone())),
             };
             match svc.tell(req).try_send() {
                 Ok(()) => self.watched_for = Some(svc.id()),
@@ -185,9 +189,9 @@ impl LuaVM {
             self.shared.notice("注入失败: 服务未就绪".to_string());
             return;
         };
-        match tokio::time::timeout(self.shared.ask_timeout(), svc.ask(SetRootsReq { roots })).await {
+        match app_core::tokio::time::timeout(self.shared.ask_timeout(), svc.ask(SetRootsReq { roots })).await {
             Ok(Ok(_)) => {} // 受理 — 镜像随 IndexChanged 推送落地
-            Ok(Err(kameo::error::SendError::HandlerError(msg))) => {
+            Ok(Err(app_core::kameo::error::SendError::HandlerError(msg))) => {
                 self.shared.notice(format!("注入失败: {msg}"));
             }
             Ok(Err(_)) => {
@@ -207,12 +211,12 @@ impl LuaVM {
         let Some(svc) = self.ensure_service() else {
             return; // 静默
         };
-        match tokio::time::timeout(self.shared.ask_timeout(), svc.ask(SearchReq { query })).await {
+        match app_core::tokio::time::timeout(self.shared.ask_timeout(), svc.ask(SearchReq { query })).await {
             Ok(Ok(hits)) => {
                 self.hits = Some((hits.query, hits.hits));
                 self.publish();
             }
-            Ok(Err(kameo::error::SendError::HandlerError(_))) => {
+            Ok(Err(app_core::kameo::error::SendError::HandlerError(_))) => {
                 // 服务结构化错误 — 搜索面静默（无此分支预期, 防御计数）。
                 self.shared.c_failed.fetch_add(1, Ordering::Relaxed);
             }
@@ -277,10 +281,10 @@ impl Message<IndexChanged> for LuaVM {
 
 // ---------------- handle（GUI 侧唯一入口） ----------------
 
-fn vm_runtime() -> &'static tokio::runtime::Runtime {
-    static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+fn vm_runtime() -> &'static app_core::tokio::runtime::Runtime {
+    static RT: OnceLock<app_core::tokio::runtime::Runtime> = OnceLock::new();
     RT.get_or_init(|| {
-        tokio::runtime::Builder::new_multi_thread()
+        app_core::tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()
             .thread_name("lua-vm")
@@ -363,7 +367,7 @@ impl LuaDomain {
             Ok(()) => true,
             Err(_) => {
                 self.shared.c_failed.fetch_add(1, Ordering::Relaxed);
-                log::warn!("lua vm mailbox full/stopped; command dropped");
+                app_core::log::warn!("lua vm mailbox full/stopped; command dropped");
                 false
             }
         }

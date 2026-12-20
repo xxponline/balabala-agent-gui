@@ -2,44 +2,24 @@
 name = "cpp-language-subsystem"
 version.workspace = true
 edition.workspace = true
-description = "C++ 索引薄壳 (change cpp-language-subsystem): 外部 clangd 进程经 LSP 驱动, 公开面只出本 crate 类型 (design D3)"
+description = "C++ 索引薄壳: 外部 clangd 进程经 LSP 驱动, 公开面只出本 crate 类型"
 
 [dependencies]
+# facade（T1 定案 §1.2）：第三方依赖只经 app_core / gpui(core-ui)。
 app_core = { package = "core", path = "../core" }
-# change clean-batch-actor-migration: 服务/VM 本体 = kameo actor。
-# **features 与 asset-subsystem 完全一致**（同一编译单元）。
-kameo = "0.22.2"
-# 起进程/写盘离载 + actor 自投尾推定时器需 runtime。
-tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"] }
-# vm 块: 版本化快照的无锁读面。
+gpui = { package = "core-ui", path = "../core-ui" }
+# 快照无锁读面（第三方静态编译无跨界状态）。
 arc-swap = "1"
-# 读线程投递失败/终失败留痕: 走 workspace 统一 log 漏斗。
-log = "0.4"
-# change cpp-language-subsystem design D11: workspace 每服务一文件的配置约定
-# (.balabala.clangd.json 的 path/load/save — 服务是唯一写者)。
-# design D3/D9: LSP 分帧 (Content-Length) 与 wire JSON 手写 — serde_json
-# 已在 lock (根 crate 依赖), 计划内; lsp-types 不引入 (backend.rs 私有
-# 手解 JSON, spec: Public API exposes backend-neutral types)。
-serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
-# design D1: debug 视图与配置面板实体住本 crate (LuaIndexView/solution_config
-# 先例); 仅 view 用 — 服务核心不碰 GPUI。
-gpui-kit = "0.9.0"
-# browse…: 系统默认目录选择框 (lua view / solution_config 同款 rfd, 已在 lock)。
+# browse… 目录选择框。
 rfd = "0.15.0"
 
 [features]
-# change cpp-language-subsystem design D12: 暴露假 clangd 桩写入器给
-# 主 crate 测试 (vm / cpp_index) 复用, 避免四处复制 shell。
+# 暴露假 clangd 桩写入器给主 crate 测试复用。
 test-support = []
 
-[dev-dependencies]
-# 实例态测试驱动 Service::handle 返回的 future (executor-agnostic,
-# lua-language-subsystem 同款)。
-futures = "0.3"
-# view 渲染行测试: 无头窗口 + ElementSnapshot (与 GUI 同款)。
-gpui-kit = { version = "0.9.0", features = ["test-support"] }
-
-# add-core-logging 3.3: 采纳 workspace print 守门
 [lints]
 workspace = true
+
+[dev-dependencies]
+futures = "0.3"
+gpui = { package = "core-ui", path = "../core-ui", features = ["test-support"] }

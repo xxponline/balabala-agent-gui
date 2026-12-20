@@ -1,4 +1,4 @@
-//! `AssetService`：右槽资产域的 **kameo actor**（change asset-kameo-actor-pilot,
+//! `AssetService`：右槽资产域的 **app_core::kameo actor**（change asset-app_core::kameo-actor-pilot,
 //! design D7）。
 //!
 //! 状态单份归属服务端：`registrations` = 已注册的项目 DTO（真值），
@@ -7,7 +7,7 @@
 //!
 //! ## actor 通路形态（试点模板, design D5/D7）
 //!
-//! - **写只在自身信箱顺序执行流**（kameo actor = 单写者逻辑执行流，无锁）；
+//! - **写只在自身信箱顺序执行流**（app_core::kameo actor = 单写者逻辑执行流，无锁）；
 //! - 入站 = typed 消息（`AssetRegistration`/`RefreshReq`/`ActionInvoke`/
 //!   `GetState` ask；`WatchReq` tell；`EnumerationDone` 自投）；
 //! - 出站 = ask 回执（future 直答，**corr 台账对本域退役**）+ `TreeChanged`
@@ -18,34 +18,35 @@
 //!
 //! ## 单 worker 纪律（不变）
 //!
-//! handler **只做同步簿记**；枚举体经 `tokio::spawn` 送入 runtime，并在其中
-//! 用 `tokio::task::spawn_blocking` 把同步 fs 挪到阻塞池 —— 否则 actor 的执行
+//! handler **只做同步簿记**；枚举体经 `app_core::tokio::spawn` 送入 runtime，并在其中
+//! 用 `app_core::tokio::task::spawn_blocking` 把同步 fs 挪到阻塞池 —— 否则 actor 的执行
 //! 流会被 `std::fs::read_dir` 独占（spec: Enumeration does not delay other
 //! services）。结果经 `EnumerationDone` tell **回投自己**，在 handler 里落地。
 //!
 //! ## 监督分工（design D3/D11）
 //!
 //! [`asset_subsystem_factory`] 产出**生命周期适配壳**：装载期把真实 actor 交
-//! 宿主 runtime **裸 spawn**（无链接/无 supervision 链 ⇒ kameo 自动 restart
-//! 结构上不存在）；handler panic 被 kameo 收敛为 `ActorStopReason::Panicked`
+//! 宿主 runtime **裸 spawn**（无链接/无 supervision 链 ⇒ app_core::kameo 自动 restart
+//! 结构上不存在）；handler panic 被 app_core::kameo 收敛为 `ActorStopReason::Panicked`
 //! —— 适配壳据此在 driver 任务内显式 panic，走既有 monitor 的 JoinErr 上报
 //! （`available → error`，**只上报不拉起**，D7 语义逐字保留）。生命周期状态
 //! 机与 `StateChange` 事件仍走既有通路（design D11）。
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::contract::{
     ActionInvoke, AssetRegistration, AssetState, AskReply, EnumerationDone, GetState, OpError,
-    OpResult, RefreshReq, TreeChanged, TreeSnapshot, VmHandle, WatchReq,
+    AssetEvents, AssetServicePort, OpResult, RefreshReq, TreeChanged, TreeSnapshot, WatchReq,
 };
 #[cfg(any(test, feature = "crash-probe"))]
 use crate::contract::CrashProbe;
 use crate::service::enumerate::EnumeratorOwner;
-use kameo::actor::{Actor, ActorRef, PreparedActor};
-use kameo::error::{ActorStopReason, Infallible};
-use kameo::mailbox;
-use kameo::message::{Context, Message};
+use app_core::kameo::actor::{Actor, ActorRef, PreparedActor};
+use app_core::kameo::error::{ActorStopReason, Infallible};
+use app_core::kameo::mailbox;
+use app_core::kameo::message::{Context, Message};
 
 /// 资产枚举引擎（service 块专属：扫盘与过滤是服务侧职责, 面板不触）。
 pub mod enumerate;
@@ -72,7 +73,7 @@ pub struct AssetService {
     generation: u64,
     /// 视图变更订阅者（watch 握手记录的推口；单订阅者，对齐
     /// solution/agent 的一次性握手语义）。
-    subscriber: Option<VmHandle>,
+    subscriber: Option<Arc<dyn AssetEvents>>,
     /// 在途枚举的代数令牌：被 supersede 的结果回投时 `seq != enum_seq`
     /// ⇒ 丢弃（刷新/重注册 supersede 在途，spec: In-flight enumeration）。
     enum_seq: u64,
@@ -89,7 +90,7 @@ pub struct AssetService {
     pub(crate) enum_spawned: usize,
     /// 测试门闩（task 1.1）。
     #[cfg(test)]
-    pub(crate) gate_rx: Option<tokio::sync::oneshot::Receiver<()>>,
+    pub(crate) gate_rx: Option<app_core::tokio::sync::oneshot::Receiver<()>>,
 }
 
 /// 注册集的结构签名（可比较）。
@@ -137,8 +138,8 @@ impl AssetService {
         }
     }
 
-    /// 纯核测试驱动口：注入自身引用（枚举将真实起 `tokio::spawn` —— 调用
-    /// 方须处于 tokio 上下文）。
+    /// 纯核测试驱动口：注入自身引用（枚举将真实起 `app_core::tokio::spawn` —— 调用
+    /// 方须处于 app_core::tokio 上下文）。
     #[cfg(test)]
     pub(crate) fn with_self_ref(mut self, me: ActorRef<Self>) -> Self {
         self.self_ref = Some(me);
@@ -158,7 +159,7 @@ impl AssetService {
     /// 测试门闩注入（task 1.1 fail-fast 用例; 仅本 crate 测试——
     /// vm-bridge 的门闩版经 `spawn_bridged_gated` 直构字段, 不走此口）。
     #[cfg(test)]
-    pub(crate) fn with_gate(mut self, rx: tokio::sync::oneshot::Receiver<()>) -> Self {
+    pub(crate) fn with_gate(mut self, rx: app_core::tokio::sync::oneshot::Receiver<()>) -> Self {
         self.gate_rx = Some(rx);
         self
     }
@@ -166,7 +167,7 @@ impl AssetService {
     /// 测试直注订阅者（跳过握手消息，纯核/单链路用例用）。
     #[cfg(test)]
     #[allow(dead_code)]
-    pub(crate) fn set_subscriber(&mut self, vm: VmHandle) {
+    pub(crate) fn set_subscriber(&mut self, vm: Arc<dyn AssetEvents>) {
         self.subscriber = Some(vm);
     }
 
@@ -191,7 +192,7 @@ impl AssetService {
     /// 发布语义的字面兑现；typed 直投, 零信封）。
     pub(crate) fn emit(&self, snap: TreeSnapshot) {
         if let Some(sub) = &self.subscriber {
-            sub.0.push(TreeChanged(snap));
+            sub.push_tree(TreeChanged(snap));
         }
     }
 
@@ -268,7 +269,7 @@ impl AssetService {
     /// 订阅握手（原 `asset.watch`）：**只记推口，不即时推**（旧行为逐字
     /// —— 首帧镜像由随后的 register 回执/落地到达；bootstrap 侧另有
     /// "订阅时序补给"兜底）。
-    pub(crate) fn on_watch(&mut self, vm: VmHandle) {
+    pub(crate) fn on_watch(&mut self, vm: Arc<dyn AssetEvents>) {
         self.subscriber = Some(vm);
         self.emit(self.snapshot());
     }
@@ -314,8 +315,8 @@ impl AssetService {
         };
         let regs = self.registrations.clone();
         // 枚举 wrapper 任务跑在宿主 runtime（工厂已 enter；actor handler 的
-        // poll 也在该 runtime 内 —— tokio::spawn 合法）。
-        tokio::spawn(async move {
+        // poll 也在该 runtime 内 —— app_core::tokio::spawn 合法）。
+        app_core::tokio::spawn(async move {
             let done = match run_enumeration(regs).await {
                 Ok((result, fs_thread)) => EnumerationDone {
                     seq,
@@ -339,13 +340,13 @@ impl AssetService {
                             .msg()
                             .expect("MailboxFull carries the message back");
                         if me.is_alive() {
-                            log::warn!("asset enum_done mailbox full; retry in {SELF_RETRY_DELAY:?}");
-                            tokio::time::sleep(SELF_RETRY_DELAY).await;
+                            app_core::log::warn!("asset enum_done mailbox full; retry in {SELF_RETRY_DELAY:?}");
+                            app_core::tokio::time::sleep(SELF_RETRY_DELAY).await;
                             pending = Some(msg);
                         } else {
                             // actor 已停（disable/重建间隙）：旧事实随实例消亡,
                             // 重装载后由 register 重取 —— 留痕, 不静默。
-                            log::error!("asset enum_done dropped: service actor stopped");
+                            app_core::log::error!("asset enum_done dropped: service actor stopped");
                         }
                     }
                 }
@@ -362,11 +363,11 @@ pub(crate) async fn run_enumeration(
         Result<Vec<crate::contract::AssetNode>, String>,
         std::thread::ThreadId,
     ),
-    tokio::task::JoinError,
+    app_core::tokio::task::JoinError,
 > {
     // 同步 fs 必须走阻塞池：actor 的执行流不得被 std::fs 独占
     // （spec: Enumeration does not delay other services）。
-    tokio::task::spawn_blocking(move || {
+    app_core::tokio::task::spawn_blocking(move || {
         // 同步 fs 全部落在本线程（阻塞池）—— 随回投带回线程 id，供观测
         // 断言它 ≠ actor 执行流 (design D4 / task 2.2)。
         let fs_thread = std::thread::current().id();
@@ -431,7 +432,7 @@ impl Message<RefreshReq> for AssetService {
 }
 
 impl Message<GetState> for AssetService {
-    // kameo 0.22: 非 `Result` 载荷需要 `Reply` 显式实现 —— 统一走
+    // app_core::kameo 0.22: 非 `Result` 载荷需要 `Reply` 显式实现 —— 统一走
     // `Result<_, Infallible>` 形状 (ask future 直答, 无 corr 台账)。
     type Reply = Result<TreeSnapshot, Infallible>;
     async fn handle(
@@ -476,7 +477,7 @@ impl Message<EnumerationDone> for AssetService {
     }
 }
 
-/// 崩溃注入钉（task 1.2 / D3）：panic 被 kameo 收敛为
+/// 崩溃注入钉（task 1.2 / D3）：panic 被 app_core::kameo 收敛为
 /// `ActorStopReason::Panicked` → 适配壳重放为 driver panic → 既有 monitor
 /// 的 JoinErr 上报 supervisor（唯一恢复权威；无自动重启）。
 /// 测试门闩（task 1.1）：`Gate` handler park 在此直到发送端 drop。
@@ -531,7 +532,7 @@ impl AssetService {
             self_ref: Some(me.clone()),
             ..AssetService::new()
         };
-        // 需 ambient tokio 上下文（调用方 runtime 内; 用途即测试）
+        // 需 ambient app_core::tokio 上下文（调用方 runtime 内; 用途即测试）
         let _join = prepared.spawn(svc);
         me
     }
@@ -539,8 +540,8 @@ impl AssetService {
     /// 门闩版直注：首条 `Gate` 后停摆（发送端交调用方）—— VM 侧 ask
     /// 超时用例的确定性挂起源。
     #[cfg(test)]
-    pub(crate) fn spawn_bridged_gated() -> (ActorRef<Self>, tokio::sync::oneshot::Sender<()>) {
-        let (tx, rx) = tokio::sync::oneshot::channel();
+    pub(crate) fn spawn_bridged_gated() -> (ActorRef<Self>, app_core::tokio::sync::oneshot::Sender<()>) {
+        let (tx, rx) = app_core::tokio::sync::oneshot::channel();
         let pair = mailbox::bounded::<AssetService>(SERVICE_MAILBOX_BOUND);
         let prepared = PreparedActor::new(pair);
         let me = prepared.actor_ref().clone();
@@ -555,7 +556,7 @@ impl AssetService {
 }
 
 
-/// 崩溃注入钉（task 1.2 / D3）：panic 被 kameo 收敛为
+/// 崩溃注入钉（task 1.2 / D3）：panic 被 app_core::kameo 收敛为
 /// `ActorStopReason::Panicked` → 适配壳重放为任务 panic → 既有 monitor 的
 /// JoinErr 上报 supervisor（唯一恢复权威；无自动重启）。
 /// 仅测试或 `crash-probe` feature 编译 —— 正常边零生产表面。
@@ -581,13 +582,13 @@ impl Message<CrashProbe> for AssetService {
 ///
 /// - 有界信箱 `PreparedActor` + 裸 `handle.spawn`（无 supervision 链 ⇒
 ///   自动 restart 结构上不存在 —— 与工厂同款纪律, D3）；
-/// - **crash 监视随 spawn 走**：`Panicked`/任务级 panic → `log::error`
+/// - **crash 监视随 spawn 走**：`Panicked`/任务级 panic → `app_core::log::error`
 ///   留痕 + `on_crash()` 回调（登记件落 `error` —— **只上报不拉起**, D4）；
 ///   正常停止（kill/stop）与运行时取消（关窗）零动作；
 /// - 装载期句柄登记（SPAWNED / `messaging.attach_actor`）随装配换代退役
 ///   （D5）—— 调用方（bootstrap）直持返回的 `ActorRef` 注入 VM。
 pub fn spawn_service(
-    handle: &tokio::runtime::Handle,
+    handle: &app_core::tokio::runtime::Handle,
     on_crash: impl FnOnce() + Send + 'static,
 ) -> Result<ActorRef<AssetService>, String> {
     let pair = mailbox::bounded::<AssetService>(SERVICE_MAILBOX_BOUND);
@@ -607,7 +608,7 @@ pub fn spawn_service(
             let detail = err
                 .with_str(str::to_string)
                 .unwrap_or_else(|| format!("actor stopped: {:?}", err.reason()));
-            log::error!("asset actor 异常终止: {detail}"); // 日志留痕 (spec: Crash)
+            app_core::log::error!("asset actor 异常终止: {detail}"); // 日志留痕 (spec: Crash)
             on_crash(); // 登记件落 error —— 只上报不拉起 (D4)
         }
     });
@@ -622,3 +623,37 @@ mod actor_tests;
 mod offload_tests;
 #[cfg(test)]
 mod tests;
+
+/// `AssetServicePort` 适配器（core 端口 trait ← app_core::kameo actor 句柄）。
+#[derive(Clone)]
+pub struct AssetServiceAdapter(pub ActorRef<AssetService>);
+
+impl app_core::contract::asset::AssetServicePort for AssetServiceAdapter {
+    fn register(&self, reg: AssetRegistration) -> app_core::contract::PortFuture<app_core::contract::asset::OpResult> {
+        let svc = self.0.clone();
+        Box::pin(async move {
+            match svc.ask(reg).await {
+                Ok(snap) => Ok(snap),
+                Err(err) => Err(app_core::contract::asset::OpError::EnumFailed(format!("ask failed: {err}"))),
+            }
+        })
+    }
+    fn refresh(&self) -> app_core::contract::PortFuture<app_core::contract::asset::OpResult> {
+        let svc = self.0.clone();
+        Box::pin(async move {
+            match svc.ask(RefreshReq).await {
+                Ok(snap) => Ok(snap),
+                Err(err) => Err(app_core::contract::asset::OpError::EnumFailed(format!("ask failed: {err}"))),
+            }
+        })
+    }
+    fn action(&self, invoke: app_core::contract::asset::ActionInvoke) -> app_core::contract::PortFuture<app_core::contract::asset::OpResult> {
+        let svc = self.0.clone();
+        Box::pin(async move {
+            match svc.ask(invoke).await {
+                Ok(snap) => Ok(snap),
+                Err(err) => Err(app_core::contract::asset::OpError::EnumFailed(format!("ask failed: {err}"))),
+            }
+        })
+    }
+}

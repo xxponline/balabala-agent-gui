@@ -1,11 +1,11 @@
 //! VM actor 用例（clean-batch task 3.4 验收面）—— 无窗口、无 gpui。
 
 use super::*;
-use crate::contract::{IndexChanged, IndexSnapshot, PushPort};
+use crate::contract::{IndexChanged, IndexSnapshot, LuaEvents};
 use crate::service::LuaIndexService;
 use crate::types::{IndexPhase, IndexStatus};
-use kameo::actor::PreparedActor;
-use kameo::mailbox;
+use app_core::kameo::actor::PreparedActor;
+use app_core::kameo::mailbox;
 
 fn temp_root(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("lua-vm-{tag}-{}", std::process::id()));
@@ -41,7 +41,7 @@ async fn wait_until(mut cond: impl FnMut() -> bool, secs: u64) -> bool {
         if std::time::Instant::now() >= deadline {
             return false;
         }
-        tokio::time::sleep(Duration::from_millis(5)).await;
+        app_core::tokio::time::sleep(Duration::from_millis(5)).await;
     }
 }
 
@@ -59,7 +59,7 @@ fn snap(phase: IndexPhase) -> IndexChanged {
 }
 
 /// 注入命令 → 服务推送 → 快照版本递增、索引镜像落位。
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
 async fn set_roots_command_lands_versioned_snapshot() {
     let dir = temp_root("roots");
     let dom = bridged_domain();
@@ -79,7 +79,7 @@ async fn set_roots_command_lands_versioned_snapshot() {
 }
 
 /// 搜索命令 → 命中落镜像（query 回显）。
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
 async fn search_command_lands_hits() {
     let dir = temp_root("search");
     let dom = bridged_domain();
@@ -96,7 +96,7 @@ async fn search_command_lands_hits() {
 }
 
 /// 注入超时 → 效果消息点名（spec: naming the operation）+ 观测计数。
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
 async fn inject_timeout_emits_named_effect() {
     let _guard = vm_runtime().enter();
     let (svc, _gate) = LuaIndexService::spawn_bridged_gated();
@@ -117,19 +117,19 @@ async fn inject_timeout_emits_named_effect() {
 }
 
 /// 搜索失败静默（spec: no error is shown）：服务缺位 → 无命中、无效果。
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
 async fn search_failure_is_silent() {
     let _guard = vm_runtime().enter();
     let dom = LuaDomain::spawn(None);
     drop(_guard);
     assert!(dom.search("anything".into()));
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    app_core::tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(dom.hits().is_none(), "缺位不落命中");
     assert!(dom.take_effects().is_empty(), "搜索失败不回显");
 }
 
 /// 注入服务缺位 → 点名效果（同步失败也可见）。
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
 async fn inject_without_service_names_failure() {
     let _guard = vm_runtime().enter();
     let dom = LuaDomain::spawn(None);
@@ -146,14 +146,14 @@ async fn inject_without_service_names_failure() {
 }
 
 /// wake 两道门：burst 推送皆发布；决策后再落版不丢。
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
 async fn version_gates_coalesce_without_loss() {
     let dom = bridged_domain();
-    PushPort::push(&dom.vm, snap(IndexPhase::InProgress));
-    PushPort::push(&dom.vm, snap(IndexPhase::Idle));
+    LuaEvents::on_index_changed(&crate::vm::VmEvents(dom.vm.clone()), snap(IndexPhase::InProgress));
+    LuaEvents::on_index_changed(&crate::vm::VmEvents(dom.vm.clone()), snap(IndexPhase::Idle));
     assert!(wait_until(|| dom.version() >= 2, 5).await, "burst 两版皆发布");
     let decided = dom.version();
-    PushPort::push(&dom.vm, snap(IndexPhase::Idle));
+    LuaEvents::on_index_changed(&crate::vm::VmEvents(dom.vm.clone()), snap(IndexPhase::Idle));
     assert!(wait_until(|| dom.version() > decided, 5).await);
     let painted = dom.snapshot().unwrap();
     assert!(painted.version >= decided);
@@ -161,7 +161,7 @@ async fn version_gates_coalesce_without_loss() {
 }
 
 /// fail-fast：VM 信箱满 → 命令立即失败、计数留痕。
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
 async fn command_send_fails_fast_when_vm_mailbox_full() {
     let _guard = vm_runtime().enter();
     let (svc, _gate) = LuaIndexService::spawn_bridged_gated();

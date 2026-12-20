@@ -1,4 +1,4 @@
-//! actor 通路验证（change asset-kameo-actor-pilot 组 1/2 的钉子）。
+//! actor 通路验证（change asset-app_core::kameo-actor-pilot 组 1/2 的钉子）。
 //!
 //! - **fail-fast 信箱**（task 1.1 / design D4）：满即失败、不等待、消息
 //!   带回；放行后积压照清 —— 有界 ≠ 死锁。
@@ -10,20 +10,20 @@
 
 use crate::contract::{
     AssetRegistration, AssetState, GetState, ModuleRegistration, CrashProbe, ProjectRegistration,
-    PushPort, TreeChanged, VmHandle, WatchReq,
+    AssetEvents, TreeChanged, WatchReq,
 };
 use crate::service::{spawn_service, AssetService, Fill, Gate};
-use kameo::actor::{ActorRef, PreparedActor};
-use kameo::error::ActorStopReason;
-use kameo::mailbox;
+use app_core::kameo::actor::{ActorRef, PreparedActor};
+use app_core::kameo::error::ActorStopReason;
+use app_core::kameo::mailbox;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// 捕获型推口（同步断言面）。
 struct Probe(Mutex<Vec<TreeChanged>>);
 
-impl PushPort for Probe {
-    fn push(&self, event: TreeChanged) {
+impl AssetEvents for Probe {
+    fn push_tree(&self, event: TreeChanged) {
         self.0.lock().expect("probe poisoned").push(event);
     }
 }
@@ -52,7 +52,7 @@ fn spawn_actor(
     svc: AssetService,
 ) -> (
     ActorRef<AssetService>,
-    tokio::task::JoinHandle<std::result::Result<(AssetService, ActorStopReason), kameo::error::PanicError>>,
+    app_core::tokio::task::JoinHandle<std::result::Result<(AssetService, ActorStopReason), app_core::kameo::error::PanicError>>,
 ) {
     let pair = mailbox::bounded::<AssetService>(cap);
     let prepared = PreparedActor::new(pair);
@@ -62,22 +62,22 @@ fn spawn_actor(
     } else {
         svc
     };
-    (me, tokio::spawn(prepared.run(svc)))
+    (me, app_core::tokio::spawn(prepared.run(svc)))
 }
 
 // ---------------- task 1.1: fail-fast 有界信箱 ----------------
 
 /// 信箱满 → **即刻失败**（不背压等待, design D4）；消息带回可重试；
 /// 放行后积压照清（有界不是死锁）。
-#[tokio::test]
+#[app_core::tokio::test(crate = "app_core::tokio")]
 async fn bounded_mailbox_fails_fast_when_full() {
-    let (tx, rx) = tokio::sync::oneshot::channel();
+    let (tx, rx) = app_core::tokio::sync::oneshot::channel();
     let svc = AssetService::new().with_gate(rx);
     let (me, _run) = spawn_actor(4, false, svc);
 
     // handler park 在 Gate 上 → 后续消息全部积压
     me.tell(Gate).try_send().expect("首条必达");
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    app_core::tokio::time::sleep(Duration::from_millis(20)).await;
 
     let start = Instant::now();
     let mut accepted = 0;
@@ -105,7 +105,7 @@ async fn bounded_mailbox_fails_fast_when_full() {
         if me.ask(GetState).await.is_ok() {
             break;
         }
-        tokio::time::sleep(Duration::from_millis(5)).await;
+        app_core::tokio::time::sleep(Duration::from_millis(5)).await;
     }
     assert!(me.is_alive(), "fail-fast 不得杀死 actor");
     let snap = me.ask(GetState).await.unwrap();
@@ -113,7 +113,7 @@ async fn bounded_mailbox_fails_fast_when_full() {
 }
 
 /// 未启动/已停的 actor：try_send 同样立即失败（Disconnected）。
-#[tokio::test]
+#[app_core::tokio::test(crate = "app_core::tokio")]
 async fn stopped_actor_send_fails_immediately() {
     let (me, run) = spawn_actor(4, false, AssetService::new());
     // 先发一条让 actor 跑起来, 再优雅停止（消完积压）
@@ -129,19 +129,19 @@ async fn stopped_actor_send_fails_immediately() {
 
 // ---------------- task 1.2: 监督分工 ----------------
 
-/// handler panic = **终态**：`Panicked` 停止原因、无自动复活（kameo 不挂
+/// handler panic = **终态**：`Panicked` 停止原因、无自动复活（app_core::kameo 不挂
 /// supervision 链, design D3）。
-#[tokio::test]
+#[app_core::tokio::test(crate = "app_core::tokio")]
 async fn actor_panic_is_terminal_not_restarted() {
     let (me, run) = spawn_actor(4, false, AssetService::new());
     me.ask(GetState).await.unwrap(); // 确认已 available
     me.tell(CrashProbe).try_send().unwrap();
 
-    let out = tokio::time::timeout(Duration::from_secs(2), run)
+    let out = app_core::tokio::time::timeout(Duration::from_secs(2), run)
         .await
         .expect("actor 任务应随 panic 收敛")
-        .expect("tokio join");
-    // 终态判据两路合一: kameo 收敛为 Ok(Panicked) 或任务级 panic 穿回 —
+        .expect("app_core::tokio join");
+    // 终态判据两路合一: app_core::kameo 收敛为 Ok(Panicked) 或任务级 panic 穿回 —
     // 两者都证明"崩溃即终态"且不会自动复活。
     let terminal = match out {
         Ok((_, reason)) => matches!(reason, ActorStopReason::Panicked(_)),
@@ -169,23 +169,23 @@ fn temp_project_dir(tag: &str) -> std::path::PathBuf {
 /// 真实 actor 上: watch 握手（typed `WatchReq` 携推口）→ 握手即推当前
 /// 快照；register ask = future 直答（无 corr 台账）→ 枚举落地后推口收到
 /// Forest。
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
 async fn typed_watch_register_chain_end_to_end() {
     let dir = temp_project_dir("chain");
     let (me, _run) = spawn_actor(64, true, AssetService::new());
     let p = probe();
     me.tell(WatchReq {
-        vm: VmHandle(p.clone()),
+        vm: p.clone(),
     })
     .try_send()
     .unwrap();
     // 握手即推当前快照 (旧 watch 臂逐字; bootstrap "订阅时序补给" 的等价物)
-    tokio::time::timeout(Duration::from_secs(2), async {
+    app_core::tokio::time::timeout(Duration::from_secs(2), async {
         loop {
             if p.count() >= 1 {
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(5)).await;
+            app_core::tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
     .await
@@ -211,12 +211,12 @@ async fn typed_watch_register_chain_end_to_end() {
     assert_eq!(snap.state, AssetState::Empty, "回执时枚举尚在途");
     assert!(p.count() >= 2, "握手一条 + 失效一条");
 
-    tokio::time::timeout(Duration::from_secs(5), async {
+    app_core::tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             if matches!(p.last(), Some(c) if matches!(c.0.state, AssetState::Forest { .. })) {
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            app_core::tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await
@@ -251,10 +251,10 @@ async fn typed_watch_register_chain_end_to_end() {
 
 /// 直起成功 → 句柄可用（typed ask 往返）；未崩溃 → `on_crash` 不触发
 /// （正常停 / kill 同样零动作）。
-#[tokio::test]
+#[app_core::tokio::test(crate = "app_core::tokio")]
 async fn spawn_service_yields_usable_handle() {
-    let handle = tokio::runtime::Handle::current();
-    let (tx, mut rx) = tokio::sync::oneshot::channel::<()>();
+    let handle = app_core::tokio::runtime::Handle::current();
+    let (tx, mut rx) = app_core::tokio::sync::oneshot::channel::<()>();
     let me = spawn_service(&handle, move || {
         let _ = tx.send(());
     })
@@ -263,16 +263,16 @@ async fn spawn_service_yields_usable_handle() {
     assert!(rx.try_recv().is_err(), "正常运行不得触发 on_crash");
 
     me.kill(); // 正常停 (kill) —— 同样零动作
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    app_core::tokio::time::sleep(Duration::from_millis(50)).await;
     assert!(rx.try_recv().is_err(), "正常停止不得触发 on_crash");
 }
 
 /// 崩溃注入 → `on_crash` 回调必达 + 终态不复活
 /// （`Supervisor-only recovery`: 只上报不拉起, D4）。
-#[tokio::test]
+#[app_core::tokio::test(crate = "app_core::tokio")]
 async fn spawn_service_reports_crash_via_callback() {
-    let handle = tokio::runtime::Handle::current();
-    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    let handle = app_core::tokio::runtime::Handle::current();
+    let (tx, rx) = app_core::tokio::sync::oneshot::channel::<()>();
     let me = spawn_service(&handle, move || {
         let _ = tx.send(());
     })
@@ -280,7 +280,7 @@ async fn spawn_service_reports_crash_via_callback() {
     me.ask(GetState).await.expect("句柄可用");
     me.tell(CrashProbe).try_send().expect("崩溃注入受理");
 
-    tokio::time::timeout(Duration::from_secs(2), rx)
+    app_core::tokio::time::timeout(Duration::from_secs(2), rx)
         .await
         .expect("崩溃 → on_crash 必达")
         .expect("回调已发");

@@ -1,5 +1,5 @@
 //! `lua-language-subsystem` — Lua 索引域（change lua-language-subsystem-bus；
-//! change clean-batch-actor-migration 整对迁 kameo actor，**分块自投**定型）。
+//! change clean-batch-actor-migration 整对迁 app_core::kameo actor，**分块自投**定型）。
 //!
 //! - **actor 形态**: [`contract`]（typed 消息 + 快照 DTO + 推口）+
 //!   [`service::LuaIndexService`] actor（注册名 `"lua"`）— 注入/搜索只经

@@ -1,7 +1,7 @@
 //! VM actor 用例（clean-batch task 4.4 验收面）—— 无窗口、无 gpui。
 
 use super::*;
-use crate::contract::{IndexChanged, IndexSnapshot, PushPort};
+use crate::contract::{CppEvents, IndexChanged, IndexSnapshot};
 use crate::service::CppIndexService;
 use crate::types::{ClangdSource, IndexPhase, IndexStatus};
 
@@ -26,7 +26,7 @@ async fn wait_until(mut cond: impl FnMut() -> bool, secs: u64) -> bool {
         if std::time::Instant::now() >= deadline {
             return false;
         }
-        tokio::time::sleep(Duration::from_millis(5)).await;
+        app_core::tokio::time::sleep(Duration::from_millis(5)).await;
     }
 }
 
@@ -47,7 +47,7 @@ fn snap(phase: IndexPhase) -> IndexChanged {
 }
 
 /// 注入超时 → 效果点名（spec: naming the operation）+ 计数。
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
 async fn inject_timeout_emits_named_effect() {
     let _guard = vm_runtime().enter();
     let (svc, _gate) = CppIndexService::spawn_bridged_gated();
@@ -67,7 +67,7 @@ async fn inject_timeout_emits_named_effect() {
 }
 
 /// 配置失败点名（服务缺位）。
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
 async fn config_without_service_names_failure() {
     let _guard = vm_runtime().enter();
     let dom = CppDomain::spawn(None);
@@ -83,26 +83,26 @@ async fn config_without_service_names_failure() {
 }
 
 /// 搜索失败静默（spec: no error is shown）。
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
 async fn search_failure_is_silent() {
     let _guard = vm_runtime().enter();
     let dom = CppDomain::spawn(None);
     drop(_guard);
     assert!(dom.search("anything".into()));
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    app_core::tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(dom.hits().is_none(), "缺位不落命中");
     assert!(dom.take_effects().is_empty(), "搜索失败不回显");
 }
 
 /// wake 两道门：burst 皆发布；决策后再落版不丢。
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
 async fn version_gates_coalesce_without_loss() {
     let dom = bridged_domain(None);
-    PushPort::push(&dom.vm, snap(IndexPhase::InProgress));
-    PushPort::push(&dom.vm, snap(IndexPhase::Idle));
+    CppEvents::on_index_changed(&crate::vm::VmEvents(dom.vm.clone()), snap(IndexPhase::InProgress));
+    CppEvents::on_index_changed(&crate::vm::VmEvents(dom.vm.clone()), snap(IndexPhase::Idle));
     assert!(wait_until(|| dom.version() >= 2, 5).await, "burst 两版皆发布");
     let decided = dom.version();
-    PushPort::push(&dom.vm, snap(IndexPhase::Idle));
+    CppEvents::on_index_changed(&crate::vm::VmEvents(dom.vm.clone()), snap(IndexPhase::Idle));
     assert!(wait_until(|| dom.version() > decided, 5).await);
     let painted = dom.snapshot().unwrap();
     assert!(painted.version >= decided);
@@ -110,7 +110,7 @@ async fn version_gates_coalesce_without_loss() {
 }
 
 /// fail-fast：VM 信箱满 → 命令立即失败、计数留痕。
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
 async fn command_send_fails_fast_when_vm_mailbox_full() {
     let _guard = vm_runtime().enter();
     let (svc, _gate) = CppIndexService::spawn_bridged_gated();
@@ -134,7 +134,7 @@ async fn command_send_fails_fast_when_vm_mailbox_full() {
 
 /// 真桩链路：注入 → Idle 镜像 → 搜索命中（cfg unix）。
 #[cfg(unix)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
 async fn stub_inject_and_search_land() {
     let stub = crate::test_support::write_stub_clangd(&std::env::temp_dir().join(format!(
         "cpp-vm-stub-{}",

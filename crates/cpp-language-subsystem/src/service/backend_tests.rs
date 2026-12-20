@@ -138,7 +138,7 @@ fn collect_sources_counts_c_cpp_and_skips_hidden() {
 
 #[test]
 fn map_symbols_covers_fields_and_ranks() {
-    let result: serde_json::Value = serde_json::from_str(
+    let result: app_core::serde_json::Value = app_core::serde_json::from_str(
         r#"[
           {"name":"connect_extra","kind":12,"location":{"uri":"file:///ws/b.cpp","range":{"start":{"line":9,"character":0}}}},
           {"name":"connect","kind":12,"location":{"uri":"file:///ws/a.cpp","range":{"start":{"line":4,"character":9}}}},
@@ -172,12 +172,12 @@ fn map_symbols_covers_fields_and_ranks() {
 
     // 无 result / 空 → 空表。
     assert!(map_symbols(None, "x").is_empty());
-    assert!(map_symbols(Some(&serde_json::json!([])), "x").is_empty());
+    assert!(map_symbols(Some(&app_core::serde_json::json!([])), "x").is_empty());
 }
 
 #[test]
 fn map_diagnostics_covers_fields_and_severity() {
-    let params: serde_json::Value = serde_json::from_str(
+    let params: app_core::serde_json::Value = app_core::serde_json::from_str(
         r#"{"uri":"file:///ws/a.cpp","diagnostics":[
           {"range":{"start":{"line":2,"character":7},"end":{"line":2,"character":8}},"severity":1,"message":"expected ';'",
            "extra":"ignored"},
@@ -201,5 +201,5 @@ fn map_diagnostics_covers_fields_and_severity() {
     );
 
     // 缺 uri / 缺 diagnostics → 空 (不 panic)。
-    assert!(map_diagnostics(PathBuf::from("/x"), &serde_json::json!({})).is_empty());
+    assert!(map_diagnostics(PathBuf::from("/x"), &app_core::serde_json::json!({})).is_empty());
 }

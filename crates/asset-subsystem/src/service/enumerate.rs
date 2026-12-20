@@ -9,7 +9,7 @@
 //!
 //! ## design D4：签名不带执行器
 //!
-//! `Enumerator::enumerate` **不再收 `gpui_kit::BackgroundExecutor`**。
+//! `Enumerator::enumerate` **不再收 `gpui::gpui_kit::BackgroundExecutor`**。
 //! 单 worker 的 `service-layer` 运行时上，阻塞活必须由**调用方**决定
 //! 丢到哪：
 //!
@@ -17,7 +17,7 @@
 //! - 服务侧（`AssetService`）→ `ServiceCtx::messaging::spawn_task`
 //!
 //! 契约只声明"产出子树"，executor 由调用方注入 — 服务因此不必认识
-//! GPUI 执行器，GUI 也不必认识 tokio。
+//! GPUI 执行器，GUI 也不必认识 app_core::tokio。
 
 use std::path::Path;
 
@@ -49,7 +49,7 @@ pub trait EnumeratorOwner {
 /// 切换的载体、并不让 IO 变异步。改同步后 **offload 彻底归调用方**：
 ///
 /// - GUI 侧 → `cx.background_executor().spawn(async move { en.enumerate() })`
-/// - 服务侧 → `spawn_task(async { tokio::task::spawn_blocking(move || …) })`
+/// - 服务侧 → `spawn_task(async { app_core::tokio::task::spawn_blocking(move || …) })`
 ///
 /// 服务侧必须走 `spawn_blocking` —— 单 worker 上的协作式交错**扛不住
 /// 同步 fs**（spec: Enumeration does not delay other services）。
@@ -248,7 +248,7 @@ impl Enumerator for ProjectEnumerator {
         // 每次枚举重读 `root/.gitignore` ⇒ ⟳ 天然生效
         // (spec: Refresh re-reads filter rules)。git 判定用 DTO 带下的
         // `is_git`，**不探 `.git`** (spec: … instead of probing the filesystem)。
-        let filters = project.provision_filters();
+        let filters = provision_filters(&project);
         let mut rows = Vec::with_capacity(project.modules.len());
         for module in &project.modules {
             let scanned = Box::new(ModuleEnumerator::with_filters(
@@ -262,23 +262,20 @@ impl Enumerator for ProjectEnumerator {
     }
 }
 
-impl ProjectRegistration {
-    /// 按 `is_git` + `root` **现场**供给过滤集（design D3 修订；
-    /// spec: Filter provisioning from the project root）。
-    ///
-    /// - 恒含默认 [`DotFilter`]（任意深度 `.` 前缀硬排除）
-    /// - 仅当 `is_git`（root 是 git 目录 **且** solution 开 git 管理 ——
-    ///   解析已在 solution 侧完成并随 DTO 带下）时读 `root/.gitignore`
-    /// - **不探测 `.git`**；读失败 best-effort 跳过
-    pub(crate) fn provision_filters(&self) -> Vec<Arc<dyn FileFilter>> {
-        let mut filters: Vec<Arc<dyn FileFilter>> = vec![Arc::new(DotFilter)];
-        if self.is_git
-            && let Ok(text) = std::fs::read_to_string(self.root.join(".gitignore"))
-        {
-            filters.push(Arc::new(GitIgnoreFilter::from_text(&text)));
-        }
-        filters
+/// 按 `is_git` + `root` **现场**供给过滤集（原 `ProjectRegistration::provision_filters`；
+/// 类型迁 core 后改自由函数）。
+///
+/// - 恒含默认 [`DotFilter`]（任意深度 `.` 前缀硬排除）
+/// - 仅当 `is_git` 时读 `root/.gitignore`
+/// - **不探测 `.git`**；读失败 best-effort 跳过
+pub(crate) fn provision_filters(project: &ProjectRegistration) -> Vec<Arc<dyn FileFilter>> {
+    let mut filters: Vec<Arc<dyn FileFilter>> = vec![Arc::new(DotFilter)];
+    if project.is_git
+        && let Ok(text) = std::fs::read_to_string(project.root.join(".gitignore"))
+    {
+        filters.push(Arc::new(GitIgnoreFilter::from_text(&text)));
     }
+    filters
 }
 
 impl EnumeratorOwner for ProjectRegistration {
@@ -336,7 +333,7 @@ mod tests {
             "/tmp",
             vec![
                 Arc::new(DotFilter),
-                Arc::new(GitIgnoreFilter::compile(&owned(&["*.log"]))),
+                Arc::new(GitIgnoreFilter::compile(&owned(&["*.app_core::log"]))),
             ],
         );
         assert_eq!(e.filters.len(), 2, "注入列表原样保存");
@@ -345,7 +342,7 @@ mod tests {
             "dot filter 在列"
         );
         assert!(
-            e.filters.iter().any(|f| f.is_ignored("a.log", false)),
+            e.filters.iter().any(|f| f.is_ignored("a.app_core::log", false)),
             "规则 filter 在列"
         );
     }
@@ -634,10 +631,10 @@ mod tests {
     #[test]
     fn unexcluded_dir_with_all_children_filtered_stays() {
         let root = temp_root("empty-dir");
-        touch(&root.join("logs/a.log"));
+        touch(&root.join("logs/a.app_core::log"));
         touch(&root.join("other/x.rs"));
 
-        let filters = ignore_filters(&["*.log"]);
+        let filters = ignore_filters(&["*.app_core::log"]);
         let tree = scan_root(&root, &filters).expect("可读");
         let logs = find(&tree.children, "logs").expect("logs 目录行保留");
         assert!(logs.children.is_empty(), "子文件全被过滤 → 空行仍显示");
@@ -732,7 +729,7 @@ mod tests {
         let root = prov_root("git");
         std::fs::create_dir_all(root.join(".git")).unwrap();
         std::fs::write(root.join(".gitignore"), "*.tmp\n").unwrap();
-        let filters = prov_reg(root.clone(), true).provision_filters();
+        let filters = provision_filters(&prov_reg(root.clone(), true));
         assert!(filters.iter().any(|f| f.is_ignored(".env", false)), "默认 Dot 在列");
         assert!(
             filters.iter().any(|f| f.is_ignored("cache.tmp", false)),
@@ -746,7 +743,7 @@ mod tests {
     fn non_git_project_reads_nothing_but_dot() {
         let root = prov_root("non-git");
         std::fs::write(root.join(".gitignore"), "*.tmp\n").unwrap();
-        let filters = prov_reg(root.clone(), false).provision_filters();
+        let filters = provision_filters(&prov_reg(root.clone(), false));
         assert!(filters.iter().any(|f| f.is_ignored(".env", false)), "默认 Dot 在列");
         assert!(
             !filters.iter().any(|f| f.is_ignored("cache.tmp", false)),
@@ -760,10 +757,10 @@ mod tests {
     fn git_project_without_gitignore_only_dot() {
         let root = prov_root("git-empty");
         std::fs::create_dir_all(root.join(".git")).unwrap();
-        let filters = prov_reg(root.clone(), true).provision_filters();
+        let filters = provision_filters(&prov_reg(root.clone(), true));
         assert!(filters.iter().any(|f| f.is_ignored(".env", false)));
         assert!(
-            !filters.iter().any(|f| f.is_ignored("notes.log", false)),
+            !filters.iter().any(|f| f.is_ignored("notes.app_core::log", false)),
             "无 .gitignore → 无 gitignore 规则命中 (仅默认 Dot)"
         );
         let _ = std::fs::remove_dir_all(&root);
@@ -776,7 +773,7 @@ mod tests {
         let root = prov_root("git-disabled");
         std::fs::create_dir_all(root.join(".git")).unwrap();
         std::fs::write(root.join(".gitignore"), "*.tmp\n").unwrap();
-        let filters = prov_reg(root.clone(), false).provision_filters();
+        let filters = provision_filters(&prov_reg(root.clone(), false));
         assert!(filters.iter().any(|f| f.is_ignored(".env", false)), "默认 Dot 在列");
         assert!(
             !filters.iter().any(|f| f.is_ignored("cache.tmp", false)),

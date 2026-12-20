@@ -10,17 +10,17 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::contract::{
-    GetState, IndexChanged, PushPort, SearchReq, SetRootsReq, VmHandle, WatchReq,
+    GetState, IndexChanged, LuaEvents, SearchReq, SetRootsReq, WatchReq,
 };
 use crate::service::{Fill, Gate, LuaIndexService, SERVICE_MAILBOX_BOUND};
 use crate::types::IndexPhase;
-use kameo::actor::{ActorRef, PreparedActor};
-use kameo::mailbox;
+use app_core::kameo::actor::{ActorRef, PreparedActor};
+use app_core::kameo::mailbox;
 
 struct Probe(Mutex<Vec<IndexChanged>>);
 
-impl PushPort for Probe {
-    fn push(&self, event: IndexChanged) {
+impl LuaEvents for Probe {
+    fn on_index_changed(&self, event: IndexChanged) {
         self.0.lock().expect("probe poisoned").push(event);
     }
 }
@@ -65,7 +65,7 @@ async fn wait_until(mut cond: impl FnMut() -> bool, secs: u64) -> bool {
         if Instant::now() >= deadline {
             return false;
         }
-        tokio::time::sleep(Duration::from_millis(5)).await;
+        app_core::tokio::time::sleep(Duration::from_millis(5)).await;
     }
 }
 
@@ -73,20 +73,20 @@ async fn wait_until(mut cond: impl FnMut() -> bool, secs: u64) -> bool {
 async fn wait_idle(me: &ActorRef<LuaIndexService>) -> bool {
     for _ in 0..6000 {
         if let Ok(Ok(snap)) =
-            tokio::time::timeout(Duration::from_millis(50), me.ask(GetState)).await
+            app_core::tokio::time::timeout(Duration::from_millis(50), me.ask(GetState)).await
         {
             if snap.status.phase == IndexPhase::Idle {
                 return true;
             }
         }
-        tokio::time::sleep(Duration::from_millis(5)).await;
+        app_core::tokio::time::sleep(Duration::from_millis(5)).await;
     }
     false
 }
 
 /// spec: Analysis runs off the UI thread —— 注入后建库在阻塞池，
 /// 无关 ask 立即直答 InProgress（信箱没被建库独占）。
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
 async fn build_offload_does_not_stall_mailbox() {
     let me = spawn_actor();
     let dir = write_fixture_many("offload", 200);
@@ -114,9 +114,9 @@ async fn build_offload_does_not_stall_mailbox() {
 }
 
 /// 信箱满 → 即刻失败（不背压等待）；消息带回；放行后恢复。
-#[tokio::test]
+#[app_core::tokio::test(crate = "app_core::tokio")]
 async fn bounded_mailbox_fails_fast_when_full() {
-    let (tx, rx) = tokio::sync::oneshot::channel();
+    let (tx, rx) = app_core::tokio::sync::oneshot::channel();
     let pair = mailbox::bounded::<LuaIndexService>(4);
     let prepared = PreparedActor::new(pair);
     let me = prepared.actor_ref().clone();
@@ -124,7 +124,7 @@ async fn bounded_mailbox_fails_fast_when_full() {
     let _join = prepared.spawn(svc);
 
     me.tell(Gate).try_send().expect("首条必达");
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    app_core::tokio::time::sleep(Duration::from_millis(20)).await;
 
     let start = Instant::now();
     let mut accepted = 0u32;
@@ -144,7 +144,7 @@ async fn bounded_mailbox_fails_fast_when_full() {
     drop(tx);
     let mut recovered = false;
     for _ in 0..200 {
-        if tokio::time::timeout(Duration::from_millis(50), me.ask(GetState))
+        if app_core::tokio::time::timeout(Duration::from_millis(50), me.ask(GetState))
             .await
             .is_ok_and(|r| r.is_ok())
         {
@@ -157,12 +157,12 @@ async fn bounded_mailbox_fails_fast_when_full() {
 }
 
 /// typed 链路：watch → 注入 → 推送落推口 → 搜索 ask 直答命中。
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
 async fn watch_inject_push_search_end_to_end() {
     let me = spawn_actor();
     let p = probe();
     me.tell(WatchReq {
-        vm: VmHandle(p.clone()),
+        vm: p.clone(),
     })
     .try_send()
     .expect("握手必达");

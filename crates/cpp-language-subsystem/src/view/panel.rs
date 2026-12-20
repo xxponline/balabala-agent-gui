@@ -15,10 +15,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui_kit::base::TestTextExt;
-use gpui_kit::component::ActiveTheme;
-use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::{
+use gpui::gpui_kit::base::TestTextExt;
+use gpui::gpui_kit::component::ActiveTheme;
+use gpui::gpui_kit::component::input::{Input, InputState};
+use gpui::gpui_kit::{
     App, AppContext, AsyncApp, Context, Entity, InteractiveElement, IntoElement, ParentElement,
     Render, StatefulInteractiveElement, Styled, Subscription, Task, Window, div,
 };
@@ -189,7 +189,7 @@ fn status_row(s: &IndexStatus) -> String {
 }
 
 /// 单行观测口 (test_text 双挂)。
-fn row(text: String) -> gpui_kit::AnyElement {
+fn row(text: String) -> gpui::gpui_kit::AnyElement {
     div().child(text.clone()).test_text(text).into_any_element()
 }
 

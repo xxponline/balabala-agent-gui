@@ -5,15 +5,15 @@
 //! **不使用 `TEST_LOCK`**: 数据全在 fake host 内 (design D8), 与 service
 //! 测试并行互不干扰。断言行文与渲染同源 (status_row/hit_row/diag_row)。
 //!
-//! 显式导入, 不用 glob — 防 `gpui_kit::*` 把 `#[test]` 解析到
-//! `gpui_kit::test` (panel_tests 同款教训)。
+//! 显式导入, 不用 glob — 防 `gpui::gpui_kit::*` 把 `#[test]` 解析到
+//! `gpui::gpui_kit::test` (panel_tests 同款教训)。
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use gpui_kit::test::TestWindowExt;
-use gpui_kit::{
+use gpui::gpui_kit::test::TestWindowExt;
+use gpui::gpui_kit::{
     AnyWindowHandle, App, AppContext, Bounds, Entity, Point, TestAppContext, WindowBounds,
     WindowOptions, px, size,
 };
@@ -76,11 +76,11 @@ impl LuaHost for FakeHost {
 
 /// 以 view 为根开窗 (无需 TerminalApp — 视图自持窄缝)。
 fn open_view(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<LuaIndexView>, Arc<FakeHost>) {
-    cx.update(gpui_kit::init);
+    cx.update(gpui::gpui_kit::init);
     let host = Arc::new(FakeHost::default());
     let for_view: Arc<dyn LuaHost> = host.clone();
     let (handle, view) = cx.update(|cx| {
-        gpui_kit::open_window(
+        gpui::gpui_kit::open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds {
                     origin: Point::default(),
@@ -100,7 +100,7 @@ fn open_view(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<LuaIndexView>,
 fn render_texts(handle: AnyWindowHandle, cx: &mut TestAppContext) -> Vec<String> {
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        gpui_kit::base::test_support::texts(window)
+        gpui::gpui_kit::base::test_support::texts(window)
             .iter()
             .map(|t| t.text().to_string())
             .collect()
@@ -144,7 +144,7 @@ fn click_inject(handle: AnyWindowHandle, view: &Entity<LuaIndexView>, cx: &mut T
     .expect("inject");
 }
 
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn renders_status_hits_and_diagnostics(cx: &mut TestAppContext) {
     let (handle, view, host) = open_view(cx);
 

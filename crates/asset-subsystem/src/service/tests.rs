@@ -7,8 +7,7 @@
 
 use crate::contract::{
     ActionInvoke, AssetKind, AssetNode, AssetRegistration, AssetState, EnumerationDone,
-    ModuleRegistration, OpError, ProjectRegistration, PushPort, TreeChanged, TreeSnapshot,
-    VmHandle,
+    AssetEvents, ModuleRegistration, OpError, ProjectRegistration, TreeChanged, TreeSnapshot,
 };
 use crate::service::AssetService;
 use std::sync::{Arc, Mutex};
@@ -16,8 +15,8 @@ use std::sync::{Arc, Mutex};
 /// VM 推口探针:捕获服务发布的 `TreeChanged`。
 struct Probe(Mutex<Vec<TreeChanged>>);
 
-impl PushPort for Probe {
-    fn push(&self, event: TreeChanged) {
+impl AssetEvents for Probe {
+    fn push_tree(&self, event: TreeChanged) {
         self.0.lock().expect("probe poisoned").push(event);
     }
 }
@@ -37,7 +36,7 @@ impl Harness {
 
     /// 握手（typed `WatchReq` 的状态机半边：记推口 + 立即推当前快照）。
     fn watch(&mut self) {
-        self.svc.on_watch(VmHandle(self.probe.clone()));
+        self.svc.on_watch(self.probe.clone());
     }
 
     fn push_count(&self) -> usize {
@@ -317,7 +316,7 @@ fn repeated_watch_replaces_subscriber() {
     let mut h = Harness::new();
     h.watch();
     let probe_b = std::sync::Arc::new(Probe(std::sync::Mutex::new(Vec::new())));
-    h.svc.on_watch(VmHandle(probe_b.clone()));
+    h.svc.on_watch(probe_b.clone());
     h.svc.on_register(registration("/ws", Vec::new())).unwrap();
     assert_eq!(
         probe_b.0.lock().expect("probe poisoned").len(),

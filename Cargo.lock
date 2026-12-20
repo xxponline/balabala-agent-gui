@@ -355,10 +355,7 @@ version = "0.1.0"
 dependencies = [
  "arc-swap",
  "core",
- "gpui-kit",
- "kameo",
- "log",
- "tokio",
+ "core-ui",
 ]
 
 [[package]]
@@ -1442,14 +1439,9 @@ version = "0.1.0"
 dependencies = [
  "arc-swap",
  "core",
+ "core-ui",
  "futures",
- "gpui-kit",
- "kameo",
- "log",
  "rfd",
- "serde",
- "serde_json",
- "tokio",
 ]
 
 [[package]]
@@ -4981,15 +4973,13 @@ name = "lua-language-subsystem"
 version = "0.1.0"
 dependencies = [
  "arc-swap",
+ "core",
+ "core-ui",
  "emmy_lsp_types",
  "emmylua_code_analysis",
  "emmylua_parser",
  "futures",
- "gpui-kit",
- "kameo",
- "log",
  "rfd",
- "tokio",
  "tokio-util",
 ]
 

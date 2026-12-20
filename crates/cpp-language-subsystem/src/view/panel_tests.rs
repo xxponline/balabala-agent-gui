@@ -4,14 +4,14 @@
 //! 开面板绑定 (design D10)、提交经窄缝发出 ask 载荷 (面板零写路径)、
 //! 预填不踩手输值。
 //!
-//! 显式导入, 不用 glob — 防 `gpui_kit::*` 把 `#[test]` 解析到
-//! `gpui_kit::test`。
+//! 显式导入, 不用 glob — 防 `gpui::gpui_kit::*` 把 `#[test]` 解析到
+//! `gpui::gpui_kit::test`。
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use gpui_kit::test::TestWindowExt;
-use gpui_kit::{
+use gpui::gpui_kit::test::TestWindowExt;
+use gpui::gpui_kit::{
     AnyWindowHandle, App, AppContext, Bounds, Entity, Point, TestAppContext, WindowBounds,
     WindowOptions, px, size,
 };
@@ -94,11 +94,11 @@ fn status(
 fn open_panel(
     cx: &mut TestAppContext,
 ) -> (AnyWindowHandle, Entity<ClangdConfigView>, Arc<FakeHost>) {
-    cx.update(gpui_kit::init);
+    cx.update(gpui::gpui_kit::init);
     let host = Arc::new(FakeHost::default());
     let for_view: Arc<dyn ClangdConfigHost> = host.clone();
     let (handle, view) = cx.update(|cx| {
-        gpui_kit::open_window(
+        gpui::gpui_kit::open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds {
                     origin: Point::default(),
@@ -120,7 +120,7 @@ fn open_panel(
 fn render_texts(handle: AnyWindowHandle, cx: &mut TestAppContext) -> Vec<String> {
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        gpui_kit::base::test_support::texts(window)
+        gpui::gpui_kit::base::test_support::texts(window)
             .iter()
             .map(|t| t.text().to_string())
             .collect()
@@ -154,7 +154,7 @@ fn click_save(handle: AnyWindowHandle, view: &Entity<ClangdConfigView>, cx: &mut
     .expect("save");
 }
 
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn renders_resolution_states_and_controls(cx: &mut TestAppContext) {
     let (handle, _view, host) = open_panel(cx);
 
@@ -220,7 +220,7 @@ fn renders_resolution_states_and_controls(cx: &mut TestAppContext) {
 
 /// 提交经窄缝发出 ask 载荷 (面板零写路径 — spec: the panel never writes
 /// the file directly; design D8)。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn submit_sends_ask_through_host(cx: &mut TestAppContext) {
     let (handle, view, host) = open_panel(cx);
     render_texts(handle, cx); // 首帧建输入
@@ -244,7 +244,7 @@ fn submit_sends_ask_through_host(cx: &mut TestAppContext) {
 }
 
 /// 预填不踩手输值: 镜像配置目录只在输入未被手改时填充。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn prefill_follows_mirror_without_clobbering_typing(cx: &mut TestAppContext) {
     let (handle, view, host) = open_panel(cx);
     render_texts(handle, cx);

@@ -13,16 +13,15 @@ use std::time::{Duration, Instant};
 
 use super::LuaIndexService;
 use crate::contract::{
-    IndexChanged, PushPort, SearchHits, SearchReq, SetRootsReq, VmHandle,
-};
+    IndexChanged, LuaEvents, SearchHits, SearchReq, SetRootsReq, };
 use crate::types::{DiagnosticSeverity, IndexPhase, IndexStatus, LuaDiagnostic, SymbolKind};
 
 /// 捕获型推口（同步断言面）。
 #[derive(Clone, Default)]
 struct PushCapture(Arc<Mutex<Vec<IndexChanged>>>);
 
-impl PushPort for PushCapture {
-    fn push(&self, event: IndexChanged) {
+impl LuaEvents for PushCapture {
+    fn on_index_changed(&self, event: IndexChanged) {
         self.0.lock().expect("capture poisoned").push(event);
     }
 }
@@ -38,7 +37,7 @@ fn new_svc() -> (LuaIndexService, PushCapture) {
 }
 
 fn watch(svc: &mut LuaIndexService, cap: &PushCapture) {
-    svc.set_subscriber(VmHandle(Arc::new(cap.clone())));
+    svc.set_subscriber(std::sync::Arc::new(cap.clone()));
 }
 
 fn status(svc: &LuaIndexService) -> IndexStatus {

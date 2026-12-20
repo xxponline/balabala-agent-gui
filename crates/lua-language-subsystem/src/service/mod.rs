@@ -1,4 +1,4 @@
-//! `LuaIndexService` — Lua 索引域的 **kameo actor**（change
+//! `LuaIndexService` — Lua 索引域的 **app_core::kameo actor**（change
 //! clean-batch-actor-migration design D2 **分块自投**定型；状态机自旧
 //! worker 线程版**原样搬壳**，模板对齐 `asset-subsystem::service`）。
 //!
@@ -26,7 +26,7 @@
 //!
 //! ## 单 worker 纪律（不变）
 //!
-//! 重活（create_backend = init_std_lib + fs 收集）经 `tokio::spawn` →
+//! 重活（create_backend = init_std_lib + fs 收集）经 `app_core::tokio::spawn` →
 //! `spawn_blocking` 离载；chunk/diag 内联在 handler 跑（有界 CPU，等价
 //! 今天的锁粒度）。自投回环 fail-fast：满即短延时重投、终失败点名落
 //! 日志（落地事实不静默丢）。
@@ -41,15 +41,15 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::contract::{
-    GetState, IndexChanged, IndexSnapshot, OpResult, SearchHits, SearchReq, SetRootsReq, VmHandle,
-    WatchReq,
+    GetState, IndexChanged, IndexSnapshot, LuaEvents, LuaServicePort, OpResult, SearchHits,
+    SearchReq, SetRootsReq, WatchReq,
 };
 use crate::service::backend::{Backend, SourceFile, create_backend};
 use crate::types::{IndexPhase, IndexStatus, LuaDiagnostic};
-use kameo::actor::{Actor, ActorRef, PreparedActor};
-use kameo::error::{ActorStopReason, Infallible};
-use kameo::mailbox;
-use kameo::message::{Context, Message};
+use app_core::kameo::actor::{Actor, ActorRef, PreparedActor};
+use app_core::kameo::error::{ActorStopReason, Infallible};
+use app_core::kameo::mailbox;
+use app_core::kameo::message::{Context, Message};
 
 /// 索引引擎（service 块专属：换后端缝，公开面不出后端类型）。
 pub(crate) mod backend;
@@ -97,7 +97,7 @@ pub struct LuaIndexService {
     /// 注入代际: 每次注入递增; 各 handler 入口比对, 不符即弃。
     generation: u64,
     /// 视图订阅者推口 (watch 握手写入; 单订阅者)。
-    subscriber: Option<VmHandle>,
+    subscriber: Option<Arc<dyn LuaEvents>>,
     /// 上次推送时钟 (节流的**可注入字段**): phase/roots 翻转必推,
     /// 进度距它 ≥ [`PUSH_INTERVAL`] 才推; 未握手不记钟。
     last_push: Option<Instant>,
@@ -111,7 +111,7 @@ pub struct LuaIndexService {
     pending: std::collections::VecDeque<ReindexMsg>,
     /// 测试门闩（fail-fast 用例）。
     #[cfg(test)]
-    pub(crate) gate_rx: Option<tokio::sync::oneshot::Receiver<()>>,
+    pub(crate) gate_rx: Option<app_core::tokio::sync::oneshot::Receiver<()>>,
 }
 
 impl LuaIndexService {
@@ -155,13 +155,13 @@ impl LuaIndexService {
 
     /// 测试缝：直注订阅者。
     #[cfg(test)]
-    pub(crate) fn set_subscriber(&mut self, vm: VmHandle) {
+    pub(crate) fn set_subscriber(&mut self, vm: Arc<dyn LuaEvents>) {
         self.subscriber = Some(vm);
     }
 
     /// 测试门闩注入。
     #[cfg(test)]
-    pub(crate) fn with_gate(mut self, rx: tokio::sync::oneshot::Receiver<()>) -> Self {
+    pub(crate) fn with_gate(mut self, rx: app_core::tokio::sync::oneshot::Receiver<()>) -> Self {
         self.gate_rx = Some(rx);
         self
     }
@@ -183,7 +183,7 @@ impl LuaIndexService {
             return; // 未握手
         };
         self.last_push = Some(now);
-        sub.0.push(IndexChanged(self.snapshot()));
+        sub.on_index_changed(IndexChanged(self.snapshot()));
     }
 
     // ---------- 分派 ----------
@@ -228,12 +228,12 @@ impl LuaIndexService {
             #[cfg(not(test))]
             {
                 let _ = (roots, gen_id);
-                log::error!("lua spawn_build without self_ref in production");
+                app_core::log::error!("lua spawn_build without self_ref in production");
             }
             return;
         };
-        tokio::spawn(async move {
-            let outcome = tokio::task::spawn_blocking(move || create_backend(&roots)).await;
+        app_core::tokio::spawn(async move {
+            let outcome = app_core::tokio::task::spawn_blocking(move || create_backend(&roots)).await;
             let result = match outcome {
                 Ok(result) => result,
                 Err(join) => Err(format!("index build task failed: {join}")),
@@ -252,11 +252,11 @@ impl LuaIndexService {
                 Err(e) => {
                     let msg = e.msg().expect("MailboxFull carries the message back");
                     if me.is_alive() {
-                        log::warn!("lua reindex mailbox full; retry in {SELF_RETRY_DELAY:?}");
-                        tokio::time::sleep(SELF_RETRY_DELAY).await;
+                        app_core::log::warn!("lua reindex mailbox full; retry in {SELF_RETRY_DELAY:?}");
+                        app_core::tokio::time::sleep(SELF_RETRY_DELAY).await;
                         pending = Some(msg);
                     } else {
-                        log::error!("lua reindex message dropped: service actor stopped");
+                        app_core::log::error!("lua reindex message dropped: service actor stopped");
                     }
                 }
             }
@@ -277,7 +277,7 @@ impl LuaIndexService {
             Ok(()) => {}
             Err(e) => {
                 let msg = e.msg().expect("MailboxFull carries the message back");
-                tokio::spawn(async move { Self::post_with_retry(&me, msg).await });
+                app_core::tokio::spawn(async move { Self::post_with_retry(&me, msg).await });
             }
         }
     }
@@ -387,7 +387,7 @@ impl LuaIndexService {
     }
 
     /// 订阅握手：记推口（单订阅者；旧行为不即时推 —— 首个写点即达）。
-    pub(crate) fn on_watch(&mut self, vm: VmHandle) {
+    pub(crate) fn on_watch(&mut self, vm: Arc<dyn LuaEvents>) {
         self.subscriber = Some(vm);
     }
 }
@@ -539,7 +539,7 @@ impl LuaIndexService {
 
 #[cfg(test)]
 impl LuaIndexService {
-    /// 裸起一个已接线自身引用的服务 actor（需 ambient tokio 上下文）。
+    /// 裸起一个已接线自身引用的服务 actor（需 ambient app_core::tokio 上下文）。
     #[allow(dead_code)]
     pub(crate) fn spawn_bridged() -> ActorRef<Self> {
         let pair = mailbox::bounded::<LuaIndexService>(SERVICE_MAILBOX_BOUND);
@@ -551,8 +551,8 @@ impl LuaIndexService {
     }
 
     /// 门闩版直注：首条 `Gate` 后停摆。
-    pub(crate) fn spawn_bridged_gated() -> (ActorRef<Self>, tokio::sync::oneshot::Sender<()>) {
-        let (tx, rx) = tokio::sync::oneshot::channel();
+    pub(crate) fn spawn_bridged_gated() -> (ActorRef<Self>, app_core::tokio::sync::oneshot::Sender<()>) {
+        let (tx, rx) = app_core::tokio::sync::oneshot::channel();
         let pair = mailbox::bounded::<LuaIndexService>(SERVICE_MAILBOX_BOUND);
         let prepared = PreparedActor::new(pair);
         let me = prepared.actor_ref().clone();
@@ -572,13 +572,13 @@ impl LuaIndexService {
 ///
 /// - 有界信箱 `PreparedActor` + 裸 `handle.spawn`（无 supervision 链 ⇒
 ///   自动 restart 结构上不存在 —— 与工厂同款纪律, D3）；
-/// - **crash 监视随 spawn 走**：`Panicked`/任务级 panic → `log::error`
+/// - **crash 监视随 spawn 走**：`Panicked`/任务级 panic → `app_core::log::error`
 ///   留痕 + `on_crash()` 回调（登记件落 `error` —— **只上报不拉起**, D4）；
 ///   正常停止（kill/stop）与运行时取消（关窗）零动作；
 /// - 装载期句柄登记（`messaging.attach_actor` + SPAWNED）随装配换代退役（D5）——
 ///   调用方（bootstrap）直持返回的 `ActorRef` 注入 VM。
 pub fn spawn_service(
-    handle: &tokio::runtime::Handle,
+    handle: &app_core::tokio::runtime::Handle,
     on_crash: impl FnOnce() + Send + 'static,
 ) -> Result<ActorRef<LuaIndexService>, String> {
     let pair = mailbox::bounded::<LuaIndexService>(SERVICE_MAILBOX_BOUND);
@@ -595,7 +595,7 @@ pub fn spawn_service(
             let detail = err
                 .with_str(str::to_string)
                 .unwrap_or_else(|| format!("actor stopped: {:?}", err.reason()));
-            log::error!("lua actor 异常终止: {detail}"); // 日志留痕 (spec: Crash)
+            app_core::log::error!("lua actor 异常终止: {detail}"); // 日志留痕 (spec: Crash)
             on_crash(); // 登记件落 error —— 只上报不拉起 (D4)
         }
     });
@@ -607,3 +607,27 @@ pub fn spawn_service(
 mod tests;
 #[cfg(test)]
 mod actor_tests;
+/// `LuaServicePort` 适配器（core 端口 trait ← app_core::kameo actor 句柄）。
+#[derive(Clone)]
+pub struct LuaServiceAdapter(pub ActorRef<LuaIndexService>);
+
+impl app_core::contract::lua::LuaServicePort for LuaServiceAdapter {
+    fn set_roots(&self, roots: Vec<PathBuf>) -> app_core::contract::PortFuture<app_core::contract::lua::OpResult> {
+        let svc = self.0.clone();
+        Box::pin(async move {
+            match svc.ask(SetRootsReq { roots }).await {
+                Ok(()) => Ok(()),
+                Err(err) => Err(format!("lua service ask failed: {err}")),
+            }
+        })
+    }
+    fn search(&self, query: String) -> app_core::contract::PortFuture<app_core::contract::lua::SearchHits> {
+        let svc = self.0.clone();
+        Box::pin(async move {
+            match svc.ask(SearchReq { query: query.clone() }).await {
+                Ok(hits) => hits,
+                Err(_) => app_core::contract::lua::SearchHits { query, hits: Vec::new() },
+            }
+        })
+    }
+}

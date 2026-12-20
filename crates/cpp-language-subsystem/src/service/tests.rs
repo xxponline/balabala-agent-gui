@@ -1,5 +1,5 @@
 //! 实例态契约（tasks 2.2/2.3/3.2/3.3；clean-batch 改 **真 actor 直驱**）：
-//! 假 clangd 桩（真实子进程）+ tokio runtime + 捕获型推口。fixture/桩以
+//! 假 clangd 桩（真实子进程）+ app_core::tokio runtime + 捕获型推口。fixture/桩以
 //! `cpp-` 前缀 pid 隔离。**spawn 类测试 `#[cfg(unix)]`**；解析/配置类跨平台
 //! （PATH 经 `path_override` 注入, 不碰进程环境）。
 // add-core-logging 3.3: 测试模块豁免 — smoke 输出是验收信息
@@ -11,19 +11,19 @@ use std::time::{Duration, Instant};
 
 use super::CppIndexService;
 use crate::contract::{
-    GetState, IndexChanged, IndexSnapshot, PushPort, SearchCall, SearchHits, SetClangdPathReq,
-    SetRootsReq, VmHandle, WatchReq,
+    CppEvents, GetState, IndexChanged, IndexSnapshot, SearchCall, SearchHits, SetClangdPathReq,
+    SetRootsReq, WatchReq,
 };
 use crate::test_support::write_stub_clangd;
 use crate::types::{ClangdSource, DiagnosticSeverity, IndexPhase, IndexStatus};
-use kameo::actor::ActorRef;
+use app_core::kameo::actor::ActorRef;
 
 /// 捕获型推口。
 #[derive(Clone, Default)]
 struct PushCapture(Arc<Mutex<Vec<IndexChanged>>>);
 
-impl PushPort for PushCapture {
-    fn push(&self, event: IndexChanged) {
+impl CppEvents for PushCapture {
+    fn on_index_changed(&self, event: IndexChanged) {
         self.0.lock().expect("capture poisoned").push(event);
     }
 }
@@ -43,7 +43,7 @@ fn spawn(path_override: Option<String>) -> ActorRef<CppIndexService> {
 
 fn watch(me: &ActorRef<CppIndexService>, cap: &PushCapture, ws: Option<PathBuf>) {
     me.tell(WatchReq {
-        vm: VmHandle(Arc::new(cap.clone())),
+        vm: Arc::new(cap.clone()),
         workspace_dir: ws,
     })
     .try_send()
@@ -61,7 +61,7 @@ async fn inject(
     })
     .await
     .map_err(|e| match e {
-        kameo::error::SendError::HandlerError(s) => s,
+        app_core::kameo::error::SendError::HandlerError(s) => s,
         other => format!("{other:?}"),
     })
 }
@@ -73,20 +73,20 @@ async fn configure(me: &ActorRef<CppIndexService>, ws: &Path, dir: &Path) -> Res
     })
     .await
     .map_err(|e| match e {
-        kameo::error::SendError::HandlerError(s) => s,
+        app_core::kameo::error::SendError::HandlerError(s) => s,
         other => format!("{other:?}"),
     })
 }
 
 async fn search(me: &ActorRef<CppIndexService>, query: &str) -> SearchHits {
-    let (tx, rx) = tokio::sync::oneshot::channel();
+    let (tx, rx) = app_core::tokio::sync::oneshot::channel();
     me.tell(SearchCall {
         query: query.to_string(),
         reply: tx,
     })
     .try_send()
     .expect("search 必达");
-    let hits = tokio::time::timeout(Duration::from_secs(5), rx)
+    let hits = app_core::tokio::time::timeout(Duration::from_secs(5), rx)
         .await
         .expect("搜索回执须 5s 内到达")
         .expect("回执通道在");
@@ -112,7 +112,7 @@ async fn wait_until(mut cond: impl FnMut() -> bool, timeout: Duration) -> bool {
         if Instant::now() >= deadline {
             return false;
         }
-        tokio::time::sleep(Duration::from_millis(2)).await;
+        app_core::tokio::time::sleep(Duration::from_millis(2)).await;
     }
     true
 }
@@ -127,7 +127,7 @@ async fn wait_settled(me: &ActorRef<CppIndexService>) -> IndexStatus {
             IndexPhase::Empty => panic!("等待中出现 Empty (未注入?): {st:?}"),
             IndexPhase::InProgress => {
                 assert!(Instant::now() < deadline, "等待落定超时: {st:?}");
-                tokio::time::sleep(Duration::from_millis(2)).await;
+                app_core::tokio::time::sleep(Duration::from_millis(2)).await;
             }
         }
     }
@@ -144,7 +144,7 @@ async fn wait_diags(me: &ActorRef<CppIndexService>) -> bool {
         if Instant::now() >= deadline {
             return false;
         }
-        tokio::time::sleep(Duration::from_millis(5)).await;
+        app_core::tokio::time::sleep(Duration::from_millis(5)).await;
     }
 }
 
@@ -158,7 +158,7 @@ async fn wait_state(me: &ActorRef<CppIndexService>, pred: impl Fn(&IndexStatus) 
         if Instant::now() >= deadline {
             return false;
         }
-        tokio::time::sleep(Duration::from_millis(5)).await;
+        app_core::tokio::time::sleep(Duration::from_millis(5)).await;
     }
 }
 
@@ -191,7 +191,7 @@ fn cleanup(dir: &Path) {
 // ---------- 注入 → 搜索 → 快照 → 清空 ----------
 
 #[cfg(unix)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
 async fn set_roots_acks_searches_and_clears() {
     let me = spawn(None);
     let cap = PushCapture::default();
@@ -240,7 +240,7 @@ async fn set_roots_acks_searches_and_clears() {
     cleanup(&stub);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
 async fn search_without_workspace_is_empty() {
     let me = spawn(None);
     assert!(search(&me, "anything").await.hits.is_empty(), "无 workspace → 空列表");
@@ -249,7 +249,7 @@ async fn search_without_workspace_is_empty() {
 // ---------- EOF → Failed + pending 配对 ----------
 
 #[cfg(unix)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
 async fn process_exit_fails_and_drains_pending() {
     let me = spawn(None);
     let ws = temp_ws("eof");
@@ -281,7 +281,7 @@ async fn process_exit_fails_and_drains_pending() {
 // ---------- 代际丢弃陈旧应答 ----------
 
 #[cfg(unix)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
 async fn stale_generation_never_lands() {
     let me = spawn(None);
     let ws = temp_ws("stale");
@@ -306,7 +306,7 @@ async fn stale_generation_never_lands() {
             break;
         }
         assert!(Instant::now() < deadline, "等 B 落定超时: {st:?}");
-        tokio::time::sleep(Duration::from_millis(2)).await;
+        app_core::tokio::time::sleep(Duration::from_millis(2)).await;
     }
     assert!(wait_diags(&me).await, "B 诊断到达");
     for d in diagnostics(&me).await {
@@ -323,7 +323,7 @@ async fn stale_generation_never_lands() {
 
 // ---------- watch / 推送纪律 ----------
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
 async fn watch_pushes_current_state() {
     let me = spawn(None);
     let cap = PushCapture::default();
@@ -346,7 +346,7 @@ fn push_due_respects_interval_and_force() {
 }
 
 #[cfg(unix)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
 async fn pushes_transitions_throttles_and_flushes_trailing() {
     let me = spawn(None);
     let cap = PushCapture::default();
@@ -384,7 +384,7 @@ async fn pushes_transitions_throttles_and_flushes_trailing() {
 }
 
 #[cfg(unix)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
 async fn no_watcher_means_zero_pushes() {
     let me = spawn(None); // 不握手
     let cap = PushCapture::default();
@@ -403,7 +403,7 @@ async fn no_watcher_means_zero_pushes() {
 
 // ---------- 配置写路径 ----------
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
 async fn set_clangd_path_rejects_without_writing() {
     let me = spawn(None);
     let ws = temp_ws("reject");
@@ -420,7 +420,7 @@ async fn set_clangd_path_rejects_without_writing() {
     cleanup(&empty_dir);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
 async fn set_clangd_path_accepts_and_persists_once() {
     let me = spawn(None);
     let ws = temp_ws("accept");
@@ -444,7 +444,7 @@ async fn set_clangd_path_accepts_and_persists_once() {
     cleanup(&stub);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
 async fn corrupt_config_resolves_to_defaults() {
     let me = spawn(Some(String::new())); // PATH 缝 = 空 → 解析必失败
     let ws = temp_ws("corrupt");
@@ -461,7 +461,7 @@ async fn corrupt_config_resolves_to_defaults() {
     cleanup(&ws);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
 async fn missing_config_starts_clean() {
     let me = spawn(Some(String::new()));
     let ws = temp_ws("missing");
@@ -475,7 +475,7 @@ async fn missing_config_starts_clean() {
 }
 
 #[cfg(unix)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
 async fn fallback_hint_visible_in_status() {
     let ws = temp_ws("hint");
     let stub = stub_dir("hint");
@@ -501,7 +501,7 @@ async fn fallback_hint_visible_in_status() {
 }
 
 #[cfg(unix)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
 async fn accepted_path_respawns_active_process() {
     let me = spawn(None);
     let cap = PushCapture::default();
@@ -543,7 +543,7 @@ async fn accepted_path_respawns_active_process() {
 
 /// 诊断 didClose 后不丢 + 搜索仍可用（design D2 option B：空推送不覆盖）。
 #[cfg(unix)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
 async fn diagnostics_persist_after_didclose_and_search_still_works() {
     let me = spawn(None);
     let ws = temp_ws("persist");
@@ -554,7 +554,7 @@ async fn diagnostics_persist_after_didclose_and_search_still_works() {
     assert_eq!(wait_settled(&me).await.phase, IndexPhase::Idle);
     assert!(wait_diags(&me).await, "诊断到达");
     // didClose 空推送后诊断仍在（空推送不覆盖）。
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    app_core::tokio::time::sleep(Duration::from_millis(500)).await;
     assert!(!diagnostics(&me).await.is_empty(), "didClose 空推送不抹诊断");
     assert!(!search(&me, "stub").await.hits.is_empty(), "搜索仍可用");
 

@@ -1,4 +1,4 @@
-//! `CppIndexService` — C++ 索引域的 **kameo actor**（change
+//! `CppIndexService` — C++ 索引域的 **app_core::kameo actor**（change
 //! clean-batch-actor-migration design D3 **嵌入式回执** + D4 **读线程留任**；
 //! 状态机/进程监督自旧 RwLock 版**原样搬壳**）。
 //!
@@ -30,19 +30,19 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::contract::{
-    GetState, IndexChanged, IndexSnapshot, OpResult, SearchCall, SearchHits, SetClangdPathReq,
-    SetRootsReq, VmHandle, WatchReq,
+    CppEvents, CppServicePort, GetState, IndexChanged, IndexSnapshot, OpResult, SearchCall,
+    SearchHits, SetClangdPathReq, SetRootsReq, WatchReq,
 };
 use crate::service::backend::{
     Backend, ClangdBackend, ReaderEvent, ReaderPort, Resolution, find_clangd_in, map_symbols,
     resolve_clangd,
 };
 use crate::types::{ClangdSource, CppDiagnostic, IndexPhase, IndexStatus};
-use kameo::actor::{Actor, ActorRef, PreparedActor};
-use kameo::error::{ActorStopReason, Infallible};
-use kameo::mailbox;
-use kameo::message::{Context, Message};
-use tokio::sync::oneshot;
+use app_core::kameo::actor::{Actor, ActorRef, PreparedActor};
+use app_core::kameo::error::{ActorStopReason, Infallible};
+use app_core::kameo::mailbox;
+use app_core::kameo::message::{Context, Message};
+use app_core::tokio::sync::oneshot;
 
 /// 后端缝（service 块专属：LSP 客户端 + 进程监督）。
 pub(crate) mod backend;
@@ -82,7 +82,7 @@ pub struct CppIndexService {
     diagnostics: BTreeMap<PathBuf, Vec<CppDiagnostic>>,
     /// 代际原子（与读/opener 线程共享 —— 陈旧早退；actor 权威递增）。
     generation: Arc<AtomicU64>,
-    subscriber: Option<VmHandle>,
+    subscriber: Option<Arc<dyn CppEvents>>,
     last_push: Option<Instant>,
     started: Option<Instant>,
     ws_dir: Option<PathBuf>,
@@ -170,7 +170,7 @@ impl CppIndexService {
 
     fn tell_snapshot(&self) {
         if let Some(sub) = &self.subscriber {
-            sub.0.push(IndexChanged(self.snapshot()));
+            sub.on_index_changed(IndexChanged(self.snapshot()));
         }
     }
 
@@ -261,7 +261,7 @@ impl CppIndexService {
                 };
                 let generation = Arc::clone(&self.generation);
                 let roots2 = roots.clone();
-                let outcome = tokio::task::spawn_blocking(move || {
+                let outcome = app_core::tokio::task::spawn_blocking(move || {
                     ClangdBackend::start(&res, &roots2, generation, port)
                 })
                 .await;
@@ -313,7 +313,7 @@ impl CppIndexService {
                 generation: gen_id,
             },
         );
-        let params = serde_json::json!({ "query": query });
+        let params = app_core::serde_json::json!({ "query": query });
         let failed = self
             .client
             .as_ref()
@@ -345,7 +345,7 @@ impl CppIndexService {
         let file = app_core::config::path(&req.workspace_dir, "clangd");
         let value = req.clangd_dir.to_string_lossy().into_owned();
         // 服务侧唯一写点（离载小写盘，单一写者纪律不变）。
-        let save = tokio::task::spawn_blocking(move || app_core::config::save(&file, &value)).await;
+        let save = app_core::tokio::task::spawn_blocking(move || app_core::config::save(&file, &value)).await;
         match save {
             Ok(Ok(())) => {}
             Ok(Err(e)) => return Err(format!("save config: {e}")),
@@ -393,7 +393,7 @@ impl CppIndexService {
         }
     }
 
-    fn on_search_response(&mut self, gen_id: u64, id: u64, result: Result<serde_json::Value, String>) {
+    fn on_search_response(&mut self, gen_id: u64, id: u64, result: Result<app_core::serde_json::Value, String>) {
         let Some(p) = self.pending.map.remove(&id) else {
             return; // 未知应答丢弃
         };
@@ -561,7 +561,7 @@ impl Message<Fill> for CppIndexService {
 
 #[cfg(test)]
 impl CppIndexService {
-    /// 裸起一个已接线自身引用的服务 actor（可注 PATH 覆盖；需 tokio 上下文）。
+    /// 裸起一个已接线自身引用的服务 actor（可注 PATH 覆盖；需 app_core::tokio 上下文）。
     pub(crate) fn spawn_bridged(path_override: Option<String>) -> ActorRef<Self> {
         let pair = mailbox::bounded::<CppIndexService>(SERVICE_MAILBOX_BOUND);
         let prepared = PreparedActor::new(pair);
@@ -593,13 +593,13 @@ impl CppIndexService {
 ///
 /// - 有界信箱 `PreparedActor` + 裸 `handle.spawn`（无 supervision 链 ⇒
 ///   自动 restart 结构上不存在 —— 与工厂同款纪律, D3）；
-/// - **crash 监视随 spawn 走**：`Panicked`/任务级 panic → `log::error`
+/// - **crash 监视随 spawn 走**：`Panicked`/任务级 panic → `app_core::log::error`
 ///   留痕 + `on_crash()` 回调（登记件落 `error` —— **只上报不拉起**, D4）；
 ///   正常停止（kill/stop）与运行时取消（关窗）零动作；
 /// - 装载期句柄登记（`messaging.attach_actor` + SPAWNED）随装配换代退役（D5）——
 ///   调用方（bootstrap）直持返回的 `ActorRef` 注入 VM。
 pub fn spawn_service(
-    handle: &tokio::runtime::Handle,
+    handle: &app_core::tokio::runtime::Handle,
     on_crash: impl FnOnce() + Send + 'static,
 ) -> Result<ActorRef<CppIndexService>, String> {
     let pair = mailbox::bounded::<CppIndexService>(SERVICE_MAILBOX_BOUND);
@@ -616,7 +616,7 @@ pub fn spawn_service(
             let detail = err
                 .with_str(str::to_string)
                 .unwrap_or_else(|| format!("actor stopped: {:?}", err.reason()));
-            log::error!("cpp actor 异常终止: {detail}"); // 日志留痕 (spec: Crash)
+            app_core::log::error!("cpp actor 异常终止: {detail}"); // 日志留痕 (spec: Crash)
             on_crash(); // 登记件落 error —— 只上报不拉起 (D4)
         }
     });
@@ -633,3 +633,37 @@ fn flatten(diags: &BTreeMap<PathBuf, Vec<CppDiagnostic>>) -> Vec<CppDiagnostic> 
 mod tests;
 #[cfg(test)]
 mod actor_tests;
+/// `CppServicePort` 适配器（core 端口 trait ← app_core::kameo actor 句柄）。
+#[derive(Clone)]
+pub struct CppServiceAdapter(pub ActorRef<CppIndexService>);
+
+impl app_core::contract::cpp::CppServicePort for CppServiceAdapter {
+    fn set_roots(&self, roots: Vec<PathBuf>, workspace_dir: Option<PathBuf>) -> app_core::contract::PortFuture<app_core::contract::cpp::OpResult> {
+        let svc = self.0.clone();
+        Box::pin(async move {
+            match svc.ask(SetRootsReq { roots, workspace_dir }).await {
+                Ok(()) => Ok(()),
+                Err(err) => Err(format!("cpp service ask failed: {err}")),
+            }
+        })
+    }
+    fn search(&self, query: String) -> app_core::contract::PortFuture<app_core::contract::cpp::SearchHits> {
+        let svc = self.0.clone();
+        Box::pin(async move {
+            let (tx, rx) = app_core::tokio::sync::oneshot::channel();
+            if svc.tell(SearchCall { query: query.clone(), reply: tx }).try_send().is_err() {
+                return app_core::contract::cpp::SearchHits { query, hits: Vec::new() };
+            }
+            rx.await.unwrap_or_else(|_| app_core::contract::cpp::SearchHits { query, hits: Vec::new() })
+        })
+    }
+    fn set_clangd_path(&self, workspace_dir: PathBuf, clangd_dir: PathBuf) -> app_core::contract::PortFuture<app_core::contract::cpp::OpResult> {
+        let svc = self.0.clone();
+        Box::pin(async move {
+            match svc.ask(SetClangdPathReq { workspace_dir, clangd_dir }).await {
+                Ok(()) => Ok(()),
+                Err(err) => Err(format!("cpp service ask failed: {err}")),
+            }
+        })
+    }
+}
