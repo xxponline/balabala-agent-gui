@@ -12,7 +12,7 @@
 //!    原生二进制（含测试假 pi）零 shell 副作用、零环境漂移；
 //! 2. **合并**（design D4）：shell 目录在前、继承 PATH 去重追加、bin
 //!    所在目录（含 symlink 真实目标目录）尾部去重；
-//! 3. **降级**（design D5）：shell 发现任何失败只 `log::warn!` 一条
+//! 3. **降级**（design D5）：shell 发现任何失败只 `app_core::log::warn!` 一条
 //!    （探测每进程至多一次、失败不重试），spawn 以继承环境照常进行。
 //!
 //! Windows 不走本路径（spec: Windows spawn path unchanged ——
@@ -293,7 +293,7 @@ pub fn augment(bin: &str) -> Vec<(String, String)> {
 /// [`augment`] 的注入核心（纯判据 + 注入探针，测试零副作用面）。
 ///
 /// 三分支（spec）：不需要发现 → 不跑探针、只补 bin 目录；发现成功 →
-/// shell+继承+bin 目录合并；发现失败 → `log::warn!` 一条 + 同降级合并
+/// shell+继承+bin 目录合并；发现失败 → `app_core::log::warn!` 一条 + 同降级合并
 /// （spec: 只进日志不弹 notice）。探针至多调一次（调用方缓存负责）。
 fn augment_inner(
     bin: &Path,
@@ -308,7 +308,7 @@ fn augment_inner(
         match probe() {
             Some(sp) => sp,
             None => {
-                log::warn!(
+                app_core::log::warn!(
                     "shell PATH 发现失败（{} 解释器不在继承 PATH）：会话以继承环境 spawn，agent 工具链可能找不到",
                     bin.display()
                 );

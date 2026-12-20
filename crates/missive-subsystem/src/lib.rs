@@ -1,5 +1,5 @@
 //! `missive-subsystem` — 书信域的总线服务 + 面板（change add-missive-subsystem；
-//! change clean-batch-actor-migration 整对迁 app_core::kameo actor）。
+//! change clean-batch-actor-migration 整对迁 kameo actor）。
 //!
 //! **形态对齐 asset-subsystem**：同一 crate 内既装总线服务
 //! （[`service`] 的书信域 actor）也装 GUI 面板（[`view`] 的

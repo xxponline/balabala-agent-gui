@@ -10,7 +10,7 @@
 //! actor ── FileEvent (PushPort tell) ──▶ DetailContentVM
 //! ```
 //!
-//! 模块划分（asset-app_core::kameo 三块模板的两 crate 变体，design D9）：
+//! 模块划分（asset-kameo 三块模板的两 crate 变体，design D9）：
 //! - [`contract`] — 消息词汇：五动词载荷、三态回执、推送事件、推口握手
 //! - [`local_file`] — work thread 与读文件/校验（**全部同步 fs 落这里**，
 //!   actor 执行流不碰文件系统）

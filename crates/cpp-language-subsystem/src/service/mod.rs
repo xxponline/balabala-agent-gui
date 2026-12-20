@@ -1,4 +1,4 @@
-//! `CppIndexService` — C++ 索引域的 **app_core::kameo actor**（change
+//! `CppIndexService` — C++ 索引域的 **kameo actor**（change
 //! clean-batch-actor-migration design D3 **嵌入式回执** + D4 **读线程留任**；
 //! 状态机/进程监督自旧 RwLock 版**原样搬壳**）。
 //!
@@ -561,7 +561,7 @@ impl Message<Fill> for CppIndexService {
 
 #[cfg(test)]
 impl CppIndexService {
-    /// 裸起一个已接线自身引用的服务 actor（可注 PATH 覆盖；需 app_core::tokio 上下文）。
+    /// 裸起一个已接线自身引用的服务 actor（可注 PATH 覆盖；需 tokio 上下文）。
     pub(crate) fn spawn_bridged(path_override: Option<String>) -> ActorRef<Self> {
         let pair = mailbox::bounded::<CppIndexService>(SERVICE_MAILBOX_BOUND);
         let prepared = PreparedActor::new(pair);
@@ -633,7 +633,7 @@ fn flatten(diags: &BTreeMap<PathBuf, Vec<CppDiagnostic>>) -> Vec<CppDiagnostic> 
 mod tests;
 #[cfg(test)]
 mod actor_tests;
-/// `CppServicePort` 适配器（core 端口 trait ← app_core::kameo actor 句柄）。
+/// `CppServicePort` 适配器（core 端口 trait ← kameo actor 句柄）。
 #[derive(Clone)]
 pub struct CppServiceAdapter(pub ActorRef<CppIndexService>);
 

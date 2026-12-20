@@ -1,4 +1,4 @@
-    //! service actor 用例（change workspace-app_core::kameo-migration D12）：直驱 actor
+    //! service actor 用例（change workspace-kameo-migration D12）：直驱 actor
     //! 状态核 —— "喂消息、断状态" 形态。驱动缝：[`drive`] 把 `Ask` 解释为
     //! typed 调用（open/op/get_tree/watch），回执/树变更/git 完成经共享观测
     //! 面 [`MsgLog`] 记录（信封形状的观测记录，断言体零改写）。

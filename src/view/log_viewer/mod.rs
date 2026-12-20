@@ -208,7 +208,7 @@ impl LogViewerPanel {
 
     /// 记录级别控制（task 4.5）：改**宿主权威过滤**（design D5 闸3）——
     /// 宿主与插件后续记录同样生效；显示层不受影响（历史仍在 ring）。
-    pub fn set_record_level(&self, level: log::LevelFilter, cx: &mut Context<Self>) {
+    pub fn set_record_level(&self, level: app_core::log::LevelFilter, cx: &mut Context<Self>) {
         logging::set_level_filter(level);
         cx.notify();
     }
@@ -312,11 +312,11 @@ impl Render for LogViewerPanel {
         };
         let mut rec_buttons = Vec::new();
         for lf in [
-            log::LevelFilter::Trace,
-            log::LevelFilter::Debug,
-            log::LevelFilter::Info,
-            log::LevelFilter::Warn,
-            log::LevelFilter::Error,
+            app_core::log::LevelFilter::Trace,
+            app_core::log::LevelFilter::Debug,
+            app_core::log::LevelFilter::Info,
+            app_core::log::LevelFilter::Warn,
+            app_core::log::LevelFilter::Error,
         ] {
             let active = record_level == Some(lf);
             let label = lf.to_string();

@@ -20,7 +20,7 @@ use crate::contract::{
     AgentFilter, AgentInfo, AgentMsg, Attach, AttachOk, BindWorkspace, Close, CloseOk, ControlErr,
     ControlResult, Create, CreateOk, DeleteTemplate, IsIdle, QueryAgents, QueryTemplates, Quit,
     QuitOk, SaveTemplate, Select, SelectOk, SessionId, SessionInfo, SessionLocation, SessionStatus,
-    SessionView, StatusTick, TemplateDraft, TemplateId, TemplateView, TemplatesPush,
+    SessionView, StatusTick, TemplateDraft, TemplateId, TemplateView, 
     TemplatesSnapshot, Watch, WatchTemplates,
 };
 use crate::template::{AgentTemplate, default_template};
@@ -35,10 +35,10 @@ use dialog_subsystem::DialogVM;
 use crate::session::{LaunchOpts, SessionFactory, QUIT_TIMEOUT, SessionHandle, SessionIo};
 use arc_swap::ArcSwap;
 use app_core::vocab::{composite_id, display_label};
-use kameo::actor::{Actor, ActorRef, PreparedActor};
-use kameo::error::{ActorStopReason, Infallible, SendError};
-use kameo::mailbox;
-use kameo::message::{Context, Message};
+use app_core::kameo::actor::{Actor, ActorRef, PreparedActor};
+use app_core::kameo::error::{ActorStopReason, Infallible, SendError};
+use app_core::kameo::mailbox;
+use app_core::kameo::message::{Context, Message};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -108,7 +108,7 @@ pub(crate) struct TickOutcome {
 /// - **注册即推当前快照**（冷启动零回程，旧 watch 首推语义逐字）。
 pub struct PushCore {
     view: ArcSwap<SessionView>,
-    sinks: Mutex<Vec<crate::contract::SessionsPush>>,
+    sinks: Mutex<Vec<Arc<dyn crate::contract::AgentEvents>>>,
 }
 
 impl PushCore {
@@ -124,18 +124,18 @@ impl PushCore {
         self.view.store(Arc::new(view.clone()));
         let sinks = self.sinks.lock().expect("agent push sinks poisoned");
         for sink in sinks.iter() {
-            sink(view.clone());
+            sink.on_sessions(view.clone());
         }
     }
 
     /// 注册推口并推**当前现算快照**（锁内先登记再推 —— 与并发 publish
     /// 顺序化，不丢更新）。冷启动语义 = 旧 `watch` 首推全量快照（现算，
     /// 非缓存帧 —— 注册前未推过的插入也如实入首帧）。
-    pub fn attach(&self, deliver: crate::contract::SessionsPush, current: SessionView) {
+    pub fn attach(&self, deliver: Arc<dyn crate::contract::AgentEvents>, current: SessionView) {
         let mut sinks = self.sinks.lock().expect("agent push sinks poisoned");
         sinks.push(Arc::clone(&deliver));
         self.view.store(Arc::new(current.clone()));
-        deliver(current);
+        deliver.on_sessions(current);
     }
 
     /// 当前快照（测试/诊断读面）。
@@ -149,7 +149,7 @@ impl PushCore {
 /// 模板列表推口：arc-swap 快照 + 推口表；注册即推当前快照。
 pub struct TemplatePushCore {
     snapshot: ArcSwap<TemplatesSnapshot>,
-    sinks: Mutex<Vec<TemplatesPush>>,
+    sinks: Mutex<Vec<Arc<dyn crate::contract::AgentEvents>>>,
 }
 
 impl TemplatePushCore {
@@ -164,15 +164,15 @@ impl TemplatePushCore {
         self.snapshot.store(Arc::new(snapshot.clone()));
         let sinks = self.sinks.lock().expect("template push sinks poisoned");
         for sink in sinks.iter() {
-            sink(snapshot.clone());
+            sink.on_templates(snapshot.clone());
         }
     }
 
-    pub fn attach(&self, deliver: TemplatesPush, current: TemplatesSnapshot) {
+    pub fn attach(&self, deliver: Arc<dyn crate::contract::AgentEvents>, current: TemplatesSnapshot) {
         let mut sinks = self.sinks.lock().expect("template push sinks poisoned");
         sinks.push(Arc::clone(&deliver));
         self.snapshot.store(Arc::new(current.clone()));
-        deliver(current);
+        deliver.on_templates(current);
     }
 
     pub fn snapshot(&self) -> Arc<TemplatesSnapshot> {
@@ -390,7 +390,7 @@ impl AgentService {
                     if validate_loaded_templates(&list) {
                         list
                     } else {
-                        log::warn!(
+                        app_core::log::warn!(
                             "agent templates: 忽略语义非法的模板配置 {}（回落 Default-only）",
                             path.display()
                         );
@@ -398,7 +398,7 @@ impl AgentService {
                     }
                 }
                 None => {
-                    log::warn!(
+                    app_core::log::warn!(
                         "agent templates: 无法解析模板配置 {}（缺失/损坏/未知版本，回落 Default-only）",
                         path.display()
                     );
@@ -496,7 +496,7 @@ impl AgentService {
         match self.persist_templates() {
             Ok(()) => Ok(view),
             Err(e) => {
-                log::warn!("agent templates: 写入 .balabala.agent.json 失败: {e}");
+                app_core::log::warn!("agent templates: 写入 .balabala.agent.json 失败: {e}");
                 Err(ControlErr(format!("write .balabala.agent.json failed: {e}")))
             }
         }
@@ -518,7 +518,7 @@ impl AgentService {
         match self.persist_templates() {
             Ok(()) => Ok(()),
             Err(e) => {
-                log::warn!("agent templates: 写入 .balabala.agent.json 失败: {e}");
+                app_core::log::warn!("agent templates: 写入 .balabala.agent.json 失败: {e}");
                 Err(ControlErr(format!("write .balabala.agent.json failed: {e}")))
             }
         }
@@ -724,11 +724,11 @@ impl AgentService {
             .find(|h| h.id == id)
             .map(|h| display_label(h.display_name.as_deref(), &h.name).to_string())
         else {
-            log::warn!("dialog: 关闭确认发起失败: no such session {id}");
+            app_core::log::warn!("dialog: 关闭确认发起失败: no such session {id}");
             return false;
         };
         let Some(client) = self.dialog.as_mut() else {
-            log::warn!("dialog: 关闭确认发起失败: dialog 未装配");
+            app_core::log::warn!("dialog: 关闭确认发起失败: dialog 未装配");
             return false;
         };
         let spec = DialogSpec::Confirm {
@@ -751,11 +751,11 @@ impl AgentService {
             .find(|h| h.id == id)
             .map(|h| display_label(h.display_name.as_deref(), &h.name).to_string())
         else {
-            log::warn!("dialog: 重命名发起失败: no such session {id}");
+            app_core::log::warn!("dialog: 重命名发起失败: no such session {id}");
             return false;
         };
         let Some(client) = self.dialog.as_mut() else {
-            log::warn!("dialog: 重命名发起失败: dialog 未装配");
+            app_core::log::warn!("dialog: 重命名发起失败: dialog 未装配");
             return false;
         };
         let spec = DialogSpec::Input {
@@ -778,7 +778,7 @@ impl AgentService {
             })
             .collect();
         let Some(client) = self.dialog.as_mut() else {
-            log::warn!("dialog: 模板选择框发起失败: dialog 未装配");
+            app_core::log::warn!("dialog: 模板选择框发起失败: dialog 未装配");
             return false;
         };
         let spec = DialogSpec::Select {
@@ -800,7 +800,7 @@ impl AgentService {
     /// 服务自发失败 notice（change `add-agent-templates`：选择框确认后
     /// 模板已删 / 创建失败走 Notice 框；无 dialog_domain 时仅留日志）。
     fn notify_failure(&self, text: String) {
-        log::info!("[notice] {text}");
+        app_core::log::info!("[notice] {text}");
         let Some(vm) = &self.dialog_vm else {
             return;
         };
@@ -816,7 +816,7 @@ impl AgentService {
             reply: Arc::new(dialog_subsystem::FnReplySink(|_| {})),
         };
         if vm.tell(show).try_send().is_err() {
-            log::warn!("dialog: 通知框投递失败 (DialogVM 不可达), 丢弃");
+            app_core::log::warn!("dialog: 通知框投递失败 (DialogVM 不可达), 丢弃");
         }
     }
 
@@ -849,13 +849,13 @@ impl AgentService {
         // 先对账后执行: `client` 借用到此为止 (NLL), 下面才能再借 self。
         let reconciled = client.received(&fb);
         let Some((key, answer)) = reconciled else {
-            log::debug!("dialog: 陈旧回执丢弃: {}", fb.id);
+            app_core::log::debug!("dialog: 陈旧回执丢弃: {}", fb.id);
             return;
         };
         match (key, answer) {
             (DlgKey::Close(id), Answer::Confirm(true)) => {
                 if let Err(err) = self.core_close(id) {
-                    log::warn!("dialog: 确认关闭执行失败: {}", err.0);
+                    app_core::log::warn!("dialog: 确认关闭执行失败: {}", err.0);
                 }
             }
             // 取消 / 超时兜底 (default = false) → 不关, 零动作
@@ -863,7 +863,7 @@ impl AgentService {
             // 重命名：只有确认才改显示名；空文本=清回默认名
             (DlgKey::Rename(id), Answer::Input { decision: InputDecision::Confirm, value }) => {
                 if let Err(err) = self.core_rename(id, value) {
-                    log::warn!("dialog: 重命名执行失败: {}", err.0);
+                    app_core::log::warn!("dialog: 重命名执行失败: {}", err.0);
                 }
             }
             // 取消 / 超时兜底 ({Cancel, None}) → 零动作
@@ -877,12 +877,12 @@ impl AgentService {
                 },
             ) => {
                 let Some(location) = self.pending_create_location.take() else {
-                    log::warn!("dialog: 模板选择回执无在途位置, 忽略");
+                    app_core::log::warn!("dialog: 模板选择回执无在途位置, 忽略");
                     return;
                 };
                 let Ok(raw_id) = raw.parse::<u64>() else {
                     let msg = format!("创建会话失败: invalid template id {raw}");
-                    log::warn!("{msg}");
+                    app_core::log::warn!("{msg}");
                     self.notify_failure(msg);
                     return;
                 };
@@ -893,7 +893,7 @@ impl AgentService {
                     location,
                 ) {
                     let msg = format!("创建会话失败: {}", err.0);
-                    log::warn!("{msg}");
+                    app_core::log::warn!("{msg}");
                     self.notify_failure(msg);
                 }
             }
@@ -955,10 +955,10 @@ impl Actor for AgentService {
         // 轮询面：进程存活位由上游事件泵线程置/清 —— 无轮询则后台退出
         // 不被观察（spec: Subprocess exits on its own → badge becomes exited）。
         let ticker = me.clone();
-        tokio::spawn(async move {
+        app_core::tokio::spawn(async move {
             let mut interval =
-                tokio::time::interval(Duration::from_millis(STATUS_INTERVAL_MS));
-            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                app_core::tokio::time::interval(Duration::from_millis(STATUS_INTERVAL_MS));
+            interval.set_missed_tick_behavior(app_core::tokio::time::MissedTickBehavior::Delay);
             interval.tick().await; // 跳过立即首 tick
             loop {
                 interval.tick().await;
@@ -1155,7 +1155,7 @@ impl Message<AgentMsg> for AgentService {
 /// 直起（change `retire-router-vml` design D2）—— 默认会话工厂
 /// （原 `agent_subsystem_factory` 同位，工厂面随 5.1 退役）。
 pub fn spawn_service(
-    handle: &tokio::runtime::Handle,
+    handle: &app_core::tokio::runtime::Handle,
     on_crash: impl FnOnce() + Send + 'static,
 ) -> Result<ActorRef<AgentService>, String> {
     spawn_service_with(handle, on_crash, default_factory(), None)
@@ -1167,13 +1167,13 @@ pub fn spawn_service(
 ///
 /// - 有界信箱 `PreparedActor` + 裸 `handle.spawn`（无 supervision 链 ⇒
 ///   自动 restart 结构上不存在 —— 与工厂同款纪律, D3）；
-/// - **crash 监视随 spawn 走**：`Panicked`/任务级 panic → `log::error`
+/// - **crash 监视随 spawn 走**：`Panicked`/任务级 panic → `app_core::log::error`
 ///   留痕 + `on_crash()` 回调（登记件落 `error` —— **只上报不拉起**, D4）；
 ///   正常停止（kill/stop）与运行时取消（关窗）零动作；
 /// - 装载期句柄登记（`messaging.attach_actor`）随装配换代退役（D5）——
 ///   调用方（bootstrap）直持返回的 `ActorRef` 注入 VM。
 pub fn spawn_service_with(
-    handle: &tokio::runtime::Handle,
+    handle: &app_core::tokio::runtime::Handle,
     on_crash: impl FnOnce() + Send + 'static,
     factory: SessionFactory,
     dialog: Option<ActorRef<DialogVM>>,
@@ -1191,7 +1191,7 @@ pub fn spawn_service_with(
             let detail = err
                 .with_str(str::to_string)
                 .unwrap_or_else(|| format!("actor stopped: {:?}", err.reason()));
-            log::error!("agent actor 异常终止: {detail}"); // 日志留痕 (spec: Crash)
+            app_core::log::error!("agent actor 异常终止: {detail}"); // 日志留痕 (spec: Crash)
             on_crash(); // 登记件落 error —— 只上报不拉起 (D4)
         }
     });
@@ -1233,7 +1233,7 @@ mod tests {
         let current = svc.session_view();
         svc.push()
             .attach(
-                Arc::new(move |v: SessionView| {
+                app_core::contract::agent::FnAgentEvents::sessions(move |v: SessionView| {
                     g.lock().expect("push recorder").push(v);
                 }),
                 current,
@@ -1251,7 +1251,7 @@ mod tests {
 
     /// task 2.1 验证: 空注册表构造即 Ok（旧 `start()` 面 —— actor 无
     /// start 概念, on_start 直通, 空注册表可读）。
-    #[tokio::test]
+    #[app_core::tokio::test(crate = "app_core::tokio")]
     async fn start_returns_ok_on_empty_registry() {
         let svc = AgentService::with_session_factory(default_factory());
         assert!(svc.session_view().sessions.is_empty(), "无会话");
@@ -1261,7 +1261,7 @@ mod tests {
     /// task 2.1 验证: 裸起（`spawn_bridged` = 工厂出厂形态）即可用 ——
     /// 注册表可读、状态轮询已在跑（旧 `factory_yields_startable_service`
     /// 的 actor 等价位；驱动缝换代记 tasks 5.1）。
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
     async fn factory_yields_spawnable_actor() {
         let script = Arc::new(Mutex::new(StubScript::default()));
         let actor = spawn_bridged(stub_factory(Arc::clone(&script)));
@@ -1269,8 +1269,7 @@ mod tests {
         let got = recorder();
         let g = Arc::clone(&got);
         actor
-            .tell(Watch {
-                deliver: Arc::new(move |v: SessionView| {
+            .tell(Watch { deliver: app_core::contract::agent::FnAgentEvents::sessions(move |v: SessionView| {
                     g.lock().expect("recorder").push(v);
                 }),
             })
@@ -1485,7 +1484,7 @@ mod tests {
     /// task 2.6b 验证: 状态轮询随 actor 起（25ms typed 自投）—— 不手动
     /// 投 `StatusTick`，注入输出后徽章自行翻 `Running`（轮询在跑的
     /// 行为钉）。
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
     async fn status_loop_emits_ticks_on_host_runtime() {
         let script = Arc::new(Mutex::new(StubScript::default()));
         let actor = spawn_bridged(stub_factory(Arc::clone(&script)));
@@ -1493,8 +1492,7 @@ mod tests {
         let got = recorder();
         let g = Arc::clone(&got);
         actor
-            .tell(Watch {
-                deliver: Arc::new(move |v: SessionView| {
+            .tell(Watch { deliver: app_core::contract::agent::FnAgentEvents::sessions(move |v: SessionView| {
                     g.lock().expect("recorder").push(v);
                 }),
             })
@@ -1511,7 +1509,7 @@ mod tests {
             .0;
         // 注入「已见事件」→ 下一拍轮询推 Running
         script.lock().expect("script").inject_output();
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        let deadline = app_core::tokio::time::Instant::now() + Duration::from_secs(3);
         loop {
             let running = views(&got).iter().any(|v| {
                 v.sessions
@@ -1522,10 +1520,10 @@ mod tests {
                 break;
             }
             assert!(
-                tokio::time::Instant::now() < deadline,
+                app_core::tokio::time::Instant::now() < deadline,
                 "状态轮询未把徽章推到 Running"
             );
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            app_core::tokio::time::sleep(Duration::from_millis(10)).await;
         }
         actor.kill();
     }
@@ -1733,7 +1731,7 @@ mod tests {
         let (g2, s2) = (got.clone(), Arc::clone(&seq));
         let current = svc.session_view();
         svc.push().attach(
-            Arc::new(move |v: SessionView| {
+            app_core::contract::agent::FnAgentEvents::sessions(move |v: SessionView| {
                 g2.lock().expect("push recorder").push(v);
                 s2.lock().expect("顺序见证").push("publish");
             }),
@@ -1834,14 +1832,14 @@ mod tests {
             project: Some("project:///p".to_string()),
             idle: Some(true),
         };
-        let value = serde_json::to_value(&filter).expect("serialize");
-        assert_eq!(value["project"], serde_json::json!("project:///p"));
-        assert_eq!(value["idle"], serde_json::json!(true));
-        let back: AgentFilter = serde_json::from_value(value).expect("deserialize");
+        let value = app_core::serde_json::to_value(&filter).expect("serialize");
+        assert_eq!(value["project"], app_core::serde_json::json!("project:///p"));
+        assert_eq!(value["idle"], app_core::serde_json::json!(true));
+        let back: AgentFilter = app_core::serde_json::from_value(value).expect("deserialize");
         assert_eq!(back, filter, "serde 往返");
         assert_eq!(
-            serde_json::to_value(AgentFilter::default()).expect("default"),
-            serde_json::json!({"project": null, "idle": null}),
+            app_core::serde_json::to_value(AgentFilter::default()).expect("default"),
+            app_core::serde_json::json!({"project": null, "idle": null}),
             "缺省 = 不过滤"
         );
 
@@ -1849,9 +1847,9 @@ mod tests {
             id: "/p\u{1f}p/pi-1".to_string(),
             name: "p/pi-1".to_string(),
         };
-        let value = serde_json::to_value(&info).expect("serialize");
-        assert_eq!(value["name"], serde_json::json!("p/pi-1"));
-        assert_eq!(value["id"], serde_json::json!("/p\u{1f}p/pi-1"));
+        let value = app_core::serde_json::to_value(&info).expect("serialize");
+        assert_eq!(value["name"], app_core::serde_json::json!("p/pi-1"));
+        assert_eq!(value["id"], app_core::serde_json::json!("/p\u{1f}p/pi-1"));
         let text = format!("{info:?}");
         assert!(text.contains("p/pi-1"), "Debug 面可读: {text}");
     }
@@ -2124,7 +2122,7 @@ mod tests {
                 std::time::Instant::now() < deadline,
                 "开框效果未达 (发起一行失败?)"
             );
-            tokio::time::sleep(std::time::Duration::from_millis(3)).await;
+            app_core::tokio::time::sleep(std::time::Duration::from_millis(3)).await;
         }
     }
 
@@ -2147,7 +2145,7 @@ mod tests {
         ActorRef<AgentService>,
         SessionId,
     ) {
-        let handle = tokio::runtime::Handle::current();
+        let handle = app_core::tokio::runtime::Handle::current();
         let dialog = dialog_subsystem::DialogDomain::spawn(&handle);
         let script = Arc::new(Mutex::new(StubScript::default()));
         let agent = spawn_service_with(
@@ -2172,7 +2170,7 @@ mod tests {
 
     /// task 4.2 验证：发起一行（Confirm 框, default = `false`）→ 人工确认
     /// → 回执臂对账命中 → `core_close` 执行（投影摘行）。
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
     async fn begin_close_confirm_then_feedback_closes_session() {
         let (dialog, agent, id) = dialog_rig("confirm").await;
         assert_eq!(session_names(&agent).await.len(), 1, "起点一会话");
@@ -2207,13 +2205,13 @@ mod tests {
                 std::time::Instant::now() < deadline,
                 "确认关闭后会话应摘行"
             );
-            tokio::time::sleep(std::time::Duration::from_millis(3)).await;
+            app_core::tokio::time::sleep(std::time::Duration::from_millis(3)).await;
         }
     }
 
     /// task 4.2 验证（取消臂）：`Confirm(false)` —— 用户点取消与超时兜底
     /// **同值同通路**（design D6）—— 对账命中但零动作，会话原样在册。
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
     async fn cancel_or_timeout_confirm_keeps_session() {
         let (dialog, agent, id) = dialog_rig("cancel").await;
         agent
@@ -2227,7 +2225,7 @@ mod tests {
             dialog.answer(dlg, dialog_subsystem::Answer::Confirm(false)),
             "答复受理"
         );
-        tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+        app_core::tokio::time::sleep(std::time::Duration::from_millis(120)).await;
         assert_eq!(
             session_names(&agent).await.len(),
             1,
@@ -2245,7 +2243,7 @@ mod tests {
                 closed = true;
                 break;
             }
-            tokio::time::sleep(std::time::Duration::from_millis(3)).await;
+            app_core::tokio::time::sleep(std::time::Duration::from_millis(3)).await;
         }
         assert!(closed, "裁决必落 Close 效果");
     }
@@ -2254,7 +2252,7 @@ mod tests {
 
     /// 3.1：`begin_rename` 发起 Input 框，prefill = 当前有效展示名；未知会话
     /// 不发框（spec: Unknown session is rejected）。
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
     async fn begin_rename_opens_input_prefilled_with_current_display_name() {
         let (dialog, agent, id) = dialog_rig("rename-open").await;
         let current = session_names(&agent).await.remove(0);
@@ -2279,7 +2277,7 @@ mod tests {
             .tell(AgentMsg::BeginRename(SessionId(999)))
             .try_send()
             .expect("tell 受理");
-        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+        app_core::tokio::time::sleep(std::time::Duration::from_millis(80)).await;
         let effs = dialog.take_effects();
         assert!(
             !effs
@@ -2301,7 +2299,7 @@ mod tests {
     /// 3.2：确认（trim 非空）写显示名并发布投影；复合身份不变；再次发起
     /// prefill 已是新名；取消零动作（spec: Confirming sets the display name /
     /// Cancelling or timing out leaves the name unchanged）。
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
     async fn rename_confirm_sets_display_name_and_cancel_is_noop() {
         let (dialog, agent, id) = dialog_rig("rename-confirm").await;
         let before = agent
@@ -2331,7 +2329,7 @@ mod tests {
                 std::time::Instant::now() < deadline,
                 "确认后显示名应更新（trim）"
             );
-            tokio::time::sleep(std::time::Duration::from_millis(3)).await;
+            app_core::tokio::time::sleep(std::time::Duration::from_millis(3)).await;
         }
         let after = agent
             .ask(QueryAgents(AgentFilter::default()))
@@ -2358,7 +2356,7 @@ mod tests {
                 value: None,
             }
         ));
-        tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+        app_core::tokio::time::sleep(std::time::Duration::from_millis(120)).await;
         assert_eq!(
             session_names(&agent).await,
             vec!["后端重构".to_string()],
@@ -2368,7 +2366,7 @@ mod tests {
 
     /// 3.2：确认空文本（空白）→ 清除自定义显示名，回落自动名（spec:
     /// Confirming an empty text clears the custom name）。
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
     async fn rename_empty_confirm_clears_display_name_to_auto_name() {
         let (dialog, agent, id) = dialog_rig("rename-clear").await;
         let auto = session_names(&agent).await.remove(0);
@@ -2391,7 +2389,7 @@ mod tests {
                 break;
             }
             assert!(std::time::Instant::now() < deadline, "自定义名应生效");
-            tokio::time::sleep(std::time::Duration::from_millis(3)).await;
+            app_core::tokio::time::sleep(std::time::Duration::from_millis(3)).await;
         }
 
         agent
@@ -2415,7 +2413,7 @@ mod tests {
                 std::time::Instant::now() < deadline,
                 "空确认应清回自动名 {auto:?}"
             );
-            tokio::time::sleep(std::time::Duration::from_millis(3)).await;
+            app_core::tokio::time::sleep(std::time::Duration::from_millis(3)).await;
         }
     }
 
@@ -2734,7 +2732,7 @@ mod tests {
         PathBuf,
         PathBuf,
     ) {
-        let handle = tokio::runtime::Handle::current();
+        let handle = app_core::tokio::runtime::Handle::current();
         let dialog = dialog_subsystem::DialogDomain::spawn(&handle);
         let script = Arc::new(Mutex::new(StubScript::default()));
         let agent = spawn_service_with(
@@ -2753,7 +2751,7 @@ mod tests {
         (dialog, agent, script, ws, root)
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
     async fn create_picker_lists_default_first_and_confirm_creates_with_chosen_template() {
         let (dialog, agent, script, ws, root) = picker_rig("confirm").await;
         let a = agent
@@ -2793,7 +2791,7 @@ mod tests {
                 break;
             }
             assert!(std::time::Instant::now() < deadline, "确认后应建会话");
-            tokio::time::sleep(Duration::from_millis(5)).await;
+            app_core::tokio::time::sleep(Duration::from_millis(5)).await;
         }
         let launches = script.lock().expect("script").launches.clone();
         assert_eq!(launches.len(), 1);
@@ -2803,7 +2801,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&ws);
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
     async fn create_picker_cancel_and_timeout_change_nothing() {
         let (dialog, agent, _script, ws, root) = picker_rig("cancel").await;
         agent
@@ -2820,7 +2818,7 @@ mod tests {
                 id: None,
             }
         ));
-        tokio::time::sleep(Duration::from_millis(120)).await;
+        app_core::tokio::time::sleep(Duration::from_millis(120)).await;
         assert!(session_names(&agent).await.is_empty(), "取消不建会话");
 
         agent
@@ -2840,14 +2838,14 @@ mod tests {
                 break;
             }
             assert!(std::time::Instant::now() < deadline, "选择框应超时关闭");
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            app_core::tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        app_core::tokio::time::sleep(Duration::from_millis(50)).await;
         assert!(session_names(&agent).await.is_empty(), "超时不建会话");
         let _ = std::fs::remove_dir_all(&ws);
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
     async fn create_picker_deleted_template_fails_with_notice() {
         let (dialog, agent, _script, ws, root) = picker_rig("deleted").await;
         let saved = agent
@@ -2887,7 +2885,7 @@ mod tests {
             if saw_notice.is_some() {
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(5)).await;
+            app_core::tokio::time::sleep(Duration::from_millis(5)).await;
         }
         let msg = saw_notice.expect("失败 notice 必须上浮");
         assert!(
@@ -2898,4 +2896,91 @@ mod tests {
         let _ = std::fs::remove_dir_all(&ws);
     }
 
+}
+
+/// `AgentServicePort` 适配器（core 端口 trait ← kameo actor 句柄）。
+#[derive(Clone)]
+pub struct AgentServiceAdapter(pub ActorRef<AgentService>);
+
+impl app_core::contract::agent::AgentServicePort for AgentServiceAdapter {
+    fn select(&self, id: SessionId) -> app_core::contract::PortFuture<app_core::contract::agent::ControlResult<app_core::contract::agent::SelectOk>> {
+        let svc = self.0.clone();
+        Box::pin(async move {
+            match svc.ask(Select(id)).await {
+                Ok(ok) => Ok(ok),
+                Err(e) => Err(app_core::contract::agent::ControlErr(format!("ask failed: {e}"))),
+            }
+        })
+    }
+    fn create(&self, root: PathBuf, template_id: app_core::contract::agent::TemplateId, location: app_core::vocab::SessionLocation) -> app_core::contract::PortFuture<app_core::contract::agent::ControlResult<app_core::contract::agent::CreateOk>> {
+        let svc = self.0.clone();
+        Box::pin(async move {
+            match svc.ask(Create { root, template_id, location }).await {
+                Ok(ok) => Ok(ok),
+                Err(e) => Err(app_core::contract::agent::ControlErr(format!("ask failed: {e}"))),
+            }
+        })
+    }
+    fn bind_workspace(&self, dir: PathBuf) -> app_core::contract::PortFuture<app_core::contract::agent::ControlResult<()>> {
+        let svc = self.0.clone();
+        Box::pin(async move {
+            match svc.ask(BindWorkspace(dir)).await {
+                Ok(ok) => Ok(ok),
+                Err(e) => Err(app_core::contract::agent::ControlErr(format!("ask failed: {e}"))),
+            }
+        })
+    }
+    fn query_templates(&self) -> app_core::contract::PortFuture<app_core::contract::agent::ControlResult<app_core::contract::agent::TemplatesSnapshot>> {
+        let svc = self.0.clone();
+        Box::pin(async move {
+            match svc.ask(QueryTemplates).await {
+                Ok(ok) => Ok(ok),
+                Err(e) => Err(app_core::contract::agent::ControlErr(format!("ask failed: {e}"))),
+            }
+        })
+    }
+    fn save_template(&self, draft: app_core::contract::agent::TemplateDraft) -> app_core::contract::PortFuture<app_core::contract::agent::ControlResult<app_core::contract::agent::TemplateView>> {
+        let svc = self.0.clone();
+        Box::pin(async move {
+            match svc.ask(SaveTemplate(draft)).await {
+                Ok(ok) => Ok(ok),
+                Err(e) => Err(app_core::contract::agent::ControlErr(format!("ask failed: {e}"))),
+            }
+        })
+    }
+    fn delete_template(&self, id: app_core::contract::agent::TemplateId) -> app_core::contract::PortFuture<app_core::contract::agent::ControlResult<()>> {
+        let svc = self.0.clone();
+        Box::pin(async move {
+            match svc.ask(DeleteTemplate(id)).await {
+                Ok(ok) => Ok(ok),
+                Err(e) => Err(app_core::contract::agent::ControlErr(format!("ask failed: {e}"))),
+            }
+        })
+    }
+    fn close(&self, id: SessionId) -> app_core::contract::PortFuture<app_core::contract::agent::ControlResult<app_core::contract::agent::CloseOk>> {
+        let svc = self.0.clone();
+        Box::pin(async move {
+            match svc.ask(Close(id)).await {
+                Ok(ok) => Ok(ok),
+                Err(e) => Err(app_core::contract::agent::ControlErr(format!("ask failed: {e}"))),
+            }
+        })
+    }
+    fn quit(&self, id: SessionId) -> app_core::contract::PortFuture<app_core::contract::agent::ControlResult<app_core::contract::agent::QuitOk>> {
+        let svc = self.0.clone();
+        Box::pin(async move {
+            match svc.ask(Quit(id)).await {
+                Ok(ok) => Ok(ok),
+                Err(e) => Err(app_core::contract::agent::ControlErr(format!("ask failed: {e}"))),
+            }
+        })
+    }
+    fn is_idle(&self, id: SessionId) -> app_core::contract::PortFuture<Option<bool>> {
+        let svc = self.0.clone();
+        Box::pin(async move { svc.ask(IsIdle(id)).await.unwrap_or(None) })
+    }
+    fn query_agents(&self, filter: app_core::contract::agent::AgentFilter) -> app_core::contract::PortFuture<Vec<app_core::contract::agent::AgentInfo>> {
+        let svc = self.0.clone();
+        Box::pin(async move { svc.ask(QueryAgents(filter)).await.unwrap_or_default() })
+    }
 }

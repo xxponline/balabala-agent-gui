@@ -1,4 +1,4 @@
-//! `MissiveService` — 书信域的 **app_core::kameo actor**（change
+//! `MissiveService` — 书信域的 **kameo actor**（change
 //! clean-batch-actor-migration design D5，模板对齐 `asset-subsystem::service`）。
 //!
 //! 状态单份归属服务端：存储（[`MissiveStore`]）是持久真值，`snapshot` 是
@@ -7,7 +7,7 @@
 //!
 //! ## actor 通路形态（clean-batch design D3/D5）
 //!
-//! - **写只在自身信箱顺序执行流**（app_core::kameo actor = 单写者逻辑执行流，无锁）；
+//! - **写只在自身信箱顺序执行流**（kameo actor = 单写者逻辑执行流，无锁）；
 //! - 入站 = typed 消息：`OpCall`（六操作 + **嵌入式回执通道** oneshot）/
 //!   `GetState`、`GetChain` ask（链读 = `ctx.spawn` 延迟直答，走链在
 //!   `spawn_blocking` 内）/ `WatchReq`、`SetWorkspaceReq` tell / `StoreDone`、
@@ -39,8 +39,8 @@
 //! ## 监督分工（对齐试点 D3/D11）
 //!
 //! [`spawn_service`] 直起真实 actor（有界信箱 + **裸 spawn**，无链接/
-//! 无 supervision 链 ⇒ app_core::kameo 自动 restart 结构上不存在）；handler panic
-//! 被 app_core::kameo 收敛为 `ActorStopReason::Panicked` → crash 监视 `app_core::log::error`
+//! 无 supervision 链 ⇒ kameo 自动 restart 结构上不存在）；handler panic
+//! 被 kameo 收敛为 `ActorStopReason::Panicked` → crash 监视 `app_core::log::error`
 //! 留痕 + `on_crash` 回调（登记件 `available → error`，**只上报不拉起**；
 //! change `retire-router-vml` D2/D4）。
 
@@ -600,7 +600,7 @@ impl Message<GetState> for MissiveService {
 }
 
 impl Message<GetChain> for MissiveService {
-    // app_core::kameo 0.22：链读走 `ctx.spawn` 延迟直答（change add-missive-chain-detail
+    // kameo 0.22：链读走 `ctx.spawn` 延迟直答（change add-missive-chain-detail
     // D1）—— handler 立即返回，走链在 `spawn_blocking` 内完成（spec:
     // Message handler never blocks on storage），回执随 future 结算直答
     // ask 调用方；调用方自持截止时限（D7）。
@@ -711,7 +711,7 @@ impl Message<Fill> for MissiveService {
 #[cfg(test)]
 impl MissiveService {
     /// 裸起一个已接线自身引用的服务 actor（有界信箱, 工厂同款；
-    /// 需 ambient app_core::tokio 上下文）。
+    /// 需 ambient tokio 上下文）。
     #[allow(dead_code)]
     pub(crate) fn spawn_bridged() -> ActorRef<Self> {
         let pair = mailbox::bounded::<MissiveService>(SERVICE_MAILBOX_BOUND);

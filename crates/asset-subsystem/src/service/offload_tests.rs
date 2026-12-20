@@ -1,4 +1,4 @@
-//! 枚举离载纪律（design D4 修订保留；change asset-app_core::kameo-actor-pilot task 2.2
+//! 枚举离载纪律（design D4 修订保留；change asset-kameo-actor-pilot task 2.2
 //! 改 actor 形态）。
 //!
 //! actor 的执行流 = 信箱顺序处理；一旦枚举的 `std::fs::read_dir` 落在
@@ -27,7 +27,7 @@ fn temp_root(tag: &str, files: usize) -> std::path::PathBuf {
     for i in 0..files {
         std::fs::write(dir.join(format!("f{i:04}.rs")), "x").unwrap();
     }
-    std::fs::write(dir.join(".gitignore"), "*.app_core::log\n").unwrap();
+    std::fs::write(dir.join(".gitignore"), "*.log\n").unwrap();
     dir
 }
 

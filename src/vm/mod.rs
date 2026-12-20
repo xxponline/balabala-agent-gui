@@ -381,14 +381,14 @@ pub(crate) fn tell_notice(
     level: notice_subsystem::NoticeLevel,
     text: String,
 ) {
-    log::info!("[notice] {text}");
+    app_core::log::info!("[notice] {text}");
     let show = notice_subsystem::Show {
         id: notice_subsystem::NoticeId::next(),
         spec: notice_subsystem::NoticeSpec::new(level, text),
         reply: Arc::new(notice_subsystem::FnNoticeSink(|_| {})),
     };
     if notice.vm().tell(show).try_send().is_err() {
-        log::warn!("notice: 提示条投递失败 (NoticeVM 不可达), 丢弃");
+        app_core::log::warn!("notice: 提示条投递失败 (NoticeVM 不可达), 丢弃");
     }
 }
 
@@ -713,14 +713,14 @@ impl Domains {
             let s = sessions.clone();
             if agent_actor
                 .tell(agent_subsystem::contract::WatchTemplates {
-                    deliver: Arc::new(move |snap| {
+                    deliver: app_core::contract::agent::FnAgentEvents::templates(move |snap| {
                         let _ = s.push_templates(snap);
                     }),
                 })
                 .try_send()
                 .is_err()
             {
-                log::warn!("agent templates: WatchTemplates 注册失败");
+                app_core::log::warn!("agent templates: WatchTemplates 注册失败");
             }
         }
         let close_port: Arc<dyn ClosePort> = Arc::new(SessionsClosePort {
@@ -777,7 +777,7 @@ impl Domains {
             let w = workspace.clone();
             let ok_s = agent_actor
                 .tell(Watch {
-                    deliver: Arc::new(move |v| {
+                    deliver: app_core::contract::agent::FnAgentEvents::sessions(move |v| {
                         s.push_projection(v);
                     }),
                 })
@@ -785,7 +785,7 @@ impl Domains {
                 .is_ok();
             let ok_w = agent_actor
                 .tell(Watch {
-                    deliver: Arc::new(move |v| {
+                    deliver: app_core::contract::agent::FnAgentEvents::sessions(move |v| {
                         w.sessions(v);
                     }),
                 })
@@ -853,7 +853,7 @@ impl Domains {
     /// 即弃，不阻塞（spec: 目标不可达时发起动作静默失败并留日志）。
     pub fn notify_dialog(&mut self, text: String) {
         // 冒烟可复制: 文案同步落日志 (debug 控制台镜像; release 落文件)。
-        log::info!("[notice] {text}");
+        app_core::log::info!("[notice] {text}");
         let show = dialog_subsystem::Show {
             id: dialog_subsystem::DialogId::next(),
             spec: dialog_subsystem::DialogSpec::NoticeError {
@@ -864,7 +864,7 @@ impl Domains {
             reply: Arc::new(dialog_subsystem::FnReplySink(|_| {})),
         };
         if self.dialog.vm().tell(show).try_send().is_err() {
-            log::warn!("dialog: 通知框投递失败 (DialogVM 不可达), 丢弃");
+            app_core::log::warn!("dialog: 通知框投递失败 (DialogVM 不可达), 丢弃");
         }
     }
 

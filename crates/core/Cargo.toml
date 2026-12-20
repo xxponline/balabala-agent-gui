@@ -7,7 +7,7 @@ description = "跨域共享词汇、结构化操作层、配置约定、端口�
 [dependencies]
 # facade 折叠（T1 spike 定案 §1.2）：第三方依赖只由 core/core-ui 引入并 re-export，
 # 宿主与子系统不得直接依赖（否则插件 dylib 静态编入第二份 → TypeId/全局单例分裂）。
-serde = { version = "1.0", features = ["derive"] }
+serde = { version = "1.0", features = ["derive", "rc"] }
 serde_json = "1.0"
 # features 与 workspace 其余引用统一（TypeId 纪律；同一编译单元）。
 tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"] }

@@ -1,4 +1,4 @@
-//! actor 通路验证（change asset-app_core::kameo-actor-pilot 组 1/2 的钉子）。
+//! actor 通路验证（change asset-kameo-actor-pilot 组 1/2 的钉子）。
 //!
 //! - **fail-fast 信箱**（task 1.1 / design D4）：满即失败、不等待、消息
 //!   带回；放行后积压照清 —— 有界 ≠ 死锁。
@@ -129,7 +129,7 @@ async fn stopped_actor_send_fails_immediately() {
 
 // ---------------- task 1.2: 监督分工 ----------------
 
-/// handler panic = **终态**：`Panicked` 停止原因、无自动复活（app_core::kameo 不挂
+/// handler panic = **终态**：`Panicked` 停止原因、无自动复活（kameo 不挂
 /// supervision 链, design D3）。
 #[app_core::tokio::test(crate = "app_core::tokio")]
 async fn actor_panic_is_terminal_not_restarted() {
@@ -140,8 +140,8 @@ async fn actor_panic_is_terminal_not_restarted() {
     let out = app_core::tokio::time::timeout(Duration::from_secs(2), run)
         .await
         .expect("actor 任务应随 panic 收敛")
-        .expect("app_core::tokio join");
-    // 终态判据两路合一: app_core::kameo 收敛为 Ok(Panicked) 或任务级 panic 穿回 —
+        .expect("tokio join");
+    // 终态判据两路合一: kameo 收敛为 Ok(Panicked) 或任务级 panic 穿回 —
     // 两者都证明"崩溃即终态"且不会自动复活。
     let terminal = match out {
         Ok((_, reason)) => matches!(reason, ActorStopReason::Panicked(_)),

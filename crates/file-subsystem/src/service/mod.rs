@@ -1,9 +1,9 @@
-//! `FileService`：文件读路的 **app_core::kameo actor**（change detail-content-file-subsystem
+//! `FileService`：文件读路的 **kameo actor**（change detail-content-file-subsystem
 //! task 1.3，形态对齐 `asset_subsystem::service`）。
 //!
 //! ## actor 通路形态（design D10）
 //!
-//! - **写只在自身信箱顺序执行流**（app_core::kameo actor = 单写者，无锁）；
+//! - **写只在自身信箱顺序执行流**（kameo actor = 单写者，无锁）；
 //! - 入站 = typed 消息（`Open` ask 三态回执；`Cancel`/`Watch`/`Unwatch`
 //!   tell；work 线程回投 `ReadProgress`/`ReadDone`/`FileChanged`）；
 //! - 出站 = ask 回执（future 直答）+ [`FileEvent`] 推送（订阅者经
@@ -291,7 +291,7 @@ impl Actor for FileService {
 // ---------------- typed 消息处理 ----------------
 
 impl Message<Open> for FileService {
-    // app_core::kameo 0.22: 非 `Result` 载荷需 `Reply` 实现 —— 统一走
+    // kameo 0.22: 非 `Result` 载荷需 `Reply` 实现 —— 统一走
     // `Result<_, Infallible>` 形状（asset 同款）；三态失败已在
     // `OpenReply::Failed` 带内，无结构化 handler 错误面。
     type Reply = Result<OpenReply, Infallible>;
@@ -394,7 +394,7 @@ pub fn spawn_service(
     Ok(actor_ref)
 }
 
-/// 测试直起（同款裸 prepare；调用方须在 app_core::tokio 上下文内）。
+/// 测试直起（同款裸 prepare；调用方须在 tokio 上下文内）。
 #[cfg(test)]
 pub(crate) fn spawn_for_test(deadline: Duration) -> ActorRef<FileService> {
     let pair = mailbox::bounded::<FileService>(SERVICE_MAILBOX_BOUND);
@@ -433,7 +433,7 @@ impl Message<StateProbe> for FileService {
 #[cfg(test)]
 mod tests;
 
-/// `FileServicePort` 适配器（core 端口 trait ← app_core::kameo actor 句柄）。
+/// `FileServicePort` 适配器（core 端口 trait ← kameo actor 句柄）。
 #[derive(Clone)]
 pub struct FileServiceAdapter(pub ActorRef<FileService>);
 

@@ -58,7 +58,7 @@ fn core_vm() -> (DetailContentVM, Arc<Shared>, Arc<ProbeOpener>) {
     (vm, shared, opener)
 }
 
-/// 真服务 + 域 handle（须在 app_core::tokio 上下文内调用）。
+/// 真服务 + 域 handle（须在 tokio 上下文内调用）。
 fn wired_real() -> (DetailDomain, Arc<ProbeOpener>) {
     let svc: ActorRef<FileService> =
         file_subsystem::spawn_service(&app_core::tokio::runtime::Handle::current(), || {})

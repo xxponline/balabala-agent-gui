@@ -1,4 +1,4 @@
-//! workspace 域 view-model actor（change workspace-app_core::kameo-migration D1/D8；
+//! workspace 域 view-model actor（change workspace-kameo-migration D1/D8；
 //! asset 模板同款）。
 //!
 //! ## 三态出口（asset D5 模板）
@@ -339,7 +339,7 @@ impl WorkspaceVM {
 // ---------------- Actor + typed 消息 ----------------
 
 /// 自己的 runtime（asset `vm_runtime` 同款：VM actor 落在专用单 worker
-/// runtime 上，spawn 调用方无 app_core::tokio 上下文时 `enter` 兜底）。
+/// runtime 上，spawn 调用方无 tokio 上下文时 `enter` 兜底）。
 fn vm_runtime() -> &'static app_core::tokio::runtime::Runtime {
     static RT: std::sync::OnceLock<app_core::tokio::runtime::Runtime> = std::sync::OnceLock::new();
     RT.get_or_init(|| {
@@ -1008,7 +1008,7 @@ impl WorkspaceDomain {
 
 #[cfg(test)]
 mod tests {
-    //! VM actor 用例（change workspace-app_core::kameo-migration D12 / task 3.1）：
+    //! VM actor 用例（change workspace-kameo-migration D12 / task 3.1）：
     //! "喂消息、断快照" 形态 —— join / 双订阅 / 门判决 / 台账断言 +
     //! 代际/死线/信箱钉（断言期望值零改写）。
 
@@ -1583,7 +1583,7 @@ mod tests {
             vm: me,
             shared: shared.clone(),
         };
-        // 逐条灌满 (信箱 1 深): 第一条 park 在 handler 前? app_core::kameo handler
+        // 逐条灌满 (信箱 1 深): 第一条 park 在 handler 前? kameo handler
         // 即刻消费 —— 用 VmOpen (spawn 任务不阻塞) 难积压; 改断言计数面:
         // 反复 send 直到失败, 失败必须同步返回且 failed_sends 留痕。
         let mut failed = false;

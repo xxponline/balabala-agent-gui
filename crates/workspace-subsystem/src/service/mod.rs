@@ -1,5 +1,5 @@
-//! `WorkspaceService`：workspace/solution 域的 **app_core::kameo actor**（change
-//! workspace-app_core::kameo-migration D1/D2/D3/D4，原 `SolutionService`）。
+//! `WorkspaceService`：workspace/solution 域的 **kameo actor**（change
+//! workspace-kameo-migration D1/D2/D3/D4，原 `SolutionService`）。
 //!
 //! 状态单份归属服务端：`items` = 已加载的 solution 配置真值；项目树/交树
 //! 快照由 [`Self::snapshot`] 现算（is_git 解析 + 注册门控）。
@@ -15,7 +15,7 @@
 //!
 //! ## 监督分工（D11）
 //! [`workspace_subsystem_factory`] 产出生命周期适配壳：裸 spawn（无 supervision
-//! 链 ⇒ 无自动 restart）；handler panic 被 app_core::kameo 收敛为 `Panicked` → 适配壳
+//! 链 ⇒ 无自动 restart）；handler panic 被 kameo 收敛为 `Panicked` → 适配壳
 //! 在 driver 任务内重放 panic → 既有 monitor JoinErr 上报 supervisor。
 
 use std::path::PathBuf;
@@ -1226,7 +1226,7 @@ pub const OP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 pub const SERVICE_MAILBOX_BOUND: usize = 64;
 
 /// 裸起已接线自身引用的服务 actor（`vm` 侧集成用例专用 —— asset
-/// `spawn_bridged` 同款；须在 app_core::tokio 上下文内调用）。
+/// `spawn_bridged` 同款；须在 tokio 上下文内调用）。
 #[cfg(test)]
 pub(crate) fn spawn_bridged_service() -> ActorRef<WorkspaceService> {
     let pair = mailbox::bounded::<WorkspaceService>(SERVICE_MAILBOX_BOUND);
@@ -1266,7 +1266,7 @@ pub(crate) fn spawn_bridged_gated(
 #[cfg(test)]
 mod tests;
 
-/// `WorkspaceServicePort` 适配器（core 端口 trait ← app_core::kameo actor 句柄）。
+/// `WorkspaceServicePort` 适配器（core 端口 trait ← kameo actor 句柄）。
 #[derive(Clone)]
 pub struct WorkspaceServiceAdapter(pub ActorRef<WorkspaceService>);
 

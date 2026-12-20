@@ -115,16 +115,11 @@ version = "0.1.0"
 dependencies = [
  "arc-swap",
  "core",
+ "core-ui",
  "crossterm",
  "dialog-subsystem",
- "gpui-kit",
  "indexmap 2.14.2",
- "kameo",
- "log",
  "pi-shell-rs",
- "serde",
- "serde_json",
- "tokio",
  "vt100",
 ]
 

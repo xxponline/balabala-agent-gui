@@ -2,7 +2,7 @@
 //! 反馈记录器 + 发起方探针 actor（[`crate::NoticeClient`] 的 `me`）。
 //!
 //! 与 `dialog_subsystem::testkit` 同款：同步断言面，零原生窗口、零真实网络。
-//! view 组测试（GUI 线程，不在 app_core::tokio 上下文）只用 `recording_port`，不起
+//! view 组测试（GUI 线程，不在 tokio 上下文）只用 `recording_port`，不起
 //! 探针 actor。
 
 use std::sync::{Arc, Mutex};
@@ -63,7 +63,7 @@ impl Message<ProbeMsg> for Probe {
     }
 }
 
-/// 起探针（须在 app_core::tokio 上下文内；裸 prepare + 裸 spawn，与直起面同纪律）。
+/// 起探针（须在 tokio 上下文内；裸 prepare + 裸 spawn，与直起面同纪律）。
 pub(crate) fn spawn_probe() -> (ActorRef<Probe>, Feedbacks) {
     let got = feedbacks();
     let pair = mailbox::bounded::<Probe>(16);

@@ -20,10 +20,10 @@ use std::time::Duration;
 
 use arc_swap::ArcSwapOption;
 use indexmap::{IndexMap, IndexSet};
-use kameo::actor::{Actor, ActorRef, Spawn};
-use kameo::error::{Infallible, SendError};
-use kameo::mailbox;
-use kameo::message::{Context, Message};
+use app_core::kameo::actor::{Actor, ActorRef, Spawn};
+use app_core::kameo::error::{Infallible, SendError};
+use app_core::kameo::mailbox;
+use app_core::kameo::message::{Context, Message};
 
 use crate::contract::{
     AgentFilter, AgentInfo, AgentMsg, Attach, AttachOk, AttachReq, BindWorkspace, Close, Create,
@@ -50,13 +50,8 @@ pub const CLOSE_TIMEOUT: Duration = Duration::from_secs(8);
 
 // ---- 效果消息（VM → 主线程 watcher）----
 
-/// 域侧需要界面做的动作（asset/workspace `VmEffect` 同款）。
-#[derive(Debug, Clone)]
-pub enum VmEffect {
-    /// 失败提示（(路由键, 文案)）→ notice 红条（控制
-    /// 失败路由键 = None，与旧 `push_notice(notices, None, …)` 逐字）。
-    Notice(Option<String>, String),
-}
+pub use app_core::contract::agent::Effect as VmEffect;
+
 
 // ---- 版本化快照（无锁读面）----
 
@@ -241,7 +236,7 @@ impl Shared {
             .expect("sessions effects poisoned")
             .push(VmEffect::Notice(action, text.clone()));
         // 冒烟可复制: 同步落日志 (asset Shared::notice 同款)
-        log::info!("[notice] {text}");
+        app_core::log::info!("[notice] {text}");
     }
     fn counters(&self) -> SessionsCounters {
         SessionsCounters {
@@ -299,10 +294,10 @@ impl SessionsVM {
 
 /// VM actor 落在专用单 worker runtime 上；spawn 调用方无 tokio 上下文时
 /// `enter` 兜底。
-pub(crate) fn vm_runtime() -> &'static tokio::runtime::Runtime {
-    static RT: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
+pub(crate) fn vm_runtime() -> &'static app_core::tokio::runtime::Runtime {
+    static RT: std::sync::OnceLock<app_core::tokio::runtime::Runtime> = std::sync::OnceLock::new();
     RT.get_or_init(|| {
-        tokio::runtime::Builder::new_multi_thread()
+        app_core::tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()
             .thread_name("sessions-vm")
@@ -379,7 +374,7 @@ impl Message<VmSelect> for SessionsVM {
         self.touch();
         let me = self.me.clone();
         let fut = async move {
-            let result = tokio::time::timeout(OP_TIMEOUT, agent.ask(Select(msg.0))).await;
+            let result = app_core::tokio::time::timeout(OP_TIMEOUT, agent.ask(Select(msg.0))).await;
             let outcome = match result {
                 Ok(Ok(_)) => Ok(Outcome::Select),
                 Ok(Err(SendError::HandlerError(e))) => Err(e.0),
@@ -394,7 +389,7 @@ impl Message<VmSelect> for SessionsVM {
             .try_send();
         };
         let _guard = vm_runtime().enter();
-        tokio::spawn(fut);
+        app_core::tokio::spawn(fut);
     }
 }
 
@@ -413,7 +408,7 @@ impl Message<VmCreate> for SessionsVM {
         let template_id = msg.template_id;
         let location = msg.location;
         let fut = async move {
-            let result = tokio::time::timeout(
+            let result = app_core::tokio::time::timeout(
                 OP_TIMEOUT,
                 agent.ask(Create {
                     root,
@@ -436,7 +431,7 @@ impl Message<VmCreate> for SessionsVM {
             .try_send();
         };
         let _guard = vm_runtime().enter();
-        tokio::spawn(fut);
+        app_core::tokio::spawn(fut);
     }
 }
 
@@ -446,7 +441,7 @@ impl Message<VmClose> for SessionsVM {
         let silent = msg.silent;
         let Some(agent) = self.agent.clone() else {
             if silent {
-                log::warn!(
+                app_core::log::warn!(
                     "清场 close 丢弃 (agent 缺位): {}",
                     msg.id.0
                 );
@@ -461,7 +456,7 @@ impl Message<VmClose> for SessionsVM {
         let me = self.me.clone();
         let id = msg.id;
         let fut = async move {
-            let result = tokio::time::timeout(CLOSE_TIMEOUT, agent.ask(Close(id))).await;
+            let result = app_core::tokio::time::timeout(CLOSE_TIMEOUT, agent.ask(Close(id))).await;
             let outcome = match result {
                 Ok(Ok(_)) => Ok(Outcome::Close),
                 Ok(Err(SendError::HandlerError(e))) => Err(e.0),
@@ -477,7 +472,7 @@ impl Message<VmClose> for SessionsVM {
                 .try_send();
         };
         let _guard = vm_runtime().enter();
-        tokio::spawn(fut);
+        app_core::tokio::spawn(fut);
     }
 }
 
@@ -496,7 +491,7 @@ impl Message<VmQuit> for SessionsVM {
         let fut = async move {
             // ask 上界：服务侧 io.quit 自持 QUIT_TIMEOUT(5s) + 开销 →
             // 与 close 同用 CLOSE_TIMEOUT(8s) 包裹。
-            let result = tokio::time::timeout(CLOSE_TIMEOUT, agent.ask(Quit(id))).await;
+            let result = app_core::tokio::time::timeout(CLOSE_TIMEOUT, agent.ask(Quit(id))).await;
             let outcome = match result {
                 Ok(Ok(_)) => Ok(Outcome::Quit),
                 Ok(Err(SendError::HandlerError(e))) => Err(e.0),
@@ -512,7 +507,7 @@ impl Message<VmQuit> for SessionsVM {
                 .try_send();
         };
         let _guard = vm_runtime().enter();
-        tokio::spawn(fut);
+        app_core::tokio::spawn(fut);
     }
 }
 
@@ -520,14 +515,14 @@ impl Message<VmRename> for SessionsVM {
     type Reply = ();
     async fn handle(&mut self, msg: VmRename, _ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
         let Some(agent) = self.agent.clone() else {
-            log::warn!("重命名发起失败: agent 服务未装配");
+            app_core::log::warn!("重命名发起失败: agent 服务未装配");
             return;
         };
         if let Err(err) = agent
             .tell(AgentMsg::BeginRename(msg.id))
             .try_send()
         {
-            log::warn!("重命名发起失败: 服务信箱不可达: {err}");
+            app_core::log::warn!("重命名发起失败: 服务信箱不可达: {err}");
         }
     }
 }
@@ -541,7 +536,7 @@ impl Message<VmBeginCreate> for SessionsVM {
             return;
         };
         if let Err(err) = agent.tell(AgentMsg::BeginCreate(msg.0)).try_send() {
-            log::warn!("模板选择框发起失败: {err}");
+            app_core::log::warn!("模板选择框发起失败: {err}");
             self.shared
                 .notice(None, "创建会话失败: route: target not available".to_string());
         }
@@ -560,14 +555,14 @@ impl Message<VmBindWorkspace> for SessionsVM {
         self.bound_workspace = Some(msg.0.clone());
         let dir = msg.0;
         // inline await：绑定先于后续模板保存/删除消息完成（单写者顺序）。
-        let result = tokio::time::timeout(OP_TIMEOUT, agent.ask(BindWorkspace(dir))).await;
+        let result = app_core::tokio::time::timeout(OP_TIMEOUT, agent.ask(BindWorkspace(dir))).await;
         match result {
             Ok(Ok(())) => {}
             Ok(Err(SendError::HandlerError(e))) => {
-                log::warn!("绑定模板工作区失败: {}", e.0);
+                app_core::log::warn!("绑定模板工作区失败: {}", e.0);
             }
             Ok(Err(_)) | Err(_) => {
-                log::warn!("绑定模板工作区失败: agent unreachable");
+                app_core::log::warn!("绑定模板工作区失败: agent unreachable");
             }
         }
     }
@@ -584,7 +579,7 @@ impl Message<VmSaveTemplate> for SessionsVM {
         let me = self.me.clone();
         let draft = msg.0;
         let fut = async move {
-            let result = tokio::time::timeout(OP_TIMEOUT, agent.ask(SaveTemplate(draft))).await;
+            let result = app_core::tokio::time::timeout(OP_TIMEOUT, agent.ask(SaveTemplate(draft))).await;
             let outcome = match result {
                 Ok(Ok(_)) => Ok(()),
                 Ok(Err(SendError::HandlerError(e))) => Err(e.0),
@@ -601,7 +596,7 @@ impl Message<VmSaveTemplate> for SessionsVM {
             }
         };
         let _guard = vm_runtime().enter();
-        tokio::spawn(fut);
+        app_core::tokio::spawn(fut);
     }
 }
 
@@ -616,7 +611,7 @@ impl Message<VmDeleteTemplate> for SessionsVM {
         let me = self.me.clone();
         let id = msg.0;
         let fut = async move {
-            let result = tokio::time::timeout(OP_TIMEOUT, agent.ask(DeleteTemplate(id))).await;
+            let result = app_core::tokio::time::timeout(OP_TIMEOUT, agent.ask(DeleteTemplate(id))).await;
             let outcome = match result {
                 Ok(Ok(())) => Ok(()),
                 Ok(Err(SendError::HandlerError(e))) => Err(e.0),
@@ -633,7 +628,7 @@ impl Message<VmDeleteTemplate> for SessionsVM {
             }
         };
         let _guard = vm_runtime().enter();
-        tokio::spawn(fut);
+        app_core::tokio::spawn(fut);
     }
 }
 
@@ -688,14 +683,14 @@ impl Message<VmIdle> for SessionsVM {
         let fut = async move {
             // 超时 / 路由失败一律折 `None` —— 与 rpc_io 侧 `idle_from_reply`
             // 的失败折叠同途（design D5 保守口径）。
-            let idle = match tokio::time::timeout(IDLE_TIMEOUT, agent.ask(IsIdle(id))).await {
+            let idle = match app_core::tokio::time::timeout(IDLE_TIMEOUT, agent.ask(IsIdle(id))).await {
                 Ok(Ok(v)) => v,
                 Ok(Err(_)) | Err(_) => None,
             };
             let _ = me.tell(VmIdleForClose { id, idle }).try_send();
         };
         let _guard = vm_runtime().enter();
-        tokio::spawn(fut);
+        app_core::tokio::spawn(fut);
     }
 }
 
@@ -750,16 +745,16 @@ impl Message<VmAttach> for SessionsVM {
     type Reply = ();
     async fn handle(&mut self, msg: VmAttach, _ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
         let Some(agent) = self.agent.clone() else {
-            // attach 失败静默 (log::warn 落日志 —— 过渡期老后端会话
+            // attach 失败静默 (app_core::log::warn 落日志 —— 过渡期老后端会话
             // attach 必失败, 发 notice 会污染既有测试的 notice 断言)。
-            log::warn!("attach 丢弃 (agent 缺位): {}", msg.id.0);
+            app_core::log::warn!("attach 丢弃 (agent 缺位): {}", msg.id.0);
             return;
         };
         let me = self.me.clone();
         let id = msg.id;
         let sink = msg.sink;
         let fut = async move {
-            let result = tokio::time::timeout(
+            let result = app_core::tokio::time::timeout(
                 OP_TIMEOUT,
                 agent.ask(Attach(AttachReq { id, sink })),
             )
@@ -779,7 +774,7 @@ impl Message<VmAttach> for SessionsVM {
                 .try_send();
         };
         let _guard = vm_runtime().enter();
-        tokio::spawn(fut);
+        app_core::tokio::spawn(fut);
     }
 }
 
@@ -817,7 +812,7 @@ impl Message<CtrlOutcome> for SessionsVM {
             }
             (Op::Close, Err(e)) if msg.silent => {
                 // B2 清场 fire-and-forget 等价: 失败只留痕 (旧直发无回执面)
-                log::warn!("清场 close 失败: {e}");
+                app_core::log::warn!("清场 close 失败: {e}");
             }
             (Op::Close, Err(e)) => {
                 self.shared.notice(None, format!("关闭会话失败: {e}"));
@@ -836,12 +831,12 @@ impl Message<CtrlOutcome> for SessionsVM {
                 self.touch();
             }
             (Op::Attach, Err(e)) => {
-                // attach 失败静默 (旧 on_event 同款: log::warn 不进 notice)
-                log::warn!("attach 失败 (会话无 rpc 三件或已占用): {e}");
+                // attach 失败静默 (旧 on_event 同款: app_core::log::warn 不进 notice)
+                app_core::log::warn!("attach 失败 (会话无 rpc 三件或已占用): {e}");
             }
             // 成功载荷与 op 不匹配 = 内部 bug, 以红条暴露不静默
             (op, Ok(other)) => {
-                log::warn!("ctrl outcome 载荷错位: {op:?} {other:?}");
+                app_core::log::warn!("ctrl outcome 载荷错位: {op:?} {other:?}");
             }
         }
     }
@@ -1142,13 +1137,13 @@ impl SessionsDomain {
     where
         SessionsVM: Message<M, Reply = R>,
         M: Send + Clone + 'static,
-        R: kameo::Reply + Send + 'static,
+        R: app_core::kameo::Reply + Send + 'static,
     {
         match vm_runtime().block_on(std::future::IntoFuture::into_future(self.vm.ask(msg))) {
             Ok(r) => Some(r),
             Err(_) => {
                 self.shared.c_failed.fetch_add(1, Ordering::Relaxed);
-                log::warn!("sessions vm ask failed; dropped");
+                app_core::log::warn!("sessions vm ask failed; dropped");
                 None
             }
         }
@@ -1164,7 +1159,7 @@ impl SessionsDomain {
             Err(_) => {
                 // fail-fast 留痕（满即失败, 不背压等待; D4/D9）
                 self.shared.c_failed.fetch_add(1, Ordering::Relaxed);
-                log::warn!("sessions vm mailbox full/stopped; command dropped");
+                app_core::log::warn!("sessions vm mailbox full/stopped; command dropped");
                 false
             }
         }
@@ -1319,7 +1314,7 @@ mod tests {
         assert_eq!(dom.take_successes(), vec![CtrlOp::Create]);
     }
 
-    /// attach 失败静默（旧 on_event 同款: log::warn 不进 notice —— 过渡期
+    /// attach 失败静默（旧 on_event 同款: app_core::log::warn 不进 notice —— 过渡期
     /// 老后端会话 attach 必失败, notice 会污染既有断言）。
     #[test]
     fn attach_failure_stays_silent() {
@@ -1370,10 +1365,10 @@ mod tests {
     /// 4.1 (change `add-agent-rename`): `rename_prompt` 经 VM 转
     /// `AgentMsg::BeginRename` 到服务 → dialog 落 Input 框 Open 效果
     /// （prefill = 自动展示名）。
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
     async fn rename_prompt_forwards_begin_rename_to_service() {
         let script = Arc::new(Mutex::new(crate::testkit::StubScript::default()));
-        let handle = tokio::runtime::Handle::current();
+        let handle = app_core::tokio::runtime::Handle::current();
         let dialog = dialog_subsystem::DialogDomain::spawn(&handle);
         let agent = crate::service::spawn_service_with(
             &handle,
@@ -1414,7 +1409,7 @@ mod tests {
                 std::time::Instant::now() < deadline,
                 "重命名弹框 Open 效果未达"
             );
-            tokio::time::sleep(Duration::from_millis(3)).await;
+            app_core::tokio::time::sleep(Duration::from_millis(3)).await;
         }
     }
 
@@ -1604,8 +1599,7 @@ mod tests {
         let watcher = dom.clone();
         vm_runtime().block_on(async {
             agent
-                .ask(crate::contract::Watch {
-                    deliver: Arc::new(move |v: SessionView| {
+                .ask(crate::contract::Watch { deliver: app_core::contract::agent::FnAgentEvents::sessions(move |v: SessionView| {
                         let _ = watcher.push_projection(v);
                     }),
                 })
@@ -1743,8 +1737,7 @@ mod tests {
         let watcher = dom.clone();
         vm_runtime().block_on(async {
             agent
-                .ask(crate::contract::Watch {
-                    deliver: Arc::new(move |v: SessionView| {
+                .ask(crate::contract::Watch { deliver: app_core::contract::agent::FnAgentEvents::sessions(move |v: SessionView| {
                         let _ = watcher.push_projection(v);
                     }),
                 })
@@ -1865,8 +1858,7 @@ mod tests {
         let dom = SessionsDomain::spawn(Some(agent.clone()));
         let sink = dom.clone();
         agent
-            .tell(crate::contract::WatchTemplates {
-                deliver: Arc::new(move |snap| {
+            .tell(crate::contract::WatchTemplates { deliver: app_core::contract::agent::FnAgentEvents::templates(move |snap| {
                     let _ = sink.push_templates(snap);
                 }),
             })
@@ -1897,4 +1889,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+}
+
+impl app_core::contract::agent::SessionsVm for SessionsDomain {
+    fn version(&self) -> u64 { SessionsDomain::version(self) }
+    fn take_effects(&self) -> Vec<app_core::contract::agent::Effect> { SessionsDomain::take_effects(self) }
+    fn select(&self, id: SessionId) -> bool { SessionsDomain::select(self, id) }
+    fn begin_create(&self, location: app_core::vocab::SessionLocation) -> bool { SessionsDomain::begin_create(self, location) }
+    fn bind_workspace(&self, dir: PathBuf) -> bool { SessionsDomain::bind_workspace(self, dir) }
+    fn save_template(&self, draft: app_core::contract::agent::TemplateDraft) -> bool { SessionsDomain::save_template(self, draft) }
+    fn delete_template(&self, id: app_core::contract::agent::TemplateId) -> bool { SessionsDomain::delete_template(self, id) }
+    fn close(&self, id: SessionId) -> bool { SessionsDomain::close(self, id) }
+    fn close_silent(&self, id: SessionId) -> bool { SessionsDomain::close_silent(self, id) }
+    fn quit(&self, id: SessionId) -> bool { SessionsDomain::quit(self, id) }
+    fn rename_prompt(&self, id: SessionId) -> bool { SessionsDomain::rename_prompt(self, id) }
+    fn ask_idle(&self, id: SessionId) -> bool { SessionsDomain::ask_idle(self, id) }
+    fn finish_mount(&self, id: SessionId) -> bool { SessionsDomain::finish_mount(self, id) }
+    fn wants_submit(&self) -> Vec<SessionId> { SessionsDomain::wants_submit(self) }
+    fn take_successes(&self) -> Vec<app_core::contract::agent::CtrlOp> { SessionsDomain::take_successes(self) }
+    fn take_idle_for_close(&self) -> Option<(SessionId, Option<bool>)> { SessionsDomain::take_idle_for_close(self) }
+    fn take_pending_select(&self) -> Option<SessionId> { SessionsDomain::take_pending_select(self) }
 }

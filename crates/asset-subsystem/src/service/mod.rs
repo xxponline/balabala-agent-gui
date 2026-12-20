@@ -1,4 +1,4 @@
-//! `AssetService`：右槽资产域的 **app_core::kameo actor**（change asset-app_core::kameo-actor-pilot,
+//! `AssetService`：右槽资产域的 **kameo actor**（change asset-kameo-actor-pilot,
 //! design D7）。
 //!
 //! 状态单份归属服务端：`registrations` = 已注册的项目 DTO（真值），
@@ -7,7 +7,7 @@
 //!
 //! ## actor 通路形态（试点模板, design D5/D7）
 //!
-//! - **写只在自身信箱顺序执行流**（app_core::kameo actor = 单写者逻辑执行流，无锁）；
+//! - **写只在自身信箱顺序执行流**（kameo actor = 单写者逻辑执行流，无锁）；
 //! - 入站 = typed 消息（`AssetRegistration`/`RefreshReq`/`ActionInvoke`/
 //!   `GetState` ask；`WatchReq` tell；`EnumerationDone` 自投）；
 //! - 出站 = ask 回执（future 直答，**corr 台账对本域退役**）+ `TreeChanged`
@@ -26,8 +26,8 @@
 //! ## 监督分工（design D3/D11）
 //!
 //! [`asset_subsystem_factory`] 产出**生命周期适配壳**：装载期把真实 actor 交
-//! 宿主 runtime **裸 spawn**（无链接/无 supervision 链 ⇒ app_core::kameo 自动 restart
-//! 结构上不存在）；handler panic 被 app_core::kameo 收敛为 `ActorStopReason::Panicked`
+//! 宿主 runtime **裸 spawn**（无链接/无 supervision 链 ⇒ kameo 自动 restart
+//! 结构上不存在）；handler panic 被 kameo 收敛为 `ActorStopReason::Panicked`
 //! —— 适配壳据此在 driver 任务内显式 panic，走既有 monitor 的 JoinErr 上报
 //! （`available → error`，**只上报不拉起**，D7 语义逐字保留）。生命周期状态
 //! 机与 `StateChange` 事件仍走既有通路（design D11）。
@@ -139,7 +139,7 @@ impl AssetService {
     }
 
     /// 纯核测试驱动口：注入自身引用（枚举将真实起 `app_core::tokio::spawn` —— 调用
-    /// 方须处于 app_core::tokio 上下文）。
+    /// 方须处于 tokio 上下文）。
     #[cfg(test)]
     pub(crate) fn with_self_ref(mut self, me: ActorRef<Self>) -> Self {
         self.self_ref = Some(me);
@@ -432,7 +432,7 @@ impl Message<RefreshReq> for AssetService {
 }
 
 impl Message<GetState> for AssetService {
-    // app_core::kameo 0.22: 非 `Result` 载荷需要 `Reply` 显式实现 —— 统一走
+    // kameo 0.22: 非 `Result` 载荷需要 `Reply` 显式实现 —— 统一走
     // `Result<_, Infallible>` 形状 (ask future 直答, 无 corr 台账)。
     type Reply = Result<TreeSnapshot, Infallible>;
     async fn handle(
@@ -477,7 +477,7 @@ impl Message<EnumerationDone> for AssetService {
     }
 }
 
-/// 崩溃注入钉（task 1.2 / D3）：panic 被 app_core::kameo 收敛为
+/// 崩溃注入钉（task 1.2 / D3）：panic 被 kameo 收敛为
 /// `ActorStopReason::Panicked` → 适配壳重放为 driver panic → 既有 monitor
 /// 的 JoinErr 上报 supervisor（唯一恢复权威；无自动重启）。
 /// 测试门闩（task 1.1）：`Gate` handler park 在此直到发送端 drop。
@@ -532,7 +532,7 @@ impl AssetService {
             self_ref: Some(me.clone()),
             ..AssetService::new()
         };
-        // 需 ambient app_core::tokio 上下文（调用方 runtime 内; 用途即测试）
+        // 需 ambient tokio 上下文（调用方 runtime 内; 用途即测试）
         let _join = prepared.spawn(svc);
         me
     }
@@ -556,7 +556,7 @@ impl AssetService {
 }
 
 
-/// 崩溃注入钉（task 1.2 / D3）：panic 被 app_core::kameo 收敛为
+/// 崩溃注入钉（task 1.2 / D3）：panic 被 kameo 收敛为
 /// `ActorStopReason::Panicked` → 适配壳重放为任务 panic → 既有 monitor 的
 /// JoinErr 上报 supervisor（唯一恢复权威；无自动重启）。
 /// 仅测试或 `crash-probe` feature 编译 —— 正常边零生产表面。
@@ -624,7 +624,7 @@ mod offload_tests;
 #[cfg(test)]
 mod tests;
 
-/// `AssetServicePort` 适配器（core 端口 trait ← app_core::kameo actor 句柄）。
+/// `AssetServicePort` 适配器（core 端口 trait ← kameo actor 句柄）。
 #[derive(Clone)]
 pub struct AssetServiceAdapter(pub ActorRef<AssetService>);
 

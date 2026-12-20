@@ -3,7 +3,7 @@
 //! spec `logging` — "Logger bootstrap failures report through stderr":
 //! 日志文件不可用时应**恰好一行** stderr 命名降级状态，进程继续运行。
 //!
-//! 自举告警直写 fd 2（不经 `log` 宏，也不经 libtest 的 print 捕获），故用
+//! 自举告警直写 fd 2（不经 `app_core::log` 宏，也不经 libtest 的 print 捕获），故用
 //! 自执行子进程把父进程的 stderr 收回来断言——这是唯一能验证"真的落到
 //! stderr 且只有一行"的方式（进程内捕获拿不到自己已写出的 fd）。
 

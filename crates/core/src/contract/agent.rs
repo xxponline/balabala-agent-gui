@@ -7,6 +7,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use super::PortFuture;
+
 /// 会话身份/投影/位置词汇（原 shared-vocab，现 `core::vocab`）。
 pub use crate::vocab::{
     SessionId, SessionInfo, SessionLocation, SessionStatus, SessionView, display_label,
@@ -416,4 +418,239 @@ pub type SessionFactoryPort =
 /// 经此关闭会话；实现方 = sessions 域）。
 pub trait SessionLifecyclePort: Send + Sync + 'static {
     fn close_session(&self, id: crate::vocab::SessionId);
+}
+
+// ---------- 控制回执与状态词汇 ----------
+
+/// 切换 active 成功回执。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SelectOk;
+/// 关闭会话成功回执。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CloseOk;
+/// 退出会话进程（留行）成功回执。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QuitOk;
+/// 创建会话成功回执（新会话 id）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CreateOk(pub SessionId);
+
+/// 控制失败载荷（notice 点名失败操作文案来源）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ControlErr(pub String);
+
+impl std::fmt::Display for ControlErr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// 控制回执：`Result<Ok, ControlErr>`。
+pub type ControlResult<T> = Result<T, ControlErr>;
+
+/// 控制操作类别。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CtrlOp {
+    Select,
+    Create,
+    Close,
+    /// 退出进程留行（成功回执不含 Select → 不触发切台）。
+    Quit,
+    Attach,
+}
+
+// ---------- 模板词汇（视图/草稿/快照） ----------
+
+/// 模板只读视图（Default 带 `read_only = true`）。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct TemplateView {
+    pub id: TemplateId,
+    pub name: String,
+    pub kind: TemplateKind,
+    pub system_prompt: String,
+    pub tools: ToolSwitches,
+    pub trusted: bool,
+    pub read_only: bool,
+}
+
+impl TemplateView {
+    pub fn from_template(t: &AgentTemplate, read_only: bool) -> Self {
+        Self {
+            id: t.id,
+            name: t.name.clone(),
+            kind: t.kind,
+            system_prompt: t.system_prompt.clone(),
+            tools: t.tools,
+            trusted: t.trusted,
+            read_only,
+        }
+    }
+}
+
+/// 模板列表快照（Default 居首，自定义按存储序）。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct TemplatesSnapshot {
+    pub templates: Arc<[TemplateView]>,
+}
+
+impl Default for TemplatesSnapshot {
+    fn default() -> Self {
+        Self {
+            templates: Arc::from(vec![TemplateView::from_template(&default_template(), true)]),
+        }
+    }
+}
+
+/// 模板保存请求（`id = None` 创建，`Some` 更新并保留 id）。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct TemplateDraft {
+    pub id: Option<TemplateId>,
+    pub name: String,
+    pub kind: TemplateKind,
+    pub system_prompt: String,
+    pub tools: ToolSwitches,
+    pub trusted: bool,
+}
+
+impl TemplateDraft {
+    pub fn new(
+        name: impl Into<String>,
+        kind: TemplateKind,
+        system_prompt: impl Into<String>,
+        tools: ToolSwitches,
+        trusted: bool,
+    ) -> Self {
+        Self {
+            id: None,
+            name: name.into(),
+            kind,
+            system_prompt: system_prompt.into(),
+            tools,
+            trusted,
+        }
+    }
+
+    pub fn with_id(mut self, id: Option<TemplateId>) -> Self {
+        self.id = id;
+        self
+    }
+}
+
+// ---------- 会话查询 ----------
+
+/// 会话查询过滤：project 节点 id + idle 位。
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub struct AgentFilter {
+    pub project: Option<String>,
+    pub idle: Option<bool>,
+}
+
+/// 查询载荷：复合标识 + 展示名。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AgentInfo {
+    pub id: String,
+    pub name: String,
+}
+
+/// agent 侧统一消息臂（dialog 回执 + 发起入口）。
+pub enum AgentMsg {
+    /// dialog 回执。
+    DialogFb(super::dialog::Feedback),
+    /// 发起「关闭会话」确认框。
+    BeginCloseConfirm(SessionId),
+    /// 发起「重命名会话」输入框。
+    BeginRename(SessionId),
+    /// 发起模板选择框。
+    BeginCreate(SessionLocation),
+}
+
+// ---------- 效果 / 端口 trait ----------
+
+/// agent 域效果（VM → 宿主）。
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum Effect {
+    /// 失败提示（(路由键, 文案)）→ notice 红条。
+    Notice(Option<String>, String),
+}
+
+/// 服务 → VM 的推口（命名 trait，取代 `SessionsPush`/`TemplatesPush` 闭包）。
+pub trait AgentEvents: Send + Sync + 'static {
+    fn on_sessions(&self, view: SessionView);
+    fn on_templates(&self, snapshot: TemplatesSnapshot);
+}
+
+/// 闭包 → 命名端口适配（内部/测试转换用）。
+pub struct FnAgentEvents {
+    on_sessions_fn: Option<Box<dyn Fn(SessionView) + Send + Sync>>,
+    on_templates_fn: Option<Box<dyn Fn(TemplatesSnapshot) + Send + Sync>>,
+}
+
+impl FnAgentEvents {
+    pub fn sessions(f: impl Fn(SessionView) + Send + Sync + 'static) -> Arc<dyn AgentEvents> {
+        Arc::new(Self {
+            on_sessions_fn: Some(Box::new(f)),
+            on_templates_fn: None,
+        })
+    }
+    pub fn templates(
+        f: impl Fn(TemplatesSnapshot) + Send + Sync + 'static,
+    ) -> Arc<dyn AgentEvents> {
+        Arc::new(Self {
+            on_sessions_fn: None,
+            on_templates_fn: Some(Box::new(f)),
+        })
+    }
+}
+
+impl AgentEvents for FnAgentEvents {
+    fn on_sessions(&self, view: SessionView) {
+        if let Some(f) = &self.on_sessions_fn {
+            f(view);
+        }
+    }
+    fn on_templates(&self, snapshot: TemplatesSnapshot) {
+        if let Some(f) = &self.on_templates_fn {
+            f(snapshot);
+        }
+    }
+}
+
+/// Agent 服务端口（请求-响应，`PortFuture`）。
+pub trait AgentServicePort: Send + Sync + 'static {
+    fn select(&self, id: SessionId) -> PortFuture<ControlResult<SelectOk>>;
+    fn create(
+        &self,
+        root: PathBuf,
+        template_id: TemplateId,
+        location: SessionLocation,
+    ) -> PortFuture<ControlResult<CreateOk>>;
+    fn bind_workspace(&self, dir: PathBuf) -> PortFuture<ControlResult<()>>;
+    fn query_templates(&self) -> PortFuture<ControlResult<TemplatesSnapshot>>;
+    fn save_template(&self, draft: TemplateDraft) -> PortFuture<ControlResult<TemplateView>>;
+    fn delete_template(&self, id: TemplateId) -> PortFuture<ControlResult<()>>;
+    fn close(&self, id: SessionId) -> PortFuture<ControlResult<CloseOk>>;
+    fn quit(&self, id: SessionId) -> PortFuture<ControlResult<QuitOk>>;
+    fn is_idle(&self, id: SessionId) -> PortFuture<Option<bool>>;
+    fn query_agents(&self, filter: AgentFilter) -> PortFuture<Vec<AgentInfo>>;
+}
+
+/// Sessions VM 端口（tell 命令 + 版本/效果取件）。
+pub trait SessionsVm: Send + Sync + 'static {
+    fn version(&self) -> u64;
+    fn take_effects(&self) -> Vec<Effect>;
+    fn select(&self, id: SessionId) -> bool;
+    fn begin_create(&self, location: SessionLocation) -> bool;
+    fn bind_workspace(&self, dir: PathBuf) -> bool;
+    fn save_template(&self, draft: TemplateDraft) -> bool;
+    fn delete_template(&self, id: TemplateId) -> bool;
+    fn close(&self, id: SessionId) -> bool;
+    fn close_silent(&self, id: SessionId) -> bool;
+    fn quit(&self, id: SessionId) -> bool;
+    fn rename_prompt(&self, id: SessionId) -> bool;
+    fn ask_idle(&self, id: SessionId) -> bool;
+    fn finish_mount(&self, id: SessionId) -> bool;
+    fn wants_submit(&self) -> Vec<SessionId>;
+    fn take_successes(&self) -> Vec<CtrlOp>;
+    fn take_idle_for_close(&self) -> Option<(SessionId, Option<bool>)>;
+    fn take_pending_select(&self) -> Option<SessionId>;
 }

@@ -1,5 +1,5 @@
-//! `DetailContentVM`：文件详情内容域的 **app_core::kameo actor**（change
-//! detail-content-file-subsystem task 2.x，asset-app_core::kameo 模板落点）。
+//! `DetailContentVM`：文件详情内容域的 **kameo actor**（change
+//! detail-content-file-subsystem task 2.x，asset-kameo 模板落点）。
 //!
 //! 三态出口（asset vm 同构）：
 //!
@@ -812,7 +812,7 @@ impl Message<FileEvent> for DetailContentVM {
 // ---------------- handle（GUI 侧唯一入口） ----------------
 
 /// 物理宿主：惰性自持的 1-worker runtime（asset `vm_runtime` 同款 ——
-/// app_core::kameo spawn 需 app_core::tokio 上下文，而主线程不在任何 runtime 内）。
+/// kameo spawn 需 tokio 上下文，而主线程不在任何 runtime 内）。
 fn vm_runtime() -> &'static app_core::tokio::runtime::Runtime {
     static RT: OnceLock<app_core::tokio::runtime::Runtime> = OnceLock::new();
     RT.get_or_init(|| {

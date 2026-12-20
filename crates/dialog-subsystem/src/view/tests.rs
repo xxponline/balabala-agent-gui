@@ -22,7 +22,7 @@ use crate::vm::DialogDomain;
 
 // ---------------- 样板 ----------------
 
-/// 测试静态 runtime（GUI 测试线程不在 app_core::tokio 上下文；detail-content view
+/// 测试静态 runtime（GUI 测试线程不在 tokio 上下文；detail-content view
 /// 测试同款惰性自持）。
 fn test_domain() -> DialogDomain {
     static RT: OnceLock<app_core::tokio::runtime::Runtime> = OnceLock::new();

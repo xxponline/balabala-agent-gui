@@ -219,11 +219,11 @@ mod tests {
 
     #[test]
     fn glob_hide_matching_log() {
-        let r = gitignore(&["*.app_core::log"]);
-        assert!(r.is_ignored("app.app_core::log", false), "根层 .app_core::log 应隐藏");
+        let r = gitignore(&["*.log"]);
+        assert!(r.is_ignored("app.log", false), "根层 .log 应隐藏");
         assert!(
-            r.is_ignored("src/deep/app.app_core::log", false),
-            "任意深度 .app_core::log 应隐藏 (NODIR basename)"
+            r.is_ignored("src/deep/app.log", false),
+            "任意深度 .log 应隐藏 (NODIR basename)"
         );
         assert!(!r.is_ignored("main.rs", false), "非匹配文件应显示");
     }
@@ -335,9 +335,9 @@ mod tests {
     /// (design Goals: 格式层完整复刻)。
     #[test]
     fn from_text_parses_gitignore_format_lines() {
-        let text = "\u{feff}# 注释行\r\n\r\n   \n*.app_core::log\r\nbuild/\n";
+        let text = "\u{feff}# 注释行\r\n\r\n   \n*.log\r\nbuild/\n";
         let r = GitIgnoreFilter::from_text(text);
-        assert!(r.is_ignored("a.app_core::log", false), "CRLF 行解析生效");
+        assert!(r.is_ignored("a.log", false), "CRLF 行解析生效");
         assert!(r.is_ignored("build", true), "尾斜杠行生效");
         assert!(!r.is_ignored("main.rs", false), "注释/空行/空白行不产生规则");
     }

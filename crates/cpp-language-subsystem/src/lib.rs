@@ -1,5 +1,5 @@
 //! `cpp-language-subsystem` — C++ 索引域（change cpp-language-subsystem；
-//! change clean-batch-actor-migration 整对迁 app_core::kameo actor，**嵌入式回执**
+//! change clean-batch-actor-migration 整对迁 kameo actor，**嵌入式回执**
 //! + **读线程留任**定型）。
 //!
 //! **与 lua 的差别**: 后端是**外部 clangd 进程**经 LSP/stdio 驱动 —

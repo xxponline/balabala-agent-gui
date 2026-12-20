@@ -1,5 +1,5 @@
 //! `cpp` 域契约（阶段 A：数据与端口 trait 迁 `app_core::contract::cpp`；
-//! 本模块保留 app_core::kameo 内部消息/订阅握手与既有路径 re-export）。
+//! 本模块保留 kameo 内部消息/订阅握手与既有路径 re-export）。
 
 use std::path::PathBuf;
 use std::sync::Arc;

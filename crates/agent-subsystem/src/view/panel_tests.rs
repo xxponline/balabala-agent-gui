@@ -3,8 +3,8 @@
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use gpui_kit::test::TestWindowExt;
-use gpui_kit::{
+use gpui::gpui_kit::test::TestWindowExt;
+use gpui::gpui_kit::{
     AnyWindowHandle, App, AppContext, Bounds, Entity, Point, TestAppContext, WindowBounds,
     WindowOptions, px, size,
 };
@@ -56,11 +56,11 @@ fn custom(id: u64, name: &str) -> TemplateView {
 fn open_panel(
     cx: &mut TestAppContext,
 ) -> (AnyWindowHandle, Entity<AgentTemplatesView>, Arc<FakeHost>) {
-    cx.update(gpui_kit::init);
+    cx.update(gpui::gpui_kit::init);
     let host = Arc::new(FakeHost::default());
     let for_view: Arc<dyn AgentTemplatesHost> = host.clone();
     let (handle, view) = cx.update(|cx| {
-        gpui_kit::open_window(
+        gpui::gpui_kit::open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds {
                     origin: Point::default(),
@@ -80,7 +80,7 @@ fn open_panel(
 fn render_texts(handle: AnyWindowHandle, cx: &mut TestAppContext) -> Vec<String> {
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        gpui_kit::base::test_support::texts(window)
+        gpui::gpui_kit::base::test_support::texts(window)
             .iter()
             .map(|t| t.text().to_string())
             .collect()
@@ -88,7 +88,7 @@ fn render_texts(handle: AnyWindowHandle, cx: &mut TestAppContext) -> Vec<String>
     .expect("update window")
 }
 
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn default_is_rendered_read_only(cx: &mut TestAppContext) {
     let (handle, _view, host) = open_panel(cx);
     *lock(&host.snapshot) = Some(snapshot_with(vec![]));
@@ -102,7 +102,7 @@ fn default_is_rendered_read_only(cx: &mut TestAppContext) {
     assert!(!texts.iter().any(|t| t == "delete"), "Default 无 delete 动作: {texts:?}");
 }
 
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn create_edit_delete_dispatch_through_host(cx: &mut TestAppContext) {
     let (handle, view, host) = open_panel(cx);
     *lock(&host.snapshot) = Some(snapshot_with(vec![custom(3, "Reviewer")]));
@@ -164,7 +164,7 @@ fn create_edit_delete_dispatch_through_host(cx: &mut TestAppContext) {
     let _ = (&handle, &host);
 }
 
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn form_exposes_eleven_tool_switches_and_trust(cx: &mut TestAppContext) {
     let (handle, view, host) = open_panel(cx);
     *lock(&host.snapshot) = Some(snapshot_with(vec![]));

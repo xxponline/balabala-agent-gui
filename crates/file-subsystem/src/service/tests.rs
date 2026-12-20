@@ -1,4 +1,4 @@
-//! task 1.3 测试：Open 三态回执、句柄取消、同路径去重（app_core::kameo actor 面）。
+//! task 1.3 测试：Open 三态回执、句柄取消、同路径去重（kameo actor 面）。
 //!
 //! - 快路：小文件 → `Ready{content, handle}`；缺失 → `Failed{reason}`
 //! - 慢路（ZERO 缝强制）：`Pending{handle}` → 推送 `ReadComplete`

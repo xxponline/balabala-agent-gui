@@ -62,7 +62,7 @@ impl Message<ProbeMsg> for Probe {
     }
 }
 
-/// 起探针（须在 app_core::tokio 上下文内；裸 prepare + 裸 spawn，与直起面同纪律）。
+/// 起探针（须在 tokio 上下文内；裸 prepare + 裸 spawn，与直起面同纪律）。
 pub(crate) fn spawn_probe() -> (ActorRef<Probe>, Receipts) {
     let got = receipts();
     let pair = mailbox::bounded::<Probe>(16);

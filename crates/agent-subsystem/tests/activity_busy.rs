@@ -63,7 +63,7 @@ fn ensure_fake_rpc_pi() -> PathBuf {
     }
 }
 
-/// 独立 cwd（夹具会往 cwd 写 `pi-cmds.log` / `pwd.txt`，各测试互不串）。
+/// 独立 cwd（夹具会往 cwd 写 `pi-cmds.app_core::log` / `pwd.txt`，各测试互不串）。
 fn temp_cwd(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "activity-busy-{tag}-{}-{}",

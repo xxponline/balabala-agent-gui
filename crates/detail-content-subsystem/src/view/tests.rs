@@ -48,7 +48,7 @@ impl Drop for TempFile {
 }
 
 /// 真域（file-subsystem 真 actor；测试静态 runtime —— GUI 主线程不在
-/// app_core::tokio 上下文，asset `vm_runtime` 同款惰性自持）。
+/// tokio 上下文，asset `vm_runtime` 同款惰性自持）。
 fn test_detail() -> DetailDomain {
     static RT: OnceLock<app_core::tokio::runtime::Runtime> = OnceLock::new();
     let rt = RT.get_or_init(|| {
@@ -85,7 +85,7 @@ fn chain_rt() -> &'static app_core::tokio::runtime::Runtime {
 
 /// 真域 + 已绑书信服务 + 三链（A(PhaseDone) → B(PhaseDone) → C(new)）。
 /// 返回 `TempWorkspace` 由调用方保活（服务句柄与库目录随它）；同步测试
-/// 经 `block_on` 建链（测试线程不在 app_core::tokio 内）。
+/// 经 `block_on` 建链（测试线程不在 tokio 内）。
 fn test_detail_chain() -> (DetailDomain, TempWorkspace, ChainIds) {
     test_detail_chain_with_port(crate::vm::inert_answer_port())
 }

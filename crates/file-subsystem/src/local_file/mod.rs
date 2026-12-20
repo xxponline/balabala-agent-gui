@@ -135,7 +135,7 @@ impl WorkerHandle {
     }
 }
 
-/// 起 work 线程（裸 `std::thread`，无 supervision —— app_core::kameo 模板纪律：
+/// 起 work 线程（裸 `std::thread`，无 supervision —— kameo 模板纪律：
 /// crash 只上报）。`actor_ref` 供进度/完成/变更回投。
 pub(crate) fn spawn_worker(actor_ref: ActorRef<crate::service::FileService>) -> WorkerHandle {
     let (tx, rx) = std::sync::mpsc::channel::<WorkerCmd>();

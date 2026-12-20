@@ -6,7 +6,7 @@
 //! 时只需一份共享实例（bin 创建 → 会话工厂登记 sink、MissiveVM 读取注入）。
 
 use pi_shell_rs::rpc::{CommandSender, ResponsePolicy};
-use serde_json::Value;
+use app_core::serde_json::Value;
 use std::time::Duration;
 
 pub use app_core::contract::answers::{AnswerOutbox, FeedbackSink};

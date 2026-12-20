@@ -691,7 +691,7 @@ impl Message<MissiveMsg> for MissiveVM {
     }
 }
 
-// ---------------- handle（GUI 侧唯一入口；零 app_core::kameo 类型外泄） ----------------
+// ---------------- handle（GUI 侧唯一入口；零 kameo 类型外泄） ----------------
 
 /// 物理宿主：惰性自持的 1-worker runtime（asset 同款先例）。
 fn vm_runtime() -> &'static app_core::tokio::runtime::Runtime {

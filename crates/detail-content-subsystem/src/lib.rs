@@ -2,7 +2,7 @@
 //! design D9/D11）：**内容数据主权**的持有者 —— 内容长期住 VM，
 //! IO/监听归 `file-subsystem`，view 只渲染。
 //!
-//! 模块划分（asset-app_core::kameo 三块模板的两 crate 变体）：
+//! 模块划分（asset-kameo 三块模板的两 crate 变体）：
 //! - [`vm`] — `DetailContentVM` 域 actor（entry 状态机、认领门、快照
 //!   发布）与 `DetailDomain` handle（GUI 唯一入口）、[`vm::TabOpener`]
 //!   开签口（实现在 `src/shell`）与 [`vm::claim_file`] 认领分派

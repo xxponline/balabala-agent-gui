@@ -1,4 +1,4 @@
-//! `LuaIndexService` — Lua 索引域的 **app_core::kameo actor**（change
+//! `LuaIndexService` — Lua 索引域的 **kameo actor**（change
 //! clean-batch-actor-migration design D2 **分块自投**定型；状态机自旧
 //! worker 线程版**原样搬壳**，模板对齐 `asset-subsystem::service`）。
 //!
@@ -539,7 +539,7 @@ impl LuaIndexService {
 
 #[cfg(test)]
 impl LuaIndexService {
-    /// 裸起一个已接线自身引用的服务 actor（需 ambient app_core::tokio 上下文）。
+    /// 裸起一个已接线自身引用的服务 actor（需 ambient tokio 上下文）。
     #[allow(dead_code)]
     pub(crate) fn spawn_bridged() -> ActorRef<Self> {
         let pair = mailbox::bounded::<LuaIndexService>(SERVICE_MAILBOX_BOUND);
@@ -607,7 +607,7 @@ pub fn spawn_service(
 mod tests;
 #[cfg(test)]
 mod actor_tests;
-/// `LuaServicePort` 适配器（core 端口 trait ← app_core::kameo actor 句柄）。
+/// `LuaServicePort` 适配器（core 端口 trait ← kameo actor 句柄）。
 #[derive(Clone)]
 pub struct LuaServiceAdapter(pub ActorRef<LuaIndexService>);
 

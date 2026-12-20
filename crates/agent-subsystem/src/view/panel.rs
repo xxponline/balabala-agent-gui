@@ -5,10 +5,10 @@
 
 use std::sync::Arc;
 
-use gpui_kit::base::TestTextExt;
-use gpui_kit::component::ActiveTheme;
-use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
-use gpui_kit::{
+use gpui::gpui_kit::base::TestTextExt;
+use gpui::gpui_kit::component::ActiveTheme;
+use gpui::gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
+use gpui::gpui_kit::{
     App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
     StatefulInteractiveElement, Styled, Window, div,
 };
@@ -46,12 +46,12 @@ pub struct AgentTemplatesView {
     form: Option<FormState>,
     /// 下一次渲染要灌进输入的文本（切表单/开始编辑时设置）。
     pending_load: Option<(String, String)>,
-    _task: gpui_kit::Task<()>,
+    _task: gpui::gpui_kit::Task<()>,
 }
 
 impl AgentTemplatesView {
     pub fn new(cx: &mut Context<Self>, host: Arc<dyn AgentTemplatesHost>) -> Self {
-        let task = cx.spawn(async move |this, cx: &mut gpui_kit::AsyncApp| {
+        let task = cx.spawn(async move |this, cx: &mut gpui::gpui_kit::AsyncApp| {
             loop {
                 cx.background_executor()
                     .timer(std::time::Duration::from_secs(1))
@@ -247,7 +247,7 @@ fn tool_on(tools: &ToolSwitches, name: &str) -> bool {
     }
 }
 
-fn text_row(text: String) -> gpui_kit::AnyElement {
+fn text_row(text: String) -> gpui::gpui_kit::AnyElement {
     div()
         .child(text.clone())
         .test_text(text)
@@ -257,9 +257,9 @@ fn text_row(text: String) -> gpui_kit::AnyElement {
 fn button(
     id: String,
     label: &'static str,
-    on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static,
-    border: gpui_kit::Hsla,
-) -> gpui_kit::AnyElement {
+    on_click: impl Fn(&gpui::gpui_kit::ClickEvent, &mut Window, &mut App) + 'static,
+    border: gpui::gpui_kit::Hsla,
+) -> gpui::gpui_kit::AnyElement {
     div()
         .id(id)
         .cursor_pointer()
@@ -338,7 +338,7 @@ impl Render for AgentTemplatesView {
             root = root.child(kinds);
             root = root.child(text_row("system prompt".to_string()));
             root = root
-                .child(div().h(gpui_kit::px(80.)).child(Textarea::new(&prompt_input).w_full()));
+                .child(div().h(gpui::gpui_kit::px(80.)).child(Textarea::new(&prompt_input).w_full()));
             root = root.child(text_row("tools".to_string()));
             let mut tools_row = div().flex().flex_wrap().gap_1();
             for (name, _label) in TOOL_LABELS {

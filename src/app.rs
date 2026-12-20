@@ -1031,7 +1031,7 @@ impl TerminalApp {
         match crate::host::theme_preference::save_at(mode, &self.theme_preference_path) {
             Ok(()) => self.domains.with_theme_pref_mut(Some(cx), |vm| vm.note_save_err(None)),
             Err(e) => {
-                log::warn!("theme preference save failed: {e}"); // 便利数据: 不红条
+                app_core::log::warn!("theme preference save failed: {e}"); // 便利数据: 不红条
                 self.domains
                     .with_theme_pref_mut(Some(cx), |vm| vm.note_save_err(Some(e)));
             }
@@ -1129,7 +1129,7 @@ impl TerminalApp {
         let mut entries = History::load_at(&self.history_path).recent;
         push_mru(&mut entries, path.clone());
         if let Err(e) = History::save_recent_at(&self.history_path, &entries) {
-            log::warn!("workspace history save failed: {e}");
+            app_core::log::warn!("workspace history save failed: {e}");
         }
         // 资产注册经装配单点 (handoff 交树); 书信随工作区绑定。
         self.sync_asset_registration(cx);
@@ -1942,7 +1942,7 @@ impl TerminalApp {
                 // 重命名请求 → sessions 域转 agent-subsystem `BeginRename`
                 // （弹框与回执全在服务侧，app 只发一次 tell）。
                 if !self.domains.sessions.rename_prompt(id) {
-                    log::warn!("重命名发起失败: sessions 域信箱不可达");
+                    app_core::log::warn!("重命名发起失败: sessions 域信箱不可达");
                 }
             }
         }

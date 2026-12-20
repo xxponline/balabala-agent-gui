@@ -51,7 +51,7 @@ pub fn seed(history_path: &Path, legacy_path: &Path) {
     if crate::launcher::store::seed_legacy(&mut history, legacy_path)
         && let Err(e) = history.save_at(history_path)
     {
-        log::warn!("workspace history save failed: {e}");
+        app_core::log::warn!("workspace history save failed: {e}");
     }
 }
 

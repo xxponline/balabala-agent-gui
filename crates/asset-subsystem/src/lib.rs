@@ -15,7 +15,7 @@
 //! AssetOverview ◀── 读镜像 ── vm/mod.rs (Domains)
 //! ```
 //!
-//! 模块划分（change asset-app_core::kameo-actor-pilot 定型模板：**一个域 = 三块**）：
+//! 模块划分（change asset-kameo-actor-pilot 定型模板：**一个域 = 三块**）：
 //! - [`contract`] — 线合同（共享词汇, 不属于任何一块）：`AssetContract`、
 //!   注册 DTO、`TreeSnapshot`/`TreeChanged`、typed 消息与 `VmHandle` 推口
 //! - [`service`] — 与 service 相关：`AssetService` actor（注册集、三态
@@ -56,7 +56,7 @@ pub mod contract;
 /// **service 块**：资产域服务 actor（状态机 + 工厂/生命周期适配壳）与其
 /// 专属的枚举/过滤引擎、测试组。
 pub mod service;
-/// **vm 块**（change asset-app_core::kameo-actor-pilot 模板）：域 view-model actor —
+/// **vm 块**（change asset-kameo-actor-pilot 模板）：域 view-model actor —
 /// 版本化快照发布 / 命令出口 / 效果消息 / 薄观测计数；`AssetDomain` 是
 /// GUI 侧唯一入口。依赖方向 vm → service + contract（service 不认识 vm）。
 pub mod vm;

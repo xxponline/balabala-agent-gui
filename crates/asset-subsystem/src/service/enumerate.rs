@@ -17,7 +17,7 @@
 //! - 服务侧（`AssetService`）→ `ServiceCtx::messaging::spawn_task`
 //!
 //! 契约只声明"产出子树"，executor 由调用方注入 — 服务因此不必认识
-//! GPUI 执行器，GUI 也不必认识 app_core::tokio。
+//! GPUI 执行器，GUI 也不必认识 tokio。
 
 use std::path::Path;
 
@@ -333,7 +333,7 @@ mod tests {
             "/tmp",
             vec![
                 Arc::new(DotFilter),
-                Arc::new(GitIgnoreFilter::compile(&owned(&["*.app_core::log"]))),
+                Arc::new(GitIgnoreFilter::compile(&owned(&["*.log"]))),
             ],
         );
         assert_eq!(e.filters.len(), 2, "注入列表原样保存");
@@ -342,7 +342,7 @@ mod tests {
             "dot filter 在列"
         );
         assert!(
-            e.filters.iter().any(|f| f.is_ignored("a.app_core::log", false)),
+            e.filters.iter().any(|f| f.is_ignored("a.log", false)),
             "规则 filter 在列"
         );
     }
@@ -631,10 +631,10 @@ mod tests {
     #[test]
     fn unexcluded_dir_with_all_children_filtered_stays() {
         let root = temp_root("empty-dir");
-        touch(&root.join("logs/a.app_core::log"));
+        touch(&root.join("logs/a.log"));
         touch(&root.join("other/x.rs"));
 
-        let filters = ignore_filters(&["*.app_core::log"]);
+        let filters = ignore_filters(&["*.log"]);
         let tree = scan_root(&root, &filters).expect("可读");
         let logs = find(&tree.children, "logs").expect("logs 目录行保留");
         assert!(logs.children.is_empty(), "子文件全被过滤 → 空行仍显示");
@@ -760,7 +760,7 @@ mod tests {
         let filters = provision_filters(&prov_reg(root.clone(), true));
         assert!(filters.iter().any(|f| f.is_ignored(".env", false)));
         assert!(
-            !filters.iter().any(|f| f.is_ignored("notes.app_core::log", false)),
+            !filters.iter().any(|f| f.is_ignored("notes.log", false)),
             "无 .gitignore → 无 gitignore 规则命中 (仅默认 Dot)"
         );
         let _ = std::fs::remove_dir_all(&root);

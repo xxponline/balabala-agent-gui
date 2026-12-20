@@ -22,7 +22,7 @@ pub fn solutions_path(workspace_dir: &Path) -> PathBuf {
 /// design D4 校验梯子的前两级在本函数内完成）。
 ///
 /// 两级解析（design D8）：先结构（必须是对象数组）后变体——未知
-/// `type` 单列 [`LoadError::UnknownType`]，其余 app_core::serde 失败归
+/// `type` 单列 [`LoadError::UnknownType`]，其余 serde 失败归
 /// [`LoadError::Parse`]。legacy 形态由 [`RawSimple`] 吸收（design D1）：
 /// 单值 `path` → `paths: [path]`、缺 `name` → 首 path 末段、缺 flag →
 /// true（spec: legacy item without flags）。唯一性校验在
@@ -38,7 +38,7 @@ pub fn parse_items(text: &str) -> Result<Vec<SolutionItem>, LoadError> {
 }
 
 /// 文件层 raw DTO（design D1）：**只在解析步存在** —— legacy 单值 `path`
-/// 与缺 `name` 在此吸收, 内部一律新形态。不用 app_core::serde `untagged` 枚举：
+/// 与缺 `name` 在此吸收, 内部一律新形态。不用 serde `untagged` 枚举：
 /// 两个形态会静默漂移, 且 untagged 错误两个形态都点不到名（D1 反例）。
 #[derive(app_core::serde::Deserialize)]
 #[serde(crate = "app_core::serde")]

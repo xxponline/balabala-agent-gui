@@ -270,7 +270,7 @@ fn open_main_window(cx: &mut App, path: PathBuf) {
             let mut app = match TerminalApp::new(window, cx, Some(path)) {
                 Ok(app) => app,
                 Err(e) => {
-                    log::warn!("failed to load workspaces: {e}");
+                    app_core::log::warn!("failed to load workspaces: {e}");
                     crate::host::dialogs::fatal_and_exit("Failed to load workspaces", &e);
                     // 生产: 门控内 process::exit(1) 不返回; 此行仅为
                     // 测试构建的类型兑底 (该 arm 仅 main 路径可达)。

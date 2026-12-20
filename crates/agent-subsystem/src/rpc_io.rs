@@ -90,7 +90,7 @@ fn launch_tail(recipe: &LaunchRecipe) -> Result<(Vec<String>, Option<StagedPromp
     let mut staged = None;
     match pi_shell_rs::rpc::trust::launch_args() {
         Ok(args) => tail.extend(args),
-        Err(e) => log::warn!("信任报告扩展注入失败（本次信任状态为未知）: {e}"),
+        Err(e) => app_core::log::warn!("信任报告扩展注入失败（本次信任状态为未知）: {e}"),
     }
     let names = recipe.tools.allowlist();
     if names.is_empty() {
@@ -269,7 +269,7 @@ impl SessionIo for RpcSessionIo {
             .expect("rpc session lock")
             .command_sender();
         let reply = sender.send_command(
-            serde_json::json!({"type": "get_state"}),
+            app_core::serde_json::json!({"type": "get_state"}),
             IDLE_TIMEOUT,
             ResponsePolicy::RequireSuccess,
         );
@@ -303,7 +303,7 @@ impl SessionIo for RpcSessionIo {
 /// `Ok` 按 `!isStreaming && !isCompacting` 推导；`Err`（超时 / transport 断 /
 /// 失败回执）与字段缺失、非 bool 一律 `None` —— 调用方据此保守弹框，
 /// 绝不静默中断在跑的轮次，也不在读路径上 panic。
-fn idle_from_reply(reply: Result<serde_json::Value, ClientError>) -> Option<bool> {
+fn idle_from_reply(reply: Result<app_core::serde_json::Value, ClientError>) -> Option<bool> {
     let state = reply.ok()?;
     let streaming = state.get("isStreaming")?.as_bool()?;
     let compacting = state.get("isCompacting")?.as_bool()?;
@@ -313,9 +313,9 @@ fn idle_from_reply(reply: Result<serde_json::Value, ClientError>) -> Option<bool
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use app_core::serde_json::json;
 
-    fn ok(streaming: bool, compacting: bool) -> Result<serde_json::Value, ClientError> {
+    fn ok(streaming: bool, compacting: bool) -> Result<app_core::serde_json::Value, ClientError> {
         Ok(json!({"isStreaming": streaming, "isCompacting": compacting}))
     }
 

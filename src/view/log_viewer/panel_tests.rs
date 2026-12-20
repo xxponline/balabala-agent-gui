@@ -249,18 +249,18 @@ fn record_level_control_updates_authoritative_filter(cx: &mut TestAppContext) {
         })
         .expect("查看器在场");
 
-    cx.update(|cx| panel.update(cx, |p, cx| p.set_record_level(log::LevelFilter::Debug, cx)));
+    cx.update(|cx| panel.update(cx, |p, cx| p.set_record_level(app_core::log::LevelFilter::Debug, cx)));
     assert_eq!(
         logging::level_filter(),
-        Some(log::LevelFilter::Debug),
+        Some(app_core::log::LevelFilter::Debug),
         "权威过滤已调 (LevelFilter Display = 大写名)"
     );
 
-    cx.update(|cx| panel.update(cx, |p, cx| p.set_record_level(log::LevelFilter::Error, cx)));
-    assert_eq!(logging::level_filter(), Some(log::LevelFilter::Error));
+    cx.update(|cx| panel.update(cx, |p, cx| p.set_record_level(app_core::log::LevelFilter::Error, cx)));
+    assert_eq!(logging::level_filter(), Some(app_core::log::LevelFilter::Error));
 
     // 全局漏斗是进程级 OnceLock：还原宽松级，避免污染后续测试的记录抓取。
-    logging::set_level_filter(log::LevelFilter::Trace);
+    logging::set_level_filter(app_core::log::LevelFilter::Trace);
 }
 
 // ---------- 过滤条渲染 + 记录行 ----------
@@ -277,9 +277,9 @@ fn render_shows_filter_bar_and_records(cx: &mut TestAppContext) {
         console: false,
     });
     // 全局漏斗可能被同进程其它测试调过级：显式放开再打探针。
-    logging::set_level_filter(log::LevelFilter::Trace);
+    logging::set_level_filter(app_core::log::LevelFilter::Trace);
     // 开签前打一条 → 构造时 since(0) 快照收录
-    log::info!(target: "log_viewer", "viewer render probe 4.2");
+    app_core::log::info!(target: "log_viewer", "viewer render probe 4.2");
 
     open_viewer_in(cx, handle, &app);
     let texts = render_texts(handle, cx);
@@ -309,7 +309,7 @@ fn live_tail_appends_new_records(cx: &mut TestAppContext) {
     open_viewer_in(cx, handle, &app);
 
     // 开签后新记录 → tick (轮询一拍的手动缝; 500ms 任务同路) → 渲染出现
-    log::info!(target: "log_viewer", "live tail probe arrives");
+    app_core::log::info!(target: "log_viewer", "live tail probe arrives");
     let panel = cx
         .update(|cx| {
             app.read(cx).tab_entity::<crate::view::log_viewer::LogViewerPanel>(

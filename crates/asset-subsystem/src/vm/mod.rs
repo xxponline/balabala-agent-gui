@@ -1,4 +1,4 @@
-//! asset 域（右槽资产树）：**域 actor** —— change asset-app_core::kameo-actor-pilot
+//! asset 域（右槽资产树）：**域 actor** —— change asset-kameo-actor-pilot
 //! 的模板落点（design D5/D6）。
 //!
 //! 旧实体壳（`Entity<AssetVM>` + `on_event` 镜像）整对退役。新形态三态出口:
@@ -240,7 +240,7 @@ impl AssetVM {
             self.schedule_retry();
             return;
         };
-        // app_core::kameo 0.22: `Reply = Result<T, E>` 被扁平化为
+        // kameo 0.22: `Reply = Result<T, E>` 被扁平化为
         // `Result<T, SendError<M, E>>` —— HandlerError = 服务结构化错误,
         // 其余 Err = 投递/存活面失败 (fail-fast, 点名回显)。
         match app_core::tokio::time::timeout(self.shared.ask_timeout(), svc.ask(reg.clone())).await {
@@ -432,10 +432,10 @@ fn mods_eq(
         })
 }
 
-// ---------------- handle（GUI 侧唯一入口；零 app_core::kameo 类型外泄） ----------------
+// ---------------- handle（GUI 侧唯一入口；零 kameo 类型外泄） ----------------
 
-/// 物理宿主：惰性自持的 1-worker runtime（`spawn_sink` 同款先例——app_core::kameo
-/// `spawn` 需 app_core::tokio 上下文, 而主线程不在任何 runtime 内）。
+/// 物理宿主：惰性自持的 1-worker runtime（`spawn_sink` 同款先例——kameo
+/// `spawn` 需 tokio 上下文, 而主线程不在任何 runtime 内）。
 fn vm_runtime() -> &'static app_core::tokio::runtime::Runtime {
     static RT: OnceLock<app_core::tokio::runtime::Runtime> = OnceLock::new();
     RT.get_or_init(|| {
@@ -813,7 +813,7 @@ mod tests {
         // register/refresh; register 在途会阻塞 handler, 正合 fail-fast 场景。
         // 0 ask_timeout 不阻塞太久; 用大 ask_timeout + 停服让在途悬挂。
         *dom.shared.ask_timeout.lock().unwrap() = Some(Duration::from_secs(60));
-        // 停掉服务 actor: ask 挂到超时? app_core::kameo ask 对已死 actor 立即失败…
+        // 停掉服务 actor: ask 挂到超时? kameo ask 对已死 actor 立即失败…
         // 改用纯灌法: 逐条 try_send 直到失败 (循环上限防挂)。
         let start = std::time::Instant::now();
         let mut accepted = 0;

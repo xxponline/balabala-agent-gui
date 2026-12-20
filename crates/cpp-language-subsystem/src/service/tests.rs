@@ -1,5 +1,5 @@
 //! 实例态契约（tasks 2.2/2.3/3.2/3.3；clean-batch 改 **真 actor 直驱**）：
-//! 假 clangd 桩（真实子进程）+ app_core::tokio runtime + 捕获型推口。fixture/桩以
+//! 假 clangd 桩（真实子进程）+ tokio runtime + 捕获型推口。fixture/桩以
 //! `cpp-` 前缀 pid 隔离。**spawn 类测试 `#[cfg(unix)]`**；解析/配置类跨平台
 //! （PATH 经 `path_override` 注入, 不碰进程环境）。
 // add-core-logging 3.3: 测试模块豁免 — smoke 输出是验收信息

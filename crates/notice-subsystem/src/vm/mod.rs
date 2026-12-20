@@ -156,7 +156,7 @@ impl NoticeVM {
         app_core::tokio::spawn(async move {
             app_core::tokio::time::sleep(timeout).await;
             // `try_send` + 有界重投，**不走 `send()`**：有界信箱上的自投会
-            // 触发 app_core::kameo 的自死锁告警（误报 —— 本任务不是 actor 执行流），
+            // 触发 kameo 的自死锁告警（误报 —— 本任务不是 actor 执行流），
             // 且禁止在 1-worker 运行时里同步等待。信箱瞬时满 → 短暂重投；
             // actor 已停 → 静默终止（不重试）。
             let mut retries = 0u32;

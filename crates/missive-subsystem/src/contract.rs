@@ -1,5 +1,5 @@
 //! `missive` 域契约（阶段 A：数据词汇已迁 `app_core::contract::missive`；
-//! 本模块保留 app_core::kameo 消息/推口适配与既有路径 re-export）。
+//! 本模块保留 kameo 消息/推口适配与既有路径 re-export）。
 
 use std::sync::Arc;
 
@@ -128,7 +128,7 @@ mod tests {
         );
     }
 
-    /// CreateReq 的体裁 wire 名 = `type`（app_core::serde rename），且旧调用方载荷
+    /// CreateReq 的体裁 wire 名 = `type`（serde rename），且旧调用方载荷
     /// （无 type / 会话对）仍可解析为缺省值。
     #[test]
     fn create_req_type_wire_name_and_legacy_common() {

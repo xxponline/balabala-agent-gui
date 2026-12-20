@@ -1,5 +1,5 @@
 //! `dialog` 域契约（阶段 A：词汇/端口 trait 已迁 `app_core::contract::dialog`；
-//! 本模块保留 app_core::kameo 内部消息载荷与既有路径 re-export）。
+//! 本模块保留 kameo 内部消息载荷与既有路径 re-export）。
 
 pub use app_core::contract::dialog::*;
 
@@ -9,7 +9,7 @@ use std::time::Duration;
 /// 回执口（命名 trait 端口的兼容别名：`Arc<dyn DialogReplySink>`）。
 pub type ReplyPort = Arc<dyn DialogReplySink>;
 
-/// 发起弹框（client → DialogVM，app_core::kameo 内部消息；tell）。
+/// 发起弹框（client → DialogVM，kameo 内部消息；tell）。
 pub struct Show {
     /// 分配好的弹框标识（client 分配，VM 只认）。
     pub id: DialogId,

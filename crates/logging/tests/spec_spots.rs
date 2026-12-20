@@ -5,7 +5,7 @@
 //!   默认值按 cfg：debug=Debug / release=Info —— release 跑同一测试即验
 //!   release 默认）；
 //! - kill -9 前记录已落盘（spec: A record is readable immediately /
-//!   written before the next log call returns —— 阻塞直写，崩溃尾巴不丢）。
+//!   written before the next app_core::log call returns —— 阻塞直写，崩溃尾巴不丢）。
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -36,13 +36,13 @@ fn rust_log_env_overrides_default_spec() {
         assert_eq!(resolved, expect, "RUST_LOG 覆盖 / cfg 默认回落");
         return;
     }
-    // change retire-router-vml: 默认档含 kameo 细化 (actor 的 INFO 级
+    // change retire-router-vml: 默认档含 app_core::kameo 细化 (actor 的 INFO 级
     // span chatter — lifecycle/handle_message — 滤至 warn+, debug/release
     // 两侧同语义)。
     let default_expect: &str = if cfg!(debug_assertions) {
-        "debug,kameo=warn"
+        "debug,app_core::kameo=warn"
     } else {
-        "info,kameo=warn"
+        "info,app_core::kameo=warn"
     };
 
     // 无 RUST_LOG → cfg 默认（debug=Debug / release=Info）
@@ -113,12 +113,12 @@ fn records_survive_sigkill() {
     let _ = child.kill(); // SIGKILL（unix）——硬崩
     let _ = child.wait();
 
-    // 读盘：200 条 kill_probe 全在（spec: written before the next log call
+    // 读盘：200 条 kill_probe 全在（spec: written before the next app_core::log call
     // returns；阻塞直写无缓冲尾巴）
     let lines: Vec<String> = std::fs::read_dir(&dir)
         .unwrap()
         .filter_map(|e| e.ok())
-        .filter(|e| e.path().extension().map_or(false, |x| x == "log"))
+        .filter(|e| e.path().extension().map_or(false, |x| x == "app_core::log"))
         .flat_map(|e| {
             std::fs::read_to_string(e.path())
                 .unwrap_or_default()
