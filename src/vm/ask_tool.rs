@@ -7,7 +7,7 @@
 //! `SessionInfo` 重建同一串再 `==`，分隔符内容不参与判定；只有展示
 //! （红条点名会话）才在最后一处分段取 `name`。
 //!
-//! 构造点本身在 `shared_vocab`（change `add-handoff-to-implement`
+//! 构造点本身在 `app_core::vocab`（change `add-handoff-to-implement`
 //! design D4：agent-subsystem 的 `QueryAgents` 同串），本模块 re-export。
 //!
 //! spec 锚（agent-ask）: dead-session 边界要求点名会话 —— 展示分段即此用。
@@ -26,9 +26,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 /// 复合身份词汇（change `add-handoff-to-implement` design D4：构造点升
-/// `shared_vocab` —— agent-subsystem 的 `QueryAgents` 必须产出与书信
+/// `app_core::vocab` —— agent-subsystem 的 `QueryAgents` 必须产出与书信
 /// `from.id` 同串的复合标识）。本路径继续可用，全仓既有 use 零改写。
-pub use shared_vocab::{ID_SEPARATOR, composite_id};
+pub use app_core::vocab::{ID_SEPARATOR, composite_id};
 
 /// 按复合身份找归属会话（**重建比较**，从不拆串判定）。
 ///

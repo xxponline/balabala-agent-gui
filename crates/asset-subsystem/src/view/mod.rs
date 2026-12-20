@@ -36,7 +36,7 @@ use std::sync::Arc;
 use crate::contract::{
     ACTION_COPY_PATH, ACTION_REVEAL, AssetKind, AssetNode, AssetState, TreeSnapshot,
 };
-use shared_vocab::ActionDesc;
+use app_core::vocab::ActionDesc;
 
 
 /// 面板 → GUI 宿主的**窄缝**（change asset-subsystem 5.1；形态对齐

@@ -8,7 +8,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use shared_vocab::ExecutedBy;
+use app_core::vocab::ExecutedBy;
 
 use crate::contract::{
     ACTION_OPEN, Actor, ActorType, ClaimReq, CompleteReq, CreateReq, DeleteReq, FinalizeReq,

@@ -267,19 +267,22 @@ impl HostAnswerPort {
     }
 }
 
-impl detail_content_subsystem::AnswerPort for HostAnswerPort {
+impl app_core::contract::answers::AnswerDeliveryPort for HostAnswerPort {
     fn submit(
         &self,
         id: i64,
         text: String,
-    ) -> tokio::sync::oneshot::Receiver<Result<(), String>> {
+    ) -> app_core::contract::PortFuture<Result<(), String>> {
         let (tx, rx) = tokio::sync::oneshot::channel();
         let port = self.clone();
         self.runtime.spawn(async move {
             let outcome = port.run(id, &text).await;
             let _ = tx.send(outcome);
         });
-        rx
+        Box::pin(async move {
+            rx.await
+                .unwrap_or_else(|_| Err("回答通道已关闭".to_string()))
+        })
     }
 }
 
@@ -288,7 +291,7 @@ mod tests {
     use super::*;
     use agent_subsystem::contract::{SessionId, SessionInfo, SessionView};
     use agent_subsystem::inject::FeedbackSink;
-    use detail_content_subsystem::AnswerPort as _; // submit 是 trait 方法
+    use app_core::contract::answers::AnswerDeliveryPort as _; // submit 是 trait 方法
     use std::collections::HashMap;
     use std::time::Duration;
     use missive_subsystem::contract::{Actor, CreateReq, OpCall, SetWorkspaceReq, Status};
@@ -747,8 +750,7 @@ mod tests {
 
         let outcome = port
             .submit(q, "答：用 A".to_string())
-            .await
-            .expect("回执通道在");
+            .await;
         assert_eq!(outcome, Ok(()), "{outcome:?}");
         assert!(recording.payloads().is_empty(), "死路不触通道");
 
@@ -787,8 +789,7 @@ mod tests {
 
         let outcome = port
             .submit(q, "答：用 A".to_string())
-            .await
-            .expect("回执通道在");
+            .await;
         assert_eq!(outcome, Ok(()), "{outcome:?}");
         assert_eq!(recording.payloads().len(), 1, "送达恰好一次");
         // 送达不留反馈 (让时给通知框若误投也来得及入队)
@@ -905,8 +906,7 @@ mod tests {
         );
         let outcome = port
             .submit(q, flat.clone())
-            .await
-            .expect("回执通道");
+            .await;
         assert_eq!(outcome, Ok(()), "{outcome:?}");
 
         // 3) 发布面收敛：Q+A 双 PhaseDone 进已完成侧、活跃侧回空

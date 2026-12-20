@@ -13,6 +13,8 @@
 //! 版本不符一律 [`load`] → `None`, 调用方回落默认值 — 永不阻断启动
 //! (spec: Unreadable service config resolves to defaults)。
 
+pub mod settings;
+
 use std::path::{Path, PathBuf};
 
 /// 配置文件格式版本。不认识的版本 → [`load`] 返回 `None`。

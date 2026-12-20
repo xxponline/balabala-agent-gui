@@ -790,7 +790,7 @@ mod tests {
     /// actions): 可菜单行声明两条 **View 执行** 的动作; Project 行恒空。
     #[test]
     fn menu_rows_declare_two_view_executed_actions() {
-        use shared_vocab::ExecutedBy;
+        use app_core::vocab::ExecutedBy;
 
         let root = prov_root("actions");
         std::fs::create_dir_all(root.join("sub")).unwrap();

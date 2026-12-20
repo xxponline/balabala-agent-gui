@@ -29,6 +29,7 @@ edition = "2024"
 identifier = "com.balabala.balabala-agent-gui"
 
 [dependencies]
+app_core = { package = "core", path = "crates/core" }
 gpui-kit = { version = "0.9.0", features = ["syntect"] }
 vt100 = "0.18.1"
 rfd = "0.15.0"
@@ -55,7 +56,6 @@ directories = "6.0.0"
 # retire-router-vml D2 —— 主 crate 经 `spawn_service` 直起、view-model
 # 角色直持 ActorRef 注入域 VM); kameo 另作 pi-shell-rs 数据面句柄穿过
 # (RpcActor ActorRef / CommandSender)。
-shared-vocab = { path = "crates/shared-vocab" }
 # change retire-router-vml 5.1: 原 view-model 门面层随总线整册退役 ——
 # 门面通道已由 3.3 直连六服务取代 (types 门面清零)。
 # change retire-router-vml D2 (直起面): 主 crate 直起六服务 ——
@@ -89,7 +89,6 @@ kameo = "0.22.2"
 # debug 视图与配置面板, 主 crate 只在 register_builtin/注册表接线)。
 # change cpp-language-subsystem design D11: workspace 每服务一文件的配置约定
 # (抽取自 src/settings/config_file.rs — 服务 crate 无法依赖 binary)。
-service-config = { path = "crates/service-config" }
 # change add-core-logging task 1.5: 核心日志组件, main 第一行 init (design D1)
 logging = { path = "crates/logging" }
 # task 3.1: 生产输出迁移的分级宏 facade (init 在 logging)

@@ -1284,7 +1284,7 @@ impl TerminalApp {
             workspace_subsystem::ActionInvoke {
                 node: None,
                 action_id: SOL_ACTION_CREATE.to_string(),
-                args: Some(shared_vocab::payload::Payload::new(SolCreateReq {
+                args: Some(app_core::vocab::payload::Payload::new(SolCreateReq {
                     name,
                     paths,
                     register_to_asset_manager: Some(register_to_asset_manager),
@@ -1372,7 +1372,7 @@ impl TerminalApp {
             workspace_subsystem::ActionInvoke {
                 node: Some(node),
                 action_id: SOL_ACTION_CONFIGURE.to_string(),
-                args: Some(shared_vocab::payload::Payload::new(SolConfigureReq {
+                args: Some(app_core::vocab::payload::Payload::new(SolConfigureReq {
                     register_to_asset_manager: Some(register_to_asset_manager),
                     git_enabled: Some(git_enabled),
                     paths: Some(paths),
@@ -5500,7 +5500,7 @@ pub(crate) mod tests {
                 workspace_subsystem::ActionInvoke {
                     node: None,
                     action_id: SOL_ACTION_CREATE.to_string(),
-                    args: Some(shared_vocab::payload::Payload::new(SolCreateReq {
+                    args: Some(app_core::vocab::payload::Payload::new(SolCreateReq {
                         name: path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
                         paths: vec![path],
                         register_to_asset_manager: None,
@@ -5559,7 +5559,7 @@ pub(crate) mod tests {
                 workspace_subsystem::ActionInvoke {
                     node: None,
                     action_id: SOL_ACTION_CREATE.to_string(),
-                    args: Some(shared_vocab::payload::Payload::new(SolCreateReq {
+                    args: Some(app_core::vocab::payload::Payload::new(SolCreateReq {
                         name: (target).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
                         paths: vec![target],
                         register_to_asset_manager: None,

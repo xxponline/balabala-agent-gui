@@ -19,7 +19,7 @@
 mod tests {
     use std::time::{Duration, Instant};
 
-    use shared_vocab::{SessionId, SessionInfo, SessionStatus, SessionView};
+    use app_core::vocab::{SessionId, SessionInfo, SessionStatus, SessionView};
 
     fn view(ids: &[u64]) -> SessionView {
         SessionView {

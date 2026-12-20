@@ -22,7 +22,7 @@ use gpui_kit::{
     App, AppContext, ClickEvent, Context, Entity, InteractiveElement, IntoElement, ParentElement,
     Render, StatefulInteractiveElement, Styled, Subscription, Task, TestSupportExt, Window, div,
 };
-use op_schema::FieldError;
+use app_core::schema::FieldError;
 
 use crate::contract::{MissiveSnapshot, OpResult};
 use crate::ops::{self, ParsedRequest};

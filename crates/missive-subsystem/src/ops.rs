@@ -7,7 +7,7 @@
 //! 校验是**形状级**的（spec: op-schema / Schema validation is shape-only）：
 //! 业务不变量（前驱状态、链条线性、删除前置）由服务在存储侧拒绝。
 
-use op_schema::{FieldError, OpSpec, validate};
+use app_core::schema::{FieldError, OpSpec, validate};
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::Value;

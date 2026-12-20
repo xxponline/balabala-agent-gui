@@ -413,7 +413,7 @@ async fn set_clangd_path_rejects_without_writing() {
     let empty_dir = temp_ws("reject-dir");
     let err = configure(&me, &ws, &empty_dir).await.expect_err("无产物拒绝");
     assert!(err.contains("does not contain a clangd executable"), "{err}");
-    assert!(!service_config::path(&ws, "clangd").exists(), "拒绝零写入");
+    assert!(!app_core::config::path(&ws, "clangd").exists(), "拒绝零写入");
     assert_eq!(state(&me).await.configured_dir, None, "拒绝不改状态");
 
     cleanup(&ws);
@@ -427,10 +427,10 @@ async fn set_clangd_path_accepts_and_persists_once() {
     let stub = stub_dir("accept");
 
     assert_eq!(configure(&me, &ws, &stub).await, Ok(()), "合法目录受理");
-    let file = service_config::path(&ws, "clangd");
+    let file = app_core::config::path(&ws, "clangd");
     assert!(file.exists(), "配置文件由服务写出");
     assert_eq!(
-        service_config::load::<String>(&file).as_deref(),
+        app_core::config::load::<String>(&file).as_deref(),
         Some(stub.to_str().unwrap()),
         "内容 = 提交目录"
     );
@@ -448,7 +448,7 @@ async fn set_clangd_path_accepts_and_persists_once() {
 async fn corrupt_config_resolves_to_defaults() {
     let me = spawn(Some(String::new())); // PATH 缝 = 空 → 解析必失败
     let ws = temp_ws("corrupt");
-    std::fs::write(service_config::path(&ws, "clangd"), "{oops").expect("写坏配置");
+    std::fs::write(app_core::config::path(&ws, "clangd"), "{oops").expect("写坏配置");
     let fx = write_fixture("corrupt", &[("x.cpp", "int x;\n")]);
     let err = inject(&me, vec![fx.clone()], Some(ws.clone())).await.expect_err("无 clangd 失败");
     assert!(err.contains("clangd not found"), "{err}");
@@ -468,7 +468,7 @@ async fn missing_config_starts_clean() {
     let fx = write_fixture("missing", &[("x.cpp", "int x;\n")]);
     assert!(inject(&me, vec![fx.clone()], Some(ws.clone())).await.is_err(), "无配置 + 无 PATH → 失败可见");
     assert_eq!(state(&me).await.configured_dir, None, "缺失配置 = 默认");
-    assert!(!service_config::path(&ws, "clangd").exists(), "注入不写配置文件");
+    assert!(!app_core::config::path(&ws, "clangd").exists(), "注入不写配置文件");
 
     cleanup(&fx);
     cleanup(&ws);
@@ -479,8 +479,8 @@ async fn missing_config_starts_clean() {
 async fn fallback_hint_visible_in_status() {
     let ws = temp_ws("hint");
     let stub = stub_dir("hint");
-    service_config::save(
-        &service_config::path(&ws, "clangd"),
+    app_core::config::save(
+        &app_core::config::path(&ws, "clangd"),
         &"/nonexistent/clangd-dir".to_string(),
     )
     .expect("写陈旧配置");

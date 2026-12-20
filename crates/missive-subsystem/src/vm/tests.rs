@@ -314,14 +314,14 @@ mod forward_orchestration {
             title: "交接：转发".into(),
             content: "# 任务\n正文".into(),
             missive_type: MissiveType::HandoffToImplement,
-            from_session: Some(shared_vocab::composite_id(
+            from_session: Some(app_core::vocab::composite_id(
                 std::path::Path::new("/proj"),
                 "proj/pi-1",
             )),
             to_session: None,
             from: Actor {
                 kind: ActorType::Agent,
-                id: shared_vocab::composite_id(
+                id: app_core::vocab::composite_id(
                     std::path::Path::new("/proj"),
                     "proj/pi-1",
                 ),
@@ -542,7 +542,7 @@ mod forward_orchestration {
     }
 
     fn composite_proj(name: &str) -> String {
-        shared_vocab::composite_id(std::path::Path::new("/proj"), name)
+        app_core::vocab::composite_id(std::path::Path::new("/proj"), name)
     }
 
     /// 无有效会话 → Info 级 notice 提示条（无反馈），missive 保持 new。

@@ -23,7 +23,7 @@
 //! 全量跟进, spec 层同步 (design D8)。
 //!
 //! 词汇单源（design D3）：行类型 = `crate::vm`，节点 id/徽标键/
-//! RepoState = `crate::contract`，会话身份 = `shared_vocab`。
+//! RepoState = `crate::contract`，会话身份 = `app_core::vocab`。
 
 mod tooltip;
 
@@ -56,7 +56,7 @@ use crate::contract::{
     project_node_id,
 };
 use crate::vm::{AgentRow, ProjectRow, SolutionRow, WsView, WorktreeRow};
-use shared_vocab::{SessionId, SessionLocation, SessionStatus};
+use app_core::vocab::{SessionId, SessionLocation, SessionStatus};
 
 pub use solution_config::SolutionConfigHost;
 pub use tooltip::TextTooltip;

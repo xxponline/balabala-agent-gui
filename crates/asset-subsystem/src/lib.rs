@@ -49,7 +49,7 @@
 //! 服务消息）。
 
 /// 判据中的执行归属枚举 —— 重新导出便于文档链接。
-pub use shared_vocab::ExecutedBy;
+pub use app_core::vocab::ExecutedBy;
 
 /// 共享词汇（三方唯一交集）：DTO、版本化载荷、typed 消息与回执、握手推口。
 pub mod contract;

@@ -23,7 +23,7 @@ use super::{
 };
 use crate::contract::{ACTION_AGENT_CREATE, SolutionItem, TreeSnapshot};
 use crate::vm::{AgentRow, ProjectRow, SolutionRow, WsView};
-use shared_vocab::{SessionId, SessionLocation, SessionStatus};
+use app_core::vocab::{SessionId, SessionLocation, SessionStatus};
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())

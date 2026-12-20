@@ -21,7 +21,8 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::vm::settings::AppSettings;
+use app_core::config::settings::AppSettings;
+pub use app_core::config::settings::validate_agent_path;
 
 /// 偏好文件格式版本（对齐 `History::version` 的纪律: 不认识 → 默认值）。
 pub const SETTINGS_VERSION: u32 = 1;
@@ -78,21 +79,6 @@ pub fn default_path() -> PathBuf {
         directories::ProjectDirs::from("com.balabala", "", "balabala-agent-gui")
             .map(|d| d.data_dir().join("settings.json"))
             .unwrap_or_else(|| PathBuf::from("settings.json"))
-    }
-}
-
-/// 保存前校验（spec `global-settings`: the value MUST name an existing
-/// file to be persisted）: 空串（trim 后）= 未配置语义不成立 → Err 点名；
-/// 非空必须指名**已存在且是文件**的路径。
-pub fn validate_agent_path(value: &str) -> Result<(), String> {
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
-        return Err("pi agent 路径不能为空（须指名已存在的文件）".to_string());
-    }
-    if Path::new(trimmed).is_file() {
-        Ok(())
-    } else {
-        Err(format!("pi agent 路径无效 (文件不存在): {trimmed}"))
     }
 }
 

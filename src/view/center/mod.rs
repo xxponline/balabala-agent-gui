@@ -10,7 +10,6 @@
 use gpui_kit::base::dock::{DockArea, PanelId};
 use gpui_kit::component::dock::DockPlacement;
 
-use asset_subsystem::contract::AssetKind;
 
 pub mod registry;
 pub mod surface;
@@ -18,15 +17,9 @@ pub mod surface;
 // ── task 3.9 (D11): 旧打开系统目录退役, 住户并入 `center/` ──
 // (OpenObject + active_center_panel_id 从旧 mod.rs 逐字搬; 测试整块
 //  迁 `tab_tests.rs`。)
-/// 待打开对象的中立封装——不含 gpui 类型，可跨插件边界
-/// （design D2; `kind` 由镜像视图 `find_kind` 给出 —— change asset-subsystem 4.4）。
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OpenObject {
-    /// 对象的绝对路径（去重 key = 其字符串形式）。
-    pub path: std::path::PathBuf,
-    /// 对象种类（Dir 在认领阶段被天然拒绝）。
-    pub kind: AssetKind,
-}
+pub use app_core::vocab::OpenObject;
+#[allow(unused_imports)]
+use asset_subsystem::contract::AssetKind;
 
 /// 当前中心槽 active tab 的面板 id（焦点交回目标, design D6-3）。
 ///

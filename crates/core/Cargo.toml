@@ -1,0 +1,16 @@
+[package]
+name = "core"
+version.workspace = true
+edition.workspace = true
+description = "跨域共享词汇、结构化操作层、配置约定、端口契约与装配骨架 — 子系统只依赖它（无 gpui / 无 kameo / 无 logging）"
+
+[dependencies]
+# 契约数据与校验：仅 serde 派生与 JSON 校验。
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+# 仅 runtime::Handle 类型（InitCtx::runtime() 分发共享 bin runtime）；
+# features 与 workspace 其余引用统一（TypeId 纪律）。
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"] }
+
+[lints]
+workspace = true

@@ -5,6 +5,7 @@ edition.workspace = true
 description = "详情内容子系统：文件/书信链内容主权 —— DetailContent 域 VM 与只读 viewer"
 
 [dependencies]
+app_core = { package = "core", path = "../core" }
 # change detail-content-file-subsystem design D9: 依赖单向 detail-content →
 # file-subsystem（contract 五动词 + FileService actor 句柄）。
 file-subsystem = { path = "../file-subsystem" }

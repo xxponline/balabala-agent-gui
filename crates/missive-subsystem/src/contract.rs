@@ -16,7 +16,7 @@
 //! 推口；绑定 = `SetWorkspaceReq` tell。六个**操作 id** 是结构化调用面
 //! 的下拉键（非总线 kind）。
 
-use shared_vocab::{ActionDesc, ExecutedBy};
+use app_core::vocab::{ActionDesc, ExecutedBy};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::fmt;

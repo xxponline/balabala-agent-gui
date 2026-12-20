@@ -685,11 +685,9 @@ impl RecordingPort {
 }
 
 impl AnswerPort for RecordingPort {
-    fn submit(&self, id: i64, text: String) -> oneshot::Receiver<Result<(), String>> {
+    fn submit(&self, id: i64, text: String) -> app_core::contract::PortFuture<Result<(), String>> {
         self.0.lock().expect("recording port").push((id, text));
-        let (tx, rx) = oneshot::channel();
-        let _ = tx.send(Ok(()));
-        rx
+        Box::pin(async { Ok(()) })
     }
 }
 

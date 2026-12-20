@@ -5,16 +5,15 @@ edition.workspace = true
 description = "会话子系统：进程内会话服务 actor + Sessions 域 VM + 会话句柄/注入/配对 (终端渲染在上游 gpui-kit)"
 
 [dependencies]
+app_core = { package = "core", path = "../core" }
 # design D7 依赖边: agent-subsystem 现行只依赖 shared-vocab 与 dialog-subsystem
 # (总线时代的 service-core / service-manager 已随 retire-router-vml 退役);
 # gpui-kit/vt100/crossterm 为 AgentTerminal 渲染层 (4.1 迁入) 预置,
 # pi-shell-rs 为会话所有权 (SessionIo 实现) —— 与 GUI 侧同版本同特性。
 # change workspace-kameo-migration D7: 会话投影/关闭动词七件迁中立命名空间
 # (workspace 域跨域消费), 本 crate 原路径 re-export 保既有 use 零改写。
-shared-vocab = { path = "../shared-vocab" }
 # change add-agent-templates D2: 模板落盘走 workspace 每服务一文件约定
 # (agent 为 .balabala.agent.json 的唯一写者)。
-service-config = { path = "../service-config" }
 # add-core-logging task 3.1: 生产输出迁移的分级宏 facade
 log = "0.4"
 gpui-kit = { version = "0.9.0", features = ["syntect"] }

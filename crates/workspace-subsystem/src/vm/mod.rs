@@ -25,7 +25,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwapOption;
-use shared_vocab::{SessionId, SessionStatus, SessionView};
+use app_core::vocab::{SessionId, SessionStatus, SessionView};
 use kameo::actor::{Actor, ActorId, ActorRef, Spawn};
 use kameo::error::Infallible;
 use kameo::mailbox;
@@ -1285,7 +1285,7 @@ mod tests {
 
     use super::*;
     use crate::contract::{ActionInvoke, GitOpFinished, ProjectDesc, RepoState, RepoStatus};
-    use shared_vocab::{SessionId, SessionInfo, SessionLocation, SessionStatus, SessionView};
+    use app_core::vocab::{SessionId, SessionInfo, SessionLocation, SessionStatus, SessionView};
 
     fn temp_ws(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("ws-vm-{name}-{}", std::process::id()));

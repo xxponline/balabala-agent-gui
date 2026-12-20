@@ -27,10 +27,10 @@ pub struct AgentContract;
 // 七件跨域共享词汇迁 `shared-vocab`（change workspace-kameo-migration
 // D7，ActionDesc 先例）：workspace 域 VM 双订阅/清场消费它们，共享类型
 // 不住单一服务。原路径 re-export，全仓既有 use 零改写。
-pub use shared_vocab::{SessionId, SessionInfo, SessionLocation, SessionStatus, SessionView};
+pub use app_core::vocab::{SessionId, SessionInfo, SessionLocation, SessionStatus, SessionView};
 // change add-agent-templates D1: 模板模型词汇经契约面再导出（与既有
 // `LaunchTrust` 同址直觉）。
-pub use crate::template::{AgentTemplate, LaunchRecipe, TemplateId, TemplateKind, ToolSwitches};
+pub use app_core::contract::agent::{AgentTemplate, LaunchRecipe, TemplateId, TemplateKind, ToolSwitches};
 
 // ---------- 控制（GUI → 服务，typed ask，D3） ----------
 //
@@ -284,6 +284,30 @@ impl std::fmt::Debug for AttachOk {
             .field("commander", &"<CommandSender>")
             .field("probe", &self.probe)
             .finish()
+    }
+}
+
+impl AttachOk {
+    /// 从 core 的 [`app_core::contract::agent::SessionAttach`]（不透明句柄）
+    /// 还原 typed 三件；类型不符 → `None`（视为不可 attach）。
+    pub fn from_session_attach(
+        att: app_core::contract::agent::SessionAttach,
+    ) -> Option<AttachOk> {
+        let rpc_actor = att
+            .rpc_actor
+            .downcast::<ActorRef<RpcActor>>()
+            .ok()
+            .map(|a| (*a).clone())?;
+        let commander = att
+            .commander
+            .downcast::<CommandSender>()
+            .ok()
+            .map(|c| (*c).clone())?;
+        Some(AttachOk {
+            rpc_actor,
+            commander,
+            probe: att.probe,
+        })
     }
 }
 
