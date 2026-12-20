@@ -3,8 +3,8 @@
 //! change workspace-view-crate-move 2.1 随 workspace-overview 面板自
 //! `src/ui/widgets` 迁入 —— 全仓唯一用户即本面板（design D4）。
 
-use gpui_kit::component::ActiveTheme;
-use gpui_kit::*;
+use gpui::gpui_kit::component::ActiveTheme;
+use gpui::gpui_kit::{Context, IntoElement, ParentElement, Render, Styled, Window, div};
 
 pub struct TextTooltip {
     pub text: String,

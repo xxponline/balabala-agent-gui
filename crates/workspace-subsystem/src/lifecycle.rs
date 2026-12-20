@@ -17,6 +17,7 @@
 //! 本模块只出判决数据。自 `src/project_model/files.rs` 与
 //! `src/launcher/model.rs` 平移，主 crate 经 re-export 缝零改调用。
 
+use app_core::serde;
 use std::path::{Path, PathBuf};
 
 // solutions 文件契约归 `loader`（解析内核同住）—— 此处转口导出，保持
@@ -34,7 +35,8 @@ pub fn marker_path(workspace_dir: &Path) -> PathBuf {
 
 /// marker 文件内容: 仅身份 (version) — 过滤规则源在项目根
 /// `.gitignore` (file-filter-prune D9), 不再进工作区配置。
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, app_core::serde::Serialize, app_core::serde::Deserialize)]
+#[serde(crate = "app_core::serde")]
 pub struct WorkspaceMarker {
     pub version: u32,
 }
@@ -74,7 +76,7 @@ pub fn marker_status(workspace_dir: &Path) -> MarkerStatus {
         Ok(c) => c,
         Err(e) => return MarkerStatus::Corrupt(format!("read {}: {e}", path.display())),
     };
-    match serde_json::from_str::<WorkspaceMarker>(&contents) {
+    match app_core::serde_json::from_str::<WorkspaceMarker>(&contents) {
         Ok(marker) if marker.version == MARKER_VERSION => MarkerStatus::Valid(marker),
         Ok(marker) => MarkerStatus::Corrupt(format!(
             "{}: unsupported version {} (expected {MARKER_VERSION})",
@@ -97,7 +99,7 @@ pub fn create_workspace_files(workspace_dir: &Path) -> Result<(), String> {
     std::fs::write(solutions_path(workspace_dir), "[]\n")
         .map_err(|e| format!("write {}: {e}", solutions_path(workspace_dir).display()))?;
     // 2. marker 收尾 = 工作区成立
-    let marker_json = serde_json::to_string_pretty(&WorkspaceMarker::new())
+    let marker_json = app_core::serde_json::to_string_pretty(&WorkspaceMarker::new())
         .map_err(|e| format!("serialize marker: {e}"))?;
     std::fs::write(marker_path(workspace_dir), marker_json)
         .map_err(|e| format!("write {}: {e}", marker_path(workspace_dir).display()))?;

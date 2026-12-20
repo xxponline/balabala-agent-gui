@@ -1,4 +1,4 @@
-//! workspace 域 view-model actor（change workspace-kameo-migration D1/D8；
+//! workspace 域 view-model actor（change workspace-app_core::kameo-migration D1/D8；
 //! asset 模板同款）。
 //!
 //! ## 三态出口（asset D5 模板）
@@ -26,188 +26,26 @@ use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwapOption;
 use app_core::vocab::{SessionId, SessionStatus, SessionView};
-use kameo::actor::{Actor, ActorId, ActorRef, Spawn};
-use kameo::error::Infallible;
-use kameo::mailbox;
-use kameo::message::{Context, Message};
+use app_core::kameo::actor::{Actor, ActorId, ActorRef, Spawn};
+use app_core::kameo::error::Infallible;
+use app_core::kameo::mailbox;
+use app_core::kameo::message::{Context, Message};
 
 use crate::contract::{
     ActionDesc, ActionInvoke, GitOpFinished, ProjectNode, RepoState, TreeChanged,
-    TreeSnapshot, badge_key, solution_node_id,
+    TreeSnapshot, WorkspaceEvents, badge_key, solution_node_id,
+};
+pub use app_core::contract::workspace::{
+    AgentRow, ProjectRow, SolutionRow, WorktreeRow, Workspace, WorkspaceCounters,
+    WorkspaceSnapshot, WsView,
 };
 use crate::service::WorkspaceService;
+use app_core::contract::workspace::project_row;
 
 // ---- 左槽行数据（change merge-workspace-domain 3.3：树 × 会话 × 折叠态 ×
 // 徽标的 join 归 VM，view 只读快照）----
 
 /// 当前打开的工作区：目录 + UI 折叠态。
-#[derive(Clone)]
-pub struct Workspace {
-    /// 工作区目录绝对路径（去重身份; 右树扫描根）。
-    pub path: PathBuf,
-    /// 折叠的 Project 行（易失, 不持久化）。
-    pub collapsed_projects: HashSet<PathBuf>,
-    /// 折叠的 Solution 行（易失, 不持久化）；键 = `solution://<name>`。
-    pub collapsed_solutions: HashSet<String>,
-}
-
-impl Workspace {
-    pub fn new(path: PathBuf) -> Self {
-        Self {
-            path,
-            collapsed_projects: HashSet::new(),
-            collapsed_solutions: HashSet::new(),
-        }
-    }
-}
-
-/// 当前工作区视图（None = 未打开 → 无行）。
-#[derive(Clone)]
-pub struct WsView {
-    /// solution 行 — 每个 solution 一个，其下挂自己的 project 行。
-    pub solutions: Vec<SolutionRow>,
-    /// 零 solution 时渲染 add-solution 动作（空态条件 = 零 solution）。
-    pub show_add_solution: bool,
-}
-
-/// 一个 Solution 行的渲染数据（拥有值）。
-#[derive(Clone)]
-pub struct SolutionRow {
-    /// `solution://<name>` — 命名空间化身份（change solution-multi-project
-    /// D2: 键 = solution 的 `name`, 不再是 path）。
-    pub id: String,
-    /// `name · simple` —— 身份名 + 类型标记（D8: 随身份走 `name`）。
-    pub label: String,
-    /// 成员路径列表（tooltip; 顺序 = `paths` 列表序）。
-    pub tooltip: String,
-    /// 是否折叠（折叠隐藏其下 project/agent 行）。
-    pub collapsed: bool,
-    /// 服务为该节点声明的动作（右键菜单源）。
-    pub actions: Vec<ActionDesc>,
-    /// 该 solution 下的 project 行。
-    pub projects: Vec<ProjectRow>,
-}
-
-/// 一个 project 行的渲染数据（拥有值）。
-#[derive(Clone)]
-pub struct ProjectRow {
-    /// project root 绝对路径（事件载荷 / 锚点 id）。
-    pub root: String,
-    /// 显示名（project name = root 末段）。
-    pub name: String,
-    /// 是否折叠（折叠隐藏 agent 行与 worktree 块）。
-    pub collapsed: bool,
-    /// 展开时渲染的 agent 行（collapsed 时为空）。
-    pub agents: Vec<AgentRow>,
-    /// 展开时渲染的 worktree 行（collapsed 时为空）。
-    pub worktrees: Vec<WorktreeRow>,
-    /// 服务为该节点声明的动作（右键菜单源）。
-    pub actions: Vec<ActionDesc>,
-    /// 仓库状态徽标：None = 未观测（灰）。
-    pub badge: Option<RepoState>,
-}
-
-/// 一个 worktree 行的渲染数据（拥有值）。
-#[derive(Clone)]
-pub struct WorktreeRow {
-    /// worktree 绝对路径（身份 / 锚点 id；worktree 行用裸路径）。
-    pub path: String,
-    /// 显示名：分支名（detached → 目录末段）。
-    pub name: String,
-    /// 服务为该节点声明的动作（右键菜单源, 恒含 delete + 会话启动两入口）。
-    pub actions: Vec<ActionDesc>,
-    /// 展开时渲染的 agent 行（worktree 会话按 root 归到本行；创建入口在
-    /// 本行右键菜单, change `agent-launch-trust-menu` 5.1）。
-    pub agents: Vec<AgentRow>,
-    /// 仓库状态徽标：None = 未观测（灰）。
-    pub badge: Option<RepoState>,
-}
-
-/// 一个 agent 行的渲染数据（拥有值）。
-#[derive(Clone)]
-pub struct AgentRow {
-    /// 稳定身份（服务分配 SessionId）。
-    pub id: SessionId,
-    /// 有效展示名（自定义显示名优先，否则自动名如 "foo/pi-1"；
-    /// change `add-agent-rename` D4/D5）。
-    pub name: String,
-    pub status: SessionStatus,
-    /// 活动位（change `activity-badge-and-quit-intent` design D1 两轴）：
-    /// `true` = 执行中（徽章黄）；`false` = 等待输入（绿）。`status` 为
-    /// `Exited` 时本值保留关闭前状态——徽章 MUST 先判 status（红优先）。
-    pub busy: bool,
-    /// 是否是当前 active（高亮 + 粗体）。
-    pub is_active: bool,
-}
-
-/// 按 root 把会话归成 agent 行（project 行与 worktree 行共用）。
-fn agent_rows_for(sessions: Option<&SessionView>, root: &Path) -> Vec<AgentRow> {
-    sessions
-        .map(|v| {
-            v.sessions
-                .iter()
-                .filter(|s| s.working_dir() == root)
-                .map(|s| AgentRow {
-                    id: s.id,
-                    name: s.label().to_string(),
-                    status: s.status,
-                    busy: s.busy,
-                    is_active: v.active == Some(s.id),
-                })
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default()
-}
-
-/// 组装一个 project 行（含其 agent/worktree 行; project 折叠时两者为空）。
-fn project_row(p: &ProjectNode, ws: &Workspace, sessions: Option<&SessionView>) -> ProjectRow {
-    let desc = &p.desc;
-    let collapsed = ws.collapsed_projects.contains(&desc.root);
-    let agents = if collapsed {
-        Vec::new()
-    } else {
-        agent_rows_for(sessions, &desc.root)
-    };
-    let worktrees = if collapsed {
-        Vec::new()
-    } else {
-        p.worktrees
-            .iter()
-            .map(|w| WorktreeRow {
-                path: w.path.to_string_lossy().into_owned(),
-                name: w.branch.clone().unwrap_or_else(|| {
-                    w.path
-                        .file_name()
-                        .map(|s| s.to_string_lossy().into_owned())
-                        .unwrap_or_default()
-                }),
-                actions: w.actions.to_vec(),
-                agents: agent_rows_for(sessions, &w.path),
-                badge: None, // 由快照 join 按徽标表回填
-            })
-            .collect::<Vec<_>>()
-    };
-    ProjectRow {
-        root: desc.root.to_string_lossy().into_owned(),
-        name: desc.name.clone(),
-        collapsed,
-        agents,
-        worktrees,
-        actions: p.actions.to_vec(),
-        badge: None, // 由快照 join 按徽标表回填
-    }
-}
-
-// ---- 会话前置门（判决本体）: path 摘除 / delete-worktree ----
-
-/// path 摘除会话前置门的**判决本体**（change solution-multi-project D6,
-/// 与 `worktree_gate` 同纪律）：被摘的 project root 下 —— 或该 project
-/// 已注册的任一 worktree 根下 —— 有**任意状态**的会话（含 `Exited`）→
-/// `Some((project 名, 占住它的会话名))` = 应拦下；否则 `None` = 放行。
-///
-/// **纯路径比较、零 IO** —— 比较键（canon root / worktree / session root）
-/// 由调用方在 invoke 边界算好作参数传入。树里找不到被摘的 root → 不拦
-/// （无从归属会话, 不静默扩范围）。
 pub fn removal_gate(
     removed: &[PathBuf],
     projects: &[(String, Vec<PathBuf>, PathBuf)],
@@ -251,134 +89,14 @@ pub fn worktree_gate(
 
 // ---- 效果消息（VM → 主线程 watcher）----
 
-/// 域侧需要界面做的动作（asset `VmEffect` 同款：actor 不持 gpui 句柄）。
-#[derive(Debug, Clone)]
-pub enum VmEffect {
-    /// 失败提示（(路由键, 文案)）→ notice 红条。
-    Notice(Option<String>, String),
-    /// 成功完成提示（(路由键, 文案)）→ notice 提示条 Info 级（change
-    /// `migrate-notice-to-notice-subsystem` D4.1：级别必须随效果走 ——
-    /// 变体名表达"发生了什么"，级别由 bin 泵唯一映射，不按文案前缀判）。
-    Completed(Option<String>, String),
-    /// 打开落地 → shell 执行 IO 副作用（MRU push / asset 注册 / 书信绑定 /
-    /// notify，D25：IO 在壳、事实作参数）。
-    OpenLanded(PathBuf),
-    /// 打开致命失败 → shell 在 update lease **外** `surface_fatal`（D8 旧
-    /// 纪律：阻塞弹框不得位于 update 内）。
-    Fatal(String),
-}
+/// 域侧需要界面做的动作（阶段 A 迁 `app_core::contract::workspace::Effect`；别名保路径）。
+pub use app_core::contract::workspace::Effect as VmEffect;
+
 
 // ---- 版本化快照（无锁读面）----
 
 /// 已发布快照：打开状态 + 树镜像 + 表单态的**唯一读面**（字段名与旧
 /// `WorkspaceVM` 逐字保形 —— 读点机械换载体，断言零改写）。
-#[derive(Default)]
-pub struct WorkspaceSnapshot {
-    /// 发布版本（wake 第一道门比对键; 未发布 = 0）。
-    pub version: u64,
-    /// 当前打开的工作区（None = 空态）。
-    pub workspace: Option<Workspace>,
-    /// 最近一次工作区打开失败（测试观测面; 正式构建 shell 收 Fatal 效果
-    /// 弹框 + 退出）。
-    pub open_failure: Option<String>,
-    /// 最近一次持久化失败的错误信息（workspace-overview 顶部红条）。
-    pub save_error: Option<String>,
-    /// 项目树镜像（服务 TreeChanged 推达 + 操作回执自带快照）。
-    pub tree_view: Option<TreeSnapshot>,
-    /// 测试注入覆盖（无头测试不经真实 open 的视图数据源; 生产恒 None，
-    /// join 优先读它 —— 抗踩语义与旧 `tree_view_override` 逐字一致）。
-    pub tree_view_override: Option<TreeSnapshot>,
-    /// 行徽标数据：最近一次 git 结果检视过的仓 path → state（键经
-    /// `badge_key` 归一）。
-    pub repo_status: HashMap<String, RepoState>,
-    /// 操作成功 action_id 队列（表单签自关消费 —— 路由按 id 不按文案）。
-    pub sol_successes: Vec<String>,
-    /// add-solution 表单的乐观态：在途位 + 行内错误。
-    pub sol_config_inflight: bool,
-    pub sol_config_error: Option<String>,
-    /// agent 会话投影镜像（T2 双订阅：transport 扇出的那份，raw 字段）。
-    pub sessions_view: Option<SessionView>,
-    /// 打开在途位（design D2 观测面: in-flight 标志 —— 旧
-    /// `is_open_inflight` 的快照化）。
-    pub open_inflight: bool,
-}
-
-impl WorkspaceSnapshot {
-    /// 左槽树快照：**树 × 会话 × 折叠态 × 徽标** 的 join 在本域完成 ——
-    /// view 只读本快照（P1: view 不拉数据）。None = 未打开工作区 → 无行。
-    pub fn ws_view(&self) -> Option<WsView> {
-        let ws = self.workspace.as_ref()?;
-        let sessions = self.sessions_view.as_ref();
-        // 抗踩: 注入覆盖优先 (生产恒 None → 恒走真实镜像)。
-        let tree = self.tree_view_override.as_ref().or(self.tree_view.as_ref());
-        let solutions = tree
-            .map(|t| {
-                t.hierarchy
-                    .iter()
-                    .map(|node| {
-                        let id = solution_node_id(node.item.name());
-                        let collapsed = ws.collapsed_solutions.contains(&id);
-                        // 折叠时 project 行也不入树 (与 project 折叠隐藏 agent 同构)
-                        let projects = if collapsed {
-                            Vec::new()
-                        } else {
-                            node.projects
-                                .iter()
-                                .map(|p| {
-                                    let mut row = project_row(p, ws, sessions);
-                                    // 行徽标回填: 读本域观测表, 快照刷新不丢
-                                    row.badge = self.repo_status.get(&badge_key(&row.root)).copied();
-                                    for wt in &mut row.worktrees {
-                                        wt.badge = self.repo_status.get(&badge_key(&wt.path)).copied();
-                                    }
-                                    row
-                                })
-                                .collect::<Vec<_>>()
-                        };
-                        SolutionRow {
-                            id,
-                            // D8: `name · simple` —— label 随身份走 name,
-                            // 不再从 path 末段推
-                            label: format!(
-                                "{} · {}",
-                                node.item.name(),
-                                node.item.type_name()
-                            ),
-                            tooltip: node
-                                .item
-                                .paths()
-                                .iter()
-                                .map(|p| p.display().to_string())
-                                .collect::<Vec<_>>()
-                                .join(", "),
-                            collapsed,
-                            actions: node.actions.to_vec(),
-                            projects,
-                        }
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        // 空态条件 = 零 solution (project-model delta)
-        let show_add_solution = solutions.is_empty();
-        Some(WsView {
-            solutions,
-            show_add_solution,
-        })
-    }
-}
-
-/// 观测计数（薄观测口，asset `AssetCounters` 同款）。
-#[derive(Debug, Default, Clone, Copy)]
-pub struct WorkspaceCounters {
-    /// 命令受理次数（open/op 等）。
-    pub op_sends: usize,
-    /// 投递失败数（信箱满 / actor 已停，fail-fast 留痕）。
-    pub failed_sends: usize,
-    /// ask 超时数（打开死线过线）。
-    pub ask_timeouts: usize,
-}
-
 /// 出口载体（快照/效果/计数；读者无锁）。
 #[derive(Default)]
 pub struct Shared {
@@ -396,7 +114,7 @@ impl Shared {
             .expect("workspace effects poisoned")
             .push(VmEffect::Notice(action, text.clone()));
         // 冒烟可复制: 同步落日志 (asset Shared::notice 同款)
-        log::info!("[notice] {text}");
+        app_core::log::info!("[notice] {text}");
     }
     /// 成功完成效果（D4.1 新增面；失败仍走 [`Self::notice`]）。
     fn completed(&self, action: Option<String>, text: String) {
@@ -404,7 +122,7 @@ impl Shared {
             .lock()
             .expect("workspace effects poisoned")
             .push(VmEffect::Completed(action, text.clone()));
-        log::info!("[notice] {text}");
+        app_core::log::info!("[notice] {text}");
     }
     fn counters(&self) -> WorkspaceCounters {
         WorkspaceCounters {
@@ -550,9 +268,9 @@ impl WorkspaceVM {
     fn ensure_service(&mut self) -> Option<ActorRef<WorkspaceService>> {
         let svc = self.svc.clone()?;
         if self.watched_for != Some(svc.id()) {
-            use crate::contract::{VmHandle, WatchReq};
+            use crate::contract::WatchReq;
             let req = WatchReq {
-                vm: VmHandle(Arc::new(self.me.clone())),
+                vm: Arc::new(VmEvents(self.me.clone())),
             };
             match svc.tell(req).try_send() {
                 Ok(()) => self.watched_for = Some(svc.id()),
@@ -621,11 +339,11 @@ impl WorkspaceVM {
 // ---------------- Actor + typed 消息 ----------------
 
 /// 自己的 runtime（asset `vm_runtime` 同款：VM actor 落在专用单 worker
-/// runtime 上，spawn 调用方无 tokio 上下文时 `enter` 兜底）。
-fn vm_runtime() -> &'static tokio::runtime::Runtime {
-    static RT: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
+/// runtime 上，spawn 调用方无 app_core::tokio 上下文时 `enter` 兜底）。
+fn vm_runtime() -> &'static app_core::tokio::runtime::Runtime {
+    static RT: std::sync::OnceLock<app_core::tokio::runtime::Runtime> = std::sync::OnceLock::new();
     RT.get_or_init(|| {
-        tokio::runtime::Builder::new_multi_thread()
+        app_core::tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()
             .thread_name("workspace-vm")
@@ -639,6 +357,17 @@ struct PendingOpen {
     generation: u64,
     path: PathBuf,
     deadline: Instant,
+}
+
+/// `WorkspaceEvents` 接收半边：服务推口（命名 trait）→ VM actor tell。
+pub(crate) struct VmEvents(pub(crate) ActorRef<WorkspaceVM>);
+impl WorkspaceEvents for VmEvents {
+    fn push_tree(&self, event: TreeChanged) {
+        let _ = self.0.tell(event).try_send();
+    }
+    fn push_git(&self, event: GitOpFinished) {
+        let _ = self.0.tell(event).try_send();
+    }
 }
 
 impl Actor for WorkspaceVM {
@@ -724,7 +453,7 @@ impl WorkspaceVM {
             .try_send();
         };
         let _guard = vm_runtime().enter();
-        tokio::spawn(fut);
+        app_core::tokio::spawn(fut);
     }
 
     /// `VmRetry`：pending 仍在（句柄一直缺位）→ 死线判：过线点名失败，
@@ -762,7 +491,7 @@ async fn open_ask(
     use crate::contract::Open;
     let deadline = Instant::now() + timeout;
     loop {
-        let (tx, rx) = tokio::sync::oneshot::channel();
+        let (tx, rx) = app_core::tokio::sync::oneshot::channel();
         match svc
             .tell(Open {
                 path: path.clone(),
@@ -772,7 +501,7 @@ async fn open_ask(
         {
             Ok(()) => {
                 let remain = deadline.saturating_duration_since(Instant::now());
-                match tokio::time::timeout(remain, rx).await {
+                match app_core::tokio::time::timeout(remain, rx).await {
                     Ok(Ok(Ok(snap))) => return Ok(snap),
                     Ok(Ok(Err(e))) => return Err(e.to_string()), // 服务结构化 reason
                     Ok(Err(_)) => return Err("solution 服务未响应".to_string()), // 回执被丢(服务停)
@@ -787,7 +516,7 @@ async fn open_ask(
                 if Instant::now() >= deadline {
                     return Err(msg);
                 }
-                tokio::time::sleep(SERVICE_RETRY_DELAY).await;
+                app_core::tokio::time::sleep(SERVICE_RETRY_DELAY).await;
             }
         }
     }
@@ -981,7 +710,7 @@ impl Message<VmOp> for WorkspaceVM {
         let action_id = msg.invoke.action_id.clone();
         let fut = async move {
             use crate::contract::OpCall;
-            let (tx, rx) = tokio::sync::oneshot::channel();
+            let (tx, rx) = app_core::tokio::sync::oneshot::channel();
             let sent = svc
                 .tell(OpCall {
                     invoke: msg.invoke,
@@ -992,7 +721,7 @@ impl Message<VmOp> for WorkspaceVM {
             let outcome = if !sent {
                 Err("route: target not available".to_string())
             } else {
-                match tokio::time::timeout(crate::service::OP_TIMEOUT, rx).await {
+                match app_core::tokio::time::timeout(crate::service::OP_TIMEOUT, rx).await {
                     Ok(Ok(Ok(_snap))) => Ok(()),
                     Ok(Ok(Err(e))) => Err(e.to_string()),
                     Ok(Err(_)) => Err("route: request timed out".to_string()),
@@ -1007,7 +736,7 @@ impl Message<VmOp> for WorkspaceVM {
             .try_send();
         };
         let _guard = vm_runtime().enter();
-        tokio::spawn(fut);
+        app_core::tokio::spawn(fut);
     }
 }
 
@@ -1232,7 +961,7 @@ impl WorkspaceDomain {
             Ok(()) => true,
             Err(_) => {
                 self.shared.c_failed.fetch_add(1, Ordering::Relaxed);
-                log::warn!("workspace vm ask failed; test seam dropped");
+                app_core::log::warn!("workspace vm ask failed; test seam dropped");
                 false
             }
         }
@@ -1270,7 +999,7 @@ impl WorkspaceDomain {
             Err(_) => {
                 // fail-fast 留痕（满即失败, 不背压等待; D4/D9）
                 self.shared.c_failed.fetch_add(1, Ordering::Relaxed);
-                log::warn!("workspace vm mailbox full/stopped; command dropped");
+                app_core::log::warn!("workspace vm mailbox full/stopped; command dropped");
                 false
             }
         }
@@ -1279,7 +1008,7 @@ impl WorkspaceDomain {
 
 #[cfg(test)]
 mod tests {
-    //! VM actor 用例（change workspace-kameo-migration D12 / task 3.1）：
+    //! VM actor 用例（change workspace-app_core::kameo-migration D12 / task 3.1）：
     //! "喂消息、断快照" 形态 —— join / 双订阅 / 门判决 / 台账断言 +
     //! 代际/死线/信箱钉（断言期望值零改写）。
 
@@ -1847,14 +1576,14 @@ mod tests {
             .store(Some(Arc::new(WorkspaceSnapshot::default())));
         // 门闩: 首条消息 park 住执行流, 制造真实积压
         let pair = mailbox::bounded::<WorkspaceVM>(1);
-        let prepared = kameo::actor::PreparedActor::new(pair);
+        let prepared = app_core::kameo::actor::PreparedActor::new(pair);
         let me = prepared.actor_ref().clone();
         let _join = prepared.spawn((None, shared.clone(), None));
         let dom = WorkspaceDomain {
             vm: me,
             shared: shared.clone(),
         };
-        // 逐条灌满 (信箱 1 深): 第一条 park 在 handler 前? kameo handler
+        // 逐条灌满 (信箱 1 深): 第一条 park 在 handler 前? app_core::kameo handler
         // 即刻消费 —— 用 VmOpen (spawn 任务不阻塞) 难积压; 改断言计数面:
         // 反复 send 直到失败, 失败必须同步返回且 failed_sends 留痕。
         let mut failed = false;
@@ -1872,4 +1601,20 @@ mod tests {
         // 恒真底线: 调用是同步返回的 (不挂起) —— 走到这里即证明。
         dom.vm.kill();
     }
+}
+
+impl app_core::contract::workspace::WorkspaceVm for WorkspaceDomain {
+    fn snapshot(&self) -> Arc<WorkspaceSnapshot> { WorkspaceDomain::snapshot(self) }
+    fn version(&self) -> u64 { WorkspaceDomain::version(self) }
+    fn take_effects(&self) -> Vec<app_core::contract::workspace::Effect> { WorkspaceDomain::take_effects(self) }
+    fn open(&self, path: PathBuf) -> bool { WorkspaceDomain::open(self, path) }
+    fn op(&self, invoke: ActionInvoke, label: String) -> bool { WorkspaceDomain::op(self, invoke, label) }
+    fn sessions(&self, view: SessionView) -> bool { WorkspaceDomain::sessions(self, view) }
+    fn collapse_solution(&self, id: String, on: bool) -> bool { WorkspaceDomain::collapse_solution(self, id, on) }
+    fn collapse_project(&self, root: PathBuf, on: bool) -> bool { WorkspaceDomain::collapse_project(self, root, on) }
+    fn form_start(&self) -> bool { WorkspaceDomain::form_start(self) }
+    fn form_fail(&self, text: String) -> bool { WorkspaceDomain::form_fail(self, text) }
+    fn form_ok(&self) -> bool { WorkspaceDomain::form_ok(self) }
+    fn form_clear_error(&self) -> bool { WorkspaceDomain::form_clear_error(self) }
+    fn consume_successes(&self, ids: &[String]) -> bool { WorkspaceDomain::consume_successes(self, ids) }
 }

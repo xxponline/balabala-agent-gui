@@ -124,7 +124,7 @@ pub async fn add_async(repo_root: &Path, parent: &Path, raw_name: &str) -> Resul
     let repo_root = repo_root.to_path_buf();
     let parent = parent.to_path_buf();
     let raw_name = raw_name.to_string();
-    tokio::task::spawn_blocking(move || add(&repo_root, &parent, &raw_name))
+    app_core::tokio::task::spawn_blocking(move || add(&repo_root, &parent, &raw_name))
         .await
         .map_err(|e| GitError::Spawn(format!("git task: {e}")))?
 }
@@ -132,7 +132,7 @@ pub async fn add_async(repo_root: &Path, parent: &Path, raw_name: &str) -> Resul
 /// 异步出口：`git worktree list` 的阻塞池版（见 [`add_async`]）。
 pub async fn list_async(repo_root: &Path) -> Result<Vec<WorktreeEntry>, GitError> {
     let repo_root = repo_root.to_path_buf();
-    tokio::task::spawn_blocking(move || list(&repo_root))
+    app_core::tokio::task::spawn_blocking(move || list(&repo_root))
         .await
         .map_err(|e| GitError::Spawn(format!("git task: {e}")))?
 }
@@ -141,7 +141,7 @@ pub async fn list_async(repo_root: &Path) -> Result<Vec<WorktreeEntry>, GitError
 pub async fn remove_async(repo_root: &Path, worktree_path: &Path) -> Result<(), GitError> {
     let repo_root = repo_root.to_path_buf();
     let worktree_path = worktree_path.to_path_buf();
-    tokio::task::spawn_blocking(move || remove(&repo_root, &worktree_path))
+    app_core::tokio::task::spawn_blocking(move || remove(&repo_root, &worktree_path))
         .await
         .map_err(|e| GitError::Spawn(format!("git task: {e}")))?
 }

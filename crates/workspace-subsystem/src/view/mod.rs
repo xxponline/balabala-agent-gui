@@ -43,11 +43,17 @@ pub(crate) async fn native_pick_folder() -> Option<PathBuf> {
 
 pub mod solution_config;
 
-use gpui_kit::base::TestTextExt;
-use gpui_kit::component::ActiveTheme;
-use gpui_kit::component::dock::{BasePanel, Panel, PanelEvent};
-use gpui_kit::component::menu::{ContextMenu, ContextMenuExt, PopupMenuItem};
-use gpui_kit::{InteractiveElement, *};
+use gpui::gpui_kit::{
+    AnyElement, AnyView, App, AppContext, Bounds, ClickEvent, Context, Div, Element, Entity,
+    EventEmitter, FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement, IntoElement,
+    ParentElement, Pixels, Render, SharedString, Stateful, StatefulInteractiveElement, Styled,
+    Subscription,
+    Window, anchored, deferred, div, point, px, size,
+};
+use gpui::gpui_kit::base::{TestSupportExt, TestTextExt};
+use gpui::gpui_kit::component::ActiveTheme;
+use gpui::gpui_kit::component::dock::{BasePanel, Panel, PanelEvent};
+use gpui::gpui_kit::component::menu::{ContextMenu, ContextMenuExt, PopupMenuItem};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -190,7 +196,7 @@ impl WorkspaceOverviewPanel {
         match action_id {
             ACTION_AGENT_CREATE => {}
             other => {
-                log::debug!("视图执行动作未实现: {other}");
+                app_core::log::debug!("视图执行动作未实现: {other}");
                 return;
             }
         }
@@ -847,7 +853,7 @@ fn build_agent_row(
                                         cx,
                                     );
                                 } else {
-                                    log::debug!("agent 行动作未实现: {act_id}");
+                                    app_core::log::debug!("agent 行动作未实现: {act_id}");
                                 }
                             })
                             .ok();

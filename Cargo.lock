@@ -11141,13 +11141,8 @@ version = "0.1.0"
 dependencies = [
  "arc-swap",
  "core",
- "gpui-kit",
- "kameo",
- "log",
+ "core-ui",
  "rfd",
- "serde",
- "serde_json",
- "tokio",
 ]
 
 [[package]]

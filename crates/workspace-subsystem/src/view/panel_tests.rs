@@ -4,15 +4,15 @@
 //! 证明缝面完整：面板离开 `TerminalApp`/`DomainHandles` 可开窗可渲染，
 //! 快照/事件/预检/提交全部经桩宿主进出。
 //!
-//! 显式导入, 不用 glob — 防 `gpui_kit::*` 把 `#[test]` 解析到
-//! `gpui_kit::test`（cpp/panel_tests 同款教训）。
+//! 显式导入, 不用 glob — 防 `gpui::gpui_kit::*` 把 `#[test]` 解析到
+//! `gpui::gpui_kit::test`（cpp/panel_tests 同款教训）。
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use gpui_kit::test::TestWindowExt;
-use gpui_kit::component::ActiveTheme;
-use gpui_kit::{
+use gpui::gpui_kit::test::TestWindowExt;
+use gpui::gpui_kit::component::ActiveTheme;
+use gpui::gpui_kit::{
     AnyWindowHandle, App, AppContext, Bounds, Entity, Point, TestAppContext, Window,
     WindowBounds, WindowOptions, px, size,
 };
@@ -84,11 +84,11 @@ fn empty_ws_snap() -> SidebarSnapshot {
 fn open_overview(
     cx: &mut TestAppContext,
 ) -> (AnyWindowHandle, Entity<WorkspaceOverviewPanel>, Arc<StubOverviewHost>) {
-    cx.update(gpui_kit::init);
+    cx.update(gpui::gpui_kit::init);
     let host = Arc::new(StubOverviewHost::default());
     let for_view: Arc<dyn WorkspaceOverviewHost> = host.clone();
     let (handle, view) = cx.update(|cx| {
-        gpui_kit::open_window(
+        gpui::gpui_kit::open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds {
                     origin: Point::default(),
@@ -109,7 +109,7 @@ fn open_overview(
 fn render_texts(handle: AnyWindowHandle, cx: &mut TestAppContext) -> Vec<String> {
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        gpui_kit::base::test_support::texts(window)
+        gpui::gpui_kit::base::test_support::texts(window)
             .iter()
             .map(|t| t.text().to_string())
             .collect()
@@ -123,7 +123,7 @@ fn render_texts(handle: AnyWindowHandle, cx: &mut TestAppContext) -> Vec<String>
     ///
     /// 菜单**渲染**由 2.1 的声明用例与 4.1 的右键手势用例覆盖：本桩宿主是
     /// take-once 快照，右键弹出的 popup 落在独立窗口，鼠标手势在此不可靠。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn session_entries_dispatch_events_without_invoke(cx: &mut TestAppContext) {
         let (handle, view, host) = open_overview(cx);
 
@@ -178,7 +178,7 @@ fn render_texts(handle: AnyWindowHandle, cx: &mut TestAppContext) -> Vec<String>
 
     /// 5.1：overview 面板离开 TerminalApp 可活 — 空帧语义、空态动作渲染、
 /// 右键动作经窄缝转发（面板零 TerminalApp 类型触碰）。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn overview_panel_opens_without_terminal_app(cx: &mut TestAppContext) {
     let (handle, view, host) = open_overview(cx);
 
@@ -222,7 +222,7 @@ fn overview_panel_opens_without_terminal_app(cx: &mut TestAppContext) {
 /// change `activity-badge-and-quit-intent` task 3.2 (design D3 徽章三色)：
 /// **先存活后忙闲**——Exited 红优先（busy 残留不改判）、执行中黄、等待
 /// 输入绿（含新建 Starting 即绿）；状态词在锚点 id 上，三态互斥。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn agent_badge_three_colors_follow_liveness_then_activity(cx: &mut TestAppContext) {
     let (handle, _view, host) = open_overview(cx);
 
@@ -310,12 +310,12 @@ fn agent_badge_three_colors_follow_liveness_then_activity(cx: &mut TestAppContex
 /// change `add-agent-rename` 4.2：agent 行右键菜单 = 服务声明的
 /// [`crate::contract::agent_actions`]（唯一「重命名…」, view-executed）；
 /// 激活 → `RenameAgent(id)` 经窄缝到达、零 invoke、不触发选中。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn agent_row_rename_entry_dispatches_event_without_invoke_or_select(
     cx: &mut TestAppContext,
 ) {
-    use gpui_kit::Role;
-    use gpui_kit::test::{TestQueryExt, TestWindowExt};
+    use gpui::gpui_kit::Role;
+    use gpui::gpui_kit::test::{TestQueryExt, TestWindowExt};
 
     let (handle, _view, host) = open_overview(cx);
     host.set_snapshot(SidebarSnapshot {
@@ -463,11 +463,11 @@ fn node_of(p: &std::path::Path) -> String {
 fn open_solution(
     cx: &mut TestAppContext,
 ) -> (AnyWindowHandle, Entity<SolutionConfigPanel>, Arc<StubSolutionHost>) {
-    cx.update(gpui_kit::init);
+    cx.update(gpui::gpui_kit::init);
     let host = Arc::new(StubSolutionHost::default());
     let for_view: Arc<dyn SolutionConfigHost> = host.clone();
     let (handle, view) = cx.update(|cx| {
-        gpui_kit::open_window(
+        gpui::gpui_kit::open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds {
                     origin: Point::default(),
@@ -540,7 +540,7 @@ fn remove_row(handle: AnyWindowHandle, view: &Entity<SolutionConfigPanel>, ix: u
 /// 5.2：表单面板离开 TerminalApp 可活 — name 输入 + path 列表骨架渲染、
 /// 预检经桩树镜像驱动、门控零发出、过门提交经窄缝（name + 整表 paths）、
 /// 行内错误经窄缝可见。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn solution_config_panel_opens_without_terminal_app(cx: &mut TestAppContext) {
     let (handle, view, host) = open_solution(cx);
 
@@ -635,7 +635,7 @@ fn solution_config_panel_opens_without_terminal_app(cx: &mut TestAppContext) {
 
 // ---------- task 3.1: 行编辑器 — 加行 / 删行 / 每项预检翻门 ----------
 
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn path_rows_add_remove_and_each_precheck_gates_the_submit(cx: &mut TestAppContext) {
     let (handle, view, host) = open_solution(cx);
     let a = temp_path("rows-a");
@@ -717,7 +717,7 @@ fn path_rows_add_remove_and_each_precheck_gates_the_submit(cx: &mut TestAppConte
 
 // ---------- task 3.2: create 一次提交带 name + 整表 paths（行序） ----------
 
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn create_submission_carries_name_and_all_paths_in_row_order(cx: &mut TestAppContext) {
     let (handle, view, host) = open_solution(cx);
     let ui = temp_path("order-ui");
@@ -763,12 +763,12 @@ fn open_solution_edit(
     cx: &mut TestAppContext,
     node: &str,
 ) -> (AnyWindowHandle, Entity<SolutionConfigPanel>, Arc<StubSolutionHost>) {
-    cx.update(gpui_kit::init);
+    cx.update(gpui::gpui_kit::init);
     let host = Arc::new(StubSolutionHost::default());
     let for_view: Arc<dyn SolutionConfigHost> = host.clone();
     let node = node.to_string();
     let (handle, view) = cx.update(|cx| {
-        gpui_kit::open_window(
+        gpui::gpui_kit::open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds {
                     origin: Point::default(),
@@ -818,7 +818,7 @@ fn sol_tree_multi(paths: &[&std::path::Path], register: bool, git: bool) -> Tree
 }
 
 /// 2.1：edit 面板从快照解自己的 solution；节点缺席 → `None`（2.5 门关的判据）。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn edit_panel_resolves_solution_from_snapshot(cx: &mut TestAppContext) {
     let dir = temp_path("edit-resolve");
     let node = node_of(&dir);
@@ -840,7 +840,7 @@ fn edit_panel_resolves_solution_from_snapshot(cx: &mut TestAppContext) {
 
 /// 3.3：edit 渲染 — 只读 name 行 + 两 flag 镜像预填 + path 列表预填
 /// （带加/删行与行内预检）+ 聚合预检行隐藏（design D5 后果）。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn edit_mode_renders_prefilled_flags_and_path_list(cx: &mut TestAppContext) {
     let dir = temp_path("edit-render");
     let node = node_of(&dir);
@@ -898,7 +898,7 @@ fn edit_mode_renders_prefilled_flags_and_path_list(cx: &mut TestAppContext) {
 
 /// 3.3：脏门 — 开净 Save 关 / 翻一格或改列表 Save 开 / 提交后镜像追平
 /// → Save 关 且签不自关 / 未提交关闭零发出。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn edit_mode_dirty_gate_and_no_self_close(cx: &mut TestAppContext) {
     let dir = temp_path("edit-gate");
     let extra = temp_path("edit-gate-extra");
@@ -984,7 +984,7 @@ fn edit_mode_dirty_gate_and_no_self_close(cx: &mut TestAppContext) {
 
 /// 3.3：edit 成员预检 — 预填行不算重复（自己既有成员被 exclude）,
 /// 撞别的 solution 才 fail。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn edit_prefilled_paths_are_not_duplicates(cx: &mut TestAppContext) {
     let dir = temp_path("edit-uniq");
     let other = temp_path("edit-uniq-other");
@@ -1035,7 +1035,7 @@ fn edit_prefilled_paths_are_not_duplicates(cx: &mut TestAppContext) {
 
 /// 2.4：镜像跟随的 1s tick — 镜像在面板背后变化, 一拍后 Save 关,
 /// 且用户未提交的编辑不被镜像踩掉 (design D6/D7)。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn edit_mode_tick_follows_mirror_and_preserves_user_edit(cx: &mut TestAppContext) {
     let dir = temp_path("edit-tick");
     let node = node_of(&dir);
@@ -1092,7 +1092,7 @@ fn edit_mode_tick_follows_mirror_and_preserves_user_edit(cx: &mut TestAppContext
 
 /// 2.5：节点从快照消失 → Save 关 + 点名行 (spec: Unconfigured solution
 /// disappears from the snapshot)。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn edit_mode_unavailable_solution_disables_save(cx: &mut TestAppContext) {
     let dir = temp_path("edit-unavail");
     let node = node_of(&dir);
@@ -1118,10 +1118,10 @@ fn edit_mode_unavailable_solution_disables_save(cx: &mut TestAppContext) {
 
 /// 3.1：solution 行「配置…」是 view-executed — 右键激活 →
 /// `ConfigureSolution` 事件经窄缝到达, **零 invoke** (design D3)。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn solution_row_config_entry_dispatches_event_without_invoke(cx: &mut TestAppContext) {
-    use gpui_kit::Role;
-    use gpui_kit::test::{TestQueryExt, TestWindowExt};
+    use gpui::gpui_kit::Role;
+    use gpui::gpui_kit::test::{TestQueryExt, TestWindowExt};
 
     let (handle, _view, host) = open_overview(cx);
     let sol_id = "solution://ws".to_string();

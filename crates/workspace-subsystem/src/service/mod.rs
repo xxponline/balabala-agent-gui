@@ -1,5 +1,5 @@
-//! `WorkspaceService`：workspace/solution 域的 **kameo actor**（change
-//! workspace-kameo-migration D1/D2/D3/D4，原 `SolutionService`）。
+//! `WorkspaceService`：workspace/solution 域的 **app_core::kameo actor**（change
+//! workspace-app_core::kameo-migration D1/D2/D3/D4，原 `SolutionService`）。
 //!
 //! 状态单份归属服务端：`items` = 已加载的 solution 配置真值；项目树/交树
 //! 快照由 [`Self::snapshot`] 现算（is_git 解析 + 注册门控）。
@@ -15,7 +15,7 @@
 //!
 //! ## 监督分工（D11）
 //! [`workspace_subsystem_factory`] 产出生命周期适配壳：裸 spawn（无 supervision
-//! 链 ⇒ 无自动 restart）；handler panic 被 kameo 收敛为 `Panicked` → 适配壳
+//! 链 ⇒ 无自动 restart）；handler panic 被 app_core::kameo 收敛为 `Panicked` → 适配壳
 //! 在 driver 任务内重放 panic → 既有 monitor JoinErr 上报 supervisor。
 
 use std::path::PathBuf;
@@ -27,16 +27,16 @@ use crate::contract::{
     ACTION_SYNC_WORKTREE_FROM_PROJECT, ActionInvoke, ConfigureReq, CreateReq, CreateWorktreeReq,
     GetTree, GitOpDone, GitOpFinished, Open, OpenDone, OpCall, OpError, OpResult, ProjectDesc,
     ProjectNode, RepoState, RepoStatus, SolutionItem, SolutionNode, TreeChanged, TreeSnapshot,
-    VmHandle, WatchReq, WORKTREES_DIR, WorktreeNode, parse_project_node, parse_solution_node,
+    WatchReq, WORKTREES_DIR, WorktreeNode, WorkspaceEvents, WorkspaceServicePort, parse_project_node, parse_solution_node,
     project_actions, solution_actions, worktree_actions,
 };
 use crate::loader;
 use crate::valid_checker;
-use kameo::actor::{Actor, ActorRef, PreparedActor};
-use kameo::error::{ActorStopReason, Infallible};
-use kameo::mailbox;
-use kameo::message::{Context, Message};
-use tokio::sync::oneshot;
+use app_core::kameo::actor::{Actor, ActorRef, PreparedActor};
+use app_core::kameo::error::{ActorStopReason, Infallible};
+use app_core::kameo::mailbox;
+use app_core::kameo::message::{Context, Message};
+use app_core::tokio::sync::oneshot;
 
 /// 未绑定工作区就发 create/configure 的回执文案（design D5）。
 ///
@@ -161,7 +161,7 @@ async fn assemble_snapshot(items: &[SolutionItem]) -> TreeSnapshot {
 async fn open_core(path: PathBuf) -> Result<(Vec<SolutionItem>, TreeSnapshot), OpError> {
     use crate::lifecycle::{marker_status, MarkerStatus};
     let p = path.clone();
-    let probed = tokio::task::spawn_blocking(move || {
+    let probed = app_core::tokio::task::spawn_blocking(move || {
         if !p.is_dir() {
             return Err(format!("{} does not exist", p.display()));
         }
@@ -177,7 +177,7 @@ async fn open_core(path: PathBuf) -> Result<(Vec<SolutionItem>, TreeSnapshot), O
         return Err(OpError::Persist(msg));
     }
     let p = path.clone();
-    let loaded = tokio::task::spawn_blocking(move || loader::load_items(&p))
+    let loaded = app_core::tokio::task::spawn_blocking(move || loader::load_items(&p))
         .await
         .map_err(|e| OpError::Persist(format!("load task failed: {e}")))?;
     let items = loaded.map_err(OpError::Load)?;
@@ -196,11 +196,11 @@ fn deliver_self(
     if let Some(me) = me {
         // 满即短延时重投（asset 自投同款; git 完成是落地事实, 不可静默丢）
         if me.tell(GitOpDone(done.clone())).try_send().is_err() {
-            log::warn!("workspace self-mailbox full; git completion retry in 5ms");
-            tokio::spawn(async move {
-                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            app_core::log::warn!("workspace self-mailbox full; git completion retry in 5ms");
+            app_core::tokio::spawn(async move {
+                app_core::tokio::time::sleep(std::time::Duration::from_millis(5)).await;
                 if me.tell(GitOpDone(done)).try_send().is_err() {
-                    log::warn!("workspace self-mailbox still full; git completion dropped");
+                    app_core::log::warn!("workspace self-mailbox still full; git completion dropped");
                 }
             });
         }
@@ -223,14 +223,14 @@ pub struct WorkspaceService {
     /// 由 `Open` **成功**时写入；失败不碰（spec: 失败不覆盖既有状态）。
     workspace_dir: Option<PathBuf>,
     /// 树变更/git 完成推口（watch 握手记录；单订阅者，对齐 AgentService）。
-    subscriber: Option<VmHandle>,
+    subscriber: Option<Arc<dyn WorkspaceEvents>>,
     /// 自身强引用（offload 结果 fail-fast 自投回环用）。缺位 = 无 runtime
     /// 的纯核驱动（状态机测试）：offload 只起计数/捕获、不起任务。
     self_ref: Option<ActorRef<Self>>,
     /// 打开代际令牌（design D2）：`Open` 自增，`OpenDone` 比对——陈旧结果
     /// 不覆盖新状态，但仍回信调用方（VM 侧 gen 守卫丢弃）。
     open_seq: u64,
-    /// 后台任务投放口（生产 = tokio::spawn；测试 = 捕获供 drive）。
+    /// 后台任务投放口（生产 = app_core::tokio::spawn；测试 = 捕获供 drive）。
     spawn: Arc<dyn Fn(TaskFuture) + Send + Sync>,
     /// 自投回环的测试缝（生产恒 `None`）：纯核模式（无 actor 信箱）下，
     /// create/delete 完成事件落此队列，测试取出喂 `on_git_op_done`。
@@ -250,7 +250,7 @@ impl Default for WorkspaceService {
 }
 
 impl WorkspaceService {
-    /// 生产构造（tokio::spawn 投放口；self_ref 由工厂/裸起注入）。
+    /// 生产构造（app_core::tokio::spawn 投放口；self_ref 由工厂/裸起注入）。
     pub fn new() -> Self {
         Self {
             items: Vec::new(),
@@ -259,7 +259,7 @@ impl WorkspaceService {
             self_ref: None,
             open_seq: 0,
             spawn: Arc::new(|fut| {
-                tokio::spawn(fut);
+                app_core::tokio::spawn(fut);
             }),
             done_sink: None,
             #[cfg(test)]
@@ -367,7 +367,7 @@ impl WorkspaceService {
                 .is_err()
             {
                 // 满即 fail-fast 留痕（落地事实不可静默丢；caller 死线点名）。
-                log::warn!("workspace open-done mailbox full; dropped");
+                app_core::log::warn!("workspace open-done mailbox full; dropped");
             }
         });
         self.spawn_task(fut);
@@ -1086,7 +1086,7 @@ impl WorkspaceService {
 
     /// `watch`：树变更订阅握手（typed 推口取代信封 `from` 身份）；首次
     /// 订阅即推全量快照（GUI 镜像冷启动零回程，对齐 `AgentService`）。
-    async fn on_watch(&mut self, vm: VmHandle) {
+    async fn on_watch(&mut self, vm: Arc<dyn WorkspaceEvents>) {
         self.subscriber = Some(vm);
         let snap = self.snapshot().await;
         self.emit(snap);
@@ -1184,13 +1184,13 @@ impl Message<Gate> for WorkspaceService {
 ///
 /// - 有界信箱 `PreparedActor` + 裸 `handle.spawn`（无 supervision 链 ⇒
 ///   自动 restart 结构上不存在 —— 与工厂同款纪律, D3）；
-/// - **crash 监视随 spawn 走**：`Panicked`/任务级 panic → `log::error`
+/// - **crash 监视随 spawn 走**：`Panicked`/任务级 panic → `app_core::log::error`
 ///   留痕 + `on_crash()` 回调（登记件落 `error` —— **只上报不拉起**, D4）；
 ///   正常停止（kill/stop）与运行时取消（关窗）零动作；
 /// - 装载期句柄登记（`messaging.attach_actor`）随装配换代退役（D5）——
 ///   调用方（bootstrap）直持返回的 `ActorRef` 注入 VM。
 pub fn spawn_service(
-    handle: &tokio::runtime::Handle,
+    handle: &app_core::tokio::runtime::Handle,
     on_crash: impl FnOnce() + Send + 'static,
 ) -> Result<ActorRef<WorkspaceService>, String> {
     let pair = mailbox::bounded::<WorkspaceService>(SERVICE_MAILBOX_BOUND);
@@ -1210,7 +1210,7 @@ pub fn spawn_service(
             let detail = err
                 .with_str(str::to_string)
                 .unwrap_or_else(|| format!("actor stopped: {:?}", err.reason()));
-            log::error!("workspace actor 异常终止: {detail}"); // 日志留痕 (spec: Crash)
+            app_core::log::error!("workspace actor 异常终止: {detail}"); // 日志留痕 (spec: Crash)
             on_crash(); // 登记件落 error —— 只上报不拉起 (D4)
         }
     });
@@ -1226,7 +1226,7 @@ pub const OP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 pub const SERVICE_MAILBOX_BOUND: usize = 64;
 
 /// 裸起已接线自身引用的服务 actor（`vm` 侧集成用例专用 —— asset
-/// `spawn_bridged` 同款；须在 tokio 上下文内调用）。
+/// `spawn_bridged` 同款；须在 app_core::tokio 上下文内调用）。
 #[cfg(test)]
 pub(crate) fn spawn_bridged_service() -> ActorRef<WorkspaceService> {
     let pair = mailbox::bounded::<WorkspaceService>(SERVICE_MAILBOX_BOUND);
@@ -1265,3 +1265,39 @@ pub(crate) fn spawn_bridged_gated(
 
 #[cfg(test)]
 mod tests;
+
+/// `WorkspaceServicePort` 适配器（core 端口 trait ← app_core::kameo actor 句柄）。
+#[derive(Clone)]
+pub struct WorkspaceServiceAdapter(pub ActorRef<WorkspaceService>);
+
+impl app_core::contract::workspace::WorkspaceServicePort for WorkspaceServiceAdapter {
+    fn open(&self, path: PathBuf) -> app_core::contract::PortFuture<app_core::contract::workspace::OpResult> {
+        let svc = self.0.clone();
+        Box::pin(async move {
+            let (tx, rx) = app_core::tokio::sync::oneshot::channel();
+            if svc.tell(Open { path, reply: tx }).try_send().is_err() {
+                return Err(app_core::contract::workspace::OpError::Persist("workspace service unreachable".into()));
+            }
+            rx.await.unwrap_or_else(|_| Err(app_core::contract::workspace::OpError::Persist("open reply channel closed".into())))
+        })
+    }
+    fn call(&self, invoke: app_core::contract::workspace::ActionInvoke) -> app_core::contract::PortFuture<app_core::contract::workspace::OpResult> {
+        let svc = self.0.clone();
+        Box::pin(async move {
+            let (tx, rx) = app_core::tokio::sync::oneshot::channel();
+            if svc.tell(OpCall { invoke, reply: tx }).try_send().is_err() {
+                return Err(app_core::contract::workspace::OpError::Persist("workspace service unreachable".into()));
+            }
+            rx.await.unwrap_or_else(|_| Err(app_core::contract::workspace::OpError::Persist("op reply channel closed".into())))
+        })
+    }
+    fn get_tree(&self) -> app_core::contract::PortFuture<app_core::contract::workspace::OpResult> {
+        let svc = self.0.clone();
+        Box::pin(async move {
+            match svc.ask(GetTree).await {
+                Ok(result) => Ok(result),
+                Err(err) => Err(app_core::contract::workspace::OpError::Persist(format!("ask failed: {err}"))),
+            }
+        })
+    }
+}

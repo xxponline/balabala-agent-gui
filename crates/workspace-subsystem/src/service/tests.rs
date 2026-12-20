@@ -1,4 +1,4 @@
-    //! service actor 用例（change workspace-kameo-migration D12）：直驱 actor
+    //! service actor 用例（change workspace-app_core::kameo-migration D12）：直驱 actor
     //! 状态核 —— "喂消息、断状态" 形态。驱动缝：[`drive`] 把 `Ask` 解释为
     //! typed 调用（open/op/get_tree/watch），回执/树变更/git 完成经共享观测
     //! 面 [`MsgLog`] 记录（信封形状的观测记录，断言体零改写）。
@@ -6,7 +6,7 @@
     use super::*;
     use crate::contract::{
         ACTION_AGENT_CREATE, ACTION_CREATE_WORKTREE, ACTION_PULL,
-        ACTION_PUSH, GetTreeReq, LoadError, LoadReq, PushPort, solution_node_id,
+        ACTION_PUSH, GetTreeReq, LoadError, LoadReq, WorkspaceEvents, solution_node_id,
     };
     use crate::testkit::block_on;
     use app_core::vocab::payload::Payload;
@@ -114,7 +114,7 @@
     /// 订阅记录器（[`PushPort`] —— 测试侧 VM 替身）。
     struct RecPush(Arc<Shared>);
 
-    impl PushPort for RecPush {
+    impl WorkspaceEvents for RecPush {
         fn push_tree(&self, event: TreeChanged) {
             self.0.events.lock().expect("events poisoned").push(Ev {
                 kind: KIND_TREE_CHANGED,
@@ -205,7 +205,7 @@
             }
             KIND_WATCH => {
                 let push = RecPush(rig.sh.clone());
-                block_on(rig.svc.on_watch(VmHandle(Arc::new(push))));
+                block_on(rig.svc.on_watch(Arc::new(push)));
             }
             other => panic!("未知 ask kind: {other}"),
         }
@@ -295,7 +295,7 @@
         let prefixed = format!(r"\\?\{}", proj.display()); // canonicalize 形态
         std::fs::write(
             loader::solutions_path(&ws),
-            serde_json::json!([{"type": "simple", "path": prefixed}]).to_string(),
+            app_core::serde_json::json!([{"type": "simple", "path": prefixed}]).to_string(),
         )
         .unwrap();
         let (msg, mut svc) = new_rig();
@@ -346,7 +346,7 @@
         let foo = make_project(&ws, "foo");
         std::fs::write(
             loader::solutions_path(&ws),
-            serde_json::json!([{"type": "simple", "path": foo}]).to_string(),
+            app_core::serde_json::json!([{"type": "simple", "path": foo}]).to_string(),
         )
         .unwrap();
         let (msg, mut svc) = new_rig();
@@ -374,7 +374,7 @@
         // 缺 flag 默认 enabled (spec: legacy item without flags)
         std::fs::write(
             loader::solutions_path(&ws),
-            serde_json::json!([{"type": "simple", "path": foo}]).to_string(),
+            app_core::serde_json::json!([{"type": "simple", "path": foo}]).to_string(),
         )
         .unwrap();
         let (msg, mut svc) = new_rig();
@@ -574,7 +574,7 @@
         let foo = make_project(&ws, "foo");
         std::fs::write(
             loader::solutions_path(&ws),
-            serde_json::json!([{"type": "simple", "path": foo}]).to_string(),
+            app_core::serde_json::json!([{"type": "simple", "path": foo}]).to_string(),
         )
         .unwrap();
         let (msg, mut svc) = new_rig();
@@ -661,7 +661,7 @@
         let foo = make_project(&ws, "foo");
         std::fs::write(
             loader::solutions_path(&ws),
-            serde_json::json!([{"type": "simple", "path": foo}]).to_string(),
+            app_core::serde_json::json!([{"type": "simple", "path": foo}]).to_string(),
         )
         .unwrap();
         let (msg, mut svc) = new_rig();
@@ -707,7 +707,7 @@
         let bar = make_project(&ws, "bar");
         std::fs::write(
             loader::solutions_path(&ws),
-            serde_json::json!([{"type": "simple", "path": foo}]).to_string(),
+            app_core::serde_json::json!([{"type": "simple", "path": foo}]).to_string(),
         )
         .unwrap();
         let (msg, mut svc) = new_rig();
@@ -724,7 +724,7 @@
         let qux = make_project(&ws2, "qux");
         std::fs::write(
             loader::solutions_path(&ws2),
-            serde_json::json!([{"type": "simple", "path": qux}]).to_string(),
+            app_core::serde_json::json!([{"type": "simple", "path": qux}]).to_string(),
         )
         .unwrap();
         drive(&mut svc, ask_env(KIND_LOAD, LoadReq { workspace_dir: ws2 }));
@@ -797,7 +797,7 @@
         // 先写入合法 solutions 文件并重载 (load 需真实文件)
         std::fs::write(
             loader::solutions_path(&ws),
-            serde_json::json!([{"type": "simple", "path": foo}]).to_string(),
+            app_core::serde_json::json!([{"type": "simple", "path": foo}]).to_string(),
         )
         .unwrap();
         drive(&mut svc, ask_env(
@@ -860,7 +860,7 @@
         drive(&mut svc, ask_env(KIND_WATCH, ()));
         std::fs::write(
             loader::solutions_path(&ws),
-            serde_json::json!([{
+            app_core::serde_json::json!([{
                 "type": "simple",
                 "paths": [alpha.display().to_string(), beta.display().to_string()]
             }])
@@ -969,7 +969,7 @@
         // 重名（跨 item）→ 点名 name
         std::fs::write(
             loader::solutions_path(&ws),
-            serde_json::json!([
+            app_core::serde_json::json!([
                 {"type": "simple", "name": "foo", "paths": ["/a/1"]},
                 {"type": "simple", "name": "foo", "paths": ["/a/2"]}
             ])
@@ -991,7 +991,7 @@
         // 重 path（列表内）→ 点名 path
         std::fs::write(
             loader::solutions_path(&ws),
-            serde_json::json!([{
+            app_core::serde_json::json!([{
                 "type": "simple",
                 "name": "a",
                 "paths": ["/a/x", "/a/x"]
@@ -1028,7 +1028,7 @@
         // 场景 4a: legacy 文件 (单 `path`, 无 `name`) → 载入, name 推导
         std::fs::write(
             loader::solutions_path(&ws),
-            serde_json::json!([{
+            app_core::serde_json::json!([{
                 "type": "simple",
                 "path": legacy.display().to_string(),
                 "register_to_asset_manager": false
@@ -1220,7 +1220,7 @@
         // foo 关注册, bar 开 — 缺省双 true 的反面对照
         std::fs::write(
             loader::solutions_path(&ws),
-            serde_json::json!([
+            app_core::serde_json::json!([
                 {"type": "simple", "path": foo, "register_to_asset_manager": false},
                 {"type": "simple", "path": bar}
             ])
@@ -1295,7 +1295,7 @@
         let plain = make_project(&ws, "plain"); // 非 git
         std::fs::write(
             loader::solutions_path(&ws),
-            serde_json::json!([
+            app_core::serde_json::json!([
                 {"type": "simple", "path": clean},
                 {"type": "simple", "path": dirty},
                 {"type": "simple", "path": plain}
@@ -1389,7 +1389,7 @@
         let repo = make_git_project(&ws, "repo");
         std::fs::write(
             loader::solutions_path(&ws),
-            serde_json::json!([{"type": "simple", "path": repo}]).to_string(),
+            app_core::serde_json::json!([{"type": "simple", "path": repo}]).to_string(),
         )
         .unwrap();
         let (msg, mut svc) = new_rig();
@@ -1466,7 +1466,7 @@
         g(&["push", "-q", "-u", "origin", "HEAD"]);
         std::fs::write(
             loader::solutions_path(&ws2),
-            serde_json::json!([{"type": "simple", "path": src}]).to_string(),
+            app_core::serde_json::json!([{"type": "simple", "path": src}]).to_string(),
         )
         .unwrap();
         let (msg2, mut svc2) = new_rig();
@@ -1536,7 +1536,7 @@
 
         std::fs::write(
             loader::solutions_path(&ws),
-            serde_json::json!([{"type": "simple", "path": repo}]).to_string(),
+            app_core::serde_json::json!([{"type": "simple", "path": repo}]).to_string(),
         )
         .unwrap();
         let (msg, mut svc) = new_rig();
@@ -1659,7 +1659,7 @@
         let repo = make_git_project(&ws, "repo");
         std::fs::write(
             loader::solutions_path(&ws),
-            serde_json::json!([{"type": "simple", "path": repo}]).to_string(),
+            app_core::serde_json::json!([{"type": "simple", "path": repo}]).to_string(),
         )
         .unwrap();
         let (msg, mut svc) = new_rig();
@@ -1797,7 +1797,7 @@
         let repo = make_git_project(&ws, "repo");
         std::fs::write(
             loader::solutions_path(&ws),
-            serde_json::json!([{"type": "simple", "path": repo}]).to_string(),
+            app_core::serde_json::json!([{"type": "simple", "path": repo}]).to_string(),
         )
         .unwrap();
         let (msg, mut svc) = new_rig();
@@ -1982,7 +1982,7 @@
         let plain = make_project(&ws, "plain");
         std::fs::write(
             loader::solutions_path(&ws),
-            serde_json::json!([
+            app_core::serde_json::json!([
                 {"type": "simple", "path": git_p},
                 {"type": "simple", "path": plain}
             ])
@@ -2066,7 +2066,7 @@
         let git_p = make_git_project(&real, "gitproj");
         std::fs::write(
             loader::solutions_path(&real),
-            serde_json::json!([{"type": "simple", "path": git_p}]).to_string(),
+            app_core::serde_json::json!([{"type": "simple", "path": git_p}]).to_string(),
         )
         .unwrap();
 
@@ -2123,7 +2123,7 @@
         let repo = make_git_project(&ws, "repo");
         std::fs::write(
             loader::solutions_path(&ws),
-            serde_json::json!([{"type": "simple", "path": repo}]).to_string(),
+            app_core::serde_json::json!([{"type": "simple", "path": repo}]).to_string(),
         )
         .unwrap();
         let (msg, mut svc) = new_rig();
@@ -2237,7 +2237,7 @@
         let repo = make_git_project(&ws, "repo");
         std::fs::write(
             loader::solutions_path(&ws),
-            serde_json::json!([{"type": "simple", "path": repo}]).to_string(),
+            app_core::serde_json::json!([{"type": "simple", "path": repo}]).to_string(),
         )
         .unwrap();
         let (msg, mut svc) = new_rig();
@@ -2287,7 +2287,7 @@
         let repo = make_git_project(&ws, "repo");
         std::fs::write(
             loader::solutions_path(&ws),
-            serde_json::json!([{"type": "simple", "path": repo}]).to_string(),
+            app_core::serde_json::json!([{"type": "simple", "path": repo}]).to_string(),
         )
         .unwrap();
         // 应用外: 直接用 git 命令注册 (绕过服务)
@@ -2398,7 +2398,7 @@
             let shared = std::sync::Arc::new(Shared::default());
             let rec = RecPush(shared.clone());
             me.tell(WatchReq {
-                vm: crate::contract::VmHandle(std::sync::Arc::new(rec)),
+                vm: std::sync::Arc::new(rec),
             })
             .send()
             .await
@@ -2439,7 +2439,7 @@
                     std::time::Instant::now() < deadline,
                     "重投未送达 (自投满即丢 = 违 D4 落地事实纪律)"
                 );
-                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                app_core::tokio::time::sleep(std::time::Duration::from_millis(5)).await;
             }
             me.kill();
         });

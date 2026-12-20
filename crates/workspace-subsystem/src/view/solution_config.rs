@@ -29,17 +29,17 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui_kit::base::TestTextExt;
-use gpui_kit::base::dock::{PanelEvent, PanelId};
-use gpui_kit::component::ActiveTheme;
-use gpui_kit::component::dock::{BasePanel, Panel as ComponentPanel};
-use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::{
+use gpui::gpui_kit::base::TestTextExt;
+use gpui::gpui_kit::base::dock::{PanelEvent, PanelId};
+use gpui::gpui_kit::component::ActiveTheme;
+use gpui::gpui_kit::component::dock::{BasePanel, Panel as ComponentPanel};
+use gpui::gpui_kit::component::input::{Input, InputState};
+use gpui::gpui_kit::{
     App, AppContext, AsyncApp, ClickEvent, Context, Entity, EventEmitter, Focusable, FocusHandle,
     InteractiveElement, IntoElement, ParentElement, Render, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Task, TestSupportExt, Window, div, px,
 };
-use gpui_kit::prelude::FluentBuilder;
+use gpui::gpui_kit::prelude::FluentBuilder;
 
 use crate::contract::{SolutionItem, TreeSnapshot, parse_solution_node, solution_node_id};
 use crate::valid_checker::{norm_path, path_taken_excluding};

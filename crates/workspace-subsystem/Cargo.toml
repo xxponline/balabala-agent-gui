@@ -5,36 +5,16 @@ edition.workspace = true
 description = "工作区子系统：solutions 加载/配置语义、git 出口、Workspace 域 VM 与面板"
 
 [dependencies]
+# facade（T1 定案 §1.2）：第三方依赖只经 app_core / gpui(core-ui)。
 app_core = { package = "core", path = "../core" }
-# `ActionDesc`/`ExecutedBy` 落在中立命名空间 (change asset-subsystem design D6):
-# 多个服务都发布带动作的节点, 共享类型不能住在某一个服务里 —— 否则 asset
-# 服务会对 solution 服务形成编译期依赖。shared-vocab 零依赖, 不引入外部面。
-# solutions 文件契约 (balabala.solutions.json) 的 serde 编解码 (design D8:
-# wire 载荷走 Payload::Typed 零拷贝, 仅文件 DTO 用 serde)。
-serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
-# git 子进程必须走阻塞池 (change solution-git-offload, design D1) —
-# runtime 是 worker_threads(1)，同步 `Command::output()` 扛不住大仓 status。
-# **features 与 agent-subsystem / asset-subsystem 完全一致**（同一编译单元；
-# 否则 TypeId 分叉 —— 那几处 Cargo.toml 注释已反复强调）。
-tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"] }
-# change workspace-kameo-migration (design D1/D4): 服务本体 = kameo actor。
-# **features 与 asset-subsystem 完全一致**（同一编译单元; 否则 TypeId 分叉
-# —— 那几处 Cargo.toml 已反复强调）。
-kameo = "0.22.2"
-# vm 块: 版本化快照的无锁读面 (design D5; 随 vm 自 vml 搬回本 crate)
+gpui = { package = "core-ui", path = "../core-ui" }
+# 快照无锁读面（第三方静态编译无跨界状态）。
 arc-swap = "1"
-# change workspace-view-crate-move (design D3): 面板 view 块入 crate ——
-# gpui-kit 渲染面与 asset-subsystem **逐字同款**（同一编译单元, feature 统一
-# 无 TypeId 分叉）; rfd = 表单 browse 对话框, 与根包同版。
-gpui-kit = { version = "0.9.0", features = ["syntect"] }
+# 表单 browse 目录选择框。
 rfd = "0.15.0"
-# 满载重投/终失败留痕 (design D4/D10): 走 workspace 统一 log 漏斗
-log = "0.4"
 
-# add-core-logging 3.3: 采纳 workspace print 守门
 [lints]
 workspace = true
 
 [dev-dependencies]
-gpui-kit = { version = "0.9.0", features = ["test-support"] }
+gpui = { package = "core-ui", path = "../core-ui", features = ["test-support"] }

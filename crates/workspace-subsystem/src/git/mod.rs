@@ -103,7 +103,7 @@ fn is_tracked_clean(root: &Path) -> Result<bool, GitError> {
 pub async fn run_async(args: &[&str], cwd: &Path) -> Result<GitOutput, GitError> {
     let args: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
     let cwd = cwd.to_path_buf();
-    tokio::task::spawn_blocking(move || {
+    app_core::tokio::task::spawn_blocking(move || {
         let borrowed: Vec<&str> = args.iter().map(String::as_str).collect();
         run(&borrowed, &cwd)
     })
@@ -115,7 +115,7 @@ pub async fn run_async(args: &[&str], cwd: &Path) -> Result<GitOutput, GitError>
 pub async fn run_ok_async(args: &[&str], cwd: &Path) -> Result<String, GitError> {
     let args: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
     let cwd = cwd.to_path_buf();
-    tokio::task::spawn_blocking(move || {
+    app_core::tokio::task::spawn_blocking(move || {
         let borrowed: Vec<&str> = args.iter().map(String::as_str).collect();
         run_ok(&borrowed, &cwd)
     })
@@ -127,7 +127,7 @@ pub async fn run_ok_async(args: &[&str], cwd: &Path) -> Result<String, GitError>
 /// 里最慢的一个 —— 门控也必须离 worker，change solution-git-offload D2）。
 pub async fn is_tracked_clean_async(root: &Path) -> Result<bool, GitError> {
     let root = root.to_path_buf();
-    tokio::task::spawn_blocking(move || is_tracked_clean(&root))
+    app_core::tokio::task::spawn_blocking(move || is_tracked_clean(&root))
         .await
         .map_err(|e| GitError::Spawn(format!("git task: {e}")))?
 }

@@ -411,3 +411,9 @@ pub trait SessionIoPort: Send + Sync + 'static {
 /// 会话工厂（端口别名；生产 = RpcSession spawn，测试 = 桩）。
 pub type SessionFactoryPort =
     Arc<dyn Fn(String, LaunchOpts) -> Result<Box<dyn SessionIoPort>, String> + Send + Sync>;
+
+/// 会话生命周期端口（原 workspace `ClosePort`：workspace VM 清场时
+/// 经此关闭会话；实现方 = sessions 域）。
+pub trait SessionLifecyclePort: Send + Sync + 'static {
+    fn close_session(&self, id: crate::vocab::SessionId);
+}

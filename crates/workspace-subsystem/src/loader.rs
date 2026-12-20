@@ -5,6 +5,7 @@
 //! 缺失文件 = 合法空工作区；解析失败 / 未知 SolutionType / 死 path →
 //! 结构化 [`LoadError`]（spec: Solution load failures）。
 
+use app_core::serde;
 use crate::contract::{LoadError, ProjectDesc, SolutionItem, enabled_by_default};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -21,7 +22,7 @@ pub fn solutions_path(workspace_dir: &Path) -> PathBuf {
 /// design D4 校验梯子的前两级在本函数内完成）。
 ///
 /// 两级解析（design D8）：先结构（必须是对象数组）后变体——未知
-/// `type` 单列 [`LoadError::UnknownType`]，其余 serde 失败归
+/// `type` 单列 [`LoadError::UnknownType`]，其余 app_core::serde 失败归
 /// [`LoadError::Parse`]。legacy 形态由 [`RawSimple`] 吸收（design D1）：
 /// 单值 `path` → `paths: [path]`、缺 `name` → 首 path 末段、缺 flag →
 /// true（spec: legacy item without flags）。唯一性校验在
@@ -31,15 +32,16 @@ pub fn solutions_path(workspace_dir: &Path) -> PathBuf {
 /// **逐元素**与 persist 侧同一 helper —— 旧带前缀条目与新 plain 条目身份
 /// 同形（no-op 比对不重、文件懒收敛）。
 pub fn parse_items(text: &str) -> Result<Vec<SolutionItem>, LoadError> {
-    let values: Vec<serde_json::Value> =
-        serde_json::from_str(text).map_err(|e| LoadError::Parse(e.to_string()))?;
+    let values: Vec<app_core::serde_json::Value> =
+        app_core::serde_json::from_str(text).map_err(|e| LoadError::Parse(e.to_string()))?;
     values.iter().map(parse_item).collect()
 }
 
 /// 文件层 raw DTO（design D1）：**只在解析步存在** —— legacy 单值 `path`
-/// 与缺 `name` 在此吸收, 内部一律新形态。不用 serde `untagged` 枚举：
+/// 与缺 `name` 在此吸收, 内部一律新形态。不用 app_core::serde `untagged` 枚举：
 /// 两个形态会静默漂移, 且 untagged 错误两个形态都点不到名（D1 反例）。
-#[derive(serde::Deserialize)]
+#[derive(app_core::serde::Deserialize)]
+#[serde(crate = "app_core::serde")]
 struct RawSimple {
     /// 缺省 → 由首 path 末段推导。
     name: Option<String>,
@@ -84,13 +86,13 @@ pub fn strip_verbatim_prefix(p: &Path) -> PathBuf {
 /// 单 item 解析：`type` 缺失/非对象 → Parse；未知变体 → UnknownType；
 /// 形态歧义（`path` 与 `paths` 齐给 / 都不给）与空列表 → Parse（design D1:
 /// 只认无歧义的形态）。
-fn parse_item(value: &serde_json::Value) -> Result<SolutionItem, LoadError> {
+fn parse_item(value: &app_core::serde_json::Value) -> Result<SolutionItem, LoadError> {
     match value.get("type").and_then(|v| v.as_str()) {
         None => Err(LoadError::Parse(
             "solution item missing `type`".to_string(),
         )),
         Some("simple") => {
-            let raw: RawSimple = serde_json::from_value(value.clone())
+            let raw: RawSimple = app_core::serde_json::from_value(value.clone())
                 .map_err(|e| LoadError::Parse(e.to_string()))?;
             let paths = match (raw.paths, raw.path) {
                 (Some(paths), None) => Ok(paths),
@@ -221,7 +223,7 @@ pub fn expand_items(items: &[SolutionItem]) -> Vec<ProjectDesc> {
 /// workspace-management: Persistence write failure surfacing）。
 pub fn save_items(workspace_dir: &Path, items: &[SolutionItem]) -> Result<(), String> {
     let path = solutions_path(workspace_dir);
-    let json = serde_json::to_string_pretty(items).map_err(|e| format!("serialize: {e}"))?;
+    let json = app_core::serde_json::to_string_pretty(items).map_err(|e| format!("serialize: {e}"))?;
     std::fs::write(&path, json).map_err(|e| format!("write {}: {e}", path.display()))
 }
 
@@ -312,7 +314,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn parse_items_normalizes_prefixed_paths() {
-        let text = serde_json::json!([{
+        let text = app_core::serde_json::json!([{
             "type": "simple",
             "paths": [r"\\?\C:\ws\proj", r"\\?\C:\ws\lib"],
         }])
@@ -415,7 +417,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let gone = dir.join("nope");
-        let text = serde_json::json!([{"type": "simple", "path": gone}]).to_string();
+        let text = app_core::serde_json::json!([{"type": "simple", "path": gone}]).to_string();
         std::fs::write(solutions_path(&dir), &text).unwrap();
         assert!(matches!(
             load_items(&dir),
@@ -512,7 +514,7 @@ mod tests {
         std::fs::create_dir_all(&proj).unwrap();
         std::fs::write(
             solutions_path(&dir),
-            serde_json::json!([{
+            app_core::serde_json::json!([{
                 "type": "simple",
                 "path": proj,
                 "register_to_asset_manager": false,
@@ -527,7 +529,7 @@ mod tests {
 
         save_items(&dir, &first).expect("落盘");
         let text = std::fs::read_to_string(solutions_path(&dir)).unwrap();
-        let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let json: app_core::serde_json::Value = app_core::serde_json::from_str(&text).unwrap();
         let item = &json[0];
         assert_eq!(item["name"], "proj", "文件写新形态 name: {text}");
         assert!(item.get("path").is_none(), "不再写单值 path: {text}");
