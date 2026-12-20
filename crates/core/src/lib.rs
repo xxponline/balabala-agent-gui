@@ -6,6 +6,8 @@
 //! - [`schema`]：结构化操作层（并入 op-schema：`OpSpec` + 字段级校验）
 //! - [`config`]：每服务一文件配置约定（并入 service-config）+ 全局设置词汇
 //! - [`contract`]：每域端口契约（serde 数据 + 端口 trait + 每域 `Effect`）
+//! - [`skeleton`]：注册式装配（`PortKey` / `Subsystem` / `Skeleton` 双向对账
+//!   + 拓扑序 wire + 封表）
 //!
 //! 第三方 facade（T1 spike 定案 §1.2）：`tokio` / `kameo` / `log` / `serde` /
 //! `serde_json` 只在本 crate 引入并 re-export；宿主与各子系统经
@@ -16,6 +18,7 @@
 pub mod config;
 pub mod contract;
 pub mod schema;
+pub mod skeleton;
 pub mod vocab;
 
 // 第三方 facade re-export（见模块 doc / 设计 §1.2）。

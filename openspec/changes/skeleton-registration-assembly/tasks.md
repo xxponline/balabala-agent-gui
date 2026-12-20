@@ -2,9 +2,9 @@
 
 ## 1. `core::skeleton` 基件与对账测试
 
-- [ ] 1.1 实现 `core/src/skeleton/key.rs`：`PortKey<T>`（const `new(id)`、`id()`、`PhantomData` 标记）、`Erased<T>` 载体、`PortDescriptor`、`PortGap`；单元测试覆盖：按同一 `dyn Trait` 类型注册与取回、类型不匹配取回报错/panic 文案、`id` 同名不同类型互不串；验证 `cargo test -p core skeleton`。
-- [ ] 1.2 实现 `core/src/skeleton/init.rs` + `mod.rs`：`Subsystem` trait、`InitCtx`（`require` / `provide` / `provide_with` / `runtime`）、`InitError`、`Skeleton::{new, declare, validate, wire}`、`SealedSkeleton::get`；单元测试覆盖：缺失提供点名（含子系统与 key）、重复提供点名、依赖环点名、未用提供告警但不阻断、拓扑序构造（A 依赖 B 时 B 先构造）、`provide_with` 失败（`InitError`）传播、`Ports::get` 拒绝未 `require` 的键；验证 `cargo test -p core skeleton`。
-- [ ] 1.3 在 `core::contract::lifecycle` 落 `CrashReporter`（`fn service_crashed(&self, service: &'static str)`）端口；验证 `cargo test -p core` 且契约面无三方类型（沿用阶段 A 门禁）。
+- [x] 1.1 实现 `core/src/skeleton/key.rs`：`PortKey<T>`（const `new(id)`、`id()`、`PhantomData` 标记）、`Erased<T>` 载体、`PortDescriptor`、`PortGap`；单元测试覆盖：按同一 `dyn Trait` 类型注册与取回、类型不匹配取回报错/panic 文案、`id` 同名不同类型互不串；验证 `cargo test -p core skeleton`。
+- [x] 1.2 实现 `core/src/skeleton/init.rs` + `mod.rs`：`Subsystem` trait、`InitCtx`（`require` / `provide` / `provide_with` / `runtime`）、`InitError`、`Skeleton::{new, declare, validate, wire}`、`SealedSkeleton::get`；单元测试覆盖：缺失提供点名（含子系统与 key）、重复提供点名、依赖环点名、未用提供告警但不阻断、拓扑序构造（A 依赖 B 时 B 先构造）、`provide_with` 失败（`InitError`）传播、`Ports::get` 拒绝未 `require` 的键；验证 `cargo test -p core skeleton`。
+- [x] 1.3 在 `core::contract::lifecycle` 落 `CrashReporter`（`fn service_crashed(&self, service: &'static str)`）端口；验证 `cargo test -p core` 且契约面无三方类型（沿用阶段 A 门禁）。
 
 ## 2. 宿主端口适配
 

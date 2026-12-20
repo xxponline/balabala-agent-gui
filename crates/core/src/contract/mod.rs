@@ -26,6 +26,7 @@ pub mod detail;
 pub mod dialog;
 pub mod file;
 pub mod host_ui;
+pub mod lifecycle;
 pub mod lua;
 pub mod missive;
 pub mod notice;
