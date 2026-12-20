@@ -24,13 +24,13 @@ mod ack_questions;
 mod ask_questions;
 mod common;
 
-use gpui_kit::base::{Scrollbar, TestTextExt};
-use gpui_kit::base::dock::PanelEvent;
-use gpui_kit::component::ActiveTheme;
-use gpui_kit::component::dock::BasePanel;
-use gpui_kit::component::dock::Panel as ComponentPanel;
-use gpui_kit::component::input::{Textarea, TextareaState};
-use gpui_kit::{
+use gpui::gpui_kit::base::{Scrollbar, TestTextExt};
+use gpui::gpui_kit::base::dock::PanelEvent;
+use gpui::gpui_kit::component::ActiveTheme;
+use gpui::gpui_kit::component::dock::BasePanel;
+use gpui::gpui_kit::component::dock::Panel as ComponentPanel;
+use gpui::gpui_kit::component::input::{Textarea, TextareaState};
+use gpui::gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, Focusable, FocusHandle,
     InteractiveElement, IntoElement, ParentElement, Pixels, Point, Render, ScrollHandle,
     SharedString, StatefulInteractiveElement, Styled, Subscription, TestSupportExt, Window, div, px,
@@ -68,7 +68,7 @@ pub struct MissiveChainView {
     /// 链体滚动句柄（design D4：滚动条 overlay 的视口/偏移来源）。
     chain_scroll: ScrollHandle,
     /// 唤醒任务（实体 drop 即取消）。
-    _wake: gpui_kit::Task<()>,
+    _wake: gpui::gpui_kit::Task<()>,
 }
 
 impl MissiveChainView {
@@ -224,7 +224,7 @@ impl MissiveChainView {
             })
             // 单飞双保险（spec: a further activation SHALL dispatch
             // nothing）：在途时 handler 自检拒发；空文不发。
-            .on_click(cx.listener(move |this, _: &gpui_kit::ClickEvent, _window, cx| {
+            .on_click(cx.listener(move |this, _: &gpui::gpui_kit::ClickEvent, _window, cx| {
                 let current = this.entry().map(|(_, _, _, f)| f);
                 if current != Some(AnswerFlow::Idle) {
                     return; // 在途 / 无 entry：拒发

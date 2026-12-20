@@ -4,8 +4,8 @@
 
 use missive_subsystem::contract::MissiveInfo;
 
-use gpui_kit::component::text::TextView;
-use gpui_kit::{
+use gpui::gpui_kit::component::text::TextView;
+use gpui::gpui_kit::{
     AnyElement, App, InteractiveElement, IntoElement, ParentElement, Styled, TestSupportExt, div,
 };
 

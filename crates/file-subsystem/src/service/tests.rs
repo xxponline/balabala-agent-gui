@@ -1,4 +1,4 @@
-//! task 1.3 测试：Open 三态回执、句柄取消、同路径去重（kameo actor 面）。
+//! task 1.3 测试：Open 三态回执、句柄取消、同路径去重（app_core::kameo actor 面）。
 //!
 //! - 快路：小文件 → `Ready{content, handle}`；缺失 → `Failed{reason}`
 //! - 慢路（ZERO 缝强制）：`Pending{handle}` → 推送 `ReadComplete`
@@ -6,10 +6,10 @@
 //! - 同路径在读：复用句柄，不起第二读
 
 use crate::contract::{
-    Cancel, FileEvent, Open, OpenReply, PushPort, ReadComplete, Unwatch, VmHandle, Watch,
+    Cancel, FileEvent, FileEvents, Open, OpenReply, ReadComplete, Unwatch, Watch,
 };
 use crate::service::{spawn_for_test, FileService};
-use kameo::actor::ActorRef;
+use app_core::kameo::actor::ActorRef;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -17,8 +17,8 @@ use std::time::{Duration, Instant};
 /// 捕获型推口（同步断言面）。
 struct Probe(Mutex<Vec<FileEvent>>);
 
-impl PushPort for Probe {
-    fn push(&self, event: FileEvent) {
+impl FileEvents for Probe {
+    fn on_file_event(&self, event: FileEvent) {
         self.0.lock().expect("probe poisoned").push(event);
     }
 }
@@ -71,7 +71,7 @@ async fn wired(default_deadline: Duration) -> (ActorRef<FileService>, Arc<Probe>
     let me = spawn_for_test(default_deadline);
     let probe = Probe::handle();
     me.tell(Watch {
-        subscriber: VmHandle(probe.clone()),
+        subscriber: probe.clone(),
     })
     .try_send()
     .expect("watch handshake");
@@ -85,7 +85,7 @@ async fn wait_for<F: FnMut() -> bool>(mut cond: F, within: Duration) -> bool {
         if cond() {
             return true;
         }
-        tokio::time::sleep(Duration::from_millis(5)).await;
+        app_core::tokio::time::sleep(Duration::from_millis(5)).await;
     }
     cond()
 }
@@ -93,7 +93,7 @@ async fn wait_for<F: FnMut() -> bool>(mut cond: F, within: Duration) -> bool {
 // ---------------- 快路 ----------------
 
 /// 小文件 → `Ready`（spec: Small file replies ready）。
-#[tokio::test]
+#[app_core::tokio::test(crate = "app_core::tokio")]
 async fn small_file_replies_ready() {
     let f = TempFile::new("small", "hello ready\n".as_bytes());
     let (me, _probe) = wired(OPEN).await;
@@ -108,7 +108,7 @@ async fn small_file_replies_ready() {
 }
 
 /// 缺失文件 → `Failed{reason}`（spec: Invalid file replies failed）。
-#[tokio::test]
+#[app_core::tokio::test(crate = "app_core::tokio")]
 async fn missing_file_replies_failed() {
     let path = std::env::temp_dir().join("filesvc-actor-missing-xyz");
     let (me, _probe) = wired(OPEN).await;
@@ -123,7 +123,7 @@ async fn missing_file_replies_failed() {
 
 /// 大文件 + ZERO 缝 → `Pending{handle}`，完成经 `ReadComplete` 推送
 /// （spec: Large file replies pending with progress）。
-#[tokio::test]
+#[app_core::tokio::test(crate = "app_core::tokio")]
 async fn slow_read_replies_pending_then_completes() {
     let payload = vec![b'x'; 300 * 1024];
     let f = TempFile::new("slow", &payload);
@@ -148,7 +148,7 @@ async fn slow_read_replies_pending_then_completes() {
 }
 
 /// 同路径在读 → 复用句柄直答，不起第二读（service 侧去重）。
-#[tokio::test]
+#[app_core::tokio::test(crate = "app_core::tokio")]
 async fn duplicate_open_reuses_handle() {
     let payload = vec![b'y'; 300 * 1024];
     let f = TempFile::new("dup", &payload);
@@ -166,14 +166,14 @@ async fn duplicate_open_reuses_handle() {
     // 只完成一次
     let ok = wait_for(|| probe.has_complete_for(h1), Duration::from_secs(5)).await;
     assert!(ok, "first read must complete");
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    app_core::tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(probe.completes().len(), 1, "exactly one completion");
 }
 
 // ---------------- Cancel ----------------
 
 /// 在途取消 → 完成被抑制（spec: Cancel aborts an in-flight read）。
-#[tokio::test]
+#[app_core::tokio::test(crate = "app_core::tokio")]
 async fn cancel_aborts_inflight_read() {
     let payload = vec![b'z'; 300 * 1024];
     let f = TempFile::new("cancel", &payload);
@@ -185,7 +185,7 @@ async fn cancel_aborts_inflight_read() {
     };
     me.tell(Cancel { handle }).try_send().expect("cancel");
     // 给完成回投留足窗口：永远不应出现该句柄的完成
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    app_core::tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(
         !probe.has_complete_for(handle),
         "cancelled read must not deliver; got {:?}",
@@ -195,7 +195,7 @@ async fn cancel_aborts_inflight_read() {
 
 /// 已完成句柄的取消 = 无害 no-op，后续 Open 照常（spec: Cancel of a
 /// finished handle is harmless）。
-#[tokio::test]
+#[app_core::tokio::test(crate = "app_core::tokio")]
 async fn cancel_of_finished_handle_is_harmless() {
     let f = TempFile::new("cancel-done", b"done\n");
     let (me, _probe) = wired(OPEN).await;
@@ -206,7 +206,7 @@ async fn cancel_of_finished_handle_is_harmless() {
     };
     // 取消已完句柄：无 panic、无状态破坏
     me.tell(Cancel { handle }).try_send().expect("cancel");
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    app_core::tokio::time::sleep(Duration::from_millis(20)).await;
     // 仍可再次 Open（状态未被污染）
     let again = me.ask(Open { path: f.0.clone() }).await.expect("ask2");
     assert!(
@@ -216,7 +216,7 @@ async fn cancel_of_finished_handle_is_harmless() {
 }
 
 /// 未知句柄取消 = 幂等 no-op。
-#[tokio::test]
+#[app_core::tokio::test(crate = "app_core::tokio")]
 async fn cancel_unknown_handle_is_noop() {
     let (me, _probe) = wired(OPEN).await;
     me.tell(Cancel {
@@ -224,7 +224,7 @@ async fn cancel_unknown_handle_is_noop() {
     })
     .try_send()
     .expect("cancel");
-    tokio::time::sleep(Duration::from_millis(10)).await;
+    app_core::tokio::time::sleep(Duration::from_millis(10)).await;
     // 服务仍可用
     let f = TempFile::new("after-unknown", b"ok\n");
     let reply = me.ask(Open { path: f.0.clone() }).await.expect("ask");
@@ -233,7 +233,7 @@ async fn cancel_unknown_handle_is_noop() {
 
 /// Unwatch 未知文件 = 幂等 no-op（spec: Unwatch for a file not watched
 /// SHALL be a harmless no-op）。
-#[tokio::test]
+#[app_core::tokio::test(crate = "app_core::tokio")]
 async fn unwatch_unknown_file_is_noop() {
     let (me, _probe) = wired(OPEN).await;
     me.tell(Unwatch {
@@ -241,7 +241,7 @@ async fn unwatch_unknown_file_is_noop() {
     })
     .try_send()
     .expect("unwatch");
-    tokio::time::sleep(Duration::from_millis(10)).await;
+    app_core::tokio::time::sleep(Duration::from_millis(10)).await;
     let f = TempFile::new("after-unwatch", b"still ok\n");
     let reply = me.ask(Open { path: f.0.clone() }).await.expect("ask");
     assert!(matches!(reply, OpenReply::Ready { .. }));
@@ -260,14 +260,14 @@ use crate::service::OPEN_FAST_DEADLINE as OPEN;
 
 /// 读成功自动挂监听 → 外部改文件 → `FileChanged` 推送（只带 path）
 /// （spec: Disk edit notifies the domain / Notifications carry no content）。
-#[tokio::test]
+#[app_core::tokio::test(crate = "app_core::tokio")]
 async fn successful_read_installs_watch_and_notifies() {
     let f = TempFile::new("watch", b"v1\n");
     let (me, probe) = wired(OPEN).await;
     let reply = me.ask(Open { path: f.0.clone() }).await.expect("ask");
     assert!(matches!(reply, OpenReply::Ready { .. }), "{reply:?}");
     // 读成功后才动文件（监听基线 = 读成时的 mtime）
-    tokio::time::sleep(Duration::from_millis(15)).await;
+    app_core::tokio::time::sleep(Duration::from_millis(15)).await;
     std::fs::write(&f.0, b"v2 externally edited\n").expect("edit");
     let ok = wait_for(
         || {
@@ -290,7 +290,7 @@ async fn successful_read_installs_watch_and_notifies() {
 
 /// Unwatch 后外部改文件 → 不再有 `FileChanged`（spec: Watching stops
 /// on demand）。
-#[tokio::test]
+#[app_core::tokio::test(crate = "app_core::tokio")]
 async fn unwatch_stops_notifications() {
     let f = TempFile::new("unwatch", b"v1\n");
     let (me, probe) = wired(OPEN).await;
@@ -301,17 +301,17 @@ async fn unwatch_stops_notifications() {
     })
     .try_send()
     .expect("unwatch");
-    tokio::time::sleep(Duration::from_millis(10)).await;
+    app_core::tokio::time::sleep(Duration::from_millis(10)).await;
     std::fs::write(&f.0, b"v2 after unwatch\n").expect("edit");
     // 跨越多个轮询拍（100ms/拍）仍应静默
-    tokio::time::sleep(Duration::from_millis(350)).await;
+    app_core::tokio::time::sleep(Duration::from_millis(350)).await;
     let changed = probe.events().iter().any(|e| matches!(e, FileEvent::FileChanged(_)));
     assert!(!changed, "must be silent after unwatch; got {:?}", probe.events());
 }
 
 /// Unwatch 取消该文件在途读（spec: Unwatch … cancel that file's
 /// in-flight read）。
-#[tokio::test]
+#[app_core::tokio::test(crate = "app_core::tokio")]
 async fn unwatch_cancels_inflight_read() {
     let payload = vec![b'q'; 300 * 1024];
     let f = TempFile::new("unwatch-inflight", &payload);
@@ -326,7 +326,7 @@ async fn unwatch_cancels_inflight_read() {
     })
     .try_send()
     .expect("unwatch");
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    app_core::tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(
         !probe.has_complete_for(handle),
         "unwatch must cancel the in-flight read; got {:?}",
@@ -340,7 +340,7 @@ async fn unwatch_cancels_inflight_read() {
 /// content）—— 长期状态只有「在读/在听」标志与句柄，无任何可取回
 /// 已交付内容的口。worker 侧监听表按类型构造即 `(path, mtime)`，
 /// 同样无内容位。
-#[tokio::test]
+#[app_core::tokio::test(crate = "app_core::tokio")]
 async fn delivered_content_is_not_retained() {
     const MARKER: &str = "CONTENT-MARKER-sovereignty-xyz789";
     let f = TempFile::new("sovereignty", MARKER.as_bytes());

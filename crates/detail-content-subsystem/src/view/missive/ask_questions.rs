@@ -11,11 +11,11 @@
 use missive_subsystem::content::{QuestionItem, parse_ask};
 use missive_subsystem::contract::MissiveInfo;
 
-use gpui_kit::base::TestTextExt;
-use gpui_kit::component::input::Textarea;
-use gpui_kit::component::text::TextView;
-use gpui_kit::component::ActiveTheme;
-use gpui_kit::{
+use gpui::gpui_kit::base::TestTextExt;
+use gpui::gpui_kit::component::input::Textarea;
+use gpui::gpui_kit::component::text::TextView;
+use gpui::gpui_kit::component::ActiveTheme;
+use gpui::gpui_kit::{
     AnyElement, ClickEvent, Context, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, TestSupportExt, div,
 };

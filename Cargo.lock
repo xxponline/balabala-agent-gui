@@ -1743,12 +1743,9 @@ version = "0.1.0"
 dependencies = [
  "arc-swap",
  "core",
+ "core-ui",
  "file-subsystem",
- "gpui-kit",
- "kameo",
- "log",
  "missive-subsystem",
- "tokio",
 ]
 
 [[package]]
@@ -2269,9 +2266,7 @@ dependencies = [
 name = "file-subsystem"
 version = "0.1.0"
 dependencies = [
- "kameo",
- "log",
- "tokio",
+ "core",
 ]
 
 [[package]]

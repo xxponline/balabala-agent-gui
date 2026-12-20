@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use kameo::actor::ActorRef;
+use app_core::kameo::actor::ActorRef;
 use missive_subsystem::contract::{
     Actor, ActorType, CompleteReq, CreateReq, MissiveInfo, MissiveType, OpCall, OpError,
     SetWorkspaceReq, Status, missive_actions,
@@ -22,7 +22,7 @@ pub(crate) struct TempWorkspace {
 impl TempWorkspace {
     /// 在给定 runtime 上起服务并绑定临时工作区；返回前必已绑好
     /// （一次服务侧创建作屏障 —— `NoWorkspace` 重试）。
-    pub(crate) async fn new(handle: &tokio::runtime::Handle) -> Self {
+    pub(crate) async fn new(handle: &app_core::tokio::runtime::Handle) -> Self {
         static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let dir = std::env::temp_dir().join(format!(
             "detail-ws-{}-{}-{}",
@@ -71,7 +71,7 @@ pub(crate) async fn create_typed_missive(
 ) -> i64 {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        let (tx, rx) = tokio::sync::oneshot::channel();
+        let (tx, rx) = app_core::tokio::sync::oneshot::channel();
         let req = CreateReq {
             title: title.into(),
             content: content.to_string(),
@@ -96,14 +96,14 @@ pub(crate) async fn create_typed_missive(
         })
         .try_send()
         .expect("create tell 必达");
-        let result = tokio::time::timeout(Duration::from_secs(5), rx)
+        let result = app_core::tokio::time::timeout(Duration::from_secs(5), rx)
             .await
             .expect("回执在截止内")
             .expect("回执通道在");
         match result {
             Ok(snap) => return snap.missives.last().expect("new missive visible").id,
             Err(OpError::NoWorkspace) if Instant::now() < deadline => {
-                tokio::time::sleep(Duration::from_millis(20)).await; // 绑定在途
+                app_core::tokio::time::sleep(Duration::from_millis(20)).await; // 绑定在途
             }
             Err(e) => panic!("create rejected: {e}"),
         }
@@ -149,14 +149,14 @@ pub(crate) fn insert_raw_missive(
 
 /// 完成阶段（new|processing → PhaseDone；前驱位置前置条件）。
 pub(crate) async fn complete_missive(svc: &ActorRef<MissiveService>, id: i64) {
-    let (tx, rx) = tokio::sync::oneshot::channel();
+    let (tx, rx) = app_core::tokio::sync::oneshot::channel();
     svc.tell(OpCall {
         op: ParsedRequest::Complete(CompleteReq { id }),
         reply: tx,
     })
     .try_send()
     .expect("complete tell 必达");
-    let result = tokio::time::timeout(Duration::from_secs(5), rx)
+    let result = app_core::tokio::time::timeout(Duration::from_secs(5), rx)
         .await
         .expect("回执在截止内")
         .expect("回执通道在");

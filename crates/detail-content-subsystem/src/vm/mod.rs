@@ -1,5 +1,5 @@
-//! `DetailContentVM`：文件详情内容域的 **kameo actor**（change
-//! detail-content-file-subsystem task 2.x，asset-kameo 模板落点）。
+//! `DetailContentVM`：文件详情内容域的 **app_core::kameo actor**（change
+//! detail-content-file-subsystem task 2.x，asset-app_core::kameo 模板落点）。
 //!
 //! 三态出口（asset vm 同构）：
 //!
@@ -28,15 +28,15 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use arc_swap::ArcSwapOption;
-use file_subsystem::contract::{FileEvent, Open, OpenReply, ReadHandle, Unwatch, VmHandle, Watch};
+use file_subsystem::contract::{FileEvent, FileEvents, Open, OpenReply, ReadHandle, Unwatch, Watch};
 use file_subsystem::FileService;
 use missive_subsystem::contract::{GetChain, MissiveInfo, OpError, Status};
 use missive_subsystem::service::MissiveService;
-use kameo::actor::{Actor, ActorRef, Spawn};
-use kameo::error::Infallible;
-use kameo::mailbox;
-use kameo::message::{Context, Message};
-use tokio::sync::oneshot;
+use app_core::kameo::actor::{Actor, ActorRef, Spawn};
+use app_core::kameo::error::Infallible;
+use app_core::kameo::mailbox;
+use app_core::kameo::message::{Context, Message};
+use app_core::tokio::sync::oneshot;
 
 /// VM 信箱容量（design D4：容量即失败边界，对齐 asset `VM_MAILBOX_BOUND`）。
 pub const VM_MAILBOX_BOUND: usize = 64;
@@ -402,7 +402,7 @@ impl Actor for DetailContentVM {
         // 面向 missive_svc 无握手：链读是拉面（GetChain ask），零推送。
         if let Some(svc) = &svc {
             let req = Watch {
-                subscriber: VmHandle(Arc::new(me.clone())),
+                subscriber: Arc::new(VmEvents(me.clone())),
             };
             if svc.tell(req).try_send().is_err() {
                 shared.c_failed_sends.fetch_add(1, Ordering::Relaxed);
@@ -490,7 +490,7 @@ impl DetailContentVM {
             });
             return;
         };
-        let reply = match tokio::time::timeout(
+        let reply = match app_core::tokio::time::timeout(
             VM_ASK_TIMEOUT,
             svc.ask(Open {
                 path: path.clone(),
@@ -616,7 +616,7 @@ impl DetailContentVM {
         let outcome: Result<Vec<MissiveInfo>, String> = match self.missive_svc.clone() {
             None => Err("书信服务未就绪".to_string()),
             Some(svc) => {
-                match tokio::time::timeout(
+                match app_core::tokio::time::timeout(
                     self.shared.ask_timeout(),
                     svc.ask(GetChain { id: anchor }),
                 )
@@ -702,7 +702,7 @@ impl DetailContentVM {
 
         let fut = self.answer.submit(id, text);
         // 回执续章：await 不进信箱 —— 完成后以 VmAnswerDone 回到本 actor。
-        tokio::spawn(async move {
+        app_core::tokio::spawn(async move {
             let outcome = fut.await;
             let _ = me.tell(VmAnswerDone { anchor, outcome }).try_send();
         });
@@ -906,7 +906,15 @@ impl Message<VmUnwatch> for DetailContentVM {
     }
 }
 
-/// 服务推送入口（`PushPort` 接收半边）。
+/// `FileEvents` 接收半边：file 服务推口（命名 trait）→ VM actor tell。
+struct VmEvents(ActorRef<DetailContentVM>);
+impl FileEvents for VmEvents {
+    fn on_file_event(&self, event: FileEvent) {
+        let _ = self.0.tell(event).try_send();
+    }
+}
+
+/// 服务推送入口（`FileEvents` 落点：actor 消息）。
 impl Message<FileEvent> for DetailContentVM {
     type Reply = ();
     async fn handle(
@@ -921,11 +929,11 @@ impl Message<FileEvent> for DetailContentVM {
 // ---------------- handle（GUI 侧唯一入口） ----------------
 
 /// 物理宿主：惰性自持的 1-worker runtime（asset `vm_runtime` 同款 ——
-/// kameo spawn 需 tokio 上下文，而主线程不在任何 runtime 内）。
-fn vm_runtime() -> &'static tokio::runtime::Runtime {
-    static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+/// app_core::kameo spawn 需 app_core::tokio 上下文，而主线程不在任何 runtime 内）。
+fn vm_runtime() -> &'static app_core::tokio::runtime::Runtime {
+    static RT: OnceLock<app_core::tokio::runtime::Runtime> = OnceLock::new();
     RT.get_or_init(|| {
-        tokio::runtime::Builder::new_multi_thread()
+        app_core::tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()
             .thread_name("detail-vm")

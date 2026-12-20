@@ -58,10 +58,10 @@ fn core_vm() -> (DetailContentVM, Arc<Shared>, Arc<ProbeOpener>) {
     (vm, shared, opener)
 }
 
-/// 真服务 + 域 handle（须在 tokio 上下文内调用）。
+/// 真服务 + 域 handle（须在 app_core::tokio 上下文内调用）。
 fn wired_real() -> (DetailDomain, Arc<ProbeOpener>) {
     let svc: ActorRef<FileService> =
-        file_subsystem::spawn_service(&tokio::runtime::Handle::current(), || {})
+        file_subsystem::spawn_service(&app_core::tokio::runtime::Handle::current(), || {})
             .expect("spawn file-subsystem");
     let opener = ProbeOpener::handle();
     let domain = DetailDomain::spawn(Some(svc), None, opener.clone(), inert_answer_port());
@@ -99,7 +99,7 @@ async fn wait_for<F: FnMut() -> bool>(mut cond: F, within: Duration) -> bool {
         if cond() {
             return true;
         }
-        tokio::time::sleep(Duration::from_millis(5)).await;
+        app_core::tokio::time::sleep(Duration::from_millis(5)).await;
     }
     cond()
 }
@@ -119,7 +119,7 @@ fn content_of(entry: &Entry) -> Option<Arc<str>> {
 // ---------------- 2.1 快照 ----------------
 
 /// 打开 → 快照落 entry（Ready + 内容），版本单调递增。
-#[tokio::test]
+#[app_core::tokio::test(crate = "app_core::tokio")]
 async fn snapshot_lands_entry_and_version_monotonic() {
     let f = TempFile::new("snap", "snapshot content\n".as_bytes());
     let (domain, _opener) = wired_real();
@@ -151,7 +151,7 @@ async fn snapshot_lands_entry_and_version_monotonic() {
 
 /// 服务缺位也先开签：受理即调开签口，失败态随后落（spec: tab opens
 /// before content arrives —— 开签不等内容）。
-#[tokio::test]
+#[app_core::tokio::test(crate = "app_core::tokio")]
 async fn open_tab_before_service_result() {
     let (domain, opener) = {
         let opener = ProbeOpener::handle();
@@ -180,7 +180,7 @@ async fn open_tab_before_service_result() {
 
 /// 状态机三态落地（纯核直驱 settle）：Pending → Loading、Ready → 内容、
 /// Failed → 撤内容点名。
-#[tokio::test]
+#[app_core::tokio::test(crate = "app_core::tokio")]
 async fn settle_drives_state_machine() {
     let (mut vm, shared, _opener) = core_vm();
     let path = PathBuf::from("/a/proj/main.rs");
@@ -238,7 +238,7 @@ async fn settle_drives_state_machine() {
 
 /// Loading 期间重复 open：只 select，不起第二读（spec: Repeated intent
 /// during load is deduplicated）。
-#[tokio::test]
+#[app_core::tokio::test(crate = "app_core::tokio")]
 async fn duplicate_open_starts_no_second_read() {
     let f = TempFile::new("dup", "one read\n".as_bytes());
     let (domain, opener) = wired_real();
@@ -257,14 +257,14 @@ async fn duplicate_open_starts_no_second_read() {
     // 再开两次（已 Ready）：opener 再被调（select），但服务 ask 不 +1
     domain.open(f.0.clone());
     domain.open(f.0.clone());
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    app_core::tokio::time::sleep(Duration::from_millis(50)).await;
     let c = domain.counters();
     assert_eq!(c.open_asks, asks_after_first, "no second read for live entry");
     assert_eq!(opener.calls().len(), 3, "each intent selects the tab");
 }
 
 /// 进度推送：仅 Loading 且句柄匹配才更新，pct 单调（纯核直驱）。
-#[tokio::test]
+#[app_core::tokio::test(crate = "app_core::tokio")]
 async fn progress_updates_pct_with_guards() {
     let (mut vm, _shared, _opener) = core_vm();
     let path = PathBuf::from("/a/proj/big.rs");
@@ -321,12 +321,12 @@ fn claim_gate_dispatches_by_extension() {
 }
 
 /// 未认领 = 无任何可见变化（不开签、不问服务、不立 entry）。
-#[tokio::test]
+#[app_core::tokio::test(crate = "app_core::tokio")]
 async fn unclaimed_object_opens_nothing() {
     let (domain, opener) = wired_real();
     domain.open(PathBuf::from("/a/proj/Cargo.toml"));
     domain.open(PathBuf::from("/a/proj"));
-    tokio::time::sleep(Duration::from_millis(80)).await;
+    app_core::tokio::time::sleep(Duration::from_millis(80)).await;
     assert!(opener.calls().is_empty(), "no tab for unclaimed");
     let c = domain.counters();
     assert_eq!(c.opens, 0, "unclaimed must not even be受理");
@@ -341,7 +341,7 @@ async fn unclaimed_object_opens_nothing() {
 // ---------------- 2.4 Dirty / 重载 ----------------
 
 /// 变更推送 → Ready 置 Dirty；重复变更幂等（不再 bump 版本）。
-#[tokio::test]
+#[app_core::tokio::test(crate = "app_core::tokio")]
 async fn file_changed_marks_dirty_idempotently() {
     let f = TempFile::new("dirty", "v1\n".as_bytes());
     let (domain, _opener) = wired_real();
@@ -387,12 +387,12 @@ async fn file_changed_marks_dirty_idempotently() {
         }))
         .try_send()
         .expect("push3");
-    tokio::time::sleep(Duration::from_millis(80)).await;
+    app_core::tokio::time::sleep(Duration::from_millis(80)).await;
     assert_eq!(domain.version(), v_dirty, "Dirty must be idempotent");
 }
 
 /// 重载：Dirty → 新读 → Ready 换新内容、chrome 消（state 回 Ready）。
-#[tokio::test]
+#[app_core::tokio::test(crate = "app_core::tokio")]
 async fn reload_replaces_content_with_fresh_read() {
     let f = TempFile::new("reload", "version one\n".as_bytes());
     let (domain, _opener) = wired_real();
@@ -443,7 +443,7 @@ async fn reload_replaces_content_with_fresh_read() {
 
 /// 重载失败（文件已删）→ Failed 点名，不是空内容（spec: Reload failure
 /// shows the error）。
-#[tokio::test]
+#[app_core::tokio::test(crate = "app_core::tokio")]
 async fn reload_failure_shows_reason() {
     let f = TempFile::new("reload-fail", "here\n".as_bytes());
     let (domain, _opener) = wired_real();
@@ -477,7 +477,7 @@ async fn reload_failure_shows_reason() {
 // ---------------- 2.5 关签 → 撤内容/停听 ----------------
 
 /// 关签：entry 撤除（内容丢）、服务停听 —— 此后外部变更不再产生可见状态。
-#[tokio::test]
+#[app_core::tokio::test(crate = "app_core::tokio")]
 async fn close_drops_content_and_stops_watch() {
     let f = TempFile::new("close", "to be dropped\n".as_bytes());
     let (domain, _opener) = wired_real();
@@ -504,12 +504,12 @@ async fn close_drops_content_and_stops_watch() {
     assert_eq!(domain.counters().closes, 1);
     // 重复关签幂等
     domain.close(f.0.clone());
-    tokio::time::sleep(Duration::from_millis(30)).await;
+    app_core::tokio::time::sleep(Duration::from_millis(30)).await;
     assert_eq!(domain.counters().closes, 1, "close must be idempotent");
     // 停听后外部改动 → 无任何状态复活（worker 已 unwatch；即便有迟到
     // 推送，entry 已撤 → 忽略）
     std::fs::write(&f.0, "changed after close\n").expect("edit");
-    tokio::time::sleep(Duration::from_millis(350)).await;
+    app_core::tokio::time::sleep(Duration::from_millis(350)).await;
     assert!(
         entry_of(&domain, &f.0).is_none(),
         "no resurrection after close; snap={:?}", domain.snapshot()
@@ -517,7 +517,7 @@ async fn close_drops_content_and_stops_watch() {
 }
 
 /// 关签后迟到的完成推送被丢弃（纯核直驱）。
-#[tokio::test]
+#[app_core::tokio::test(crate = "app_core::tokio")]
 async fn late_completion_after_close_is_ignored() {
     let (mut vm, _shared, _opener) = core_vm();
     let path = PathBuf::from("/a/proj/slow.rs");
@@ -575,7 +575,7 @@ fn missive_entry(domain: &DetailDomain, anchor: i64) -> Option<EntryView> {
 
 /// 服务缺位也先开签：受理即调开签口（锚 id），失败态随后落（spec:
 /// The chain tab opens before the chain arrives —— 开签不等链）。
-#[tokio::test]
+#[app_core::tokio::test(crate = "app_core::tokio")]
 async fn missive_opens_tab_before_chain_arrives() {
     let (domain, opener) = {
         let opener = ProbeOpener::handle();
@@ -611,9 +611,9 @@ async fn missive_opens_tab_before_chain_arrives() {
 
 /// 真服务链落地：从中间成员开签 → 链 head→tail 有序、selected = 锚
 /// （spec: Chain reads reply the whole chain in order / selection cursor）。
-#[tokio::test]
+#[app_core::tokio::test(crate = "app_core::tokio")]
 async fn missive_chain_lands_ordered_with_selection() {
-    let svc = missive_subsystem::service::spawn_service(&tokio::runtime::Handle::current(), || {})
+    let svc = missive_subsystem::service::spawn_service(&app_core::tokio::runtime::Handle::current(), || {})
         .expect("spawn missive-subsystem");
     // 绑定临时工作区，造三链：A(PhaseDone) → B(PhaseDone) → C(new)
     let dir = std::env::temp_dir().join(format!(
@@ -694,9 +694,9 @@ impl AnswerPort for RecordingPort {
 /// task 3.1 (spec: submit dispatches … viewer SHALL NOT record/deliver)：
 /// 回答经 `AnswerPort` 出域（原样携带 id + 文本），持链内容零改动 ——
 /// InFlight 只动回答位；整轮往返（提交 → 回执 → 刷新）后链成员逐字段不变。
-#[tokio::test]
+#[app_core::tokio::test(crate = "app_core::tokio")]
 async fn answer_submit_dispatches_through_port_without_touching_content() {
-    let svc = missive_subsystem::service::spawn_service(&tokio::runtime::Handle::current(), || {})
+    let svc = missive_subsystem::service::spawn_service(&app_core::tokio::runtime::Handle::current(), || {})
         .expect("spawn missive-subsystem");
     let dir = std::env::temp_dir().join(format!(
         "detail-answer-{}-{}",
@@ -790,7 +790,7 @@ fn insert_landed(vm: &mut DetailContentVM, anchor: i64, chain: Vec<MissiveInfo>)
 
 /// spec: Clicking another node of an open chain selects it —— 链含目标 id
 /// = 激活既有签 + 光标翻转；不另开签、不重取链。
-#[tokio::test]
+#[app_core::tokio::test(crate = "app_core::tokio")]
 async fn chain_member_click_selects_existing_tab_without_refetch() {
     let (mut vm, shared, opener) = core_vm();
     insert_landed(&mut vm, 1, chain_of(&[1, 2, 3]));
@@ -814,7 +814,7 @@ async fn chain_member_click_selects_existing_tab_without_refetch() {
 
 /// spec: Repeated intent for the same missive selects the tab —— 同锚重复
 /// （已落地）= 选签、零二读、零新签。
-#[tokio::test]
+#[app_core::tokio::test(crate = "app_core::tokio")]
 async fn repeated_anchor_intent_selects_without_second_request() {
     let (mut vm, shared, opener) = core_vm();
     insert_landed(&mut vm, 1, chain_of(&[1, 2, 3]));
@@ -836,7 +836,7 @@ async fn repeated_anchor_intent_selects_without_second_request() {
 
 /// spec: Intents racing an in-flight load open separate tabs —— 链在途
 /// （成员关系未知）点另一 id = 各开各签，不合并、不干扰在途签。
-#[tokio::test]
+#[app_core::tokio::test(crate = "app_core::tokio")]
 async fn racing_intent_during_inflight_load_opens_separate_tab() {
     let (mut vm, shared, opener) = core_vm();
     // 签 1 的链在途：Loading、链位空（无从判 2 是否同链）
@@ -873,9 +873,9 @@ async fn racing_intent_during_inflight_load_opens_separate_tab() {
 
 /// spec: A failed chain request shows the reason —— 未知 id 点名原因、
 /// 不返回部分链。
-#[tokio::test]
+#[app_core::tokio::test(crate = "app_core::tokio")]
 async fn unknown_missive_fails_with_named_reason() {
-    let ws = TempWorkspace::new(&tokio::runtime::Handle::current()).await;
+    let ws = TempWorkspace::new(&app_core::tokio::runtime::Handle::current()).await;
     let opener = ProbeOpener::handle();
     let domain = DetailDomain::spawn(None, Some(ws.svc.clone()), opener, inert_answer_port());
 
@@ -896,9 +896,9 @@ async fn unknown_missive_fails_with_named_reason() {
 
 /// spec: A failed chain request shows the reason —— 未绑工作区点名原因
 /// （服务在、库未开 —— 与句柄缺席（task 2.2 用例）区分）。
-#[tokio::test]
+#[app_core::tokio::test(crate = "app_core::tokio")]
 async fn unbound_workspace_fails_with_named_reason() {
-    let svc = missive_subsystem::service::spawn_service(&tokio::runtime::Handle::current(), || {})
+    let svc = missive_subsystem::service::spawn_service(&app_core::tokio::runtime::Handle::current(), || {})
         .expect("spawn missive-subsystem"); // 不绑工作区
     let opener = ProbeOpener::handle();
     let domain = DetailDomain::spawn(None, Some(svc), opener, inert_answer_port());
@@ -920,9 +920,9 @@ async fn unbound_workspace_fails_with_named_reason() {
 
 /// spec: A failed chain request shows the reason —— 超时点名原因（seam 缩
 /// 截止 + 大链走链必超窗；走链在阻塞池，信箱不受累）。
-#[tokio::test]
+#[app_core::tokio::test(crate = "app_core::tokio")]
 async fn chain_read_timeout_fails_with_named_reason() {
-    let ws = TempWorkspace::new(&tokio::runtime::Handle::current()).await;
+    let ws = TempWorkspace::new(&app_core::tokio::runtime::Handle::current()).await;
     // 第二连接直插 5000 节点线性链：walk ≈ 1.5 万条语句 ≫ 2ms 窗
     {
         use missive_subsystem::store::MissiveStore;
@@ -977,7 +977,7 @@ async fn chain_read_timeout_fails_with_named_reason() {
 
 /// spec: Closing a chain tab drops the chain / A late chain reply is
 /// discarded —— 关签即丢、晚到回执静默弃、重开重新取。
-#[tokio::test]
+#[app_core::tokio::test(crate = "app_core::tokio")]
 async fn close_drops_chain_late_reply_discarded_and_reopen_refetches() {
     let (mut vm, shared, opener) = core_vm();
     insert_landed(&mut vm, 1, chain_of(&[1, 2]));

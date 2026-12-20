@@ -14,13 +14,13 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use gpui_kit::base::dock::PanelEvent;
-use gpui_kit::component::ActiveTheme;
-use gpui_kit::component::dock::BasePanel;
-use gpui_kit::component::dock::Panel as ComponentPanel;
-use gpui_kit::component::input::{Editor, EditorState};
-use gpui_kit::component::text::{TextView, TextViewState};
-use gpui_kit::{
+use gpui::gpui_kit::base::dock::PanelEvent;
+use gpui::gpui_kit::component::ActiveTheme;
+use gpui::gpui_kit::component::dock::BasePanel;
+use gpui::gpui_kit::component::dock::Panel as ComponentPanel;
+use gpui::gpui_kit::component::input::{Editor, EditorState};
+use gpui::gpui_kit::component::text::{TextView, TextViewState};
+use gpui::gpui_kit::{
     App, AppContext, ClickEvent, Context, Entity, EventEmitter, Focusable, FocusHandle,
     InteractiveElement, IntoElement, ParentElement, Render, SharedString, Styled, TestSupportExt,
     Window, div,
@@ -57,7 +57,7 @@ pub struct MdView {
     /// Rendered 态的焦点 handle（Source 态转发给 Editor — design D4）。
     focus: FocusHandle,
     /// 唤醒任务（实体 drop 即取消）。
-    _wake: gpui_kit::Task<()>,
+    _wake: gpui::gpui_kit::Task<()>,
 }
 
 impl MdView {
@@ -137,7 +137,7 @@ impl MdView {
     }
 
     /// chrome（两分支共用；决议 #7：仅 Dirty 时 [重载]）。
-    fn chrome(&mut self, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
+    fn chrome(&mut self, cx: &mut Context<Self>) -> Option<gpui::gpui_kit::AnyElement> {
         if !matches!(self.entry_state(), EntryState::Dirty) {
             return None;
         }
@@ -195,7 +195,7 @@ impl ComponentPanel for MdView {
             ViewMode::Rendered => "源码",
             ViewMode::Source => "渲染",
         };
-        let button = gpui_kit::component::button::Button::new("md-toggle")
+        let button = gpui::gpui_kit::component::button::Button::new("md-toggle")
             .child(target)
             .on_click(cx.listener(
                 |this, _: &ClickEvent, _window, cx| this.toggle(cx),
@@ -308,4 +308,4 @@ impl Render for MdView {
 // ToggleMdView action（只挂 MdView 元素树, console/rs 无响应）。
 // `actions!` 宏生成 unit action（gpui-kit facade: 不依赖 gpui 原名）;
 // doc 注释不能挂宏调用, 语义记于此。
-gpui_kit::actions!(md_view, [ToggleMdView]);
+gpui::gpui_kit::actions!(md_view, [ToggleMdView]);

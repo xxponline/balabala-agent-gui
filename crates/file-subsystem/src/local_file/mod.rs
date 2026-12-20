@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use crate::contract::{FileChanged, ReadHandle, ReadProgress};
-use kameo::actor::ActorRef;
+use app_core::kameo::actor::ActorRef;
 
 /// work 线程轮询拍（mtime 变更检测；仅在有监听集时生效）。
 pub const WATCH_POLL_INTERVAL: Duration = Duration::from_millis(100);
@@ -103,7 +103,7 @@ pub(crate) enum WorkerCmd {
     Read {
         handle: ReadHandle,
         path: PathBuf,
-        reply: tokio::sync::oneshot::Sender<Result<String, String>>,
+        reply: app_core::tokio::sync::oneshot::Sender<Result<String, String>>,
     },
     /// 为已读成功的文件挂监听（基线 = 当前 mtime；stat 失败 = 不挂）。
     Watch { path: PathBuf },
@@ -123,7 +123,7 @@ impl WorkerHandle {
         // 队列无界（actor 侧 try_send fail-fast 已在上游把关）；断链 =
         // work 线程已亡 —— 留痕不静默。
         if self.tx.send(cmd).is_err() {
-            log::error!("file-subsystem work thread gone; command dropped");
+            app_core::log::error!("file-subsystem work thread gone; command dropped");
         }
     }
 
@@ -135,7 +135,7 @@ impl WorkerHandle {
     }
 }
 
-/// 起 work 线程（裸 `std::thread`，无 supervision —— kameo 模板纪律：
+/// 起 work 线程（裸 `std::thread`，无 supervision —— app_core::kameo 模板纪律：
 /// crash 只上报）。`actor_ref` 供进度/完成/变更回投。
 pub(crate) fn spawn_worker(actor_ref: ActorRef<crate::service::FileService>) -> WorkerHandle {
     let (tx, rx) = std::sync::mpsc::channel::<WorkerCmd>();

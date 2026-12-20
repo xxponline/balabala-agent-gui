@@ -1,9 +1,9 @@
-//! `FileService`：文件读路的 **kameo actor**（change detail-content-file-subsystem
+//! `FileService`：文件读路的 **app_core::kameo actor**（change detail-content-file-subsystem
 //! task 1.3，形态对齐 `asset_subsystem::service`）。
 //!
 //! ## actor 通路形态（design D10）
 //!
-//! - **写只在自身信箱顺序执行流**（kameo actor = 单写者，无锁）；
+//! - **写只在自身信箱顺序执行流**（app_core::kameo actor = 单写者，无锁）；
 //! - 入站 = typed 消息（`Open` ask 三态回执；`Cancel`/`Watch`/`Unwatch`
 //!   tell；work 线程回投 `ReadProgress`/`ReadDone`/`FileChanged`）；
 //! - 出站 = ask 回执（future 直答）+ [`FileEvent`] 推送（订阅者经
@@ -26,17 +26,18 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
+use app_core::contract::file::FileEvents;
 use std::time::Duration;
 
 use crate::contract::{
     Cancel, FileChanged, FileEvent, Open, OpenReply, Progress, ReadComplete, ReadDone, ReadHandle,
-    ReadProgress, Unwatch, VmHandle, Watch,
+    ReadProgress, Unwatch, Watch,
 };
 use crate::local_file::{spawn_worker, WorkerCmd, WorkerHandle};
-use kameo::actor::{Actor, ActorRef, PreparedActor};
-use kameo::error::Infallible;
-use kameo::mailbox;
-use kameo::message::{Context, Message};
+use app_core::kameo::actor::{Actor, ActorRef, PreparedActor};
+use app_core::kameo::error::Infallible;
+use app_core::kameo::mailbox;
+use app_core::kameo::message::{Context, Message};
 
 /// actor 信箱容量（design D4：容量即失败边界 —— 满即 fail-fast）。
 pub const SERVICE_MAILBOX_BOUND: usize = 64;
@@ -63,7 +64,7 @@ pub struct FileService {
     /// 已取消句柄（抑制完成；`ReadDone` 到达即修剪，不漏账）。
     cancelled: HashSet<ReadHandle>,
     /// 订阅者（进度/完成/变更的推送目的地；`Watch` 握手登记）。
-    subscriber: Option<VmHandle>,
+    subscriber: Option<Arc<dyn FileEvents>>,
     /// 快路等待上界（测试缝：ZERO 强制慢路）。
     #[cfg(test)]
     fast_deadline: Duration,
@@ -116,7 +117,7 @@ impl FileService {
     /// 推送（无订阅者不发 —— 对齐 asset `emit` 字面语义）。
     fn emit(&self, event: FileEvent) {
         if let Some(sub) = &self.subscriber {
-            sub.0.push(event);
+            sub.on_file_event(event);
         }
     }
 
@@ -136,7 +137,7 @@ impl FileService {
         self.reading.insert(handle, path.clone());
         self.in_flight.insert(path.clone(), handle);
 
-        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        let (tx, mut rx) = app_core::tokio::sync::oneshot::channel();
         self.worker.send(WorkerCmd::Read {
             handle,
             path: path.clone(),
@@ -150,7 +151,7 @@ impl FileService {
             return OpenReply::Pending { handle };
         }
 
-        match tokio::time::timeout(self.fast_deadline(), &mut rx).await {
+        match app_core::tokio::time::timeout(self.fast_deadline(), &mut rx).await {
             // 快路：窗口内结算 —— 内容/原因直答，监听随成功挂上
             // （外层 = timeout，内层 = oneshot）
             Ok(Ok(Ok(content))) => {
@@ -243,9 +244,9 @@ fn spawn_forwarder(
     me: ActorRef<FileService>,
     handle: ReadHandle,
     path: PathBuf,
-    rx: tokio::sync::oneshot::Receiver<Result<String, String>>,
+    rx: app_core::tokio::sync::oneshot::Receiver<Result<String, String>>,
 ) {
-    tokio::spawn(async move {
+    app_core::tokio::spawn(async move {
         let result = match rx.await {
             Ok(r) => r.map(Arc::from),
             Err(_) => Err("read task failed".to_string()),
@@ -265,11 +266,11 @@ async fn retry_tell(me: ActorRef<FileService>, msg: ReadDone) {
                     .msg()
                     .expect("MailboxFull carries the message back");
                 if me.is_alive() {
-                    log::warn!("file-subsystem ReadDone mailbox full; retry in {SELF_RETRY_DELAY:?}");
-                    tokio::time::sleep(SELF_RETRY_DELAY).await;
+                    app_core::log::warn!("file-subsystem ReadDone mailbox full; retry in {SELF_RETRY_DELAY:?}");
+                    app_core::tokio::time::sleep(SELF_RETRY_DELAY).await;
                     pending = Some(m);
                 } else {
-                    log::error!("file-subsystem ReadDone dropped: actor stopped");
+                    app_core::log::error!("file-subsystem ReadDone dropped: actor stopped");
                 }
             }
         }
@@ -290,7 +291,7 @@ impl Actor for FileService {
 // ---------------- typed 消息处理 ----------------
 
 impl Message<Open> for FileService {
-    // kameo 0.22: 非 `Result` 载荷需 `Reply` 实现 —— 统一走
+    // app_core::kameo 0.22: 非 `Result` 载荷需 `Reply` 实现 —— 统一走
     // `Result<_, Infallible>` 形状（asset 同款）；三态失败已在
     // `OpenReply::Failed` 带内，无结构化 handler 错误面。
     type Reply = Result<OpenReply, Infallible>;
@@ -369,7 +370,7 @@ impl Message<ReadDone> for FileService {
 /// 直起（唯一起动面，asset `spawn_service` 同款）：有界信箱 +
 /// 裸 run（无 supervision 链）；crash 只上报不拉起（`on_crash` 回调）。
 pub fn spawn_service(
-    handle: &tokio::runtime::Handle,
+    handle: &app_core::tokio::runtime::Handle,
     on_crash: impl FnOnce() + Send + 'static,
 ) -> Result<ActorRef<FileService>, String> {
     let pair = mailbox::bounded::<FileService>(SERVICE_MAILBOX_BOUND);
@@ -378,7 +379,7 @@ pub fn spawn_service(
     let actor = FileService::with_self(actor_ref.clone());
     handle.spawn(async move {
         let outcome = match prepared.run(actor).await {
-            Ok((_, kameo::error::ActorStopReason::Panicked(err))) => Some(err),
+            Ok((_, app_core::kameo::error::ActorStopReason::Panicked(err))) => Some(err),
             Err(err) if err.is_panic() => Some(err),
             _ => None, // 正常停 / 运行时取消 —— 零动作
         };
@@ -386,21 +387,21 @@ pub fn spawn_service(
             let detail = err
                 .with_str(str::to_string)
                 .unwrap_or_else(|| format!("actor stopped: {:?}", err.reason()));
-            log::error!("file-subsystem actor 异常终止: {detail}");
+            app_core::log::error!("file-subsystem actor 异常终止: {detail}");
             on_crash();
         }
     });
     Ok(actor_ref)
 }
 
-/// 测试直起（同款裸 prepare；调用方须在 tokio 上下文内）。
+/// 测试直起（同款裸 prepare；调用方须在 app_core::tokio 上下文内）。
 #[cfg(test)]
 pub(crate) fn spawn_for_test(deadline: Duration) -> ActorRef<FileService> {
     let pair = mailbox::bounded::<FileService>(SERVICE_MAILBOX_BOUND);
     let prepared = PreparedActor::new(pair);
     let me = prepared.actor_ref().clone();
     let actor = FileService::with_self(me.clone()).with_fast_deadline(deadline);
-    let _join = tokio::spawn(prepared.run(actor));
+    let _join = app_core::tokio::spawn(prepared.run(actor));
     me
 }
 
@@ -431,3 +432,30 @@ impl Message<StateProbe> for FileService {
 
 #[cfg(test)]
 mod tests;
+
+/// `FileServicePort` 适配器（core 端口 trait ← app_core::kameo actor 句柄）。
+#[derive(Clone)]
+pub struct FileServiceAdapter(pub ActorRef<FileService>);
+
+impl app_core::contract::file::FileServicePort for FileServiceAdapter {
+    fn open(&self, path: std::path::PathBuf) -> app_core::contract::PortFuture<app_core::contract::file::OpenReply> {
+        let svc = self.0.clone();
+        Box::pin(async move {
+            match svc.ask(Open { path }).await {
+                Ok(reply) => reply,
+                Err(err) => app_core::contract::file::OpenReply::Failed {
+                    reason: format!("file service ask failed: {err}"),
+                },
+            }
+        })
+    }
+    fn cancel(&self, handle: app_core::contract::file::ReadHandle) -> bool {
+        self.0.tell(Cancel { handle }).try_send().is_ok()
+    }
+    fn watch(&self, subscriber: std::sync::Arc<dyn app_core::contract::file::FileEvents>) -> bool {
+        self.0.tell(Watch { subscriber }).try_send().is_ok()
+    }
+    fn unwatch(&self, path: std::path::PathBuf) -> bool {
+        self.0.tell(Unwatch { path }).try_send().is_ok()
+    }
+}

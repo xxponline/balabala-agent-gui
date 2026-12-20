@@ -1,6 +1,6 @@
 //! 只读文本 viewer —— 自 center 只读文本面板迁入并改名（change
 //! detail-content-file-subsystem task 3.1 / 决议 #5：
-//! `TextView` 与 `gpui_kit::component::text::TextView` 撞名，改名就地
+//! `TextView` 与 `gpui::gpui_kit::component::text::TextView` 撞名，改名就地
 //! 消灭冲突）。
 //!
 //! gpui-component 内建 `Editor` 只读展示 + syntect 高亮（`gpui-kit/
@@ -15,12 +15,12 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use gpui_kit::base::dock::PanelEvent;
-use gpui_kit::component::ActiveTheme;
-use gpui_kit::component::dock::BasePanel;
-use gpui_kit::component::dock::Panel as ComponentPanel;
-use gpui_kit::component::input::{Editor, EditorState};
-use gpui_kit::{
+use gpui::gpui_kit::base::dock::PanelEvent;
+use gpui::gpui_kit::component::ActiveTheme;
+use gpui::gpui_kit::component::dock::BasePanel;
+use gpui::gpui_kit::component::dock::Panel as ComponentPanel;
+use gpui::gpui_kit::component::input::{Editor, EditorState};
+use gpui::gpui_kit::{
     App, AppContext, ClickEvent, Context, Entity, EventEmitter, Focusable, FocusHandle,
     InteractiveElement, IntoElement, ParentElement, Render, SharedString, Styled, TestSupportExt,
     Window, div,
@@ -44,7 +44,7 @@ pub struct PureTextView {
     /// 已灌入 editor 的内容（重复落地判据；内容比对按字节）。
     applied: Option<Arc<str>>,
     /// 唤醒任务（实体 drop 即取消）。
-    _wake: gpui_kit::Task<()>,
+    _wake: gpui::gpui_kit::Task<()>,
 }
 
 impl PureTextView {

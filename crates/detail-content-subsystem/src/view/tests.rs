@@ -8,8 +8,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use gpui_kit::test::TestWindowExt;
-use gpui_kit::{
+use gpui::gpui_kit::test::TestWindowExt;
+use gpui::gpui_kit::{
     AnyWindowHandle, AppContext, Bounds, Entity, Focusable, Pixels, Point, ScrollDelta,
     TestAppContext, WindowBounds, WindowOptions, point, px, size,
 };
@@ -48,11 +48,11 @@ impl Drop for TempFile {
 }
 
 /// 真域（file-subsystem 真 actor；测试静态 runtime —— GUI 主线程不在
-/// tokio 上下文，asset `vm_runtime` 同款惰性自持）。
+/// app_core::tokio 上下文，asset `vm_runtime` 同款惰性自持）。
 fn test_detail() -> DetailDomain {
-    static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+    static RT: OnceLock<app_core::tokio::runtime::Runtime> = OnceLock::new();
     let rt = RT.get_or_init(|| {
-        tokio::runtime::Builder::new_multi_thread()
+        app_core::tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()
             .thread_name("detail-view-test")
@@ -71,10 +71,10 @@ struct ChainIds {
 }
 
 /// 链测试静态 runtime（fixture 与真记录口共用）。
-fn chain_rt() -> &'static tokio::runtime::Runtime {
-    static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+fn chain_rt() -> &'static app_core::tokio::runtime::Runtime {
+    static RT: OnceLock<app_core::tokio::runtime::Runtime> = OnceLock::new();
     RT.get_or_init(|| {
-        tokio::runtime::Builder::new_multi_thread()
+        app_core::tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()
             .thread_name("detail-chain-view-test")
@@ -85,7 +85,7 @@ fn chain_rt() -> &'static tokio::runtime::Runtime {
 
 /// 真域 + 已绑书信服务 + 三链（A(PhaseDone) → B(PhaseDone) → C(new)）。
 /// 返回 `TempWorkspace` 由调用方保活（服务句柄与库目录随它）；同步测试
-/// 经 `block_on` 建链（测试线程不在 tokio 内）。
+/// 经 `block_on` 建链（测试线程不在 app_core::tokio 内）。
 fn test_detail_chain() -> (DetailDomain, TempWorkspace, ChainIds) {
     test_detail_chain_with_port(crate::vm::inert_answer_port())
 }
@@ -185,7 +185,7 @@ fn wait_ready(cx: &mut TestAppContext, detail: &DetailDomain, path: &PathBuf) ->
 /// **注意**: `texts()` 只收**文本元素**的绘制记录 —— `Editor` 内容走
 /// 输入引擎绘制, **不进 texts**（旧 tab_tests 用 `state.value()` 断言
 /// 正是此故）; markdown `TextView` 与普通 div 文本在内。
-fn render_texts<V: gpui_kit::Render>(
+fn render_texts<V: gpui::gpui_kit::Render>(
     handle: AnyWindowHandle,
     view: &Entity<V>,
     cx: &mut TestAppContext,
@@ -199,7 +199,7 @@ fn render_texts<V: gpui_kit::Render>(
     .expect("render frame");
     cx.run_until_parked();
     cx.update_window(handle, |_, window, _| {
-        gpui_kit::base::test_support::texts(window)
+        gpui::gpui_kit::base::test_support::texts(window)
             .iter()
             .map(|t| t.text().to_string())
             .collect()
@@ -213,9 +213,9 @@ fn open_text_panel(
     path: PathBuf,
     detail: DetailDomain,
 ) -> (AnyWindowHandle, Entity<PureTextView>) {
-    cx.update(gpui_kit::init);
+    cx.update(gpui::gpui_kit::init);
     let (handle, view) = cx.update(|cx| {
-        gpui_kit::open_window(
+        gpui::gpui_kit::open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds {
                     origin: Point::default(),
@@ -238,11 +238,11 @@ fn open_md_view(
     path: PathBuf,
     detail: DetailDomain,
 ) -> (AnyWindowHandle, Entity<MdView>) {
-    cx.update(gpui_kit::init);
+    cx.update(gpui::gpui_kit::init);
     // standalone 面板无 TerminalApp —— 切换键位自 bind (app.rs
     // platform_binding 同款载荷; context=None 任意 context 匹配)。
     cx.update(|cx| {
-        let binding = gpui_kit::KeyBinding::load(
+        let binding = gpui::gpui_kit::KeyBinding::load(
             "secondary-shift-m",
             Box::new(ToggleMdView),
             None,
@@ -254,7 +254,7 @@ fn open_md_view(
         cx.bind_keys([binding]);
     });
     let (handle, view) = cx.update(|cx| {
-        gpui_kit::open_window(
+        gpui::gpui_kit::open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds {
                     origin: Point::default(),
@@ -275,7 +275,7 @@ fn open_md_view(
 
 /// 内容经域快照渲染 + 只读双保险 + cursor 0 + 无保存口
 /// （spec: content from domain / read-only / opens at file start）。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn text_viewer_renders_domain_content_readonly(cx: &mut TestAppContext) {
     let f = TempFile::new("render", "rs", "fn view31_probe() { let n = 1; }");
     let detail = test_detail();
@@ -345,7 +345,7 @@ fn text_viewer_renders_domain_content_readonly(cx: &mut TestAppContext) {
 }
 
 /// 读失败 → 错误页点名原因（spec: Failed 错误态，绝不伪装空内容）。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn text_viewer_shows_error_page_on_failed_reload(cx: &mut TestAppContext) {
     let f = TempFile::new("fail", "rs", "fn ok() {}");
     let detail = test_detail();
@@ -374,7 +374,7 @@ fn text_viewer_shows_error_page_on_failed_reload(cx: &mut TestAppContext) {
 // ================= task 3.2: md viewer =================
 
 /// 默认渲染态 + 渲染内容在场 + 切换就地（双态实体不重建）。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn md_viewer_renders_and_toggles_in_place(cx: &mut TestAppContext) {
     let f = TempFile::new("md", "md", "# HelloMdView\n\nplain body line\n");
     let detail = test_detail();
@@ -404,7 +404,7 @@ fn md_viewer_renders_and_toggles_in_place(cx: &mut TestAppContext) {
     // 标题栏渲染, standalone 帧内不存在, 由 title_suffix 直读断言）。
     let has_suffix = cx.update_window(handle, |_, window, cx| {
         view.update(cx, |p, cx| {
-            gpui_kit::component::dock::Panel::title_suffix(p, window, cx).is_some()
+            gpui::gpui_kit::component::dock::Panel::title_suffix(p, window, cx).is_some()
         })
     })
     .expect("title_suffix");
@@ -460,7 +460,7 @@ fn md_viewer_renders_and_toggles_in_place(cx: &mut TestAppContext) {
 
 /// 重开（新面板实体）模式复位 Rendered（spec: Reopen resets to
 /// rendered —— 模式不持久）。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn md_new_panel_starts_rendered(cx: &mut TestAppContext) {
     let f = TempFile::new("md-reopen", "md", "# again\n");
     let detail = test_detail();
@@ -493,7 +493,7 @@ fn md_new_panel_starts_rendered(cx: &mut TestAppContext) {
 
 /// 变更 → Dirty chrome（仅[重载]、无忽略）；重复变更恒一格；
 /// 点 [重载] → 新内容 + chrome 消（spec 场景逐条）。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn dirty_chrome_lights_then_reload_clears(cx: &mut TestAppContext) {
     let f = TempFile::new("chrome", "rs", "fn v1() {}\n");
     let detail = test_detail();
@@ -592,7 +592,7 @@ fn dirty_chrome_lights_then_reload_clears(cx: &mut TestAppContext) {
 
 /// Loading 态渲染进度页（纯核态直注 —— 快读难在集成里捕捉，这里钉
 /// 渲染分支本身）。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn loading_and_failed_render_pages(cx: &mut TestAppContext) {
     let f = TempFile::new("pages", "rs", "fn pages() {}\n");
     let detail = test_detail();
@@ -630,9 +630,9 @@ fn open_chain_panel(
     anchor: i64,
     detail: DetailDomain,
 ) -> (AnyWindowHandle, Entity<MissiveChainView>) {
-    cx.update(gpui_kit::init);
+    cx.update(gpui::gpui_kit::init);
     let (handle, view) = cx.update(|cx| {
-        gpui_kit::open_window(
+        gpui::gpui_kit::open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds {
                     origin: Point::default(),
@@ -671,7 +671,7 @@ fn wait_chain_state(
 
 /// entry 缺位 → 防御 Loading 页 + 占位标题（spec: loading state；
 /// design D6 落地前占位 `书信 #<id>`）。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn chain_viewer_renders_loading_page_without_entry(cx: &mut TestAppContext) {
     let detail = test_detail();
     let (handle, view) = open_chain_panel(cx, 42, detail);
@@ -689,7 +689,7 @@ fn chain_viewer_renders_loading_page_without_entry(cx: &mut TestAppContext) {
 
 /// 链全字段渲染（标题 / from→to / 状态 / 时间戳 / 正文）+ 只读
 /// （键入不变、无保存口 —— spec: All viewers are read-only）。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn chain_viewer_renders_whole_chain_fields_readonly(cx: &mut TestAppContext) {
     let (detail, _ws, ids) = test_detail_chain();
     let (handle, view) = open_chain_panel(cx, ids.mid, detail.clone());
@@ -796,7 +796,7 @@ fn typed_chain_with_port(
 /// add-structured-ask-questions 3.1 / add-common-missive 1.4: 按体裁分派
 /// 渲染分支 —— common 成员落 common 分支、合法 ask 成员落 ask 分支并渲染
 /// 结构（spec: Chain members render through type-specific branches）。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn chain_members_render_by_type_branch(cx: &mut TestAppContext) {
     let ask_content = r#"{"context":"共享背景","questions":[{"index":"1","title":"选哪个方案？","content":"正文 A"}]}"#;
     let (detail, _ws, ids) = typed_chain(&[
@@ -839,7 +839,7 @@ fn chain_members_render_by_type_branch(cx: &mut TestAppContext) {
 /// change add-handoff-to-implement 6.1（spec: An unanswered handoff gets no
 /// answer box / body falls to the common branch）：new handoff 链**无回答
 /// 面**（无底部答案框、无表单），正文照常按 `common` 分支渲染。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn unanswered_handoff_renders_body_without_an_answer_surface(cx: &mut TestAppContext) {
     let md = "# 交接任务\n\n- [ ] 第一步\n正文原样";
     let (detail, _ws, ids) = typed_chain(&[("交接任务", MissiveType::HandoffToImplement, md)]);
@@ -883,7 +883,7 @@ fn unanswered_handoff_renders_body_without_an_answer_surface(cx: &mut TestAppCon
 /// add-structured-ask-questions 3.1 / add-common-missive 1.4: 解析失败的
 /// ask 成员落 common 兜底（spec: Unparsable typed content falls back to the
 /// common branch）。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn unparsable_ask_content_falls_back_to_common_branch(cx: &mut TestAppContext) {
     // 服务创建面已按体裁校验（1.4）—— 坏载荷直插模拟存量/外部写入行。
     let (detail, ws, _ids) = typed_chain(&[]);
@@ -923,7 +923,7 @@ fn unparsable_ask_content_falls_back_to_common_branch(cx: &mut TestAppContext) {
 
 /// add-structured-ask-questions 3.1: 成员间分割线 —— 首个成员前无、
 /// 其余成员前各一条（spec: Chain members are visually separated）。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn chain_members_are_visually_divided(cx: &mut TestAppContext) {
     let (detail, _ws, ids) = typed_chain(&[
         ("甲", MissiveType::Common, "甲 content"),
@@ -954,7 +954,7 @@ fn chain_members_are_visually_divided(cx: &mut TestAppContext) {
 /// 再编辑以框内文本为准（单一真值 —— spec: activating a preset SHALL
 /// replace the field's text ... editing afterwards SHALL stand），且 ask
 /// 目标不渲染底部答案框（spec: no bottom answer box is rendered）。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn ask_form_preset_overwrites_field_and_edit_stands(cx: &mut TestAppContext) {
     let ask_content = r#"{"questions":[
         {"index":"1","title":"选哪个方案？","content":"正文 A","suggestions":["方案 A","方案 B"]},
@@ -1035,7 +1035,7 @@ fn open_ask_form_with_port(
 
 /// add-structured-ask-questions 3.3: 提交 → vm 组包平铺对账（逐题
 /// index+title+答案、context 不进）经既有 submit 端口派发。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn ask_form_submit_dispatches_composed_flat_text(cx: &mut TestAppContext) {
     let port = RecordingAnswerPort::handle();
     let (handle, view, _detail, ws, anchor) = open_ask_form_with_port(cx, port.clone());
@@ -1071,7 +1071,7 @@ fn ask_form_submit_dispatches_composed_flat_text(cx: &mut TestAppContext) {
 /// add-structured-ask-questions 3.3: 空题 → 不派发且点名缺答题（spec:
 /// nothing SHALL be dispatched and the form SHALL name the questions
 /// lacking an answer）。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn ask_form_empty_answer_blocks_dispatch_and_names_question(cx: &mut TestAppContext) {
     let port = RecordingAnswerPort::handle();
     let (handle, view, _detail, _ws, anchor) = open_ask_form_with_port(cx, port.clone());
@@ -1107,7 +1107,7 @@ fn ask_form_empty_answer_blocks_dispatch_and_names_question(cx: &mut TestAppCont
 
 /// add-structured-ask-questions 3.3: 单飞 —— 在途再点零新分发（spec:
 /// Answer submission is single-flight）。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn ask_form_submit_is_single_flight(cx: &mut TestAppContext) {
     let port = HoldingPort::handle();
     let (handle, view, _detail, _ws, anchor) = open_ask_form_with_port(cx, port.clone());
@@ -1146,7 +1146,7 @@ fn ask_form_submit_is_single_flight(cx: &mut TestAppContext) {
 /// add-structured-ask-questions 3.3: 失败 —— 点名原因、已填文本保留、
 /// Failed 放行重试（spec: keeps its entered text so the answer can be
 /// retried）。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn ask_form_failure_keeps_text_and_allows_retry(cx: &mut TestAppContext) {
     let port = FailingPort::handle();
     let (handle, view, detail, _ws, anchor) = open_ask_form_with_port(cx, port.clone());
@@ -1203,7 +1203,7 @@ fn ask_form_failure_keeps_text_and_allows_retry(cx: &mut TestAppContext) {
 /// ack_questions、链刷新现对账文本、表单随问题离开 `new` 消失。
 /// （root 侧 answer.rs e2e 钉 exec→送达→记录半程；旧 default 问题的
 /// 答案框路径由既有 answer_box 测试组钉。）
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn ask_form_end_to_end_lands_ack_in_refreshed_chain(cx: &mut TestAppContext) {
     let port = RecordingAnswerPort::handle();
     let (handle, view, detail, ws, anchor) = open_ask_form_with_port(cx, port.clone());
@@ -1283,7 +1283,7 @@ fn ask_form_end_to_end_lands_ack_in_refreshed_chain(cx: &mut TestAppContext) {
 
 /// 取链失败 → 错误页点名原因（spec: A failed chain request shows the
 /// reason —— 绝不伪装空内容）。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn chain_viewer_shows_error_page_on_failed_fetch(cx: &mut TestAppContext) {
     let detail = test_detail(); // missive 服务缺位
     let (handle, view) = open_chain_panel(cx, 7, detail.clone());
@@ -1306,7 +1306,7 @@ fn chain_viewer_shows_error_page_on_failed_fetch(cx: &mut TestAppContext) {
 
 /// 标题两阶段：占位 `书信 #<id>` → 链头标题（spec/design D6 —— 邮件线程
 /// subject 语义）。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn chain_title_lands_head_title_after_chain(cx: &mut TestAppContext) {
     let (detail, _ws, ids) = test_detail_chain();
     let (handle, view) = open_chain_panel(cx, ids.head, detail.clone());
@@ -1353,7 +1353,7 @@ fn inside(pane: Bounds<Pixels>, b: Bounds<Pixels>) -> bool {
 /// add-missive-chain-scroll 2.1: 超高链体滚到链尾 —— 滚动前链尾成员 /
 /// 回答框 bounds 落在 pane 之外，滚到底后进入 pane，显示内容不变
 /// （spec: Chain content beyond the pane height is scrollable）。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn chain_body_scrolls_to_tail(cx: &mut TestAppContext) {
     // 八个 common 成员撑高链体（600px pane 装不下）+ 链尾回答框。
     let owned: Vec<(String, MissiveType, String)> = (0..8)
@@ -1447,7 +1447,7 @@ fn chain_body_scrolls_to_tail(cx: &mut TestAppContext) {
 /// add-missive-chain-scroll 2.2: 短链完整显示无需滚动 —— 回答框 bounds
 /// 在 pane 内，内容不超高时滚动零位移（spec scenario: A fitting chain
 /// displays in full）。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn fitting_chain_shows_whole_chain_without_scrolling(cx: &mut TestAppContext) {
     let (detail, _ws, ids) = test_detail_chain(); // 三成员 + 链尾回答框
     let anchor = ids.mid;
@@ -1495,7 +1495,7 @@ fn fitting_chain_shows_whole_chain_without_scrolling(cx: &mut TestAppContext) {
 
 /// add-missive-chain-scroll 2.2: Loading / Failed 页仍填满 pane 且不随
 /// 滚动移动（spec scenario: Loading and error pages stay fixed）。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn loading_and_failed_pages_stay_fixed(cx: &mut TestAppContext) {
     // Loading：entry 缺位 → 防御渲染 Loading 页。
     let detail = test_detail();
@@ -1559,7 +1559,7 @@ fn loading_and_failed_pages_stay_fixed(cx: &mut TestAppContext) {
 /// 扣住回执的记录口（InFlight 持续 —— 单飞断言）。
 struct HoldingPort {
     calls: std::sync::Mutex<Vec<(i64, String)>>,
-    _held: std::sync::Mutex<Vec<tokio::sync::oneshot::Sender<Result<(), String>>>>,
+    _held: std::sync::Mutex<Vec<app_core::tokio::sync::oneshot::Sender<Result<(), String>>>>,
 }
 
 impl HoldingPort {
@@ -1581,7 +1581,7 @@ impl crate::vm::AnswerPort for HoldingPort {
         text: String,
     ) -> app_core::contract::PortFuture<Result<(), String>> {
         self.calls.lock().expect("holding port").push((id, text));
-        let (tx, rx) = tokio::sync::oneshot::channel();
+        let (tx, rx) = app_core::tokio::sync::oneshot::channel();
         self._held.lock().expect("holding port").push(tx); // 扣住 → InFlight 持续
         Box::pin(async move { rx.await.unwrap_or_else(|_| Err("closed".to_string())) })
     }
@@ -1613,9 +1613,9 @@ impl crate::vm::AnswerPort for FailingPort {
 /// 真记录口（三连后回 Ok —— 刷新出 A、框消失与真录等价；宿主
 /// `record_answer` 的测试侧同构，detail-content 不依赖主 crate）。
 struct RecordingAnswerPort {
-    svc: std::sync::OnceLock<kameo::actor::ActorRef<missive_subsystem::service::MissiveService>>,
+    svc: std::sync::OnceLock<app_core::kameo::actor::ActorRef<missive_subsystem::service::MissiveService>>,
     calls: std::sync::Mutex<Vec<(i64, String)>>,
-    handle: tokio::runtime::Handle,
+    handle: app_core::tokio::runtime::Handle,
 }
 
 impl RecordingAnswerPort {
@@ -1626,7 +1626,7 @@ impl RecordingAnswerPort {
             handle: chain_rt().handle().clone(),
         })
     }
-    fn set_svc(&self, svc: kameo::actor::ActorRef<missive_subsystem::service::MissiveService>) {
+    fn set_svc(&self, svc: app_core::kameo::actor::ActorRef<missive_subsystem::service::MissiveService>) {
         let _ = self.svc.set(svc);
     }
     fn calls(&self) -> Vec<(i64, String)> {
@@ -1636,15 +1636,15 @@ impl RecordingAnswerPort {
 
 /// 单次结构化操作（tell + oneshot + 截止）。
 async fn op_call(
-    svc: &kameo::actor::ActorRef<missive_subsystem::service::MissiveService>,
+    svc: &app_core::kameo::actor::ActorRef<missive_subsystem::service::MissiveService>,
     op: missive_subsystem::ops::ParsedRequest,
 ) -> Result<missive_subsystem::contract::MissiveSnapshot, missive_subsystem::contract::OpError> {
     use missive_subsystem::contract::OpCall;
-    let (tx, rx) = tokio::sync::oneshot::channel();
+    let (tx, rx) = app_core::tokio::sync::oneshot::channel();
     svc.tell(OpCall { op, reply: tx })
         .try_send()
         .map_err(|_| missive_subsystem::contract::OpError::Store("unreachable".into()))?;
-    match tokio::time::timeout(missive_subsystem::vm::VM_ASK_TIMEOUT, rx).await {
+    match app_core::tokio::time::timeout(missive_subsystem::vm::VM_ASK_TIMEOUT, rx).await {
         Ok(Ok(result)) => result,
         Ok(Err(_)) => Err(missive_subsystem::contract::OpError::Store("stopped".into())),
         Err(_) => Err(missive_subsystem::contract::OpError::Store("timed out".into())),
@@ -1655,7 +1655,7 @@ async fn op_call(
 /// 根侧 `record_answer` 同规则（ask → ack、其余照存），会话对接收方同
 /// 口径（标题/身份断言在 vm 级 record 测试）。
 async fn record_triple(
-    svc: &kameo::actor::ActorRef<missive_subsystem::service::MissiveService>,
+    svc: &app_core::kameo::actor::ActorRef<missive_subsystem::service::MissiveService>,
     question: i64,
     text: &str,
 ) -> Result<(), String> {
@@ -1727,7 +1727,7 @@ impl crate::vm::AnswerPort for RecordingAnswerPort {
         };
         let handle = self.handle.clone();
         Box::pin(async move {
-            let (tx, rx) = tokio::sync::oneshot::channel();
+            let (tx, rx) = app_core::tokio::sync::oneshot::channel();
             handle.spawn(async move {
                 let outcome = record_triple(&svc, id, &text).await;
                 let _ = tx.send(outcome);
@@ -1738,7 +1738,7 @@ impl crate::vm::AnswerPort for RecordingAnswerPort {
 }
 
 /// 4.1 (spec: An unanswered question gets an answer box)：待答链渲染回答框。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn answer_box_appears_for_unanswered_question(cx: &mut TestAppContext) {
     let (detail, _ws, ids) = test_detail_chain();
     let (handle, view) = open_chain_panel(cx, ids.mid, detail.clone());
@@ -1762,7 +1762,7 @@ fn answer_box_appears_for_unanswered_question(cx: &mut TestAppContext) {
 }
 
 /// 4.1 (spec: An answered chain has no answer box)：全 PhaseDone 无框。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn answered_chain_shows_no_answer_box(cx: &mut TestAppContext) {
     let (detail, _ws, id) = test_detail_answered();
     let (handle, view) = open_chain_panel(cx, id, detail.clone());
@@ -1780,7 +1780,7 @@ fn answered_chain_shows_no_answer_box(cx: &mut TestAppContext) {
 
 /// 4.1 (spec: Answer submission is single-flight)：在途渲染"发送中"、
 /// 二次点击零分发。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn answer_submit_is_single_flight(cx: &mut TestAppContext) {
     let port = HoldingPort::handle();
     let (detail, _ws, ids) = test_detail_chain_with_port(port.clone());
@@ -1825,7 +1825,7 @@ fn answer_submit_is_single_flight(cx: &mut TestAppContext) {
 
 /// 4.2 (spec: A successful answer refreshes the chain)：真录三连 → 刷新
 /// 出 A 成员、回答框消失、无失败行。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn answer_submit_refreshes_chain_and_clears_box(cx: &mut TestAppContext) {
     let port = RecordingAnswerPort::handle();
     let (detail, ws, ids) = test_detail_chain_with_port(port.clone());
@@ -1883,7 +1883,7 @@ fn answer_submit_refreshes_chain_and_clears_box(cx: &mut TestAppContext) {
 
 /// 4.2 (spec: A failed submission keeps the answer for retry)：失败点名、
 /// 框在、文本保留。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn answer_failure_names_reason_and_keeps_text(cx: &mut TestAppContext) {
     let port = FailingPort::handle();
     let (detail, _ws, ids) = test_detail_chain_with_port(port.clone());
@@ -1936,7 +1936,7 @@ fn answer_failure_names_reason_and_keeps_text(cx: &mut TestAppContext) {
 
 /// 4.3 (MODIFIED: All viewers are read-only)：回答框是动作面 ——
 /// 编辑它绝不改动持链内容与显示。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn typing_in_answer_box_never_modifies_chain(cx: &mut TestAppContext) {
     let (detail, _ws, ids) = test_detail_chain();
     let (handle, view) = open_chain_panel(cx, ids.mid, detail.clone());
