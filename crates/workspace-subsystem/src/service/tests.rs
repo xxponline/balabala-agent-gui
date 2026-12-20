@@ -9,7 +9,7 @@
         ACTION_PUSH, GetTreeReq, LoadError, LoadReq, PushPort, solution_node_id,
     };
     use crate::testkit::block_on;
-    use shared_vocab::payload::Payload;
+    use app_core::vocab::payload::Payload;
     use std::any::Any;
     use std::path::PathBuf;
     use std::sync::{Arc, Mutex};

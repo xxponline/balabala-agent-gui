@@ -135,7 +135,7 @@ fn reorder_is_never_fought() {
 /// 注入后立即读的旧形态保真)。
 #[test]
 fn one_projection_lands_in_both_vms_independently() {
-    use shared_vocab::{SessionId, SessionInfo, SessionStatus, SessionView};
+    use app_core::vocab::{SessionId, SessionInfo, SessionStatus, SessionView};
 
     let view = SessionView {
         sessions: std::sync::Arc::from(vec![SessionInfo {
@@ -191,7 +191,7 @@ fn one_projection_lands_in_both_vms_independently() {
 /// 无投影可落、零效果 (断言期望值零改写, 驱动缝换代记 tasks 5.1)。
 #[test]
 fn control_reply_does_not_enter_workspace_domain() {
-    use shared_vocab::SessionView;
+    use app_core::vocab::SessionView;
     use agent_subsystem::contract::SessionId;
 
     let ws = WorkspaceDomain::spawn(None, None);

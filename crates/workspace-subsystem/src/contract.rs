@@ -9,11 +9,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use shared_vocab::payload::Payload;
+use app_core::vocab::payload::Payload;
 
 // 节点动作描述符归中立命名空间 (change asset-subsystem design D6) ——
 // solution 与 asset 两侧共用同一类型, 服务之间不互相依赖。
-pub use shared_vocab::{ActionChild, ActionDesc, ExecutedBy};
+pub use app_core::vocab::{ActionChild, ActionDesc, ExecutedBy};
 
 // ---------- 契约类标记 ----------
 
@@ -426,7 +426,7 @@ pub fn parse_solution_node(node: Option<&str>) -> Option<String> {
 /// project 层节点 id 前缀与构造/解析（change add-handoff-to-implement
 /// design D4：agent-subsystem 的 `QueryAgents` 也要按它重建比较会话归属
 /// ⇒ 构造点迁中立命名空间, 本路径 re-export 保既有 use 零改写）。
-pub use shared_vocab::{PROJECT_NODE_PREFIX, parse_project_node, project_node_id};
+pub use app_core::vocab::{PROJECT_NODE_PREFIX, parse_project_node, project_node_id};
 
 /// project 层节点（hierarchy 第二层）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -777,7 +777,7 @@ pub struct VmHandle(pub Arc<dyn PushPort>);
 /// （`SessionsDomain::close` → VM ask `AgentService`，句柄随实例重建
 /// 自愈）；trait 保留为依赖方向的类型擦除缝。
 pub trait ClosePort: Send + Sync + 'static {
-    fn close_session(&self, id: shared_vocab::SessionId);
+    fn close_session(&self, id: app_core::vocab::SessionId);
 }
 
 impl VmHandle {
@@ -999,7 +999,7 @@ mod tests {
 
     /// change asset-subsystem 1.3 / solution-config-panel D3: solution 动作
     /// 标 `ExecutedBy::View` —— 开 tab 是视图能力, 服务无事可执行。
-    /// 缺省值不存在, 漏标是编译错（见 `shared_vocab::ActionDesc`
+    /// 缺省值不存在, 漏标是编译错（见 `app_core::vocab::ActionDesc`
     /// 的 `compile_fail` doctest）。
     #[test]
     fn solution_actions_declare_service_execution() {

@@ -1579,11 +1579,11 @@ impl crate::vm::AnswerPort for HoldingPort {
         &self,
         id: i64,
         text: String,
-    ) -> tokio::sync::oneshot::Receiver<Result<(), String>> {
+    ) -> app_core::contract::PortFuture<Result<(), String>> {
         self.calls.lock().expect("holding port").push((id, text));
         let (tx, rx) = tokio::sync::oneshot::channel();
         self._held.lock().expect("holding port").push(tx); // 扣住 → InFlight 持续
-        rx
+        Box::pin(async move { rx.await.unwrap_or_else(|_| Err("closed".to_string())) })
     }
 }
 
@@ -1604,11 +1604,9 @@ impl crate::vm::AnswerPort for FailingPort {
         &self,
         id: i64,
         text: String,
-    ) -> tokio::sync::oneshot::Receiver<Result<(), String>> {
+    ) -> app_core::contract::PortFuture<Result<(), String>> {
         self.0.lock().expect("failing port").push((id, text));
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        let _ = tx.send(Err("boom".to_string()));
-        rx
+        Box::pin(async { Err("boom".to_string()) })
     }
 }
 
@@ -1722,18 +1720,20 @@ impl crate::vm::AnswerPort for RecordingAnswerPort {
         &self,
         id: i64,
         text: String,
-    ) -> tokio::sync::oneshot::Receiver<Result<(), String>> {
+    ) -> app_core::contract::PortFuture<Result<(), String>> {
         self.calls.lock().expect("recording port").push((id, text.clone()));
-        let (tx, rx) = tokio::sync::oneshot::channel();
         let Some(svc) = self.svc.get().cloned() else {
-            let _ = tx.send(Err("svc 未注入".into()));
-            return rx;
+            return Box::pin(async { Err("svc 未注入".into()) });
         };
-        self.handle.spawn(async move {
-            let outcome = record_triple(&svc, id, &text).await;
-            let _ = tx.send(outcome);
-        });
-        rx
+        let handle = self.handle.clone();
+        Box::pin(async move {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            handle.spawn(async move {
+                let outcome = record_triple(&svc, id, &text).await;
+                let _ = tx.send(outcome);
+            });
+            rx.await.unwrap_or_else(|_| Err("record channel closed".into()))
+        })
     }
 }
 

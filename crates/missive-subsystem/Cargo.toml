@@ -5,9 +5,9 @@ edition.workspace = true
 description = "书信域总线服务 (change add-missive-subsystem): 记录/状态机/因果链 + SQLite 持久化 + 右槽书信面板 + debug 结构化调用"
 
 [dependencies]
+app_core = { package = "core", path = "../core" }
 # design D1: 结构化操作词汇 (OpSpec / 字段级校验) —— 中立 crate, 不依赖
 # schemars; debug 视图与未来 agent 工具共享同一份规格与校验器。
-op-schema = { path = "../op-schema" }
 # design D8: 请求类型的 JSON Schema 由持有类型的本 crate 派生 —— 规格与
 # 类型同源, 不会漂移。
 schemars = "1.2.3"
@@ -35,7 +35,6 @@ log = "0.4"
 gpui-kit = "0.9.0"
 # change missive-row-context-menu D4: `ActionDesc`/`ExecutedBy` 的中立来源
 # (asset / workspace 同款) —— 零依赖, 不引入外部面。
-shared-vocab = { path = "../shared-vocab" }
 # change iterate-handoff-forward-dialog D4: 转发编排收口到 MissiveVM ——
 # 内嵌 DialogClient（dialog 框型）并直问 agent-subsystem（QueryAgents/IsIdle/
 # SessionsDomain/AnswerOutbox）。两条边均无环。

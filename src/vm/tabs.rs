@@ -20,60 +20,9 @@
 
 use indexmap::IndexSet;
 
-/// 槽位 (D19): 四值直接镜像 `DockPlacement::Center/Left/Bottom/Right`。
-///
-/// 可序列化稳定名 (serde 同款纪律) —— 布局持久化那天它是要写盘的字段,
-/// interned id 方案已整条反转 (D19 追加裁定)。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum Slot {
-    Center,
-    Left,
-    Bottom,
-    Right,
-}
-
-impl Slot {
-    /// 全槽遍历 (TabsVM 四分区的迭代基准; 顺序固定 = 数组序)。
-    pub const ALL: [Slot; 4] = [Slot::Center, Slot::Left, Slot::Bottom, Slot::Right];
-}
-
-/// 签族 (D8): 身份命名空间 + 权威源标签。
-///
-/// 与壳侧签族注册表 (`KindMeta`) 一对一; `Console` = pinned (三重含义
-/// 见 3.1 注册表注释)。变体即"今天开签链路的点名":File (editor 三 handler)
-/// / DebugSection / ConfigPanel (settings) / LogViewer / SolutionForm
-/// (配置签) / AssetTree / Missives / MissiveChain (书信链详情签, id 直开)
-/// / Console。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum TabKind {
-    File,
-    DebugSection,
-    ConfigPanel,
-    LogViewer,
-    SolutionForm,
-    AssetTree,
-    Missives,
-    MissiveChain,
-    Console,
-}
-
-/// 成员键 (D8): `{ kind, key }` —— **不含槽位、不含句柄**。
-///
-/// `key` = 族内身份字符串 (File = 绝对路径 lossy; DebugSection/
-/// ConfigPanel = 节 id; MissiveChain = 锚 id 十进制串; Console/AssetTree/
-/// Missives = 固定名)。族前缀天然隔离: `File:"/a"` 与 `DebugSection:"/a"`
-/// 是两个成员, `MissiveChain:"42"` 与 `File:"42"` 亦然。
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct TabKey {
-    pub kind: TabKind,
-    pub key: String,
-}
-
-impl TabKey {
-    pub fn new(kind: TabKind, key: impl Into<String>) -> Self {
-        Self { kind, key: key.into() }
-    }
-}
+/// 面板族 / 成员键 / 槽位（阶段 A 迁 `core::vocab`；旧名 `TabKind`/`TabKey`
+/// 保留为本 crate 别名，既有 use 路径零改写）。
+pub use app_core::vocab::{PanelKey as TabKey, PanelKind as TabKind, Slot};
 
 /// 单槽账本: 只答"该有哪些"。
 #[derive(Debug, Default)]

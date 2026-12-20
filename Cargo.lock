@@ -114,6 +114,7 @@ name = "agent-subsystem"
 version = "0.1.0"
 dependencies = [
  "arc-swap",
+ "core",
  "crossterm",
  "dialog-subsystem",
  "gpui-kit",
@@ -123,8 +124,6 @@ dependencies = [
  "pi-shell-rs",
  "serde",
  "serde_json",
- "service-config",
- "shared-vocab",
  "tokio",
  "vt100",
 ]
@@ -355,10 +354,10 @@ name = "asset-subsystem"
 version = "0.1.0"
 dependencies = [
  "arc-swap",
+ "core",
  "gpui-kit",
  "kameo",
  "log",
- "shared-vocab",
  "tokio",
 ]
 
@@ -634,6 +633,7 @@ version = "0.1.0"
 dependencies = [
  "agent-subsystem",
  "asset-subsystem",
+ "core",
  "cpp-language-subsystem",
  "crossterm",
  "detail-content-subsystem",
@@ -654,8 +654,6 @@ dependencies = [
  "rfd",
  "serde",
  "serde_json",
- "service-config",
- "shared-vocab",
  "tokio",
  "tracing",
  "two-face",
@@ -1275,6 +1273,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "core"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "core-foundation"
 version = "0.9.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1374,6 +1381,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "core-ui"
+version = "0.1.0"
+dependencies = [
+ "core",
+ "gpui-kit",
+]
+
+[[package]]
 name = "core_detect"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1423,6 +1438,7 @@ name = "cpp-language-subsystem"
 version = "0.1.0"
 dependencies = [
  "arc-swap",
+ "core",
  "futures",
  "gpui-kit",
  "kameo",
@@ -1430,7 +1446,6 @@ dependencies = [
  "rfd",
  "serde",
  "serde_json",
- "service-config",
  "tokio",
 ]
 
@@ -1725,6 +1740,7 @@ name = "detail-content-subsystem"
 version = "0.1.0"
 dependencies = [
  "arc-swap",
+ "core",
  "file-subsystem",
  "gpui-kit",
  "kameo",
@@ -5681,18 +5697,17 @@ version = "0.1.0"
 dependencies = [
  "agent-subsystem",
  "arc-swap",
+ "core",
  "dialog-subsystem",
  "futures",
  "gpui-kit",
  "kameo",
  "log",
  "notice-subsystem",
- "op-schema",
  "rusqlite",
  "schemars 1.2.3",
  "serde",
  "serde_json",
- "shared-vocab",
  "tokio",
 ]
 
@@ -6502,14 +6517,6 @@ name = "oorandom"
 version = "11.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d6790f58c7ff633d8771f42965289203411a5e5c68388703c06e14f24770b41e"
-
-[[package]]
-name = "op-schema"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
-]
 
 [[package]]
 name = "open"
@@ -8538,14 +8545,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "service-config"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "sha1_smol"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8571,13 +8570,6 @@ dependencies = [
  "cfg-if",
  "cpufeatures 0.3.1",
  "digest 0.11.3",
-]
-
-[[package]]
-name = "shared-vocab"
-version = "0.1.0"
-dependencies = [
- "serde",
 ]
 
 [[package]]
@@ -11171,13 +11163,13 @@ name = "workspace-subsystem"
 version = "0.1.0"
 dependencies = [
  "arc-swap",
+ "core",
  "gpui-kit",
  "kameo",
  "log",
  "rfd",
  "serde",
  "serde_json",
- "shared-vocab",
  "tokio",
 ]
 

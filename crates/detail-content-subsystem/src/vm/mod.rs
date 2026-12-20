@@ -165,31 +165,9 @@ impl TabOpener for QueueOpener {
     }
 }
 
-/// 回答出口（change add-agent-ask-tool design D6）—— 域只表达语义
-/// （“回答这封问题”），送达/记录的编排在宿主实现（主 crate；
-/// `TabOpener` 同款依赖方向：trait 定义在本 crate）。
-///
-/// 回执：`Ok(())` = 已送达已记录（域随后刷新链）；`Err(原因)` = 未记录
-/// （域点名展示，框留文本由视图自理）。实现自行调度 —— 域只持有
-/// receiver，**不**把 await 挂在信箱上。
-pub trait AnswerPort: Send + Sync + 'static {
-    /// 提交一次回答（id = 被答的 `new` 书信）。
-    fn submit(&self, id: i64, text: String) -> oneshot::Receiver<Result<(), String>>;
-}
-
-/// 未接线的惰性回答口（宿主实现落地前的占位；测试缺省同用）：
-/// 恒 `Err` —— 不假装送达（spec: failure surfaces the reason）。
-pub fn inert_answer_port() -> Arc<dyn AnswerPort> {
-    struct Inert;
-    impl AnswerPort for Inert {
-        fn submit(&self, _id: i64, _text: String) -> oneshot::Receiver<Result<(), String>> {
-            let (tx, rx) = oneshot::channel();
-            let _ = tx.send(Err("回答通道未接线".to_string()));
-            rx
-        }
-    }
-    Arc::new(Inert)
-}
+/// 回答出口（阶段 A 迁 `core::contract::answers::AnswerDeliveryPort`；
+/// 旧名 `AnswerPort` / `inert_answer_port` 保留别名，既有引用零改写）。
+pub use app_core::contract::answers::{AnswerDeliveryPort as AnswerPort, inert_answer_port};
 
 // ---------- entry 状态机（spec: state machine） ----------
 
@@ -722,12 +700,10 @@ impl DetailContentVM {
         }
         self.publish();
 
-        let rx = self.answer.submit(id, text);
+        let fut = self.answer.submit(id, text);
         // 回执续章：await 不进信箱 —— 完成后以 VmAnswerDone 回到本 actor。
         tokio::spawn(async move {
-            let outcome = rx
-                .await
-                .unwrap_or_else(|_| Err("回答通道已关闭".to_string()));
+            let outcome = fut.await;
             let _ = me.tell(VmAnswerDone { anchor, outcome }).try_send();
         });
     }

@@ -12,9 +12,10 @@
 
 use crate::contract::{AttachOk, LaunchRecipe};
 use pi_shell_rs::rpc::{ToolInjection, ToolSpec};
-use crate::session::{IDLE_TIMEOUT, Liveness, SessionIo};
+use crate::session::{IDLE_TIMEOUT, Liveness, QuitOutcome, SessionIo};
 use pi_shell_rs::gpui_agent::actor::RpcSession;
-use pi_shell_rs::rpc::{ClientError, QuitOutcome, ResponsePolicy};
+use app_core::contract::agent::SessionAttach;
+use pi_shell_rs::rpc::{ClientError, QuitOutcome as PiQuitOutcome, ResponsePolicy};
 use std::any::Any;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -241,10 +242,18 @@ impl SessionIo for RpcSessionIo {
     /// 优雅退出（design D7）：转调上游 `RpcSession::quit` —— abort → 清队 →
     /// 关 stdin → 等退出 → 超时兜底强杀，四态回执原样透传。
     fn quit(&mut self, force: bool, timeout: Duration) -> QuitOutcome {
-        self.session
+        let pi = self
+            .session
             .lock()
             .expect("rpc session lock")
-            .quit(force, timeout)
+            .quit(force, timeout);
+        // 三方类型收窄：pi 回执 → core 词汇镜像。
+        match pi {
+            PiQuitOutcome::ExitedGracefully => QuitOutcome::ExitedGracefully,
+            PiQuitOutcome::KilledAfterTimeout => QuitOutcome::KilledAfterTimeout,
+            PiQuitOutcome::Signaled => QuitOutcome::Signaled,
+            PiQuitOutcome::AlreadyExited => QuitOutcome::AlreadyExited,
+        }
     }
 
     /// agent 是否 idle（design D5）：发 `get_state` 按
@@ -275,11 +284,11 @@ impl SessionIo for RpcSessionIo {
     }
 
     /// attach 三件（design D4 回执；`Some` = 可 attach）。
-    fn attach_handles(&self) -> Option<AttachOk> {
+    fn attach_handles(&self) -> Option<SessionAttach> {
         let s = self.session.lock().expect("rpc session lock");
-        Some(AttachOk {
-            rpc_actor: s.actor_ref(),
-            commander: s.command_sender(),
+        Some(SessionAttach {
+            rpc_actor: std::sync::Arc::new(s.actor_ref()),
+            commander: std::sync::Arc::new(s.command_sender()),
             probe: s.probe.clone(),
         })
     }

@@ -6,7 +6,7 @@
 #![allow(dead_code)] // 见上: 测试消费的预置件按需取用
 
 use crate::session::{Liveness, SessionFactory, SessionIo};
-use pi_shell_rs::rpc::QuitOutcome;
+use crate::session::QuitOutcome;
 use std::any::Any;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;

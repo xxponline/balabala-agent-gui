@@ -1,0 +1,12 @@
+[package]
+name = "core-ui"
+version.workspace = true
+edition.workspace = true
+description = "gpui 面的共享面板类型（PanelFactory / BuiltPanel）— 只有带 view 的 crate 与宿主依赖"
+
+[dependencies]
+app_core = { package = "core", path = "../core" }
+gpui-kit = { version = "0.9.0", features = ["syntect"] }
+
+[lints]
+workspace = true

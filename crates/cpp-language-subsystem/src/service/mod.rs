@@ -186,7 +186,7 @@ impl CppIndexService {
     fn bind_workspace(&mut self, ws: &Path) {
         self.ws_dir = Some(ws.to_path_buf());
         self.status.configured_dir =
-            service_config::load::<String>(&service_config::path(ws, "clangd")).map(PathBuf::from);
+            app_core::config::load::<String>(&app_core::config::path(ws, "clangd")).map(PathBuf::from);
     }
 
     /// 全量替换同步半边：代际递增 + 状态复位 + 注入即推。返回新代际。
@@ -342,10 +342,10 @@ impl CppIndexService {
                 req.clangd_dir.display()
             ));
         }
-        let file = service_config::path(&req.workspace_dir, "clangd");
+        let file = app_core::config::path(&req.workspace_dir, "clangd");
         let value = req.clangd_dir.to_string_lossy().into_owned();
         // 服务侧唯一写点（离载小写盘，单一写者纪律不变）。
-        let save = tokio::task::spawn_blocking(move || service_config::save(&file, &value)).await;
+        let save = tokio::task::spawn_blocking(move || app_core::config::save(&file, &value)).await;
         match save {
             Ok(Ok(())) => {}
             Ok(Err(e)) => return Err(format!("save config: {e}")),

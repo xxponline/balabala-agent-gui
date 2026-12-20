@@ -151,11 +151,17 @@ fn spawn_pi_session(
     )?;
     // 纯读三件套拿 commander（SessionIo trait 方法；不动配对表）。
     use agent_subsystem::session::SessionIo as _;
-    if let Some(ok) = io.attach_handles() {
-        outbox.register(
-            composite,
-            Arc::new(agent_subsystem::inject::CommanderSink::new(ok.commander)),
-        );
+    if let Some(att) = io.attach_handles() {
+        // core `SessionAttach` 的不透明句柄 → 宿主已知三方类型（收窄映射）。
+        if let Ok(cmd) = att
+            .commander
+            .downcast::<pi_shell_rs::rpc::client::CommandSender>()
+        {
+            outbox.register(
+                composite,
+                Arc::new(agent_subsystem::inject::CommanderSink::new((*cmd).clone())),
+            );
+        }
     }
     Ok(Box::new(io))
 }
@@ -357,7 +363,7 @@ struct SessionsClosePort {
 }
 
 impl ClosePort for SessionsClosePort {
-    fn close_session(&self, id: shared_vocab::SessionId) {
+    fn close_session(&self, id: app_core::vocab::SessionId) {
         // fire-and-forget 等价: silent = 失败只留痕 (旧直发无回执面)
         let _ = self.sessions.close_silent(id);
     }
@@ -1588,7 +1594,7 @@ mod tests {
                 workspace_subsystem::ActionInvoke {
                     node: None,
                     action_id: ACTION_CREATE.to_string(),
-                    args: Some(shared_vocab::payload::Payload::new(CreateReq {
+                    args: Some(app_core::vocab::payload::Payload::new(CreateReq {
                         name: proj
                             .file_name()
                             .map(|s| s.to_string_lossy().into_owned())
@@ -1627,7 +1633,7 @@ mod tests {
                     // 目标单源 = node (design D4); 两面值在 args (D4)
                     node: Some(crate::app::sol_node_id(&proj)),
                     action_id: ACTION_CONFIGURE.to_string(),
-                    args: Some(shared_vocab::payload::Payload::new(ConfigureReq {
+                    args: Some(app_core::vocab::payload::Payload::new(ConfigureReq {
                         register_to_asset_manager: Some(false),
                         git_enabled: Some(false),
                         paths: None,
@@ -1957,8 +1963,8 @@ mod tests {
         // 面板绑定路径: 先落配置文件, watch 带 ws → 服务重载即推。
         let ws = temp_scan("cpp-bind-ws");
         let cfg_dir = PathBuf::from("/opt/fake-llvm/bin");
-        service_config::save(
-            &service_config::path(&ws, "clangd"),
+        app_core::config::save(
+            &app_core::config::path(&ws, "clangd"),
             &cfg_dir.to_string_lossy().into_owned(),
         )
         .expect("写配置文件");

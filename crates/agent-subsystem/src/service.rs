@@ -34,7 +34,7 @@ use dialog_subsystem::contract::{
 use dialog_subsystem::DialogVM;
 use crate::session::{LaunchOpts, SessionFactory, QUIT_TIMEOUT, SessionHandle, SessionIo};
 use arc_swap::ArcSwap;
-use shared_vocab::{composite_id, display_label};
+use app_core::vocab::{composite_id, display_label};
 use kameo::actor::{Actor, ActorRef, PreparedActor};
 use kameo::error::{ActorStopReason, Infallible, SendError};
 use kameo::mailbox;
@@ -381,11 +381,11 @@ impl AgentService {
     /// 绑定工作区：替换自定义模板列表并推快照（坏/缺失/未知版本/语义非法
     /// 一律回落 Default-only，记录日志不阻断打开）。
     pub fn core_bind_workspace(&mut self, dir: PathBuf) -> ControlResult<()> {
-        let path = service_config::path(&dir, "agent");
+        let path = app_core::config::path(&dir, "agent");
         let loaded: Vec<AgentTemplate> = if !path.exists() {
             Vec::new()
         } else {
-            match service_config::load::<Vec<AgentTemplate>>(&path) {
+            match app_core::config::load::<Vec<AgentTemplate>>(&path) {
                 Some(list) => {
                     if validate_loaded_templates(&list) {
                         list
@@ -417,8 +417,8 @@ impl AgentService {
         let Some(dir) = &self.workspace else {
             return Err("no workspace bound".to_string());
         };
-        let path = service_config::path(dir, "agent");
-        service_config::save(&path, &self.custom_templates)
+        let path = app_core::config::path(dir, "agent");
+        app_core::config::save(&path, &self.custom_templates)
     }
 
     /// 模板保存（创建 / 更新）：服务端校验（trim 后非空、唯一、不可叫
@@ -684,6 +684,7 @@ impl AgentService {
             .iter()
             .find(|h| h.id == req.id)
             .and_then(|h| h.io.attach_handles())
+            .and_then(AttachOk::from_session_attach)
         else {
             let msg = if exists {
                 format!("session {} not attachable (rpc handles absent)", req.id.0)
@@ -1214,7 +1215,7 @@ pub(crate) fn spawn_bridged(factory: SessionFactory) -> ActorRef<AgentService> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use shared_vocab::project_node_id;
+    use app_core::vocab::project_node_id;
     use crate::contract::AttachReq;
     use crate::contract::TemplateKind;
     use crate::testkit::{stub_factory, StubScript, StubSession};
@@ -2588,10 +2589,10 @@ mod tests {
         let saved = svc.core_save_template(draft("Reader")).expect("save ok");
         assert_eq!(saved.id, TemplateId(1), "create 分配新 id");
         assert!(!saved.read_only);
-        let path = service_config::path(&ws, "agent");
+        let path = app_core::config::path(&ws, "agent");
         let text = std::fs::read_to_string(&path).expect("file created");
         assert!(!text.contains("\"Default\""), "Default 永不落盘: {text}");
-        let on_disk: Vec<AgentTemplate> = service_config::load(&path).expect("valid envelope");
+        let on_disk: Vec<AgentTemplate> = app_core::config::load(&path).expect("valid envelope");
         assert_eq!(on_disk.len(), 1);
         assert_eq!(on_disk[0].name, "Reader");
 
@@ -2644,7 +2645,7 @@ mod tests {
         let after = svc.templates_snapshot();
         assert_eq!(before, after, "所有拒绝不改状态");
         let on_disk: Vec<AgentTemplate> =
-            service_config::load(&service_config::path(&ws, "agent")).expect("file");
+            app_core::config::load(&app_core::config::path(&ws, "agent")).expect("file");
         assert_eq!(on_disk.len(), 1);
         assert_eq!(on_disk[0].id, first.id);
 
@@ -2668,7 +2669,7 @@ mod tests {
     #[test]
     fn template_store_falls_back_on_corrupt_unknown_version_and_semantic_invalid() {
         let ws = temp_dir("fallback");
-        let path = service_config::path(&ws, "agent");
+        let path = app_core::config::path(&ws, "agent");
         let mut svc = rig(Arc::new(Mutex::new(StubScript::default())));
 
         std::fs::write(&path, "{oops").unwrap();
@@ -2687,7 +2688,7 @@ mod tests {
             tools: crate::template::ToolSwitches::default(),
             trusted: false,
         }];
-        service_config::save(&path, &good).unwrap();
+        app_core::config::save(&path, &good).unwrap();
         svc.core_bind_workspace(ws.clone()).expect("bind 不阻断");
         assert_eq!(svc.templates_snapshot().templates.len(), 2, "合法语义保留");
 
@@ -2699,7 +2700,7 @@ mod tests {
             tools: crate::template::ToolSwitches::default(),
             trusted: false,
         }];
-        service_config::save(&path, &invalid).unwrap();
+        app_core::config::save(&path, &invalid).unwrap();
         svc.core_bind_workspace(ws.clone()).expect("bind 不阻断");
         assert_eq!(svc.templates_snapshot().templates.len(), 1, "语义非法 → Default-only");
         let _ = std::fs::remove_dir_all(&ws);
@@ -2718,7 +2719,7 @@ mod tests {
         let snap = svc.templates_snapshot();
         assert_eq!(snap.templates.len(), 2, "内存变更保留");
         assert_eq!(snap.templates[1].name, "Keep Me");
-        assert!(!service_config::path(&missing, "agent").exists(), "文件未写出");
+        assert!(!app_core::config::path(&missing, "agent").exists(), "文件未写出");
         let _ = std::fs::remove_dir_all(&base);
     }
 

@@ -16,7 +16,7 @@ use agent_subsystem::inject::AnswerOutbox;
 use agent_subsystem::service::AgentService;
 use agent_subsystem::session::IDLE_TIMEOUT;
 use agent_subsystem::vm::SessionsDomain;
-use shared_vocab::ID_SEPARATOR;
+use app_core::vocab::ID_SEPARATOR;
 use kameo::actor::ActorRef;
 use crate::contract::{
     Actor, ActorType, CompleteReq, GetState, MissiveInfo, MissiveType, OpCall, OpError, Status,
@@ -49,7 +49,7 @@ fn display_name(composite: &str) -> &str {
 fn find_session<'a>(sessions: &'a [SessionInfo], composite: &str) -> Option<&'a SessionInfo> {
     sessions
         .iter()
-        .find(|s| shared_vocab::composite_id(s.working_dir(), &s.name) == composite)
+        .find(|s| app_core::vocab::composite_id(s.working_dir(), &s.name) == composite)
 }
 
 /// 单次结构化操作（tell + oneshot + 截止；与 bin `answer::op_call` 同款）。
@@ -248,7 +248,7 @@ mod tests {
     const NAME: &str = "foo/pi-1";
 
     fn composite() -> String {
-        shared_vocab::composite_id(Path::new(ROOT), NAME)
+        app_core::vocab::composite_id(Path::new(ROOT), NAME)
     }
 
     fn bound_missive_dir() -> PathBuf {
@@ -329,7 +329,7 @@ mod tests {
                     id: "operator".into(),
                 },
                 solution: None,
-                project: Some(shared_vocab::project_node_id(Path::new(ROOT))),
+                project: Some(app_core::vocab::project_node_id(Path::new(ROOT))),
                 prev: None,
             },
         )

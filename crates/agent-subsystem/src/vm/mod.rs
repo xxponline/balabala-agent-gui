@@ -1853,8 +1853,8 @@ mod tests {
             },
             trusted: false,
         };
-        service_config::save(
-            &service_config::path(&dir, "agent"),
+        app_core::config::save(
+            &app_core::config::path(&dir, "agent"),
             &vec![custom.clone()],
         )
         .unwrap();

@@ -5,6 +5,7 @@ edition.workspace = true
 description = "C++ 索引薄壳 (change cpp-language-subsystem): 外部 clangd 进程经 LSP 驱动, 公开面只出本 crate 类型 (design D3)"
 
 [dependencies]
+app_core = { package = "core", path = "../core" }
 # change clean-batch-actor-migration: 服务/VM 本体 = kameo actor。
 # **features 与 asset-subsystem 完全一致**（同一编译单元）。
 kameo = "0.22.2"
@@ -16,7 +17,6 @@ arc-swap = "1"
 log = "0.4"
 # change cpp-language-subsystem design D11: workspace 每服务一文件的配置约定
 # (.balabala.clangd.json 的 path/load/save — 服务是唯一写者)。
-service-config = { path = "../service-config" }
 # design D3/D9: LSP 分帧 (Content-Length) 与 wire JSON 手写 — serde_json
 # 已在 lock (根 crate 依赖), 计划内; lsp-types 不引入 (backend.rs 私有
 # 手解 JSON, spec: Public API exposes backend-neutral types)。

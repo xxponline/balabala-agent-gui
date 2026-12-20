@@ -782,7 +782,7 @@ fn store_error(error: crate::store::StoreError) -> OpError {
 }
 
 /// content 校验失败 → 点名错误（全部字段错误拼一条，不丢后续违规处）。
-fn content_errors(errors: Vec<op_schema::FieldError>) -> OpError {
+fn content_errors(errors: Vec<app_core::schema::FieldError>) -> OpError {
     OpError::InvalidContent(
         errors
             .iter()

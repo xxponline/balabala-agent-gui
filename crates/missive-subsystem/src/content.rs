@@ -1,14 +1,14 @@
 //! content 载荷校验（change add-structured-ask-questions design D4）。
 //!
 //! "type 与 content 同构" 是服务侧数据完整性不变量：每个体裁一份校验器，
-//! schema 文档与校验同源（`schemars` 派生 + `op_schema::validate` —— 与
+//! schema 文档与校验同源（`schemars` 派生 + `app_core::schema::validate` —— 与
 //! [`crate::ops`] 同一范式）。detail-content 渲染端复用这里的解析
 //! （design D4），不另写第二套。
 //!
 //! - `ask_questions`：content = JSON 对象 `{context?, questions[]}`，经
 //!   [`parse_ask`] 结构校验，字段路径点名到 `questions[i].title`；
 //! - `ack_questions`：content = 平铺对账文本（格式由 [`compose_ack`] 定义，
-//!   校验是文本扫描 —— 它不是 JSON，不走 op_schema 的 JSON 通路）；
+//!   校验是文本扫描 —— 它不是 JSON，不走 app_core::schema 的 JSON 通路）；
 //! - `common` / `handoff_to_implement`：裸文本，永不校验（v1 老数据零迁移
 //!   兼容；change add-handoff-to-implement D1 与 `common` 同列）。
 //!
@@ -16,7 +16,7 @@
 //! `[<index>] <title>` 题头，会被对账扫描视作下一题的题头 —— 表单侧的
 //! 答案是自由短文本，实践中不触发；规范上答案不应逐字复述题头行。
 
-use op_schema::{FieldError, OpSpec, validate as shape_validate};
+use app_core::schema::{FieldError, OpSpec, validate as shape_validate};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

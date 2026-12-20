@@ -1,4 +1,4 @@
-//! shared-vocab — 跨域共享词汇与类型化载荷的唯一 crate。
+//! 跨域共享词汇与类型化载荷（并入 `app_core::vocab`；原 shared-vocab crate）。
 //!
 //! 归属规则：**单向消息归调用方**（每个子系统 crate 自带自己的 `contract`
 //! 块）；只有被两个及以上子系统共享、无法住在任何一方而不形成编译期互依的
@@ -14,7 +14,10 @@
 
 // 类型化载荷 (change retire-router-vml design D1): typed 通路的
 // 零拷贝载体。
+pub mod panel;
 pub mod payload;
+
+pub use panel::{AssetKind, OpenObject, PanelKey, PanelKind, Slot};
 
 // ---- 跨域共享词汇 ----
 
@@ -48,7 +51,7 @@ pub enum ExecutedBy {
 /// 将来给 `ActionDesc` 加了 `Default` 或缺省分支，它会变绿并报警：
 ///
 /// ```compile_fail
-/// use shared_vocab::ActionDesc;
+/// use app_core::vocab::ActionDesc;
 /// use std::sync::Arc;
 /// let _ = ActionDesc {
 ///     id: "x".into(),

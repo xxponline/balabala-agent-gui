@@ -13,7 +13,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use shared_vocab::{ActionDesc, ExecutedBy};
+use app_core::vocab::{ActionDesc, ExecutedBy};
 // change asset-kameo-actor-pilot (task 1.3, design D7): 域整对迁入 actor
 // 通路 —— 载荷即消息 (`kameo::Message`), DTO 本体不变, kind 常量退役。
 use kameo::actor::ActorRef;
@@ -37,26 +37,7 @@ pub enum AssetState {
 
 // ---------- 资产树 DTO（自 `src/assets/state.rs` 迁入，task 2.4） ----------
 
-/// 资产种类。
-///
-/// `Dir`/`File` 是普通树行; `Project`/`Module` 是模型层行
-/// (spec: 右树以已注册 Project 为根节点, 其下为 Module)。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AssetKind {
-    /// Project 行 (分组头; id 带前缀, 见 [`project_id`])。
-    Project,
-    /// Module 行 (id = 模块根的绝对路径 — 兼容目录行的菜单/复制语义)。
-    Module,
-    Dir,
-    File,
-}
-
-impl AssetKind {
-    /// 可展开行 (folder 图标 + 折叠集合兜底): Project/Module/Dir。
-    pub fn is_folder(self) -> bool {
-        matches!(self, AssetKind::Project | AssetKind::Module | AssetKind::Dir)
-    }
-}
+pub use app_core::vocab::AssetKind;
 
 /// 树节点 DTO — 中立, 不含任何 gpui 类型, 可跨面板/服务边界。
 ///
