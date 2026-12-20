@@ -17,7 +17,7 @@
 
 use std::path::PathBuf;
 
-use gpui_kit::{AppContext, Window};
+use gpui::gpui_kit::{AppContext, Window};
 
 use crate::vm::tabs::{Slot, TabKey, TabKind};
 
@@ -35,7 +35,7 @@ pub type Builder = fn(
     &mut TabSurface,
     &TabKey,
     &mut Window,
-    &mut gpui_kit::Context<TabSurface>,
+    &mut gpui::gpui_kit::Context<TabSurface>,
 ) -> Option<BuiltPanel>;
 
 /// 认领谓词 (纯函数): OpenObject 管线用; 非对象管线 (id 直开) 恒 false。
@@ -166,7 +166,7 @@ fn claims_file(obj: &OpenObject) -> bool {
 // ---------- 建面器 ----------
 
 /// typed 摘除闭包三件套 (见 surface 模块头"typed 墙")。
-fn built<P: gpui_kit::component::dock::Panel + 'static>(panel: gpui_kit::Entity<P>) -> BuiltPanel {
+fn built<P: gpui::gpui_kit::component::dock::Panel + 'static>(panel: gpui::gpui_kit::Entity<P>) -> BuiltPanel {
     BuiltPanel::of(panel)
 }
 
@@ -177,7 +177,7 @@ fn build_file(
     this: &mut TabSurface,
     spec: &TabKey,
     window: &mut Window,
-    cx: &mut gpui_kit::Context<TabSurface>,
+    cx: &mut gpui::gpui_kit::Context<TabSurface>,
 ) -> Option<BuiltPanel> {
     let path = PathBuf::from(&spec.key);
     let view = detail_content_subsystem::claim_file(&path)?;
@@ -208,7 +208,7 @@ fn build_log_viewer(
     this: &mut TabSurface,
     _spec: &TabKey,
     window: &mut Window,
-    cx: &mut gpui_kit::Context<TabSurface>,
+    cx: &mut gpui::gpui_kit::Context<TabSurface>,
 ) -> Option<BuiltPanel> {
     let app = this.app.clone();
     let panel_entity =
@@ -226,7 +226,7 @@ fn build_solution_form(
     this: &mut TabSurface,
     spec: &TabKey,
     window: &mut Window,
-    cx: &mut gpui_kit::Context<TabSurface>,
+    cx: &mut gpui::gpui_kit::Context<TabSurface>,
 ) -> Option<BuiltPanel> {
     let app = this.app.clone();
     let handles = this.handles.clone();
@@ -253,7 +253,7 @@ fn build_config_panel(
     this: &mut TabSurface,
     spec: &TabKey,
     _window: &mut Window,
-    cx: &mut gpui_kit::Context<TabSurface>,
+    cx: &mut gpui::gpui_kit::Context<TabSurface>,
 ) -> Option<BuiltPanel> {
     let registered = crate::view::settings::panel_by_id(&spec.key)?;
     let view = (registered.factory)(registered.id, cx, this.app.clone(), &this.handles);
@@ -271,7 +271,7 @@ fn build_debug_section(
     this: &mut TabSurface,
     spec: &TabKey,
     _window: &mut Window,
-    cx: &mut gpui_kit::Context<TabSurface>,
+    cx: &mut gpui::gpui_kit::Context<TabSurface>,
 ) -> Option<BuiltPanel> {
     let section = crate::view::debug::section_by_id(&spec.key)?;
     let view = (section.factory)(section.id, cx, this.app.clone(), &this.handles);
@@ -288,7 +288,7 @@ fn build_missive_chain(
     this: &mut TabSurface,
     spec: &TabKey,
     window: &mut Window,
-    cx: &mut gpui_kit::Context<TabSurface>,
+    cx: &mut gpui::gpui_kit::Context<TabSurface>,
 ) -> Option<BuiltPanel> {
     let anchor: i64 = spec.key.parse().ok()?;
     let detail = this
@@ -309,7 +309,7 @@ fn build_console(
     this: &mut TabSurface,
     _spec: &TabKey,
     _window: &mut Window,
-    _cx: &mut gpui_kit::Context<TabSurface>,
+    _cx: &mut gpui::gpui_kit::Context<TabSurface>,
 ) -> Option<BuiltPanel> {
     Some(built(this.boot.console.clone()))
 }
@@ -318,7 +318,7 @@ fn build_asset_tree(
     this: &mut TabSurface,
     _spec: &TabKey,
     _window: &mut Window,
-    _cx: &mut gpui_kit::Context<TabSurface>,
+    _cx: &mut gpui::gpui_kit::Context<TabSurface>,
 ) -> Option<BuiltPanel> {
     Some(built(this.boot.asset.clone()))
 }
@@ -327,7 +327,7 @@ fn build_missives(
     this: &mut TabSurface,
     _spec: &TabKey,
     _window: &mut Window,
-    _cx: &mut gpui_kit::Context<TabSurface>,
+    _cx: &mut gpui::gpui_kit::Context<TabSurface>,
 ) -> Option<BuiltPanel> {
     Some(built(this.boot.missives.clone()))
 }

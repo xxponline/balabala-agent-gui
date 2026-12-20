@@ -10,13 +10,13 @@
 use crate::vm::ask_tool::{OPERATOR_ID, display_name, find_session, newest_id};
 use agent_subsystem::contract::SessionStatus;
 use agent_subsystem::vm::SessionsDomain;
-use kameo::actor::ActorRef;
+use app_core::kameo::actor::ActorRef;
 use missive_subsystem::contract::{
     ActorType, CompleteReq, CreateReq, GetChain, MissiveInfo, MissiveType, OpCall, OpError, Status,
 };
 use missive_subsystem::ops::ParsedRequest;
 use missive_subsystem::service::MissiveService;
-use serde_json::{Value, json};
+use app_core::serde_json::{Value, json};
 use agent_subsystem::inject::AnswerOutbox;
 
 /// 注入载荷（spec: The reply is injected as correlated feedback）：
@@ -103,7 +103,7 @@ pub(crate) async fn chain_of(
     svc: &ActorRef<MissiveService>,
     id: i64,
 ) -> Result<Vec<MissiveInfo>, String> {
-    match tokio::time::timeout(
+    match app_core::tokio::time::timeout(
         missive_subsystem::vm::VM_ASK_TIMEOUT,
         svc.ask(GetChain { id }),
     )
@@ -130,7 +130,7 @@ pub(crate) async fn op_call(
     svc: &ActorRef<MissiveService>,
     op: ParsedRequest,
 ) -> Result<missive_subsystem::contract::MissiveSnapshot, OpError> {
-    let (tx, rx) = tokio::sync::oneshot::channel();
+    let (tx, rx) = app_core::tokio::sync::oneshot::channel();
     if svc
         .tell(OpCall { op, reply: tx })
         .try_send()
@@ -138,7 +138,7 @@ pub(crate) async fn op_call(
     {
         return Err(OpError::Store("missive service unreachable".to_string()));
     }
-    match tokio::time::timeout(missive_subsystem::vm::VM_ASK_TIMEOUT, rx).await {
+    match app_core::tokio::time::timeout(missive_subsystem::vm::VM_ASK_TIMEOUT, rx).await {
         Ok(Ok(result)) => result,
         Ok(Err(_)) => Err(OpError::Store("missive service stopped".to_string())),
         Err(_) => Err(OpError::Store("missive operation timed out".to_string())),
@@ -226,7 +226,7 @@ pub struct HostAnswerPort {
     sessions: SessionsDomain,
     missive: ActorRef<MissiveService>,
     notice: notice_subsystem::NoticeDomain,
-    runtime: tokio::runtime::Handle,
+    runtime: app_core::tokio::runtime::Handle,
 }
 
 impl HostAnswerPort {
@@ -235,7 +235,7 @@ impl HostAnswerPort {
         sessions: SessionsDomain,
         missive: ActorRef<MissiveService>,
         notice: notice_subsystem::NoticeDomain,
-        runtime: tokio::runtime::Handle,
+        runtime: app_core::tokio::runtime::Handle,
     ) -> Self {
         Self {
             outbox,
@@ -273,7 +273,7 @@ impl app_core::contract::answers::AnswerDeliveryPort for HostAnswerPort {
         id: i64,
         text: String,
     ) -> app_core::contract::PortFuture<Result<(), String>> {
-        let (tx, rx) = tokio::sync::oneshot::channel();
+        let (tx, rx) = app_core::tokio::sync::oneshot::channel();
         let port = self.clone();
         self.runtime.spawn(async move {
             let outcome = port.run(id, &text).await;
@@ -346,7 +346,7 @@ mod tests {
                 }
             }
             assert!(Instant::now() < deadline, "提示条效果未落地");
-            tokio::time::sleep(Duration::from_millis(5)).await;
+            app_core::tokio::time::sleep(Duration::from_millis(5)).await;
         }
     }
 
@@ -370,7 +370,7 @@ mod tests {
     /// 起真 missive 服务 + 绑定临时工作区。
     async fn bound_missive() -> (ActorRef<MissiveService>, std::path::PathBuf) {
         let svc = missive_subsystem::service::spawn_service(
-            &tokio::runtime::Handle::current(),
+            &app_core::tokio::runtime::Handle::current(),
             || {},
         )
         .expect("spawn missive");
@@ -439,21 +439,21 @@ mod tests {
     async fn send_create(svc: &ActorRef<MissiveService>, req: CreateReq) -> i64 {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
-            let (tx, rx) = tokio::sync::oneshot::channel();
+            let (tx, rx) = app_core::tokio::sync::oneshot::channel();
             svc.tell(OpCall {
                 op: ParsedRequest::Create(req.clone()),
                 reply: tx,
             })
             .try_send()
             .expect("create tell");
-            let result = tokio::time::timeout(Duration::from_secs(5), rx)
+            let result = app_core::tokio::time::timeout(Duration::from_secs(5), rx)
                 .await
                 .expect("回执在截止内")
                 .expect("回执通道在");
             match result {
                 Ok(snap) => return snap.missives.last().expect("new 可见").id,
                 Err(OpError::NoWorkspace) if Instant::now() < deadline => {
-                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    app_core::tokio::time::sleep(Duration::from_millis(20)).await;
                 }
                 Err(e) => panic!("create rejected: {e}"),
             }
@@ -470,7 +470,7 @@ mod tests {
                 return;
             }
             assert!(Instant::now() < deadline, "投影必须落地");
-            tokio::time::sleep(Duration::from_millis(5)).await;
+            app_core::tokio::time::sleep(Duration::from_millis(5)).await;
         }
     }
 
@@ -505,7 +505,7 @@ mod tests {
 
     /// task 3.2 (spec: correlated feedback / followUp)：活会话的通道收到
     /// **精确**载荷 —— `[反馈 <id>] 正文` + prompt + followUp。
-    #[tokio::test]
+    #[app_core::tokio::test(crate = "app_core::tokio")]
     async fn live_session_sink_receives_exact_feedback_payload() {
         let (svc, dir) = bound_missive().await;
         let q = create_question(&svc, &composite()).await;
@@ -535,7 +535,7 @@ mod tests {
     }
 
     /// task 3.2：通道缺失（活会话但工厂未登记）→ 失败中止、零记录。
-    #[tokio::test]
+    #[app_core::tokio::test(crate = "app_core::tokio")]
     async fn outbox_miss_aborts_with_question_still_new() {
         let (svc, dir) = bound_missive().await;
         let q = create_question(&svc, &composite()).await;
@@ -558,7 +558,7 @@ mod tests {
     }
 
     /// task 3.2：注入失败 → 失败中止、零记录（框留文本由视图自理）。
-    #[tokio::test]
+    #[app_core::tokio::test(crate = "app_core::tokio")]
     async fn send_failure_aborts_with_question_still_new() {
         let (svc, dir) = bound_missive().await;
         let q = create_question(&svc, &composite()).await;
@@ -584,7 +584,7 @@ mod tests {
 
     /// 死路两臂（spec: unknown / exited sender）：找不到会话与 `Exited`
     /// 都走 Dead 且**不触通道**（3.3 接红条）。
-    #[tokio::test]
+    #[app_core::tokio::test(crate = "app_core::tokio")]
     async fn unknown_or_exited_sender_is_dead_and_untouched() {
         let (svc, dir) = bound_missive().await;
         let q = create_question(&svc, &composite()).await;
@@ -638,7 +638,7 @@ mod tests {
     /// task 3.3 (spec: The answer is recorded as a successor missive)：
     /// 记录三连落 Q、A 双 `PhaseDone`，A 前驱 = Q、from/to 对调、
     /// `Re:` 标题与正文原样。
-    #[tokio::test]
+    #[app_core::tokio::test(crate = "app_core::tokio")]
     async fn record_sequence_pairs_question_and_answer() {
         let (svc, dir) = bound_missive().await;
         let q = create_question(&svc, &composite()).await;
@@ -672,7 +672,7 @@ mod tests {
     /// add-structured-ask-questions 2.2：ask_questions 问题 → 答案体裁派生
     /// 为 ack_questions，平铺对账原文落地（逐题 index+title、不含 context），
     /// 送达文 = 答案内容（spec: type mirroring / flat reconciliation）。
-    #[tokio::test]
+    #[app_core::tokio::test(crate = "app_core::tokio")]
     async fn ask_question_answer_records_flat_ack() {
         let (svc, dir) = bound_missive().await;
         let q = create_ask_question(&svc, &composite()).await;
@@ -729,7 +729,7 @@ mod tests {
     /// task 3.3 死路全链 (spec: Dead-session answers are recorded with an
     /// undelivered notice)：Exited 发送方 —— 不触通道、照记、红条点名
     /// 会话与未送达，回执 `Ok`。
-    #[tokio::test]
+    #[app_core::tokio::test(crate = "app_core::tokio")]
     async fn dead_sender_records_and_notices_without_send() {
         let (svc, dir) = bound_missive().await;
         let q = create_question(&svc, &composite()).await;
@@ -739,13 +739,13 @@ mod tests {
         let recording = RecordingSink::handle();
         let outbox = AnswerOutbox::new();
         outbox.register(composite(), recording.clone());
-        let notice = notice_subsystem::NoticeDomain::spawn(&tokio::runtime::Handle::current());
+        let notice = notice_subsystem::NoticeDomain::spawn(&app_core::tokio::runtime::Handle::current());
         let port = HostAnswerPort::new(
             outbox,
             sessions,
             svc.clone(),
             notice.clone(),
-            tokio::runtime::Handle::current(),
+            app_core::tokio::runtime::Handle::current(),
         );
 
         let outcome = port
@@ -768,7 +768,7 @@ mod tests {
     }
 
     /// 送达路径全链：注入一次、零通知框、Q+A 成对落账。
-    #[tokio::test]
+    #[app_core::tokio::test(crate = "app_core::tokio")]
     async fn delivered_flow_records_without_notice() {
         let (svc, dir) = bound_missive().await;
         let q = create_question(&svc, &composite()).await;
@@ -778,13 +778,13 @@ mod tests {
         let recording = RecordingSink::handle();
         let outbox = AnswerOutbox::new();
         outbox.register(composite(), recording.clone());
-        let notice = notice_subsystem::NoticeDomain::spawn(&tokio::runtime::Handle::current());
+        let notice = notice_subsystem::NoticeDomain::spawn(&app_core::tokio::runtime::Handle::current());
         let port = HostAnswerPort::new(
             outbox,
             sessions,
             svc.clone(),
             notice.clone(),
-            tokio::runtime::Handle::current(),
+            app_core::tokio::runtime::Handle::current(),
         );
 
         let outcome = port
@@ -793,7 +793,7 @@ mod tests {
         assert_eq!(outcome, Ok(()), "{outcome:?}");
         assert_eq!(recording.payloads().len(), 1, "送达恰好一次");
         // 送达不留反馈 (让时给通知框若误投也来得及入队)
-        tokio::time::sleep(Duration::from_millis(60)).await;
+        app_core::tokio::time::sleep(Duration::from_millis(60)).await;
         assert!(notice.take_effects().is_empty(), "送达不产生提示条");
 
         let all = all_missives(&svc).await;
@@ -809,7 +809,7 @@ mod tests {
     /// 读面，订阅而非 GetState）活跃侧出现；宿主回答口全程（送达 → 记录
     /// → 刷新）→ 已完成侧携带 Q+A、活跃侧回空、送达恰一次载荷精确、
     /// 零红条；链读含答案成员。
-    #[tokio::test]
+    #[app_core::tokio::test(crate = "app_core::tokio")]
     async fn end_to_end_ask_then_answer_through_published_snapshot() {
         use missive_subsystem::contract::{MissiveEvents, MissivesChanged, WatchReq};
 
@@ -837,10 +837,10 @@ mod tests {
             name: NAME.to_string(),
             missive: svc.clone(),
             ask_timeout: Duration::from_secs(10),
-            runtime: tokio::runtime::Handle::current(),
+            runtime: app_core::tokio::runtime::Handle::current(),
             project: workspace_subsystem::contract::project_node_id(std::path::Path::new(ROOT)),
         });
-        let result = tokio::task::spawn_blocking(move || {
+        let result = app_core::tokio::task::spawn_blocking(move || {
             let deadline = Instant::now() + Duration::from_secs(5);
             loop {
                 let r = exec(
@@ -878,7 +878,7 @@ mod tests {
                     break m.id;
                 }
                 assert!(Instant::now() < deadline, "提问必须发布到活跃侧");
-                tokio::time::sleep(Duration::from_millis(20)).await;
+                app_core::tokio::time::sleep(Duration::from_millis(20)).await;
             }
         };
         assert!(result.text.contains(&format!("#{q}")), "结果点名 id: {}", result.text);
@@ -896,13 +896,13 @@ mod tests {
         let recording = RecordingSink::handle();
         let outbox = AnswerOutbox::new();
         outbox.register(composite(), recording.clone());
-        let notice = notice_subsystem::NoticeDomain::spawn(&tokio::runtime::Handle::current());
+        let notice = notice_subsystem::NoticeDomain::spawn(&app_core::tokio::runtime::Handle::current());
         let port = HostAnswerPort::new(
             outbox,
             sessions,
             svc.clone(),
             notice.clone(),
-            tokio::runtime::Handle::current(),
+            app_core::tokio::runtime::Handle::current(),
         );
         let outcome = port
             .submit(q, flat.clone())
@@ -925,14 +925,14 @@ mod tests {
                 break;
             }
             assert!(Instant::now() < deadline, "发布面必须收敛: {snap:?}");
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            app_core::tokio::time::sleep(Duration::from_millis(20)).await;
         }
 
         // 4) 送达恰一次、载荷精确、零通知框
         let payloads = recording.payloads();
         assert_eq!(payloads.len(), 1, "送达恰一次: {payloads:?}");
         assert_eq!(payloads[0], feedback_payload(q, &flat), "载荷精确");
-        tokio::time::sleep(Duration::from_millis(60)).await;
+        app_core::tokio::time::sleep(Duration::from_millis(60)).await;
         assert!(notice.take_effects().is_empty(), "送达不产提示条");
 
         // 5) 链读含答案成员（head→tail: Q → A）

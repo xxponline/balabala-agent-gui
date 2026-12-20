@@ -7,8 +7,8 @@
 //! 但也承载右槽签族的 KindMeta —— 定名 **签族注册表** 而非中槽专用,
 //! `slot` 字段已把落点做成族属性, 目录名不锁死内容。
 
-use gpui_kit::base::dock::{DockArea, PanelId};
-use gpui_kit::component::dock::DockPlacement;
+use gpui::gpui_kit::base::dock::{DockArea, PanelId};
+use gpui::gpui_kit::component::dock::DockPlacement;
 
 
 pub mod registry;
@@ -29,7 +29,7 @@ pub fn active_center_panel_id(area: &DockArea) -> Option<PanelId> {
     let mut active = None;
     tree.root().walk(&mut |node| {
         if active.is_none()
-            && let gpui_kit::base::dock::layout::PaneRef::Tabs { panels, active_ix } = node.kind()
+            && let gpui::gpui_kit::base::dock::layout::PaneRef::Tabs { panels, active_ix } = node.kind()
         {
             active = panels.get(active_ix).copied();
         }

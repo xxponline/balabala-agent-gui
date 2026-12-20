@@ -20,7 +20,7 @@
 //! （空 / 重名 / 合法=存在且为目录）门控提交，提交成功自关、未提交关闭零
 //! 写入。
 
-use gpui_kit::{Context, Window};
+use gpui::gpui_kit::{Context, Window};
 
 use crate::app::TerminalApp;
 

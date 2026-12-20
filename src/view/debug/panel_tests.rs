@@ -4,17 +4,17 @@
 //! 重复 / 关闭后可重开 / 与文件路径身份互不干扰; 加 5.2 的签可关 +
 //! console 恒第一签。
 //!
-//! 显式导入, 不用 glob — 防 `gpui_kit::*` 把属性宏内层 `#[test]`
-//! 解析到 `gpui_kit::test` → 递归爆 (app.rs 同款教训)。
+//! 显式导入, 不用 glob — 防 `gpui::gpui_kit::*` 把属性宏内层 `#[test]`
+//! 解析到 `gpui::gpui_kit::test` → 递归爆 (app.rs 同款教训)。
 
 use std::path::PathBuf;
 
-use gpui_kit::base::TestTextExt;
-use gpui_kit::App;
-use gpui_kit::base::dock::PanelId;
-use gpui_kit::component::dock::{BasePanel, DockPlacement, PanelHandle};
-use gpui_kit::test::TestWindowExt;
-use gpui_kit::{AnyView, AnyWindowHandle, AppContext, Context, Entity, Focusable, IntoElement, ParentElement, Render, TestAppContext, Window, div};
+use gpui::gpui_kit::base::TestTextExt;
+use gpui::gpui_kit::App;
+use gpui::gpui_kit::base::dock::PanelId;
+use gpui::gpui_kit::component::dock::{BasePanel, DockPlacement, PanelHandle};
+use gpui::gpui_kit::test::TestWindowExt;
+use gpui::gpui_kit::{AnyView, AnyWindowHandle, AppContext, Context, Entity, Focusable, IntoElement, ParentElement, Render, TestAppContext, Window, div};
 
 use crate::app::TerminalApp;
 use crate::view::debug::panel::DebugSectionPanel;
@@ -39,7 +39,7 @@ impl Render for StubSection {
 fn stub_factory(
     _: &'static str,
     cx: &mut App,
-    _: gpui_kit::WeakEntity<TerminalApp>,
+    _: gpui::gpui_kit::WeakEntity<TerminalApp>,
     _: &crate::vm::handles::DomainHandles,
 ) -> AnyView {
     cx.new(|_| StubSection).into()
@@ -62,7 +62,7 @@ fn center_tabs(cx: &mut TestAppContext, app: &Entity<TerminalApp>) -> (Vec<Panel
         let tree = area.layout(DockPlacement::Center).expect("center 槽在场");
         let mut found = (Vec::new(), 0usize);
         tree.root().walk(&mut |node| {
-            if let gpui_kit::base::dock::layout::PaneRef::Tabs { panels, active_ix } = node.kind() {
+            if let gpui::gpui_kit::base::dock::layout::PaneRef::Tabs { panels, active_ix } = node.kind() {
                 if found.0.is_empty() {
                     found = (panels.to_vec(), active_ix);
                 }
@@ -177,7 +177,7 @@ fn close_section(
 fn render_texts(handle: AnyWindowHandle, cx: &mut TestAppContext) -> Vec<String> {
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        gpui_kit::base::test_support::texts(window)
+        gpui::gpui_kit::base::test_support::texts(window)
             .iter()
             .map(|t| t.text().to_string())
             .collect()
@@ -187,7 +187,7 @@ fn render_texts(handle: AnyWindowHandle, cx: &mut TestAppContext) -> Vec<String>
 
 // ---------- 5.1 四场景 ----------
 
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn section_opens_after_console_and_focuses(cx: &mut TestAppContext) {
     let (handle, app) = open_app(cx);
     register_stub("test::tail-insert", "Tail Insert");
@@ -237,7 +237,7 @@ fn section_opens_after_console_and_focuses(cx: &mut TestAppContext) {
     );
 }
 
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn second_open_focuses_without_duplicate(cx: &mut TestAppContext) {
     let (handle, app) = open_app(cx);
     register_stub("test::second-open", "Second Open");
@@ -274,7 +274,7 @@ fn second_open_focuses_without_duplicate(cx: &mut TestAppContext) {
     assert_eq!(focused, Some(section_focus), "二次打开把焦点拉回 section");
 }
 
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn closed_section_can_be_reopened(cx: &mut TestAppContext) {
     let (handle, app) = open_app(cx);
     register_stub("test::reopen", "Reopen");
@@ -317,7 +317,7 @@ fn closed_section_can_be_reopened(cx: &mut TestAppContext) {
     assert_eq!(active, 1, "重开签 active");
 }
 
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn section_id_independent_of_file_path_identity(cx: &mut TestAppContext) {
     let (handle, app) = open_app(cx);
     let path = write_temp_file("secid", "rs", "fn probe() {}");
@@ -365,7 +365,7 @@ fn section_id_independent_of_file_path_identity(cx: &mut TestAppContext) {
 
 // ---------- 5.2: 签可关 + console 恒第一签 ----------
 
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn section_tab_is_closable_and_console_stays_first(cx: &mut TestAppContext) {
     let (handle, app) = open_app(cx);
     register_stub("test::closable", "Closable");
@@ -391,7 +391,7 @@ fn section_tab_is_closable_and_console_stays_first(cx: &mut TestAppContext) {
 
 /// change add-missive-subsystem 6.2: 内置 `missives` section 作为中槽签打开
 /// （spec: debug-console 书信 section；结构见 view 的行测试）。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn missives_section_opens_as_a_center_tab(cx: &mut TestAppContext) {
     let (handle, app) = open_app(cx);
     // TerminalApp::new 装配期已 register_builtin（missives 在册）。

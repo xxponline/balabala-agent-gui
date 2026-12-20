@@ -1,22 +1,22 @@
 //! 无头验收 (add-debug-console 6.1): 菜单内容在场 + Copy 可用性随选区灰显。
 //!
-//! 显式导入, 不用 glob — 防 `gpui_kit::*` 把 `#[test]` 宏遮蔽掉
+//! 显式导入, 不用 glob — 防 `gpui::gpui_kit::*` 把 `#[test]` 宏遮蔽掉
 //! (app.rs / pdm tests 同款教训)。
 
 use crate::app::TerminalApp;
 // popup 查询扩展 (try_find/within/find_by_label) 仅非 macOS popup 路径用
 #[cfg(not(target_os = "macos"))]
-use gpui_kit::test::TestQueryExt;
-use gpui_kit::App;
-use gpui_kit::test::TestWindowExt;
-use gpui_kit::{
+use gpui::gpui_kit::test::TestQueryExt;
+use gpui::gpui_kit::App;
+use gpui::gpui_kit::test::TestWindowExt;
+use gpui::gpui_kit::{
     AnyWindowHandle, AppContext, Focusable, OwnedMenu, OwnedMenuItem, TestAppContext,
 };
 
 // task 4.2: open_app 样板单源 `crate::view::test_kit` (空态钉口径)。
 fn open_app(
     cx: &mut TestAppContext,
-) -> (AnyWindowHandle, gpui_kit::Entity<TerminalApp>) {
+) -> (AnyWindowHandle, gpui::gpui_kit::Entity<TerminalApp>) {
     crate::view::test_kit::open_app(cx)
 }
 
@@ -39,7 +39,7 @@ fn render(handle: AnyWindowHandle, cx: &mut TestAppContext) {
 /// cfg 门控 (design D6): 窗口内菜单栏只在非 mac 挂载 — macOS 走原生
 /// `set_menus`, 帧里本就没有这些元素, 同一份断言在 macOS 必挂。
 #[cfg(not(target_os = "macos"))]
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn windowed_menu_bar_renders_above_dock(cx: &mut TestAppContext) {
     let (handle, _app) = open_app(cx);
     render(handle, cx); // 建观测注册表 (find_by_label 查上一帧)
@@ -125,7 +125,7 @@ fn theme_checkmark_tracks_preference() {
 /// 3.1: 装配期贯通 — 默认偏好 (无文件 → System) 下**已装**菜单带
 /// View > Theme 且 Follow System 勾选 (spec: check mark reflects the
 /// active preference)。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn installed_menu_carries_theme_checkmark(cx: &mut TestAppContext) {
     let (_handle, _app) = open_app(cx);
 
@@ -172,10 +172,10 @@ fn settings_submenu_lists_panels_in_registration_order() {
 
     fn never(
         _: &'static str,
-        _: &mut gpui_kit::App,
-        _: gpui_kit::WeakEntity<TerminalApp>,
+        _: &mut gpui::gpui_kit::App,
+        _: gpui::gpui_kit::WeakEntity<TerminalApp>,
         _: &crate::vm::handles::DomainHandles,
-    ) -> gpui_kit::AnyView {
+    ) -> gpui::gpui_kit::AnyView {
         unimplemented!("菜单构建不调工厂")
     }
     let panels = vec![
@@ -191,7 +191,7 @@ fn settings_submenu_lists_panels_in_registration_order() {
         },
     ];
 
-    let menu = gpui_kit::Menu::new("View")
+    let menu = gpui::gpui_kit::Menu::new("View")
         .items([super::settings_submenu(&panels)])
         .owned();
     let settings = menu
@@ -217,7 +217,7 @@ fn settings_submenu_lists_panels_in_registration_order() {
 /// panels yields an inert entry — item present, selecting opens nothing)。
 #[test]
 fn settings_submenu_empty_registry_is_inert() {
-    let menu = gpui_kit::Menu::new("View")
+    let menu = gpui::gpui_kit::Menu::new("View")
         .items([super::settings_submenu(&[])])
         .owned();
     let settings = menu
@@ -234,7 +234,7 @@ fn settings_submenu_empty_registry_is_inert() {
 /// task 3.1 (integration): 装配后已装菜单的 View 带 Settings… 子菜单,
 /// 且并行 change add-theme-preference 的 Theme 条目同存 (task 3.3 对账:
 /// 两 change 的 View 条目不重叠、合并顺序无关)。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn installed_view_menu_carries_both_theme_and_settings(cx: &mut TestAppContext) {
     let (_handle, _app) = open_app(cx);
 
@@ -260,9 +260,9 @@ fn installed_view_menu_carries_both_theme_and_settings(cx: &mut TestAppContext) 
 /// embed group5 (task 5.2): Edit 菜单 Copy 项接**框架** `Copy` action ——
 /// 与 Root 的 cmd-c/ctrl-c 绑定同一 action（单通路，快捷键提示与实际
 /// 键位同源；宿主不注册任何 Copy 键位）。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn menu_bar_has_edit_copy(cx: &mut TestAppContext) {
-    use gpui_kit::base::input::Copy;
+    use gpui::gpui_kit::base::input::Copy;
 
     let (_handle, _app) = open_app(cx);
 
@@ -291,9 +291,9 @@ fn menu_bar_has_edit_copy(cx: &mut TestAppContext) {
 /// embed group5 (spec: Copy selection with Cmd+C — Shortcut resolves to
 /// Ctrl+C on Windows / Cmd+C on macOS)：绑定**双修饰词**随平台解析 ——
 /// 框架 Root 绑 cmd-c + ctrl-c → 同一 `Copy`（宿主不注册第二通路）。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn terminal_copy_binding_resolves_per_platform(cx: &mut TestAppContext) {
-    use gpui_kit::base::input::Copy;
+    use gpui::gpui_kit::base::input::Copy;
 
     let (_handle, _app) = open_app(cx);
 
@@ -344,7 +344,7 @@ fn launcher_menus_have_no_view_menu() {
     );
 }
 
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 
 /// task 6.2: Debug 子菜单从注册表产出 section 项 (spec: Menu bar exists in
 /// debug builds → including the Debug menu)。
@@ -353,14 +353,14 @@ fn launcher_menus_have_no_view_menu() {
 /// 下注册表不存在, 整测试不编译。注册表是进程全局 (与 debug 模块测试
 /// 共享): 用独立 id, 断言"包含"而不假设全集, 并发注册不干扰。
 #[cfg(debug_assertions)]
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn debug_submenu_lists_registered_sections(cx: &mut TestAppContext) {
     fn never_called(
         _: &'static str,
-        _: &mut gpui_kit::App,
-        _: gpui_kit::WeakEntity<TerminalApp>,
+        _: &mut gpui::gpui_kit::App,
+        _: gpui::gpui_kit::WeakEntity<TerminalApp>,
         _: &crate::vm::handles::DomainHandles,
-    ) -> gpui_kit::AnyView {
+    ) -> gpui::gpui_kit::AnyView {
         unimplemented!("菜单构建不调工厂 (开签才建视图)")
     }
     crate::view::debug::register(crate::view::debug::DebugSection {
@@ -396,9 +396,9 @@ fn debug_submenu_lists_registered_sections(cx: &mut TestAppContext) {
 mod dispatch_tests {
     use super::*;
     use crate::view::debug::{DebugSection, register};
-    use gpui_kit::base::dock::PanelId;
-    use gpui_kit::component::dock::DockPlacement;
-    use gpui_kit::{AnyView, Context, Entity, IntoElement, ParentElement, Render, Window, div};
+    use gpui::gpui_kit::base::dock::PanelId;
+    use gpui::gpui_kit::component::dock::DockPlacement;
+    use gpui::gpui_kit::{AnyView, Context, Entity, IntoElement, ParentElement, Render, Window, div};
 
     /// 测试用 section 视图 (panel_tests StubSection 同款, 本地副本)。
     struct MenuStubSection;
@@ -412,7 +412,7 @@ mod dispatch_tests {
     fn stub_factory(
         _: &'static str,
         cx: &mut App,
-        _: gpui_kit::WeakEntity<TerminalApp>,
+        _: gpui::gpui_kit::WeakEntity<TerminalApp>,
         _: &crate::vm::handles::DomainHandles,
     ) -> AnyView {
         cx.new(|_| MenuStubSection).into()
@@ -426,7 +426,7 @@ mod dispatch_tests {
             let tree = area.layout(DockPlacement::Center).expect("center 槽在场");
             let mut panels = Vec::new();
             tree.root().walk(&mut |node| {
-                if let gpui_kit::base::dock::layout::PaneRef::Tabs { panels: ps, .. } = node.kind()
+                if let gpui::gpui_kit::base::dock::layout::PaneRef::Tabs { panels: ps, .. } = node.kind()
                 {
                     if panels.is_empty() {
                         panels = ps.to_vec();
@@ -437,7 +437,7 @@ mod dispatch_tests {
         })
     }
 
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn debug_menu_item_opens_section_tab(cx: &mut TestAppContext) {
         register(DebugSection {
             id: "test::menu-open",
@@ -482,7 +482,7 @@ mod dispatch_tests {
     /// task 8.1: 装配期注册 (design D11) — debug 构建启动后 Debug 菜单
     /// 列出内置两节, 依次开签正常 (菜单项 action → 6.3 分发 → 5.1 入口
     /// → 中心槽依次尾插在 console 后)。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn builtin_sections_listed_and_open_in_turn(cx: &mut TestAppContext) {
         // open_app = 真实装配链: TerminalApp::new → register_builtin →
         // menu::install (注册表先于菜单构建 — D11 顺序)。
@@ -534,7 +534,7 @@ mod dispatch_tests {
 /// change add-lua-language-subsystem 3.2 + spec *Debug menu lists a lua-index
 /// section*: debug 构建 Debug 菜单列出 `lua-index` 节 (注册表 → 菜单链路)。
 #[cfg(debug_assertions)]
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn debug_menu_lists_lua_index(cx: &mut TestAppContext) {
     let (_handle, _app) = open_app(cx); // TerminalApp::new → register_builtin → 菜单构建
     let menus = cx.update(|cx| cx.get_menus()).expect("菜单已安装");
@@ -556,7 +556,7 @@ fn debug_menu_lists_lua_index(cx: &mut TestAppContext) {
 /// `lua-index` 项 (Debug 菜单本身也不存在, 由下个测试覆盖)。
 /// 仅 `cargo test --release` 编译 (debug_assertions 关)。
 #[cfg(not(debug_assertions))]
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn release_menus_have_no_lua_index(cx: &mut TestAppContext) {
     let (_handle, _app) = open_app(cx);
     let menus = cx.update(|cx| cx.get_menus()).expect("菜单已安装");
@@ -577,7 +577,7 @@ fn release_menus_have_no_lua_index(cx: &mut TestAppContext) {
 /// 编译 (debug_assertions 关) — debug 测试构建里 Debug 菜单本就在场,
 /// 反向断言会失败。
 #[cfg(not(debug_assertions))]
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn release_menu_has_no_debug_and_keeps_edit_copy(cx: &mut TestAppContext) {
     let (_handle, _app) = open_app(cx);
     let menus = cx.update(|cx| cx.get_menus()).expect("菜单已安装");
@@ -602,7 +602,7 @@ fn release_menu_has_no_debug_and_keeps_edit_copy(cx: &mut TestAppContext) {
 /// 不参与顺序断言。
 fn global_menus(cx: &mut TestAppContext) -> Vec<(String, Vec<String>)> {
     cx.update(|cx| {
-        gpui_kit::base::GlobalState::global(cx)
+        gpui::gpui_kit::base::GlobalState::global(cx)
             .app_menus()
             .iter()
             .map(|m| {
@@ -643,15 +643,15 @@ fn menu_items<'a>(s: &'a [(String, Vec<String>)], name: &str) -> &'a [String] {
 /// **前缀**断言而非全等: 并发注册只会往后追加, 打不破前缀; 全等断言
 /// 会被并发追加打 flake。
 #[cfg(debug_assertions)]
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn rebuild_menus_updates_content_then_keeps_order(cx: &mut TestAppContext) {
     /// 只建菜单、不打开 section — 本测试不碰视图工厂
     fn probe_factory(
         _: &'static str,
-        _: &mut gpui_kit::App,
-        _: gpui_kit::WeakEntity<TerminalApp>,
+        _: &mut gpui::gpui_kit::App,
+        _: gpui::gpui_kit::WeakEntity<TerminalApp>,
         _: &crate::vm::handles::DomainHandles,
-    ) -> gpui_kit::AnyView {
+    ) -> gpui::gpui_kit::AnyView {
         unimplemented!("本测试只重建菜单, 不打开 section")
     }
 
@@ -746,7 +746,7 @@ fn open_edit_menu(cx: &mut TestAppContext, handle: AnyWindowHandle) -> bool {
 /// popup 项 (popup_menu.rs:811-817), 无二次计算。
 fn copy_disabled(cx: &mut TestAppContext) -> bool {
     cx.update(|cx| {
-        gpui_kit::base::GlobalState::global(cx)
+        gpui::gpui_kit::base::GlobalState::global(cx)
             .app_menus()
             .iter()
             .find(|m| m.name.as_str() == "Edit")
@@ -770,11 +770,11 @@ fn copy_disabled(cx: &mut TestAppContext) -> bool {
 /// - **灰显值** → `copy_disabled` (GlobalState 源, `with_menu_items` 逐字拷
 ///   进 popup) — gpui-component 的 MenuItemElement 不把 `disabled` 写进
 ///   a11y node, 故 popup 侧的 `.disabled()` 恒 None, 不能作断言依据。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn copy_disabled_follows_selection(cx: &mut TestAppContext) {
     use crate::app::tests::{inject_test_workspace, write_restore_stub};
-    use gpui_kit::base::TextSelection;
-    use gpui_kit::{
+    use gpui::gpui_kit::base::TextSelection;
+    use gpui::gpui_kit::{
         MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, point, px,
     };
     use std::time::{Duration, Instant};
@@ -837,7 +837,7 @@ fn copy_disabled_follows_selection(cx: &mut TestAppContext) {
     // spike 同口径）→ 窗口选区建立 → 灰显翻转 → 重建
     let hit = cx
         .update_window(handle, |_, window, _| {
-            gpui_kit::base::test_support::texts(window)
+            gpui::gpui_kit::base::test_support::texts(window)
                 .iter()
                 .find(|t| t.text().contains("q0") || t.text().contains("a0"))
                 .map(|t| t.bounds())
@@ -849,7 +849,7 @@ fn copy_disabled_follows_selection(cx: &mut TestAppContext) {
         (b.origin.x + b.size.width - px(2.)).max(b.origin.x + px(20.)),
         b.origin.y + b.size.height * 0.5,
     );
-    let mods = gpui_kit::Modifiers::default();
+    let mods = gpui::gpui_kit::Modifiers::default();
     cx.update_window(handle, |_, window, cx| {
         let _ = window.dispatch_event(
             PlatformInput::MouseMove(MouseMoveEvent {
@@ -956,10 +956,10 @@ fn copy_disabled_follows_selection(cx: &mut TestAppContext) {
 /// `copy_disabled` (GlobalState) 只在 `TerminalApp::render` 的
 /// `rebuild_menus` 更新 —— 不重跑就不会变。**去 cfg 全平台跑**: 观测面
 /// 与平台无关, 且本机编译即死符号清除的证明 (design D5)。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn render_reruns_on_selection_change_without_manual_render(cx: &mut TestAppContext) {
     use crate::app::tests::{drag_select, inject_test_workspace, write_restore_stub};
-    use gpui_kit::{point, px};
+    use gpui::gpui_kit::{point, px};
     use std::time::{Duration, Instant};
 
     cx.executor().allow_parking();
@@ -993,7 +993,7 @@ fn render_reruns_on_selection_change_without_manual_render(cx: &mut TestAppConte
     // 选区建立: 真实拖选 (框架建选区 → notify), **不 render、不开菜单**
     let hit = cx
         .update_window(handle, |_, window, _| {
-            gpui_kit::base::test_support::texts(window)
+            gpui::gpui_kit::base::test_support::texts(window)
                 .iter()
                 .find(|t| t.text().contains("q0") || t.text().contains("a0"))
                 .map(|t| t.bounds())
@@ -1032,10 +1032,10 @@ fn render_reruns_on_selection_change_without_manual_render(cx: &mut TestAppConte
 /// D3)。代价 (原 design D2 已接受): 焦点在侧栏 + 有选区时菜单显示可用,
 /// 点下去路径上无 console 监听 → 静默无操作; `handle_copy` 无选区即返回,
 /// 不会误写剪贴板。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn focus_outside_console_does_not_disable_copy(cx: &mut TestAppContext) {
     use crate::app::tests::{drag_select, inject_test_workspace, write_restore_stub};
-    use gpui_kit::{point, px};
+    use gpui::gpui_kit::{point, px};
     use std::time::{Duration, Instant};
 
     cx.executor().allow_parking();
@@ -1096,7 +1096,7 @@ fn focus_outside_console_does_not_disable_copy(cx: &mut TestAppContext) {
     // ② 拖选 → 亮 (灰→亮翻转: 读数是活的)
     let hit = cx
         .update_window(handle, |_, window, _| {
-            gpui_kit::base::test_support::texts(window)
+            gpui::gpui_kit::base::test_support::texts(window)
                 .iter()
                 .find(|t| t.text().contains("q0") || t.text().contains("a0"))
                 .map(|t| t.bounds())
@@ -1144,10 +1144,10 @@ fn focus_outside_console_does_not_disable_copy(cx: &mut TestAppContext) {
 /// `None` (design D3 记录的行为) 自动关掉 popup, 重开即可看到新项。
 #[cfg(debug_assertions)]
 #[cfg(not(target_os = "macos"))]
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn register_then_rebuild_shows_section_in_debug_menu(cx: &mut TestAppContext) {
     /// 只建菜单、不打开 section — 本测试不碰视图工厂
-    fn never_opened(_: &'static str, _: &mut gpui_kit::Context<TerminalApp>) -> gpui_kit::AnyView {
+    fn never_opened(_: &'static str, _: &mut gpui::gpui_kit::Context<TerminalApp>) -> gpui::gpui_kit::AnyView {
         unimplemented!("本测试只重建菜单, 不打开 section")
     }
 

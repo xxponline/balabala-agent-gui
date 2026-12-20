@@ -30,11 +30,10 @@ identifier = "com.balabala.balabala-agent-gui"
 
 [dependencies]
 app_core = { package = "core", path = "crates/core" }
-gpui-kit = { version = "0.9.0", features = ["syntect"] }
+# facade（T1 定案 §1.2）：gpui 面经 core-ui 别名（`gpui`）使用；不直接依赖 gpui-kit。
+gpui = { package = "core-ui", path = "crates/core-ui" }
 vt100 = "0.18.1"
 rfd = "0.15.0"
-serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
 # change retire-router-vml 3.4 (D5 归位): TabsVM 签账本域自 vml 迁入
 # 主 crate —— IndexSet 成员账本 (原 vml 依赖面随迁)。
 indexmap = "2"
@@ -82,7 +81,6 @@ notice-subsystem = { path = "crates/notice-subsystem" }
 # WatchLedger 的 actor 身份 —— kameo 类型首次进主 crate 命名面 (仅
 # view-model 角色持有; 视图仍只持不透明柄, spec R1 角色边界不变)。
 # 版本与六服务统一 (TypeId 纪律, 同一 workspace 构建)。
-kameo = "0.22.2"
 # change add-lua-language-subsystem: lua 索引薄壳 (design D1 — crate 持 view,
 # 主 crate 只在 register_builtin 里 3 行接线)。
 # change cpp-language-subsystem task 4.1: C++ 索引薄壳 (design D1 — crate 持
@@ -92,7 +90,6 @@ kameo = "0.22.2"
 # change add-core-logging task 1.5: 核心日志组件, main 第一行 init (design D1)
 logging = { path = "crates/logging" }
 # task 3.1: 生产输出迁移的分级宏 facade (init 在 logging)
-log = "0.4"
 # embed-gpui-agent-terminal task 2.4: TerminalSink 身份 actor 句柄 (S2 强引用表)
 # change add-core-logging task 2.4 (design D9): 宿主图 tracing→log 桥锚点。
 # tracing 的 `log` feature 让事件同时发 log 记录 (无 dispatcher 时——本应用
@@ -103,7 +100,6 @@ tracing = { version = "0.1", features = ["log"] }
 # change retire-router-vml D3: 直起运行时 (src/actor_runtime.rs) 属生产
 # 面 —— tokio 提升为正依赖 (原 dev-dep 上移)。**features 与各服务 crate
 # 完全一致** (TypeId 纪律; 同一 workspace 构建, 同一编译单元)。
-tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"] }
 
 [dev-dependencies]
 # 测试面取 cpp `test_support` (桩 clangd) —— dev feature 转发 (原经
@@ -111,7 +107,6 @@ tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"
 cpp-language-subsystem = { path = "crates/cpp-language-subsystem", features = ["test-support"] }
 # 仅测试构建启用 (resolver 不会把 dev 特性并入 cargo build)：
 # gpui_kit::test 无头窗口 + ElementSnapshot bounds 断言 (pane 网格宽度契约)
-gpui-kit = { version = "0.9.0", features = ["test-support"] }
 # service_layer 测试: 非 tokio executor await ask future (task 6.1)
 futures = "0.3"
 # change cpp-language-subsystem 4.1/4.2: 测试构建启用假 clangd 桩写入器 (design D12 `test-support` feature — 主 crate 测试复用同一桩)。

@@ -1,23 +1,23 @@
     //! 右槽面板的 bin 侧集成契约: 注册走总线、渲染读镜像 —
     //! 渲染 / 展开贴回 / 渲染缓存 / 隐藏零开销 / 交互分发。
     //!
-    //! 显式导入, 不用 glob — 防 `gpui_kit::*` 把属性宏内层 `#[test]`
-    //! 解析到 `gpui_kit::test` → 递归爆 (app.rs 同款教训)。
+    //! 显式导入, 不用 glob — 防 `gpui::gpui_kit::*` 把属性宏内层 `#[test]`
+    //! 解析到 `gpui::gpui_kit::test` → 递归爆 (app.rs 同款教训)。
 
     use crate::app::TerminalApp;
     use asset_subsystem::contract::AssetState;
     use crate::project_model::Project;
-    use gpui_kit::test::{TestQueryExt, TestWindowExt};
-    use gpui_kit::{
+    use gpui::gpui_kit::test::{TestQueryExt, TestWindowExt};
+    use gpui::gpui_kit::{
         AppContext, Bounds, Point, TestAppContext, WindowBounds, WindowOptions, px, size,
     };
     use std::path::{Path, PathBuf};
 
     /// 起完整 app（拿 weak 引用 + 真实右槽），返回 (窗口句柄, app 实体)。
-    fn open_app(cx: &mut TestAppContext) -> (gpui_kit::AnyWindowHandle, gpui_kit::Entity<TerminalApp>) {
-        cx.update(gpui_kit::init);
+    fn open_app(cx: &mut TestAppContext) -> (gpui::gpui_kit::AnyWindowHandle, gpui::gpui_kit::Entity<TerminalApp>) {
+        cx.update(gpui::gpui_kit::init);
         let (handle, app) = cx.update(|cx| {
-            gpui_kit::open_window(
+            gpui::gpui_kit::open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds {
                         origin: Point::default(),
@@ -42,21 +42,21 @@
     // 代数/视图读**版本化快照**（VM actor 发布）；拉视图次数读面板计数；
     // 枚举次数 = VM 命令口的 register/refresh 受理数（每次受理都起一轮枚举）。
 
-    fn view_generation(app: &TerminalApp, _cx: &gpui_kit::App) -> u64 {
+    fn view_generation(app: &TerminalApp, _cx: &gpui::gpui_kit::App) -> u64 {
         app.domains
             .asset_view(None, )
             .map(|s| s.generation)
             .unwrap_or(0)
     }
 
-    fn view_state(app: &TerminalApp, _cx: &gpui_kit::App) -> AssetState {
+    fn view_state(app: &TerminalApp, _cx: &gpui::gpui_kit::App) -> AssetState {
         app.domains
             .asset_view(None, )
             .map(|s| s.state.clone())
             .unwrap_or(AssetState::Empty)
     }
 
-    fn view_pulls(app: &TerminalApp, cx: &gpui_kit::App) -> usize {
+    fn view_pulls(app: &TerminalApp, cx: &gpui::gpui_kit::App) -> usize {
         app.asset_overview.read(cx).view_pulls
     }
 
@@ -64,7 +64,7 @@
     // actor 路推送直达 VM（无泵相位）；测试仍需等到快照落定 —— 断言
     // 不得抢在 TreeChanged typed 推送之前（服务枚举在真实线程上跑）。
 
-    fn asset_state_of(app: &TerminalApp, _cx: &gpui_kit::App) -> AssetState {
+    fn asset_state_of(app: &TerminalApp, _cx: &gpui::gpui_kit::App) -> AssetState {
         app.domains
             .asset_view(None, )
             .map(|s| s.state.clone())
@@ -93,7 +93,7 @@
     /// 泵到镜像满足条件（默认 5s 上限）。
     fn wait_asset_state(
         cx: &mut TestAppContext,
-        app: &gpui_kit::Entity<TerminalApp>,
+        app: &gpui::gpui_kit::Entity<TerminalApp>,
         pred: impl Fn(&AssetState) -> bool,
         what: &str,
     ) {
@@ -113,14 +113,14 @@
     }
 
     /// 当前镜像代数（⟳ 前取样，用作"是否已重枚举"的判据）。
-    fn asset_generation(app: &gpui_kit::Entity<TerminalApp>, cx: &mut TestAppContext) -> u64 {
+    fn asset_generation(app: &gpui::gpui_kit::Entity<TerminalApp>, cx: &mut TestAppContext) -> u64 {
         cx.update(|cx| view_generation(app.read(cx), cx))
     }
 
     /// 泵到代数推进（⟳ / 重注册生效 —— 代数在快照上，不在 `AssetState`）。
     fn wait_asset_generation(
         cx: &mut TestAppContext,
-        app: &gpui_kit::Entity<TerminalApp>,
+        app: &gpui::gpui_kit::Entity<TerminalApp>,
         from: u64,
         what: &str,
     ) {
@@ -145,7 +145,7 @@
     /// 分不出去处，冒烟样本要钉到域 + 级别。
     fn wait_notice_show_text(
         cx: &mut TestAppContext,
-        app: &gpui_kit::Entity<TerminalApp>,
+        app: &gpui::gpui_kit::Entity<TerminalApp>,
         level: notice_subsystem::NoticeLevel,
         pred: impl Fn(&str) -> bool,
         what: &str,
@@ -188,7 +188,7 @@
         }
     }
 
-    fn enumerate_starts(app: &TerminalApp, _cx: &gpui_kit::App) -> u64 {
+    fn enumerate_starts(app: &TerminalApp, _cx: &gpui::gpui_kit::App) -> u64 {
         #[cfg(test)]
         {
             return (app.domains.asset_register_sends()
@@ -206,7 +206,7 @@
         dir
     }
 
-    fn render(handle: gpui_kit::AnyWindowHandle, cx: &mut TestAppContext) {
+    fn render(handle: gpui::gpui_kit::AnyWindowHandle, cx: &mut TestAppContext) {
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
         })
@@ -229,7 +229,7 @@
     /// 即天然保住在途态（旧测靠"同步 register 后不 park"得到的语义不变）。
     /// is_git 由 fixture 现算 (write_rules 建 `.git` = git 管理 —— 判定来自
     /// 解析标志, 不再运行时探测)。
-    fn register_ws(app: &gpui_kit::Entity<TerminalApp>, ws: &Path, cx: &mut TestAppContext) {
+    fn register_ws(app: &gpui::gpui_kit::Entity<TerminalApp>, ws: &Path, cx: &mut TestAppContext) {
         let project = Project::from_root_with_git(ws.to_path_buf(), ws.join(".git").exists());
         let reg = asset_subsystem::contract::AssetRegistration {
             workspace_dir: ws.to_path_buf(),
@@ -244,7 +244,7 @@
     /// 活动会话 — spec: Tree scope follows registered projects)。
     fn setup_filetree(
         cx: &mut TestAppContext,
-        app: &gpui_kit::Entity<TerminalApp>,
+        app: &gpui::gpui_kit::Entity<TerminalApp>,
         ws: &Path,
         rules: Option<&[&str]>,
     ) {
@@ -268,7 +268,7 @@
         cx.run_until_parked();
     }
 
-    fn click_id(handle: gpui_kit::AnyWindowHandle, id: &str, cx: &mut TestAppContext) {
+    fn click_id(handle: gpui::gpui_kit::AnyWindowHandle, id: &str, cx: &mut TestAppContext) {
         cx.update_window(handle, |_, window, cx| {
             window.click(id.to_string(), cx);
         })
@@ -278,7 +278,7 @@
 
     /// 5.1 渲染冒烟: 注册项目树进右槽 + header 锚点在场
     /// (was: panel_renders_stub_source — 源缝 → 注册缝)。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn panel_renders_registered_tree(cx: &mut TestAppContext) {
         let (handle, app_entity) = open_app(cx);
         let ws = temp_ws("render");
@@ -304,7 +304,7 @@
     }
 
     /// DTO→TreeItem 适配 roundtrip: 顶层可见、默认折叠、展开贴回集合。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn tree_adapter_roundtrip(cx: &mut TestAppContext) {
         let (handle, app_entity) = open_app(cx);
         let ws = temp_ws("adapter");
@@ -374,7 +374,7 @@
     /// switching leaves the tree alone): 树只认注册集 — **无任何活动
     /// 会话**照样渲染; 会话状态从不进入 manager 的失效输入 (枚举只由
     /// 注册/⟳ 触发, 见 in-flight 测试), 二者解耦即覆盖"切会话不重扫"。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn tree_shows_registered_projects_without_active_session(cx: &mut TestAppContext) {
         let (handle, app_entity) = open_app(cx);
         let ws = temp_ws("no-session");
@@ -400,7 +400,7 @@
     }
 
     /// 5.3 (spec: No registered projects shows empty state): 零注册 → 空态。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn zero_projects_shows_empty_state(cx: &mut TestAppContext) {
         let (handle, app_entity) = open_app(cx);
         render(handle, cx);
@@ -420,7 +420,7 @@
 
     /// 5.2 (spec: Left-click open hook): 目录行 = 切展开 + 打开意图
     /// no-op; 文件行经 manager → 默认打开后端 (dedup: 两次点击恰一个签)。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn file_click_invokes_open_once(cx: &mut TestAppContext) {
         let (handle, app) = open_app(cx);
         let ws = temp_ws("clicks");
@@ -478,9 +478,9 @@
 
     /// 树行点击不夺键盘: console active 时点未认领行 → 焦点回终端面板
     /// (was tree_click_keeps_keyboard_with_session — 会话依赖已除)。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn tree_click_keeps_keyboard_with_console_tab(cx: &mut TestAppContext) {
-        use gpui_kit::Focusable;
+        use gpui::gpui_kit::Focusable;
 
         let (handle, app) = open_app(cx);
         let ws = temp_ws("kbd");
@@ -512,9 +512,9 @@
     }
 
     /// viewer active 时树行点击 → 焦点交回 viewer 面板 (design D6-3)。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn tree_click_moves_keyboard_to_viewer_tab(cx: &mut TestAppContext) {
-        use gpui_kit::Focusable;
+        use gpui::gpui_kit::Focusable;
 
         let (handle, app) = open_app(cx);
         let ws = temp_ws("kbd-viewer");
@@ -585,9 +585,9 @@
 
     /// 5.2 (spec: Right-click context menu): 菜单项全部来自 manager
     /// (v1: 复制路径 + 在 Finder 显示, 库不自造项)。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn right_click_shows_asset_menu(cx: &mut TestAppContext) {
-        use gpui_kit::Role;
+        use gpui::gpui_kit::Role;
 
         let (handle, app) = open_app(cx);
         let ws = temp_ws("menu");
@@ -615,9 +615,9 @@
 
     /// 5.2: 菜单项点击 → manager execute → CopyText 效果 → 面板写剪贴板。
     /// (效果映射本身在同包 `manager` 测试断言 — 源缝的继任。)
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn copy_path_writes_clipboard(cx: &mut TestAppContext) {
-        use gpui_kit::Role;
+        use gpui::gpui_kit::Role;
 
         let (handle, app) = open_app(cx);
         let ws = temp_ws("copy");
@@ -680,9 +680,9 @@
 
     /// task 6.3 (spec: … SHALL declare no actions on project rows):
     /// Project 行是分组头 —— 服务不为它声明动作 ⇒ 右键无菜单。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn project_row_offers_no_context_menu(cx: &mut TestAppContext) {
-        use gpui_kit::Role;
+        use gpui::gpui_kit::Role;
 
         let (handle, app) = open_app(cx);
         let ws = temp_ws("projmenu");
@@ -713,7 +713,7 @@
     /// 3.2→5.x (spec: Data-change notification is O(1) / Unchanged view
     /// serves from cache): 代数未变的通知不得拉视图 — manager.view_pulls
     /// 计数 spy; 缓存视图照常渲染。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn unchanged_epoch_notification_does_not_rebuild_view(cx: &mut TestAppContext) {
         let (handle, app_entity) = open_app(cx);
         let ws = temp_ws("epoch");
@@ -755,7 +755,7 @@
     /// change asset-kameo-actor-pilot task 4.1 (design D6): wake 前台任务 —
     /// 版本翻转 → **一个查检间隔至多一次**同步 (burst 合并), 空闲拍零工作;
     /// `advance_clock` 确定性驱动 (gpui 虚拟时钟, log_viewer 同款模板)。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn wake_task_coalesces_burst_per_interval(cx: &mut TestAppContext) {
         let (_handle, app) = open_app(cx);
         let ws = temp_ws("wake");
@@ -803,7 +803,7 @@
     /// 旧链要吃 B4 排队 (0-50ms 泵) + B5 通知相位 (再 0-50ms), 合计最多
     /// 白等 100ms; 新链零泵依赖: 版本落定后推进**恰好一个间隔**的虚拟
     /// 时钟, 同步必须已发生。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn chain1_wake_phase_bounded_by_single_interval(cx: &mut TestAppContext) {
         let (_handle, app) = open_app(cx);
         let ws = temp_ws("phase");
@@ -842,7 +842,7 @@
     /// change asset-kameo-actor-pilot task 6.3 **fail-fast 端到端**:
     /// VM 信箱灌满 → 命令**立即失败** (调用方不等待) → 观测口计数可见 +
     /// 旧命令积压不清 (放行后照常消费, 有界不是死锁)。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn vm_mailbox_overflow_fails_fast_end_to_end(cx: &mut TestAppContext) {
         let (_handle, app) = open_app(cx);
         let ws = temp_ws("ff-e2e");
@@ -901,7 +901,7 @@
     /// 服务实例 unload 后 ⟳: **效果消息点名回显** (change
     /// `retire-notice-merge-dialog` 后 = dialog 通知框) + 投递/ask 失败
     /// 计数进 MetricsVM 采样 (debug 签总线健康语义等价、来源换位)。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn actor_failures_surface_in_notice_and_health(cx: &mut TestAppContext) {
         let (_handle, app) = open_app(cx);
         let ws = temp_ws("failvis");
@@ -951,7 +951,7 @@
     /// change `migrate-notice-to-notice-subsystem` 3.3 / design D4.1：注册
     /// 自愈重试中的失败 → **notice Warning 级**提示条（级别由效果变体
     /// `Retrying` 携带、bin 泵唯一映射），而非居中红卡。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn register_failure_surfaces_as_warning_notice(cx: &mut TestAppContext) {
         let (_handle, app) = open_app(cx);
         let ws = temp_ws("reg-warn");
@@ -988,7 +988,7 @@
     /// 5.x (spec: In-flight enumeration is not restarted by notifications):
     /// 注册后枚举在途期间的连续数据通知 — 恰一次枚举、代数不动;
     /// pump 后单次落地上屏。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn notifications_during_inflight_start_exactly_one_enumeration(
         cx: &mut TestAppContext,
     ) {
@@ -1052,7 +1052,7 @@
     }
 
     /// spec: Explicit refresh still restarts — 在途期间 ⟳ 必须启动新枚举。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn explicit_refresh_restarts_inflight_enumeration(cx: &mut TestAppContext) {
         let (handle, app) = open_app(cx);
         let ws = temp_ws("explicit-restart");
@@ -1088,7 +1088,7 @@
 
     /// 5.1 (spec: Hidden panel costs nothing per frame): 右 dock 关闭期间
     /// 的数据通知不得拉视图/触碰枚举; 重开渲染缓存内容且不触发刷新。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn hidden_panel_notifications_do_no_work(cx: &mut TestAppContext) {
         let (handle, app_entity) = open_app(cx);
         let ws = temp_ws("hidden");
@@ -1150,7 +1150,7 @@
     /// 5.1 (spec: Reopening the dock shows the current tree): 隐藏期间
     /// 落地的枚举推进代数但通知被闸门拦下; 重开渲染的惰性代数检查补
     /// 同步 → 最后失效时的内容上屏, 且不因曾隐藏而重枚举。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn reopen_after_hidden_shows_landed_enumeration_without_rescan(cx: &mut TestAppContext) {
         let (handle, app) = open_app(cx);
         let ws = temp_ws("reopen");
@@ -1219,7 +1219,7 @@
     }
 
     /// spec: Refresh picks up new files — ⟳ → manager 重枚举。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn refresh_picks_up_new_files(cx: &mut TestAppContext) {
         let (handle, app) = open_app(cx);
         let ws = temp_ws("refresh");
@@ -1250,7 +1250,7 @@
     }
 
     /// spec: Refresh 重读规则 — 改 .gitignore → ⟳ 生效。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn refresh_rereads_rules(cx: &mut TestAppContext) {
         let (handle, app) = open_app(cx);
         let ws = temp_ws("reread");
@@ -1296,7 +1296,7 @@
     }
 
     /// spec: Refresh preserves expansion — ⟳ 后展开态从面板集合贴回。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn refresh_preserves_expansion(cx: &mut TestAppContext) {
         let (handle, app) = open_app(cx);
         let ws = temp_ws("keepexp");
@@ -1339,7 +1339,7 @@
 
     /// 5.3 (spec: Degraded view shows hint): 删根 → ⟳ → 降级提示, 不崩,
     /// 不把旧内容当现状。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn deleted_root_degrades_gracefully(cx: &mut TestAppContext) {
         let (handle, app) = open_app(cx);
         let ws = temp_ws("degrade");
@@ -1380,7 +1380,7 @@
 
     /// dock-layout delta (D9): header 摘要位已撤除 —
     /// 规则源 = 项目根 .gitignore, 头部只保留 标题 + ⟳ + 关闭。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn header_has_no_rule_summary(cx: &mut TestAppContext) {
         let (handle, app) = open_app(cx);
         let ws = temp_ws("summary");
@@ -1390,7 +1390,7 @@
 
         let read_texts = |cx: &mut TestAppContext| -> Vec<String> {
             cx.update_window(handle, |_, window, _cx| {
-                gpui_kit::base::test_support::texts(window)
+                gpui::gpui_kit::base::test_support::texts(window)
                     .iter()
                     .map(|t| t.text().to_string())
                     .collect()
@@ -1428,7 +1428,7 @@
     }
     /// 7.1 全链路 (app × 面板贯通): 打开注册 → 异步枚举落树 → 过滤 →
     /// ⟳ 保展开 → 加 solution 增量 → 切换清场。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn full_chain_open_rules_refresh_add_switch(cx: &mut TestAppContext) {
         let (handle, app) = open_app(cx);
 
@@ -1443,7 +1443,7 @@
         crate::project_model::create_workspace_files(&ws1).unwrap();
         std::fs::write(
             crate::project_model::files::solutions_path(&ws1),
-            serde_json::json!([{"type": "simple", "path": ws1}]).to_string(),
+            app_core::serde_json::json!([{"type": "simple", "path": ws1}]).to_string(),
         )
         .unwrap();
         write_rules(&ws1, &["*.log"]);
@@ -1563,7 +1563,7 @@
         crate::project_model::create_workspace_files(&ws2).unwrap();
         std::fs::write(
             crate::project_model::files::solutions_path(&ws2),
-            serde_json::json!([{"type": "simple", "path": ws2}]).to_string(),
+            app_core::serde_json::json!([{"type": "simple", "path": ws2}]).to_string(),
         )
         .unwrap();
         app.update(cx, |app, cx| app.begin_open(ws2.clone(), cx));

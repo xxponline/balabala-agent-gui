@@ -12,14 +12,14 @@
 //! 原地, 进程不退 (关卡不能自己把用户踢出去); 只有校验通过才交棒。主窗的
 //! `probe_open` + solution load 是*权威探测*, 那里失败才 `surface_fatal`。
 //!
-//! 顶层不用 `gpui_kit::*` glob — 会把 `#[test]` 宏遮蔽掉 (app.rs 测试
+//! 顶层不用 `gpui::gpui_kit::*` glob — 会把 `#[test]` 宏遮蔽掉 (app.rs 测试
 //! 模块同款教训), 一律显式导入。
 
 use std::path::PathBuf;
 
-use gpui_kit::base::TestTextExt;
-use gpui_kit::component::ActiveTheme;
-use gpui_kit::{
+use gpui::gpui_kit::base::TestTextExt;
+use gpui::gpui_kit::component::ActiveTheme;
+use gpui::gpui_kit::{
     AnyElement, AnyWindowHandle, App, AppContext, AsyncApp, Context, InteractiveElement,
     IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled, Task, TestSupportExt,
     Window, WindowBounds, WindowOptions, div, px, size,
@@ -217,13 +217,13 @@ fn open_inner(cx: &mut App, history_path: PathBuf, legacy_path: PathBuf) -> AnyW
 
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::centered(size(px(480.), px(560.)), cx)),
-        titlebar: Some(gpui_kit::TitlebarOptions {
+        titlebar: Some(gpui::gpui_kit::TitlebarOptions {
             title: Some("balabala".into()),
             ..Default::default()
         }),
         ..Default::default()
     };
-    let (handle, _entity) = gpui_kit::open_window(options, cx, move |_window, cx| {
+    let (handle, _entity) = gpui::gpui_kit::open_window(options, cx, move |_window, cx| {
         cx.new(|cx| LauncherView::new(history_path, cx))
     })
     .expect("failed to open launcher window");
@@ -259,13 +259,13 @@ fn handoff(path: PathBuf, launcher: AnyWindowHandle, cx: &mut App) {
 fn open_main_window(cx: &mut App, path: PathBuf) {
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::centered(size(px(1000.), px(600.)), cx)),
-        titlebar: Some(gpui_kit::TitlebarOptions {
+        titlebar: Some(gpui::gpui_kit::TitlebarOptions {
             title: Some("pi agent shell".into()),
             ..Default::default()
         }),
         ..Default::default()
     };
-    gpui_kit::open_window(options, cx, move |window, cx| {
+    gpui::gpui_kit::open_window(options, cx, move |window, cx| {
         cx.new(|cx| {
             let mut app = match TerminalApp::new(window, cx, Some(path)) {
                 Ok(app) => app,
@@ -390,13 +390,13 @@ impl Render for LauncherView {
 #[cfg(test)]
 mod tests {
     //! 无头验证 (launcher-startup tasks 1.x / 2.x)。**显式导入, 不用 glob** —
-    //! `gpui_kit::*` 会把 `#[test]` 宏遮蔽掉 (app.rs 测试模块同款教训)。
+    //! `gpui::gpui_kit::*` 会把 `#[test]` 宏遮蔽掉 (app.rs 测试模块同款教训)。
 
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    use gpui_kit::test::TestWindowExt;
-    use gpui_kit::{AppContext, Entity, TestAppContext, WindowBounds, WindowOptions, px, size};
+    use gpui::gpui_kit::test::TestWindowExt;
+    use gpui::gpui_kit::{AppContext, Entity, TestAppContext, WindowBounds, WindowOptions, px, size};
 
     use super::{LauncherView, open_with_history};
     use crate::project_model;
@@ -434,17 +434,17 @@ mod tests {
 
     /// 测试统一入口: 初始化全局 (Theme 等 — `cx.theme()` 需要) + 开 Launcher。
     ///
-    /// 生产路径由 `main.rs` 的 `gpui_kit::init` 完成; 测试环境每例独立
+    /// 生产路径由 `main.rs` 的 `gpui::gpui_kit::init` 完成; 测试环境每例独立
     /// `TestAppContext`, 必须自己 init (app.rs 各测试同款)。
-    fn start_launcher(cx: &mut TestAppContext, history: PathBuf) -> gpui_kit::AnyWindowHandle {
-        cx.update(gpui_kit::init);
+    fn start_launcher(cx: &mut TestAppContext, history: PathBuf) -> gpui::gpui_kit::AnyWindowHandle {
+        cx.update(gpui::gpui_kit::init);
         let legacy = empty_legacy_path();
         cx.update(|cx| open_with_history(cx, history, legacy))
     }
 
     /// 1.1: 启动只出 Launcher — 唯一窗口, 主窗未构造, 无 workspace。
     /// (spec: Startup opens the Launcher before any workspace)
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn startup_opens_only_the_launcher(cx: &mut TestAppContext) {
         let history = fresh_history_path();
         let handle = start_launcher(cx, history);
@@ -463,9 +463,9 @@ mod tests {
     }
 
     /// 1.1: 构造即读历史 (fs, 无服务) — 指定文件里的条目进入列表。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn launcher_reads_history_on_construction(cx: &mut TestAppContext) {
-        cx.update(gpui_kit::init);
+        cx.update(gpui::gpui_kit::init);
         let history = fresh_history_path();
         let mut seeded = History::default();
         seeded.recent = vec![PathBuf::from("/ws/from-file")];
@@ -476,7 +476,7 @@ mod tests {
                 window_bounds: Some(WindowBounds::centered(size(px(480.), px(560.)), cx)),
                 ..Default::default()
             };
-            gpui_kit::open_window(options, cx, {
+            gpui::gpui_kit::open_window(options, cx, {
                 let history = history.clone();
                 move |_window, cx| cx.new(|cx| LauncherView::new(history, cx))
             })
@@ -496,7 +496,7 @@ mod tests {
     /// (`QuitMode::LastWindowClosed` 下它就是最后一个窗口 → 进程退出;
     /// 无头环境不断言进程退出, 断言其前提: 关后无窗、无 workspace。)
     /// (spec: Closing the Launcher interrupts startup)
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn closing_the_launcher_interrupts_startup(cx: &mut TestAppContext) {
         let history = fresh_history_path();
         let handle = start_launcher(cx, history);
@@ -523,8 +523,8 @@ mod tests {
     fn launcher_entity(
         cx: &mut TestAppContext,
         entries: Vec<PathBuf>,
-    ) -> (gpui_kit::AnyWindowHandle, Entity<LauncherView>) {
-        cx.update(gpui_kit::init);
+    ) -> (gpui::gpui_kit::AnyWindowHandle, Entity<LauncherView>) {
+        cx.update(gpui::gpui_kit::init);
         let history = fresh_history_path();
         let mut seeded = History::default();
         // 直接写 recent — 绕开 push 的排序语义 (这里只喂渲染)
@@ -536,7 +536,7 @@ mod tests {
                 window_bounds: Some(WindowBounds::centered(size(px(480.), px(560.)), cx)),
                 ..Default::default()
             };
-            gpui_kit::open_window(options, cx, {
+            gpui::gpui_kit::open_window(options, cx, {
                 let history = history.clone();
                 move |_window, cx| cx.new(|cx| LauncherView::new(history, cx))
             })
@@ -550,17 +550,17 @@ mod tests {
     fn launcher_with(
         cx: &mut TestAppContext,
         entries: Vec<PathBuf>,
-    ) -> (gpui_kit::AnyWindowHandle, Vec<String>) {
+    ) -> (gpui::gpui_kit::AnyWindowHandle, Vec<String>) {
         let (handle, _entity) = launcher_entity(cx, entries);
         let texts = render_texts(handle, cx);
         (handle, texts)
     }
 
     /// 无头 render 文本收集 (app.rs `render_texts` 同款)。
-    fn render_texts(handle: gpui_kit::AnyWindowHandle, cx: &mut TestAppContext) -> Vec<String> {
+    fn render_texts(handle: gpui::gpui_kit::AnyWindowHandle, cx: &mut TestAppContext) -> Vec<String> {
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
-            gpui_kit::base::test_support::texts(window)
+            gpui::gpui_kit::base::test_support::texts(window)
                 .iter()
                 .map(|t| t.text().to_string())
                 .collect()
@@ -569,7 +569,7 @@ mod tests {
     }
 
     /// 1.2: 历史条目按 most-recent-first 渲染。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn history_entries_render_most_recent_first(cx: &mut TestAppContext) {
         let a = PathBuf::from("/ws/alpha");
         let b = PathBuf::from("/ws/beta");
@@ -582,7 +582,7 @@ mod tests {
     }
 
     /// 1.2: 空历史 → 列表无条目, 但打开/创建入口仍在场。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn empty_history_still_offers_open_and_create(cx: &mut TestAppContext) {
         let (_handle, texts) = launcher_with(cx, Vec::new());
 
@@ -601,7 +601,7 @@ mod tests {
     }
 
     /// 1.2: 有历史时两个入口同样在场 (入口不随列表内容消失)。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn entries_and_actions_coexist(cx: &mut TestAppContext) {
         let (_handle, texts) = launcher_with(cx, vec![PathBuf::from("/ws/gamma")]);
         assert!(texts.iter().any(|t| t == "/ws/gamma"), "条目渲染");
@@ -611,7 +611,7 @@ mod tests {
 
     /// 2.1: 点死条目 → 就地报错、留在 Launcher、进程不退、无 workspace。
     /// (spec: Dead history entry stays in the Launcher)
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn dead_history_entry_stays_in_launcher(cx: &mut TestAppContext) {
         let ghost = ghost_dir("dead");
         let (handle, _texts) = launcher_with(cx, vec![ghost.clone()]);
@@ -638,7 +638,7 @@ mod tests {
 
     /// 2.1: 点 marker 损坏的条目 → 就地报错、留在 Launcher、不退出。
     /// (spec: Unparseable marker stays in the Launcher)
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn corrupt_marker_stays_in_launcher(cx: &mut TestAppContext) {
         let ws = ghost_dir("corrupt");
         std::fs::create_dir_all(&ws).unwrap();
@@ -672,7 +672,7 @@ mod tests {
 
     /// 2.2: 拒绝创建 → 无文件、无 workspace、Launcher 仍开、无报错。
     /// (spec: declining leaves the Launcher open with no workspace)
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn declining_creation_leaves_launcher_untouched(cx: &mut TestAppContext) {
         let target = ghost_dir("decline");
         std::fs::create_dir_all(&target).unwrap();
@@ -708,7 +708,7 @@ mod tests {
     }
 
     /// 2.2: 确认创建 → 两文件落盘 (spec: Confirmed creation opens the workspace)
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn confirming_creation_writes_marker_and_solutions(cx: &mut TestAppContext) {
         let target = ghost_dir("confirm");
         std::fs::create_dir_all(&target).unwrap();
@@ -751,7 +751,7 @@ mod tests {
 
     /// 2.3: 合法路径 → 开主窗 + 同批关 Launcher (先开后关, 无零窗口瞬退)。
     /// (spec: Choosing a history entry opens that workspace)
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn valid_entry_hands_off_to_main_window(cx: &mut TestAppContext) {
         // 造一个合法工作区 (marker + 空 solutions)
         let ws = ghost_dir("valid");
@@ -791,7 +791,7 @@ mod tests {
     /// 5.1: Launcher 期菜单栏至少一个菜单, 且不含依赖主窗的 Debug 子菜单。
     /// (spec: Application menu bar is always present — at startup in all
     ///  build profiles; design D5 两步装的第一步)
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn launcher_installs_at_least_one_menu(cx: &mut TestAppContext) {
         let history = fresh_history_path();
         let _handle = start_launcher(cx, history);
@@ -819,9 +819,9 @@ mod tests {
     /// 2.4: legacy 播种在呈现历史之前完成, 且 legacy 文件不被改写。
     /// (spec: Seeding SHALL complete before the Launcher presents history;
     ///  the application SHALL NOT rewrite the legacy file)
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn legacy_seeding_completes_before_history_is_presented(cx: &mut TestAppContext) {
-        cx.update(gpui_kit::init);
+        cx.update(gpui::gpui_kit::init);
         let history = fresh_history_path();
         let legacy = empty_legacy_path();
         std::fs::write(

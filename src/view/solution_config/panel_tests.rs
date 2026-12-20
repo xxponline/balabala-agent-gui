@@ -6,24 +6,24 @@
 //! 写入、workspace 外 root 接受。
 //!
 //! rfd（browse 按钮）不触碰 — headed 冒烟覆盖（task 4.2）。
-//! 显式导入, 不用 glob — 防 `gpui_kit::*` 把属性宏内层 `#[test]`
-//! 解析到 `gpui_kit::test` → 递归爆（app.rs 同款教训）。
+//! 显式导入, 不用 glob — 防 `gpui::gpui_kit::*` 把属性宏内层 `#[test]`
+//! 解析到 `gpui::gpui_kit::test` → 递归爆（app.rs 同款教训）。
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use gpui_kit::base::dock::PanelId;
-use gpui_kit::component::dock::DockPlacement;
-use gpui_kit::test::TestWindowExt;
-use gpui_kit::{
+use gpui::gpui_kit::base::dock::PanelId;
+use gpui::gpui_kit::component::dock::DockPlacement;
+use gpui::gpui_kit::test::TestWindowExt;
+use gpui::gpui_kit::{
     AnyWindowHandle, AppContext, Bounds, Entity, Point, TestAppContext, WindowBounds,
     WindowOptions, px, size,
 };
 
 use crate::app::TerminalApp;
 use crate::view::solution_config::SolutionConfigPanel;
-use gpui_kit::App;
+use gpui::gpui_kit::App;
 use crate::vm::tabs::TabKind;
 use crate::project_model;
 use crate::view::solution_config::SOLUTION_CONFIG_TAB_KEY;
@@ -41,10 +41,10 @@ fn fresh_history_path() -> PathBuf {
 }
 
 fn open_app(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<TerminalApp>) {
-    cx.update(gpui_kit::init);
+    cx.update(gpui::gpui_kit::init);
     let history = fresh_history_path();
     let (handle, app) = cx.update(|cx| {
-        gpui_kit::open_window(
+        gpui::gpui_kit::open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds {
                     origin: Point::default(),
@@ -83,7 +83,7 @@ fn center_tabs(
         let tree = area.layout(DockPlacement::Center).expect("center 槽在场");
         let mut found = (Vec::new(), 0usize);
         tree.root().walk(&mut |node| {
-            if let gpui_kit::base::dock::layout::PaneRef::Tabs { panels, active_ix } = node.kind()
+            if let gpui::gpui_kit::base::dock::layout::PaneRef::Tabs { panels, active_ix } = node.kind()
                 && found.0.is_empty()
             {
                 found = (panels.to_vec(), active_ix);
@@ -100,7 +100,7 @@ fn console_id(cx: &mut TestAppContext, app: &Entity<TerminalApp>) -> PanelId {
 fn render_texts(handle: AnyWindowHandle, cx: &mut TestAppContext) -> Vec<String> {
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        gpui_kit::base::test_support::texts(window)
+        gpui::gpui_kit::base::test_support::texts(window)
             .iter()
             .map(|t| t.text().to_string())
             .collect()
@@ -235,7 +235,7 @@ fn solutions_json(ws: &Path) -> String {
 
 // ---------- 2.3: 入口开签 / 单实例 / 关后重开 ----------
 
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn entry_opens_tab_after_console_and_dedups(cx: &mut TestAppContext) {
     let (handle, app) = open_app(cx);
     cx.run_until_parked();
@@ -275,7 +275,7 @@ fn entry_opens_tab_after_console_and_dedups(cx: &mut TestAppContext) {
     assert_eq!(panels2[active2], config, "选中既有签");
 }
 
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn close_tab_reopens_fresh(cx: &mut TestAppContext) {
     let (handle, app) = open_app(cx);
     cx.run_until_parked();
@@ -299,7 +299,7 @@ fn close_tab_reopens_fresh(cx: &mut TestAppContext) {
 
 // ---------- 3.3: 预检三行与门控 ----------
 
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn precheck_rows_gate_submit(cx: &mut TestAppContext) {
     let (handle, app) = open_app(cx);
     cx.run_until_parked();
@@ -362,7 +362,7 @@ fn precheck_rows_gate_submit(cx: &mut TestAppContext) {
 
 // ---------- change solution-create-flags 3.1: 两个创建 flag 勾选框 ----------
 
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn flag_checkboxes_render_checked_by_default(cx: &mut TestAppContext) {
     let (handle, app) = open_app(cx);
     cx.run_until_parked();
@@ -419,7 +419,7 @@ fn flag_checkboxes_render_checked_by_default(cx: &mut TestAppContext) {
 
 // ---------- 3.3: 提交成功 → 自关 + 追加 item（外部 root 接受） ----------
 
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn submit_success_closes_tab_and_appends(cx: &mut TestAppContext) {
     let (handle, app) = open_app(cx);
     cx.run_until_parked();
@@ -457,8 +457,8 @@ fn submit_success_closes_tab_and_appends(cx: &mut TestAppContext) {
     // 文件落盘 (spec: append + Root outside the workspace is accepted)。
     // 按 JSON 解析后按 Path 比对 —— 文件文本里反斜杠是转义形态 (\\)，
     // 裸 contains 在 Windows 恒假（Unix 的 / 无转义，历史上掩盖了这点）
-    let items: Vec<serde_json::Value> =
-        serde_json::from_str(&json).unwrap_or_else(|e| panic!("文件应是合法 JSON: {e}: {json}"));
+    let items: Vec<app_core::serde_json::Value> =
+        app_core::serde_json::from_str(&json).unwrap_or_else(|e| panic!("文件应是合法 JSON: {e}: {json}"));
     // 落盘写新形态 (`name` + `paths`) —— 从 paths 列表里取根
     let paths: Vec<&str> = items
         .iter()
@@ -480,7 +480,7 @@ fn submit_success_closes_tab_and_appends(cx: &mut TestAppContext) {
 
 // ---------- 3.3: 重名预检 → 重复提交零变化 ----------
 
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn duplicate_root_blocks_second_submit(cx: &mut TestAppContext) {
     let (handle, app) = open_app(cx);
     cx.run_until_parked();
@@ -528,8 +528,8 @@ fn duplicate_root_blocks_second_submit(cx: &mut TestAppContext) {
     });
     let json = solutions_json(&ws);
     // 按 JSON 解析后比对（反斜杠在文件文本里是转义形态, 裸 matches 恒 0）
-    let items: Vec<serde_json::Value> =
-        serde_json::from_str(&json).unwrap_or_else(|e| panic!("文件应是合法 JSON: {e}: {json}"));
+    let items: Vec<app_core::serde_json::Value> =
+        app_core::serde_json::from_str(&json).unwrap_or_else(|e| panic!("文件应是合法 JSON: {e}: {json}"));
     assert_eq!(items.len(), 1, "文件仅一条 item: {json}");
     let p = items[0]
         .get("paths")
@@ -547,12 +547,12 @@ fn duplicate_root_blocks_second_submit(cx: &mut TestAppContext) {
 
 // ---------- change solution-create-flags 3.2: 提交透传勾选值 ----------
 
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn submit_passes_checkbox_values(cx: &mut TestAppContext) {
     let (handle, app) = open_app(cx);
     cx.run_until_parked();
     let ws = seed_and_open(cx, &app, "flags-submit");
-    let flags = |items: &[serde_json::Value], i: usize| {
+    let flags = |items: &[app_core::serde_json::Value], i: usize| {
         (
             items[i].get("register_to_asset_manager").and_then(|v| v.as_bool()),
             items[i].get("git_enabled").and_then(|v| v.as_bool()),
@@ -579,7 +579,7 @@ fn submit_passes_checkbox_values(cx: &mut TestAppContext) {
         },
         "默认勾选提交落定",
     );
-    let items: Vec<serde_json::Value> = serde_json::from_str(&solutions_json(&ws))
+    let items: Vec<app_core::serde_json::Value> = app_core::serde_json::from_str(&solutions_json(&ws))
         .unwrap_or_else(|e| panic!("合法 JSON: {e}"));
     assert_eq!(items.len(), 1, "一条 item");
     assert_eq!(flags(&items, 0), (Some(true), Some(true)), "默认 → 双 true");
@@ -615,7 +615,7 @@ fn submit_passes_checkbox_values(cx: &mut TestAppContext) {
         },
         "取消勾选后提交落定",
     );
-    let items: Vec<serde_json::Value> = serde_json::from_str(&solutions_json(&ws))
+    let items: Vec<app_core::serde_json::Value> = app_core::serde_json::from_str(&solutions_json(&ws))
         .unwrap_or_else(|e| panic!("合法 JSON: {e}"));
     assert_eq!(items.len(), 2, "两条 item");
     assert_eq!(
@@ -630,7 +630,7 @@ fn submit_passes_checkbox_values(cx: &mut TestAppContext) {
 /// spec delta 场景: Unchecking registration keeps the project out of the
 /// asset tree — 左槽两行照常出现, 资产侧不注册; 尾部正对照证明资产
 /// 管道本身在本 harness 里是通的 (防空洞断言)。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn unchecking_registration_keeps_project_out_of_asset_tree(cx: &mut TestAppContext) {
     use asset_subsystem::contract::AssetState;
 
@@ -715,7 +715,7 @@ fn unchecking_registration_keeps_project_out_of_asset_tree(cx: &mut TestAppConte
 
 // ---------- 3.3: 未提交关闭 → 零写入 ----------
 
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn close_without_submit_writes_nothing(cx: &mut TestAppContext) {
     let (handle, app) = open_app(cx);
     cx.run_until_parked();
@@ -741,7 +741,7 @@ fn close_without_submit_writes_nothing(cx: &mut TestAppContext) {
 
 // ---------- 3.1/3.2: 写失败 → 行内错误 + 签保留 ----------
 
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn write_failure_shows_inline_and_tab_stays(cx: &mut TestAppContext) {
     let (handle, app) = open_app(cx);
     cx.run_until_parked();
@@ -798,7 +798,7 @@ fn write_failure_shows_inline_and_tab_stays(cx: &mut TestAppContext) {
 
 // ---------- 3.2: 关签后才到的失败回执 → notice 不丢 ----------
 
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn failure_reply_after_close_still_surfaces_notice(cx: &mut TestAppContext) {
     let (handle, app) = open_app(cx);
     cx.run_until_parked();
@@ -855,9 +855,9 @@ fn failure_reply_after_close_still_surfaces_notice(cx: &mut TestAppContext) {
 /// task 3.7 (D22 场景钉): 焦点在表单输入框时, 无关对齐不得抢焦。
 /// 开签后焦点即输入框 (一步焦点); 随后 ① 泵拍尾全量对齐 (账本与树
 /// 均未变) ② 右槽选签 (他槽操作, 不翻中槽 active) —— 焦点必须原地。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn unrelated_align_keeps_form_input_focus(cx: &mut TestAppContext) {
-    use gpui_kit::Focusable;
+    use gpui::gpui_kit::Focusable;
 
     let (handle, app) = open_app(cx);
     cx.run_until_parked();
@@ -904,7 +904,7 @@ fn unrelated_align_keeps_form_input_focus(cx: &mut TestAppContext) {
 
 /// 4.2: 两个 solution → 两个 `TabKind::SolutionForm` 成员 (key = 节点 id
 /// 逐字, D2 两个命名空间); 同一 solution 再入 → 选中既有签, 不开第二张。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn two_solutions_yield_two_form_tabs_and_reentry_selects(cx: &mut TestAppContext) {
     let (handle, app) = open_app(cx);
     cx.run_until_parked();
@@ -1002,7 +1002,7 @@ fn two_solutions_yield_two_form_tabs_and_reentry_selects(cx: &mut TestAppContext
 
 /// 4.3: **建面器而非调用方解模式** — 只经账本开签 (零菜单), 观察到
 /// 镜像预填的 flag 文案 → `build_solution_form` 按 key 前缀分派成功。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn builder_resolves_edit_mode_from_key_alone(cx: &mut TestAppContext) {
     let (handle, app) = open_app(cx);
     cx.run_until_parked();
@@ -1063,7 +1063,7 @@ fn builder_resolves_edit_mode_from_key_alone(cx: &mut TestAppContext) {
 /// D6（与 delete-worktree 的 `worktree_gate` 同纪律）：被摘 root 下有
 /// **任意状态**（含 `Exited`）的会话 → 提交**不发 invoke**、notice 点名
 /// 占住它的会话、存储成员一字不动；清掉会话后同一表单再提交即落地。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn removal_gate_blocks_configure_and_names_the_session(cx: &mut TestAppContext) {
     use agent_subsystem::contract::{SessionId, SessionInfo, SessionStatus, SessionView};
 

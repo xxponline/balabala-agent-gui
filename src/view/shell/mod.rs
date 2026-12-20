@@ -13,9 +13,15 @@
 //! R3 外壳：`TerminalApp::render` 的外层容器承载本模块产出的 DockArea，
 //! 未来 titlebar/状态栏/覆盖层挂同一容器。
 
-use gpui_kit::base::dock::PanelId;
-use gpui_kit::component::dock::{DockArea, DockLayout, DockPlacement, DockSkin, panel_handle};
-use gpui_kit::*;
+use gpui::gpui_kit::base::dock::PanelId;
+use gpui::gpui_kit::component::dock::{DockArea, DockLayout, DockPlacement, DockSkin, panel_handle};
+use gpui::gpui_kit::{
+    AnyElement, AnyView, App, AppContext, Bounds, ClickEvent, Context, Div, Element, Entity,
+    EventEmitter, FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement, IntoElement,
+    ParentElement, Pixels, Render, SharedString, Stateful, StatefulInteractiveElement, Styled,
+    Subscription, Window, anchored, deferred, div, point, px, size,
+    WeakEntity,
+};
 use crate::app::TerminalApp;
 use crate::view::center::OpenObject;
 use workspace_subsystem::view::{

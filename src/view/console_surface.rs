@@ -11,11 +11,11 @@
 //! 旧工厂会话 attach 必失败（无 rpc 三件）→ 永不换底 → 旧网格测试在
 //! group4 删除前保持绿（换底=挂载成功才发生）。
 
-use gpui_kit::base::dock::PanelEvent;
-use gpui_kit::component::ActiveTheme;
-use gpui_kit::component::dock::{BasePanel, Panel as ComponentPanel};
-use gpui_kit::base::TestTextExt;
-use gpui_kit::{
+use gpui::gpui_kit::base::dock::PanelEvent;
+use gpui::gpui_kit::component::ActiveTheme;
+use gpui::gpui_kit::component::dock::{BasePanel, Panel as ComponentPanel};
+use gpui::gpui_kit::base::TestTextExt;
+use gpui::gpui_kit::{
     App, Context, Entity, EventEmitter, Focusable, FocusHandle, InteractiveElement, IntoElement,
     ParentElement, Render, Styled, Subscription, TestSupportExt, WeakEntity, Window,
     div,
@@ -54,7 +54,7 @@ pub struct ConsoleSurface {
     /// Theme change updates live sessions）的可观测面（test kit 无
     /// 颜色快照，此位代笔"重绘读到新主题"）。
     #[cfg(test)]
-    pub rendered_mode: gpui_kit::component::theme::ThemeMode,
+    pub rendered_mode: gpui::gpui_kit::component::theme::ThemeMode,
 }
 
 impl ConsoleSurface {
@@ -67,7 +67,7 @@ impl ConsoleSurface {
                 mounting: HashSet::new(),
             quit_subs: HashMap::new(),
             #[cfg(test)]
-            rendered_mode: gpui_kit::component::theme::ThemeMode::default(),
+            rendered_mode: gpui::gpui_kit::component::theme::ThemeMode::default(),
         }
     }
 
@@ -80,7 +80,7 @@ impl ConsoleSurface {
         cx: &App,
     ) -> (
         bool,
-        Option<gpui_kit::Entity<pi_shell_rs::gpui_agent::terminal::GPUIAgentTerminal>>,
+        Option<gpui::gpui_kit::Entity<pi_shell_rs::gpui_agent::terminal::GPUIAgentTerminal>>,
         bool,
         Option<String>,
     ) {

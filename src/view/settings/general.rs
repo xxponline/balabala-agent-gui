@@ -13,10 +13,10 @@
 //! 门控 —— 测试构建回 `None` = 取消, 字段不动 (spec: Canceling the picker
 //! changes nothing)。
 
-use gpui_kit::base::TestTextExt;
-use gpui_kit::component::ActiveTheme;
-use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::{
+use gpui::gpui_kit::base::TestTextExt;
+use gpui::gpui_kit::component::ActiveTheme;
+use gpui::gpui_kit::component::input::{Input, InputState};
+use gpui::gpui_kit::{
     AnyElement, AppContext, AsyncApp, Context, Entity, InteractiveElement, IntoElement,
     ParentElement, Render, StatefulInteractiveElement, Styled, Task, WeakEntity, Window, div,
 };

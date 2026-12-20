@@ -72,9 +72,9 @@ use crate::vm::registry::{ServiceRegistry, on_crash_hook};
 use crate::vm::registry::RegistryState;
 #[cfg(debug_assertions)]
 use metrics::MetricsVM;
-use gpui_kit::App;
+use gpui::gpui_kit::App;
 #[cfg(not(test))]
-use gpui_kit::{AppContext, Entity};
+use gpui::gpui_kit::{AppContext, Entity};
 // 旧 API 面保留: `crate::vm::CtrlOp` 路径不变 (app.rs 等现读点)
 // —— change retire-router-vml 3.2: re-export 改直取。
 pub use agent_subsystem::contract::CtrlOp;
@@ -102,8 +102,8 @@ pub use agent_subsystem::contract::CtrlOp;
 /// 3. 否则 `pi_shell_rs::rpc::resolve_binary()`（今日行为逐字节）。
 #[cfg(not(test))]
 fn spawn_pi_session(
-    missive: kameo::actor::ActorRef<missive_subsystem::service::MissiveService>,
-    runtime: tokio::runtime::Handle,
+    missive: app_core::kameo::actor::ActorRef<missive_subsystem::service::MissiveService>,
+    runtime: app_core::tokio::runtime::Handle,
     outbox: agent_subsystem::inject::AnswerOutbox,
     settings: settings::SettingsHandle,
     name: String,
@@ -193,8 +193,8 @@ pub mod settings;
 /// 装配顺序见 bootstrap —— missive 先于 agent 起, 设置句柄先于工厂建)。
 #[cfg(not(test))]
 fn agent_session_factory(
-    missive: kameo::actor::ActorRef<missive_subsystem::service::MissiveService>,
-    runtime: tokio::runtime::Handle,
+    missive: app_core::kameo::actor::ActorRef<missive_subsystem::service::MissiveService>,
+    runtime: app_core::tokio::runtime::Handle,
     outbox: agent_subsystem::inject::AnswerOutbox,
     settings: settings::SettingsHandle,
 ) -> agent_subsystem::session::SessionFactory {
@@ -222,8 +222,8 @@ pub(crate) mod test_sessions;
 /// 配置为空时**不**走 `PI_BIN`/平台解析（测试必须确定性, 不随环境漂移）。
 #[cfg(test)]
 fn agent_session_factory(
-    _missive: kameo::actor::ActorRef<missive_subsystem::service::MissiveService>,
-    _runtime: tokio::runtime::Handle,
+    _missive: app_core::kameo::actor::ActorRef<missive_subsystem::service::MissiveService>,
+    _runtime: app_core::tokio::runtime::Handle,
     outbox: agent_subsystem::inject::AnswerOutbox,
     settings: settings::SettingsHandle,
 ) -> agent_subsystem::session::SessionFactory {
@@ -255,12 +255,12 @@ pub struct Domains {
     /// 测试缝: asset 服务 actor 强引用 (原 `manager.unload(asset_id)`
     /// 故障注入的直起等价 —— kill 后 VM 持旧句柄 ⇒ ask 即时失败)。
     #[cfg(test)]
-    asset_ref: Option<kameo::actor::ActorRef<asset_subsystem::service::AssetService>>,
+    asset_ref: Option<app_core::kameo::actor::ActorRef<asset_subsystem::service::AssetService>>,
     /// 测试缝: missive 服务 actor 强引用 (change add-handoff-to-implement
     /// 7.1: 端到端要走**真工具执行器**造书信 —— `AskContext` 需要服务句柄,
     /// 与 `asset_ref` 同款直起等价; pub = bin 侧集成测试读)。
     #[cfg(test)]
-    pub missive_ref: Option<kameo::actor::ActorRef<missive_subsystem::service::MissiveService>>,
+    pub missive_ref: Option<app_core::kameo::actor::ActorRef<missive_subsystem::service::MissiveService>>,
     /// (change asset-kameo-actor-pilot: asset 受理计数移
     /// `asset_subsystem::vm::AssetCounters` —— 见 `asset_register_sends()` 等
     /// 方法; 旧 cfg(test) 字段随实体壳退役。)
@@ -351,7 +351,7 @@ pub struct WatchLedger {
     pub agent_ready: bool,
     /// agent 推口已注册的 actor 身份（同 id 幂等 —— 一次性守卫的
     /// actor 级等价物）。
-    pub agent_actor: Option<kameo::actor::ActorId>,
+    pub agent_actor: Option<app_core::kameo::actor::ActorId>,
 }
 
 /// B2 清场端口的 **typed** 实现（agent-sessions-kameo-migration D6；

@@ -8,6 +8,7 @@
 //! 标志落盘后不再读它做播种 (legacy 文件永不被改写 —
 //! workspace-management: Legacy migration)。
 
+use app_core::serde;
 use std::path::{Path, PathBuf};
 
 /// 历史文件格式版本。
@@ -39,7 +40,8 @@ pub fn default_path() -> PathBuf {
 }
 
 /// 历史内容 (`recent` 最近打开在前)。
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, app_core::serde::Serialize, app_core::serde::Deserialize)]
+#[serde(crate = "app_core::serde")]
 pub struct History {
     pub version: u32,
     /// legacy 播种已完成标志 (完成即不再读 legacy 做播种)。
@@ -65,7 +67,7 @@ impl History {
     pub fn load_at(path: &Path) -> Self {
         std::fs::read_to_string(path)
             .ok()
-            .and_then(|c| serde_json::from_str::<History>(&c).ok())
+            .and_then(|c| app_core::serde_json::from_str::<History>(&c).ok())
             .filter(|h| h.version == HISTORY_VERSION)
             .unwrap_or_default()
     }
@@ -77,7 +79,7 @@ impl History {
             std::fs::create_dir_all(parent)
                 .map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
         }
-        let json = serde_json::to_string_pretty(self).map_err(|e| format!("serialize: {e}"))?;
+        let json = app_core::serde_json::to_string_pretty(self).map_err(|e| format!("serialize: {e}"))?;
         std::fs::write(path, json).map_err(|e| format!("write {}: {e}", path.display()))
     }
 

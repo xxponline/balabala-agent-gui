@@ -14,12 +14,12 @@ use dialog_subsystem::{
     Answer, DialogClient, DialogId, DialogSpec, Feedback, FnReplySink, InputDecision, ReplyPort,
     Show,
 };
-use gpui_kit::test::TestWindowExt;
-use gpui_kit::{AnyWindowHandle, App, AppContext, Entity, TestAppContext};
-use kameo::actor::{Actor, ActorRef, PreparedActor};
-use kameo::error::Infallible;
-use kameo::mailbox;
-use kameo::message::{Context, Message};
+use gpui::gpui_kit::test::TestWindowExt;
+use gpui::gpui_kit::{AnyWindowHandle, App, AppContext, Entity, TestAppContext};
+use app_core::kameo::actor::{Actor, ActorRef, PreparedActor};
+use app_core::kameo::error::Infallible;
+use app_core::kameo::mailbox;
+use app_core::kameo::message::{Context, Message};
 
 use agent_subsystem::contract::SessionId;
 use crate::app::{DIALOG_WAKE_INTERVAL_MS, TerminalApp};
@@ -55,7 +55,7 @@ fn drive(cx: &mut TestAppContext, pred: impl Fn(&mut App) -> bool) {
 fn render_texts(handle: AnyWindowHandle, cx: &mut TestAppContext) -> Vec<String> {
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        gpui_kit::base::test_support::texts(window)
+        gpui::gpui_kit::base::test_support::texts(window)
             .iter()
             .map(|t| t.text().to_string())
             .collect()
@@ -152,7 +152,7 @@ fn notice_spec(tag: &str) -> DialogSpec {
 
 /// Confirm 型：标题/正文/取消·确认两键上屏；「确认」按钮产出
 /// `Answer::Confirm(true)` 回执（无原生窗口）。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn confirm_overlay_renders_and_confirm_button_delivers(cx: &mut TestAppContext) {
     let (handle, app) = open_app(cx);
     let (id, got) = show(cx, &app, confirm_spec("c"), Duration::from_secs(60));
@@ -175,7 +175,7 @@ fn confirm_overlay_renders_and_confirm_button_delivers(cx: &mut TestAppContext) 
 }
 
 /// Input 型：`prefill` 预填；注入文本后「确定」发 `{Confirm, Some(原文)}`。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn input_overlay_prefills_and_submit_delivers_text(cx: &mut TestAppContext) {
     let (handle, app) = open_app(cx);
     let (id, got) = show(cx, &app, input_spec("i", "orig"), Duration::from_secs(60));
@@ -224,7 +224,7 @@ fn input_overlay_prefills_and_submit_delivers_text(cx: &mut TestAppContext) {
 
 /// Notice 型：只有「关闭」；dismiss = **无回执** + 关框出队（spec「通知框
 /// 无回执」）。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn notice_overlay_dismiss_dequeues_without_receipt(cx: &mut TestAppContext) {
     let (handle, app) = open_app(cx);
     // 长超时 —— 本测盯人工 dismiss, 不被超时钟抢先 (超时臂在 vm 测)
@@ -256,7 +256,7 @@ fn notice_overlay_dismiss_dequeues_without_receipt(cx: &mut TestAppContext) {
 
 /// 反馈框「取消」= **该框型的默认反馈经同一回执**（design D6 ——
 /// 与超时兜底不可区分）。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn cancel_button_delivers_default_answer(cx: &mut TestAppContext) {
     let (_handle, app) = open_app(cx);
     let (id, got) = show(cx, &app, confirm_spec("x"), Duration::from_secs(60));
@@ -275,7 +275,7 @@ fn cancel_button_delivers_default_answer(cx: &mut TestAppContext) {
 }
 
 /// 输入框「取消」= `{Cancel, None}` —— 预填文本不是回执值。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn input_cancel_button_delivers_cancel_none(cx: &mut TestAppContext) {
     let (_handle, app) = open_app(cx);
     let (id, got) = show(cx, &app, input_spec("cx", "orig"), Duration::from_secs(60));
@@ -300,7 +300,7 @@ fn input_cancel_button_delivers_cancel_none(cx: &mut TestAppContext) {
 
 /// `dialog_wake` 按拍取件：`Open` 效果 → 渲染 overlay；赢家（人工答复）
 /// 的 `Close` 效果 → 关闭 overlay。服务侧零面板触碰。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn pump_opens_and_closes_overlay_by_effects(cx: &mut TestAppContext) {
     let (handle, app) = open_app(cx);
     assert!(
@@ -338,7 +338,7 @@ fn pump_opens_and_closes_overlay_by_effects(cx: &mut TestAppContext) {
 
 /// 端到端：发起（业务键脚手架）→ 泵拍开框 → 注入答复 → **回执对账返回
 /// 业务键与答复**。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn end_to_end_roundtrip_reconciles_by_business_key(cx: &mut TestAppContext) {
     let (handle, app) = open_app(cx);
     let (echo, got) = spawn_echo(cx, &app);
@@ -431,7 +431,7 @@ fn spawn_echo(
 /// agent-subsystem Input 框 → 泵开 overlay（预填当前展示名）→ 注入新名并确认
 /// → 泵关框 → 会话投影 + 侧栏 workspace `AgentRow` 显示新名；取消路径断言
 /// 显示名不变（spec `agent-subsystem` / `workspace-overview` / `dialog`）。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn rename_agent_end_to_end_from_event_to_sidebar_and_cancel(cx: &mut TestAppContext) {
 
     let (handle, app) = open_app(cx);

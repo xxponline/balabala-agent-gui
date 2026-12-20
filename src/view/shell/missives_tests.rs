@@ -11,11 +11,11 @@
 
 use std::time::{Duration, Instant};
 
-use gpui_kit::base::dock::PanelId;
-use gpui_kit::base::dock::layout::PaneRef;
-use gpui_kit::component::dock::DockPlacement;
-use gpui_kit::test::TestWindowExt;
-use gpui_kit::{AnyWindowHandle, AppContext, Entity, TestAppContext};
+use gpui::gpui_kit::base::dock::PanelId;
+use gpui::gpui_kit::base::dock::layout::PaneRef;
+use gpui::gpui_kit::component::dock::DockPlacement;
+use gpui::gpui_kit::test::TestWindowExt;
+use gpui::gpui_kit::{AnyWindowHandle, AppContext, Entity, TestAppContext};
 
 use crate::app::TerminalApp;
 use crate::vm::workspace::Workspace;
@@ -24,7 +24,7 @@ use crate::vm::workspace::Workspace;
 fn render_texts(handle: AnyWindowHandle, cx: &mut TestAppContext) -> Vec<String> {
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        gpui_kit::base::test_support::texts(window)
+        gpui::gpui_kit::base::test_support::texts(window)
             .iter()
             .map(|t| t.text().to_string())
             .collect()
@@ -59,7 +59,7 @@ fn temp_ws(tag: &str) -> std::path::PathBuf {
 }
 
 /// 右槽两签 + 启动时资产签 active（dock-layout MODIFIED 场景）。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn right_dock_hosts_asset_and_missive_tabs_with_asset_active(cx: &mut TestAppContext) {
     let (handle, app) = open_app(cx);
     render_texts(handle, cx);
@@ -102,7 +102,7 @@ fn right_dock_hosts_asset_and_missive_tabs_with_asset_active(cx: &mut TestAppCon
 }
 
 /// 4.4: 真实服务写下书信 → 镜像更新 → 面板行在真实 app 里渲染。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn missive_panel_renders_a_missive_from_the_service_mirror(cx: &mut TestAppContext) {
     use missive_subsystem::contract::{Actor, ActorType, CreateReq};
     use missive_subsystem::ops::ParsedRequest;
@@ -193,7 +193,7 @@ fn missive_panel_renders_a_missive_from_the_service_mirror(cx: &mut TestAppConte
 }
 
 /// 5.3: View > Missives 在关坞后重开右槽并选书信签；再来一次不重复建签。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn view_menu_entry_reopens_and_focuses_without_duplicating(cx: &mut TestAppContext) {
     let (handle, app) = open_app(cx);
     let missive_id = cx.update(|cx| PanelId::from(app.read(cx).missives_panel.entity_id()));
@@ -253,7 +253,7 @@ fn view_menu_entry_reopens_and_focuses_without_duplicating(cx: &mut TestAppConte
 }
 
 /// 5.3: View > Assets 相应对称（重开 + 资产签）。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn view_menu_assets_entry_reopens_with_asset_tab(cx: &mut TestAppContext) {
     let (handle, app) = open_app(cx);
     let asset_id = cx.update(|cx| PanelId::from(app.read(cx).asset_overview.entity_id()));
@@ -290,7 +290,7 @@ fn open_app(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<TerminalApp>) {
 
 /// add-missive-chain-detail 4.3: 点行全链路 —— 点行开签 → 链渲染 →
 /// 同链另一行切 selected 不开二签 → 关签丢链重开重新取。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn row_click_full_flow_opens_selects_and_refetches_chain(cx: &mut TestAppContext) {
     use crate::vm::tabs::TabKind;
     use detail_content_subsystem::{EntryBody, ObjectKey};
@@ -496,12 +496,12 @@ fn row_click_full_flow_opens_selects_and_refetches_chain(cx: &mut TestAppContext
             .expect("账本登记链签");
         let area = app_ref.dock_area.read(cx);
         let dock_handle = area.panel(panel_id).expect("链签在 dock 中");
-        let wrapped = gpui_kit::component::dock::PanelHandle::of(dock_handle)
+        let wrapped = gpui::gpui_kit::component::dock::PanelHandle::of(dock_handle)
             .expect("panel_handle 包装");
         wrapped
             .panel()
             .as_any()
-            .downcast_ref::<gpui_kit::Entity<detail_content_subsystem::view::missive::MissiveChainView>>()
+            .downcast_ref::<gpui::gpui_kit::Entity<detail_content_subsystem::view::missive::MissiveChainView>>()
             .expect("inner 是 Entity<MissiveChainView>")
             .clone()
     });
@@ -588,8 +588,8 @@ fn trigger_forward(
     app: &Entity<TerminalApp>,
     missive_id: i64,
 ) {
-    use gpui_kit::Role;
-    use gpui_kit::test::TestQueryExt;
+    use gpui::gpui_kit::Role;
+    use gpui::gpui_kit::test::TestQueryExt;
 
     cx.update_window(handle, |_, window, cx| {
         app.update(cx, |app, cx| app.show_missives_panel(window, cx));
@@ -733,10 +733,10 @@ fn wait_missive_view(
 /// 无有效会话端到端：`转发` → notice 模块 **Info 提示条**（无反馈）→
 /// missive 保持 `new`（change `migrate-notice-to-notice-subsystem` 4.2 /
 /// spec delta 场景 `No valid session opens an info notification`）。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn handoff_forward_without_idle_sessions_opens_info_notice(cx: &mut TestAppContext) {
     use crate::vm::ask_tool::{AskContext, HANDOFF, session_tool_executor};
-    use serde_json::json;
+    use app_core::serde_json::json;
 
     let (handle, app) = open_app(cx);
     let dir = temp_ws("handoff-no-agent");
@@ -831,10 +831,10 @@ fn handoff_forward_without_idle_sessions_opens_info_notice(cx: &mut TestAppConte
 /// `iterate-handoff-forward-dialog` 5.2）：**tool 造书信** → 面板行 `转发`
 /// → dialog Select 取消（零变更）→ 再次 `转发` 选中目标确认 → 注入目标
 /// 会话 → 书信 `PhaseDone` 且 to 改写。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn handoff_forward_end_to_end(cx: &mut TestAppContext) {
     use crate::vm::ask_tool::{AskContext, HANDOFF, composite_id, session_tool_executor};
-    use serde_json::json;
+    use app_core::serde_json::json;
 
     let (handle, app) = open_app(cx);
     let dir = temp_ws("handoff-e2e");
@@ -1047,11 +1047,11 @@ fn handoff_forward_end_to_end(cx: &mut TestAppContext) {
 /// 属主 project）** → dialog Select 同时列出同 project 的根会话与 wt 会话、
 /// 他 project 不在 → 选中 wt 会话 → 注入 wt 会话 + 书信 `PhaseDone` 且
 /// `to` 改写。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn handoff_forward_across_worktrees_end_to_end(cx: &mut TestAppContext) {
     use crate::vm::ask_tool::{AskContext, HANDOFF, composite_id, session_tool_executor};
     use agent_subsystem::contract::SessionStatus;
-    use serde_json::json;
+    use app_core::serde_json::json;
     use workspace_subsystem::contract::project_node_id;
     use workspace_subsystem::{
         ProjectDesc, ProjectNode, SolutionItem, SolutionNode, TreeSnapshot, WorktreeNode,

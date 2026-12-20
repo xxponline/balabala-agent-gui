@@ -6,16 +6,16 @@
 //!   过滤条渲染在场、记录级别控制改宿主权威过滤（4.5）。
 //!
 //! 样板复制 solution_config/panel_tests（open_app/center_tabs/render_texts/
-//! close_tab_user_style）。显式导入, 不用 glob — 防 `gpui_kit::*` 把
-//! `#[test]` 宏解析到 `gpui_kit::test`（同款教训）。
+//! close_tab_user_style）。显式导入, 不用 glob — 防 `gpui::gpui_kit::*` 把
+//! `#[test]` 宏解析到 `gpui::gpui_kit::test`（同款教训）。
 
 use std::fs;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use gpui_kit::base::dock::PanelId;
-use gpui_kit::component::dock::DockPlacement;
-use gpui_kit::test::TestWindowExt;
-use gpui_kit::{AnyWindowHandle, AppContext, Entity, TestAppContext};
+use gpui::gpui_kit::base::dock::PanelId;
+use gpui::gpui_kit::component::dock::DockPlacement;
+use gpui::gpui_kit::test::TestWindowExt;
+use gpui::gpui_kit::{AnyWindowHandle, AppContext, Entity, TestAppContext};
 
 use crate::app::TerminalApp;
 use crate::view::log_viewer::{FilterState, LOG_VIEWER_TAB_KEY, filtered};
@@ -40,7 +40,7 @@ fn center_tabs(cx: &mut TestAppContext, app: &Entity<TerminalApp>) -> (Vec<Panel
         let tree = area.layout(DockPlacement::Center).expect("center 槽在场");
         let mut found = (Vec::new(), 0usize);
         tree.root().walk(&mut |node| {
-            if let gpui_kit::base::dock::layout::PaneRef::Tabs { panels, active_ix } = node.kind()
+            if let gpui::gpui_kit::base::dock::layout::PaneRef::Tabs { panels, active_ix } = node.kind()
                 && found.0.is_empty()
             {
                 found = (panels.to_vec(), active_ix);
@@ -57,7 +57,7 @@ fn console_id(cx: &mut TestAppContext, app: &Entity<TerminalApp>) -> PanelId {
 fn render_texts(handle: AnyWindowHandle, cx: &mut TestAppContext) -> Vec<String> {
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        gpui_kit::base::test_support::texts(window)
+        gpui::gpui_kit::base::test_support::texts(window)
             .iter()
             .map(|t| t.text().to_string())
             .collect()
@@ -115,7 +115,7 @@ fn entry(msg: &str, level: &str, tag: &str, src: &str) -> LogEntry {
 
 // ---------- center-tabs delta ----------
 
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn entry_opens_after_console_and_dedups(cx: &mut TestAppContext) {
     let (handle, app) = open_app(cx);
     cx.run_until_parked();
@@ -151,7 +151,7 @@ fn entry_opens_after_console_and_dedups(cx: &mut TestAppContext) {
     assert_eq!(tabs2[active2], tabs[1], "选中既有 viewer 签");
 }
 
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn close_reopens_fresh(cx: &mut TestAppContext) {
     let (handle, app) = open_app(cx);
     cx.run_until_parked();
@@ -224,7 +224,7 @@ fn tag_and_search_filters() {
 
 // ---------- task 4.5: 记录级别控制 ----------
 
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn record_level_control_updates_authoritative_filter(cx: &mut TestAppContext) {
     // spec: Runtime filter change affects plugin records 的机制面: 查看器
     // 控件改宿主权威过滤 (logging::set_level_filter → 闸3, 插件同路)。
@@ -265,7 +265,7 @@ fn record_level_control_updates_authoritative_filter(cx: &mut TestAppContext) {
 
 // ---------- 过滤条渲染 + 记录行 ----------
 
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn render_shows_filter_bar_and_records(cx: &mut TestAppContext) {
     let (handle, app) = open_app(cx);
     cx.run_until_parked();
@@ -295,7 +295,7 @@ fn render_shows_filter_bar_and_records(cx: &mut TestAppContext) {
 
 // ---------- live tail (spec: display records as they arrive) ----------
 
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn live_tail_appends_new_records(cx: &mut TestAppContext) {
     let (handle, app) = open_app(cx);
     cx.run_until_parked();

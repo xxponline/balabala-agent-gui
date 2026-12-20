@@ -9,7 +9,7 @@
 //! 在我方 (gpui-component 的 `ThemeMode` 只有 Light/Dark, design D1)，
 //! `System` 在边缘经 `host::theme_preference::resolve` 一次性解析。
 
-use serde::{Deserialize, Serialize};
+use app_core::serde::{Deserialize, Serialize};
 
 /// 三态主题偏好（数据本体；change vm-view-restructure D7 归位模型区 ——
 /// 它本就是数据）。
@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 /// preference falls back to the default)。serde 形状与退役前一致
 /// (lowercase), 文件镜像零迁移。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(crate = "app_core::serde")]
 #[serde(rename_all = "lowercase")]
 pub enum ThemePreference {
     /// 跟随系统外观 (默认)。
@@ -138,9 +139,9 @@ mod vm_tests {
     /// 文件镜像兼容: serde 形状与退役前一致 (lowercase, 零迁移)。
     #[test]
     fn serde_shape_is_unchanged() {
-        let j = serde_json::to_string(&ThemePreference::Dark).unwrap();
+        let j = app_core::serde_json::to_string(&ThemePreference::Dark).unwrap();
         assert_eq!(j, "\"dark\"");
-        let back: ThemePreference = serde_json::from_str("\"system\"").unwrap();
+        let back: ThemePreference = app_core::serde_json::from_str("\"system\"").unwrap();
         assert_eq!(back, ThemePreference::System);
     }
 }

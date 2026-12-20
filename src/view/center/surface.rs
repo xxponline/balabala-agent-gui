@@ -30,10 +30,10 @@ pub type RemoveFn = Rc<dyn Fn(&mut DockArea, &mut Window, &mut Context<DockArea>
 /// 交焦闭包（`BuiltPanel.focus` / `SiteEntry.focus` 同型）。
 pub type FocusFn = Rc<dyn Fn(&mut Window, &mut App)>;
 
-use gpui_kit::base::dock::layout::PaneRef;
-use gpui_kit::base::dock::{DockArea, DockEvent, PanelId, PanelView};
-use gpui_kit::component::dock::DockPlacement;
-use gpui_kit::{App, Context, Entity, Subscription, WeakEntity, Window};
+use gpui::gpui_kit::base::dock::layout::PaneRef;
+use gpui::gpui_kit::base::dock::{DockArea, DockEvent, PanelId, PanelView};
+use gpui::gpui_kit::component::dock::DockPlacement;
+use gpui::gpui_kit::{App, Context, Entity, Subscription, WeakEntity, Window};
 
 use crate::vm::tabs::{plan, Slot, TabEdit, TabKey, TabsVM};
 
@@ -75,9 +75,9 @@ impl BuiltPanel {
     /// 都从具体 `Entity<P>` 现搭)。
     pub fn of<P>(panel: Entity<P>) -> Self
     where
-        P: gpui_kit::component::dock::Panel + 'static,
+        P: gpui::gpui_kit::component::dock::Panel + 'static,
     {
-        let view = gpui_kit::component::dock::panel_handle(panel.clone());
+        let view = gpui::gpui_kit::component::dock::panel_handle(panel.clone());
         let for_remove = panel.clone();
         let remove: RemoveFn =
             Rc::new(move |area: &mut DockArea, window: &mut Window, cx| {

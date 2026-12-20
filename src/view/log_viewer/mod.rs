@@ -12,12 +12,12 @@
 
 use std::time::Duration;
 
-use gpui_kit::base::TestTextExt;
-use gpui_kit::base::dock::{PanelEvent, PanelId};
-use gpui_kit::component::ActiveTheme;
-use gpui_kit::component::dock::{BasePanel, Panel as ComponentPanel};
-use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::{
+use gpui::gpui_kit::base::TestTextExt;
+use gpui::gpui_kit::base::dock::{PanelEvent, PanelId};
+use gpui::gpui_kit::component::ActiveTheme;
+use gpui::gpui_kit::component::dock::{BasePanel, Panel as ComponentPanel};
+use gpui::gpui_kit::component::input::{Input, InputState};
+use gpui::gpui_kit::{
     App, AppContext, AsyncApp, ClickEvent, Context, Entity, EventEmitter, Focusable, FocusHandle,
     InteractiveElement, IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled,
     Subscription, Task, TestSupportExt, WeakEntity, Window, div, px,
@@ -44,7 +44,7 @@ const PANEL_CAP: usize = 8_000;
 const PANEL_TRIM_TO: usize = 5_000;
 
 /// View > Logs 菜单项 action（常驻 release，机制非 debug 专属）。
-#[derive(Clone, PartialEq, gpui_kit::Action)]
+#[derive(Clone, PartialEq, gpui::gpui_kit::Action)]
 #[action(namespace = log_viewer, no_json)]
 pub struct OpenLogViewer;
 
@@ -253,10 +253,10 @@ impl Focusable for LogViewerPanel {
 /// 会捕获全部输入生命周期, 持 `&mut Context` 会把借用锁进元素里。
 #[derive(Clone, Copy)]
 struct ChipColors {
-    hover: gpui_kit::Hsla,
-    muted: gpui_kit::Hsla,
-    accent: gpui_kit::Hsla,
-    border: gpui_kit::Hsla,
+    hover: gpui::gpui_kit::Hsla,
+    muted: gpui::gpui_kit::Hsla,
+    accent: gpui::gpui_kit::Hsla,
+    border: gpui::gpui_kit::Hsla,
 }
 
 fn chip(

@@ -7,9 +7,15 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use gpui_kit::base::dock::PanelId;
-use gpui_kit::component::dock::{DockArea, DockPlacement};
-use gpui_kit::*;
+use gpui::gpui_kit::base::dock::PanelId;
+use gpui::gpui_kit::component::dock::{DockArea, DockPlacement};
+use gpui::gpui_kit::{
+    AnyElement, AnyView, App, AppContext, Bounds, ClickEvent, Context, Div, Element, Entity,
+    EventEmitter, FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement, IntoElement,
+    ParentElement, Pixels, Render, SharedString, Stateful, StatefulInteractiveElement, Styled,
+    Subscription, Window, anchored, deferred, div, point, px, size,
+    AsyncApp, KeyBinding, Task, TestSupportExt,
+};
 
 use agent_subsystem::contract::{
     SessionId, TemplateDraft, TemplateId,
@@ -47,12 +53,12 @@ pub const MENU_BAR_HEIGHT: f32 = 28.;
 
 /// View > Assets（change add-missive-subsystem 5.3）：打开右槽并选资产签；
 /// dock 已关时先重开（dock-layout spec: in-session reopen）。
-#[derive(Clone, PartialEq, gpui_kit::Action)]
+#[derive(Clone, PartialEq, gpui::gpui_kit::Action)]
 #[action(namespace = app_menu, no_json)]
 pub struct ShowAssetsPanel;
 
 /// View > Missives（同 change）：打开右槽并选书信签。
-#[derive(Clone, PartialEq, gpui_kit::Action)]
+#[derive(Clone, PartialEq, gpui::gpui_kit::Action)]
 #[action(namespace = app_menu, no_json)]
 pub struct ShowMissivesPanel;
 
@@ -93,7 +99,7 @@ pub struct TerminalApp {
     /// 非原生平台渲染在 dock 之上。`None` = 本平台走 OS 原生菜单
     /// (macOS, design D6 — 窗口内再挂一条会双份)。装配期由
     /// [`crate::view::menu::install`] 产出 (design D1: 先喂 GlobalState 再建)。
-    menu_bar: Option<Entity<gpui_kit::component::menu::AppMenuBar>>,
+    menu_bar: Option<Entity<gpui::gpui_kit::component::menu::AppMenuBar>>,
     /// Copy 菜单项当前是否可用 = 有无选区 (design D2: 灰显只看选区, 焦点
     /// 不参与)。`render` 内比对翻转, **翻转才**重建菜单 (design D3)。
     /// workspace-overview 面板实体 (D2; notify 转发目标 — spike §10.5)
@@ -203,16 +209,16 @@ pub struct TerminalApp {
 /// `context` 传 `Some("Terminal")` 时内部走 `KeyBindingContextPredicate::parse`
 /// 再 `into()` 成 `Rc<_>`（std blanket impl），与 `KeyBinding::new` 同款。
 fn platform_binding(
-    cx: &gpui_kit::App,
+    cx: &gpui::gpui_kit::App,
     keys: &'static str,
-    action: impl gpui_kit::Action,
+    action: impl gpui::gpui_kit::Action,
     context: Option<&str>,
 ) -> KeyBinding {
     KeyBinding::load(
         keys,
         Box::new(action),
         context.map(|c| {
-            gpui_kit::KeyBindingContextPredicate::parse(c)
+            gpui::gpui_kit::KeyBindingContextPredicate::parse(c)
                 .expect("静态 context 谓词应可解析")
                 .into()
         }),
@@ -300,7 +306,7 @@ impl TerminalApp {
         startup: Option<PathBuf>,
     ) -> Result<Self, String> {
         let key_bindings = {
-            let app: &gpui_kit::App = cx;
+            let app: &gpui::gpui_kit::App = cx;
             [
                 // md 查看切换 (md-viewer-toggle task 3.1): context=None 任意
                 // context 匹配 — MdView 无专属 key_context, 且无键位冲突
@@ -371,7 +377,7 @@ impl TerminalApp {
             missives: missives_panel.clone(),
         };
         let weak_app = cx.weak_entity();
-        let mut mk_surface = |slot: crate::vm::tabs::Slot, cx: &mut gpui_kit::Context<Self>| {
+        let mut mk_surface = |slot: crate::vm::tabs::Slot, cx: &mut gpui::gpui_kit::Context<Self>| {
             cx.new(|cx| {
                 crate::view::center::surface::TabSurface::new(
                     slot,
@@ -1077,7 +1083,7 @@ impl TerminalApp {
             return; // 钉住态: 系统外观变化不生效
         }
         let appearance = crate::host::theme_preference::appearance_of(window.appearance());
-        gpui_kit::component::theme::Theme::sync_system_appearance(Some(window), cx);
+        gpui::gpui_kit::component::theme::Theme::sync_system_appearance(Some(window), cx);
         self.domains
             .with_theme_pref_mut(Some(cx), |vm| vm.note_applied(appearance));
         // embed group4：TuiTheme 服务注入退役 —— 组件随框架全局 Theme 热切换
@@ -1087,7 +1093,7 @@ impl TerminalApp {
     /// 把一个键送给 active session (tell, D6 静默; 输入注入归服务)。
     /// active 会话身份 — 一律读 sessions 投影 (change solution-overview:
     /// 真值在服务, GUI 不再存本地字段; 服务未起 → None, 与旧字段初值同义)。
-    pub(crate) fn active_session(&self, _cx: &gpui_kit::App) -> Option<SessionId> {
+    pub(crate) fn active_session(&self, _cx: &gpui::gpui_kit::App) -> Option<SessionId> {
         self.domains.sessions_view().and_then(|v| v.active)
     }
 
@@ -1578,7 +1584,7 @@ impl TerminalApp {
             .submit_cpp_set_clangd_path(Some(cx), workspace_dir, clangd_dir)
     }
 
-    fn sync_missive_workspace(&mut self, cx: &mut gpui_kit::App) {
+    fn sync_missive_workspace(&mut self, cx: &mut gpui::gpui_kit::App) {
         let Some(path) = self
             .domains
             .workspace_of(Some(cx))
@@ -1593,7 +1599,7 @@ impl TerminalApp {
 
     /// 模板存储随工作区绑定（change `add-agent-templates` D2/task 2.3；
     /// 镜像 `sync_missive_workspace` —— 域内同路径去重）。
-    fn sync_agent_workspace(&mut self, cx: &mut gpui_kit::App) {
+    fn sync_agent_workspace(&mut self, cx: &mut gpui::gpui_kit::App) {
         let Some(path) = self
             .domains
             .workspace_of(Some(cx))
@@ -1760,11 +1766,11 @@ impl TerminalApp {
         cx: &App,
     ) -> Option<Entity<P>>
     where
-        P: gpui_kit::component::dock::Panel + 'static,
+        P: gpui::gpui_kit::component::dock::Panel + 'static,
     {
         let id = self.tab_panel_id(kind, key, cx)?;
         let view = self.dock_area.read(cx).panel(id)?;
-        let handle = gpui_kit::component::dock::PanelHandle::of(view)?;
+        let handle = gpui::gpui_kit::component::dock::PanelHandle::of(view)?;
         let inner = handle.panel();
         inner.as_any().downcast_ref::<Entity<P>>().cloned()
     }
@@ -2165,7 +2171,7 @@ impl TerminalApp {
                         cx.background_executor()
                             .spawn(async move {
                                 commander.send_command(
-                                    serde_json::json!({"type": "get_state"}),
+                                    app_core::serde_json::json!({"type": "get_state"}),
                                     Duration::from_secs(15),
                                     pi_shell_rs::rpc::ResponsePolicy::RequireSuccess,
                                 )
@@ -2258,10 +2264,10 @@ impl TerminalApp {
         &mut self,
         id: SessionId,
         ok: agent_subsystem::contract::AttachOk,
-        probe: serde_json::Value,
+        probe: app_core::serde_json::Value,
         dock: Entity<DockArea>,
         container: Entity<crate::view::console_surface::ConsoleSurface>,
-        entity_id: gpui_kit::EntityId,
+        entity_id: gpui::gpui_kit::EntityId,
         already_swapped: bool,
         cx: &mut Context<Self>,
     ) {
@@ -2282,8 +2288,8 @@ impl TerminalApp {
                     let container = container.clone();
                     dock.update(cx, |area, cx| {
                         area.set_center(
-                            gpui_kit::component::dock::DockLayout::tabs()
-                                .panel_view(gpui_kit::component::dock::panel_handle(container), cx),
+                            gpui::gpui_kit::component::dock::DockLayout::tabs()
+                                .panel_view(gpui::gpui_kit::component::dock::panel_handle(container), cx),
                             window,
                             cx,
                         );
@@ -2355,7 +2361,7 @@ impl TerminalApp {
                         .background_executor()
                         .spawn(async move {
                             ok.commander.send_command(
-                                serde_json::json!({"type": "get_messages"}),
+                                app_core::serde_json::json!({"type": "get_messages"}),
                                 Duration::from_secs(15),
                                 pi_shell_rs::rpc::ResponsePolicy::RequireSuccess,
                             )
@@ -2419,7 +2425,7 @@ impl Render for TerminalApp {
         // 翻转才重建)。源 = 框架窗口选区 `TextSelection::selected_text`
         // (spec: Copy disabled without a selection)。**必须在构建元素树
         // 之前** —— 重建会 `AppMenuBar::reload()` 重建全部 AppMenu 实体。
-        let copy_enabled = !gpui_kit::base::TextSelection::selected_text(window, cx)
+        let copy_enabled = !gpui::gpui_kit::base::TextSelection::selected_text(window, cx)
             .trim()
             .is_empty();
         if copy_enabled != self.copy_enabled {
@@ -2486,7 +2492,7 @@ pub(crate) mod tests {
     //! 自适应网格分发的无头验证 (spec: Adaptive terminal grid sizing /
     //! Grid resize propagation): canvas paint 量出的 bounds 经 defer 分发,
     //! 换算与去重在真实渲染路径上成立。显式导入、不用 glob (避免
-    //! `gpui_kit::*` 把 `#[test]` 宏遮蔽掉)。
+    //! `gpui::gpui_kit::*` 把 `#[test]` 宏遮蔽掉)。
 
     use super::TerminalApp;
     use crate::vm::theme_pref::ThemePreference;
@@ -2494,8 +2500,8 @@ pub(crate) mod tests {
     use super::{SOL_ACTION_CREATE, SolCreateReq};
     // (会话测试直构已随 task 3.2 迁服务工厂; 见 test_sessions)
     use crate::vm::test_sessions;
-        use gpui_kit::test::TestWindowExt;
-    use gpui_kit::{
+        use gpui::gpui_kit::test::TestWindowExt;
+    use gpui::gpui_kit::{
         AppContext, Bounds, Point, TestAppContext, WindowBounds, WindowOptions, px, size,
     };
     use crate::vm::workspace::Workspace;
@@ -2601,7 +2607,7 @@ pub(crate) mod tests {
     /// 起点故意把注册开关关掉: 此时 handoff 为空 → `register()` 因 owners
     /// 空而不 spawn 枚举 ⇒ 没有在途异步落树, `view_generation` 的断言是
     /// 确定性的, 不受后台枚举落地竞态影响。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn asset_registration_ignores_action_descriptor_changes(cx: &mut TestAppContext) {
         let history = fresh_history_path();
         let (_handle, app_entity) = open_app(cx, history, None);
@@ -2625,7 +2631,7 @@ pub(crate) mod tests {
         /// 改镜像里首个 solution 节点的某个字段后重跑装配单点。
         fn mutate_and_sync(
             cx: &mut TestAppContext,
-            app_entity: &gpui_kit::Entity<crate::app::TerminalApp>,
+            app_entity: &gpui::gpui_kit::Entity<crate::app::TerminalApp>,
             f: impl FnOnce(&mut workspace_subsystem::SolutionNode),
         ) {
             app_entity.update(cx, |app, cx| {
@@ -2746,16 +2752,16 @@ pub(crate) mod tests {
     /// 先把 Theme 钉到 Dark (模拟“错误的固定状态”), 再构造 TerminalApp —
     /// 其启动 sync 必须把模式拉回 `cx.window_appearance()` 推导值 (测试平台
     /// 恒 Light); 若启动 sync 被删或有人恢复固定模式, 断言失败。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn theme_follows_window_appearance_on_startup(cx: &mut TestAppContext) {
-        use gpui_kit::component::theme::{Theme, ThemeMode};
+        use gpui::gpui_kit::component::theme::{Theme, ThemeMode};
 
-        cx.update(gpui_kit::init);
+        cx.update(gpui::gpui_kit::init);
         // 钉到与外观推导值相反的模式, 证明启动 sync 真的执行了 (而非
         // “恰好默认 Light 而已”)
         cx.update(|cx| Theme::change(ThemeMode::Dark, None, cx));
         let (_handle, _entity) = cx.update(|cx| {
-            gpui_kit::open_window(
+            gpui::gpui_kit::open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds {
                         origin: Point::default(),
@@ -2784,9 +2790,9 @@ pub(crate) mod tests {
     /// 是 pub(crate)), 闭包只做实体转发。
     /// 自证: 门控缺失 → sync 拉到窗口外观 (测试平台 Light) →
     /// "仍为 Dark" 断言必败。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn pinned_preference_ignores_system_appearance_change(cx: &mut TestAppContext) {
-        use gpui_kit::component::theme::{Theme, ThemeMode};
+        use gpui::gpui_kit::component::theme::{Theme, ThemeMode};
 
         let pref_path = fresh_theme_preference_path("pinned");
         crate::host::theme_preference::save_at(ThemePreference::Dark, &pref_path).expect("存钉深");
@@ -2818,9 +2824,9 @@ pub(crate) mod tests {
     /// 2.2 门控: System 态走回调 → 主动 sync 回窗口外观。
     /// 自证: 人为拧偏主题再驱动 → 必须被拉回 (若门控误拦 System,
     /// 拧偏留存 → 断言败)。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn system_preference_syncs_on_appearance_change(cx: &mut TestAppContext) {
-        use gpui_kit::component::theme::{Theme, ThemeMode};
+        use gpui::gpui_kit::component::theme::{Theme, ThemeMode};
 
         let pref_path = fresh_theme_preference_path("system"); // 不存在 → 默认 System
         let _ = std::fs::remove_file(&pref_path);
@@ -2857,11 +2863,11 @@ pub(crate) mod tests {
     /// panic/abort ("cannot update WorkspaceOverviewPanel while it is already being
     /// updated")。同时覆盖: 2.2 稳定身份载荷 +漏斗后面板确实重渲
     /// (defer 生效: 折叠后 agent 行从观测中消失)。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn workspace_overview_row_click_toggles_collapse(cx: &mut TestAppContext) {
-        cx.update(gpui_kit::init);
+        cx.update(gpui::gpui_kit::init);
         let (handle, app_entity) = cx.update(|cx| {
-            gpui_kit::open_window(
+            gpui::gpui_kit::open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds {
                         origin: Point::default(),
@@ -2982,7 +2988,7 @@ pub(crate) mod tests {
     /// `wait_sol_settled`。
     fn wait_asset_settled(
         cx: &mut TestAppContext,
-        app: &gpui_kit::Entity<TerminalApp>,
+        app: &gpui::gpui_kit::Entity<TerminalApp>,
         pred: impl Fn(&AssetState) -> bool,
         what: &str,
     ) {
@@ -3016,9 +3022,9 @@ pub(crate) mod tests {
     /// 需要 tokio 上下文（change solution-git-offload：同步 git 已模块
     /// 私有, 测试 setup 一律走异步出口 + 本 executor）。
     fn block_on_git<F: std::future::Future>(fut: F) -> F::Output {
-        static RT: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
+        static RT: std::sync::OnceLock<app_core::tokio::runtime::Runtime> = std::sync::OnceLock::new();
         RT.get_or_init(|| {
-            tokio::runtime::Builder::new_multi_thread()
+            app_core::tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(1)
                 .enable_all()
                 .thread_name("gui-git-test")
@@ -3100,12 +3106,12 @@ pub(crate) mod tests {
     /// task 2.4 验证：新建（rpc 后端）→ attach → 组件挂载 + 中槽换底 +
     /// stub 探针首帧渲染 + 一步焦点（spec: Sidebar selection grants
     /// keyboard and IME focus in one step；design D10）。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn embed_attach_mounts_component(cx: &mut TestAppContext) {
-        use gpui_kit::base::dock::PanelId;
+        use gpui::gpui_kit::base::dock::PanelId;
         use std::time::Duration;
 
-        cx.update(gpui_kit::init);
+        cx.update(gpui::gpui_kit::init);
         // 组件的归约泵是**后台线程 → tokio → gpui 前台任务**: 上游用
         // `#[cfg(not(test))]` 想让它只在生产态生效, 但 `cfg(test)` 只对被
         // 测 crate 自己成立——依赖方测试拿到的是生产态泵, 跨线程唤醒会被
@@ -3177,11 +3183,11 @@ pub(crate) mod tests {
 
     /// task 2.5 验证：数据面直连——键入本地成帧、Enter 提交 prompt 经
     /// commander 往返、stub 流式回包渲染；事件与按键全走 commander 数据面。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn embed_data_plane_is_direct(cx: &mut TestAppContext) {
         use std::time::Duration;
 
-        cx.update(gpui_kit::init);
+        cx.update(gpui::gpui_kit::init);
         // gpui 测试调度器非确定性检测开关 (I/O 测试官方语义): 上游组件的
         // 生产归约泵/命令回执以 **后台线程** 唤醒 gpui 任务 —— 上游自家
         // 测试靠 cfg(test) 手动泵规避, 依赖方拿不到 pump_ui_events, 只能
@@ -3263,13 +3269,13 @@ pub(crate) mod tests {
     /// 滚动位/展开态存于同一未触实体内 —— 身份不变即状态保留（spec
     /// 不变量：切换 MUST NOT re-enter spawn/load_state/mount/subscribe/
     /// attach；本测以实体身份 + 零 pi 往返两面钉死）。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn embed_switch_keeps_resident_components(cx: &mut TestAppContext) {
         use agent_subsystem::contract::SessionId;
-        use gpui_kit::base::dock::PanelId;
+        use gpui::gpui_kit::base::dock::PanelId;
         use std::time::Duration;
 
-        cx.update(gpui_kit::init);
+        cx.update(gpui::gpui_kit::init);
         cx.executor().allow_parking();
         let (handle, app_entity) = open_app(cx, fresh_history_path(), None);
         // workspace 需在场（create_agent 前置）；会话根另设双目录（各自 stub）
@@ -3482,12 +3488,12 @@ pub(crate) mod tests {
     /// task 3.2 验证（spec: Background sessions keep streaming）：B 后台
     /// （非可见）收流式 —— 非可见组件的 reduce 泵照常消费事件；切到 B
     /// 时内容已最新。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn embed_background_component_keeps_reducing(cx: &mut TestAppContext) {
         use agent_subsystem::contract::SessionId;
         use std::time::Duration;
 
-        cx.update(gpui_kit::init);
+        cx.update(gpui::gpui_kit::init);
         cx.executor().allow_parking();
         let (handle, app_entity) = open_app(cx, fresh_history_path(), None);
         // workspace 需在场（create_agent 前置）；会话根另设双目录（各自 stub）
@@ -3670,11 +3676,11 @@ pub(crate) mod tests {
     /// task 3.3 验证（spec: 断开重连恢复三场景）：组件销毁重建后 40 条
     /// 历史全量渲染、进程未重启、客户端态为默认。恢复链 = get_state
     /// （挂载前取新探活）+ get_messages（订阅后整体重建，幂等）。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn embed_restore_rebuilds_history_on_reattach(cx: &mut TestAppContext) {
         use std::time::Duration;
 
-        cx.update(gpui_kit::init);
+        cx.update(gpui::gpui_kit::init);
         cx.executor().allow_parking();
         let (handle, app_entity) = open_app(cx, fresh_history_path(), None);
         app_entity.update(cx, |app, _cx| {
@@ -3787,11 +3793,11 @@ pub(crate) mod tests {
     /// task 3.4 验证（R1 竞态回归，spec: 流式中注入后自愈）：turn 进行中
     /// 销毁重建组件 —— 快照 2 条历史 + 在途 turn 的漏前缀 delta 落暂态，
     /// `message_end` 全量内容收束后无重复/缺块（允许重建瞬间已知瞬态）。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn embed_restore_midturn_self_heals(cx: &mut TestAppContext) {
         use std::time::Duration;
 
-        cx.update(gpui_kit::init);
+        cx.update(gpui::gpui_kit::init);
         cx.executor().allow_parking();
         let (handle, app_entity) = open_app(cx, fresh_history_path(), None);
         app_entity.update(cx, |app, _cx| {
@@ -3912,12 +3918,12 @@ pub(crate) mod tests {
     /// 控制台随全局 Theme 热切换（重绘读到新 mode，test kit 无颜色快照
     /// —— `ConsoleSurface::rendered_mode` 代笔）、会话不重启、内容不丢、
     /// 无注入调用（trace 零 theme 消息）。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn theme_switch_hot_redraws_console_without_restart(cx: &mut TestAppContext) {
-        use gpui_kit::component::theme::{Theme, ThemeMode};
+        use gpui::gpui_kit::component::theme::{Theme, ThemeMode};
         use std::time::Duration;
 
-        cx.update(gpui_kit::init);
+        cx.update(gpui::gpui_kit::init);
         cx.executor().allow_parking();
         // 主题偏好写临时路径（2.2 写纪律：不碰进程共享 default_path）
         let pref_path = fresh_theme_preference_path("theme-hot");
@@ -3958,7 +3964,7 @@ pub(crate) mod tests {
                 let app = app_entity.read(cx);
                 let comp = app.console_surface.read(cx).components.get(&id).expect("组件在场");
                 (
-                    gpui_kit::base::dock::PanelId::from(comp.entity_id()),
+                    gpui::gpui_kit::base::dock::PanelId::from(comp.entity_id()),
                     app.domains
                         .sessions_view()
                         .and_then(|v| v.sessions.iter().find(|s| s.id == id).cloned())
@@ -4061,15 +4067,15 @@ pub(crate) mod tests {
     /// 通知四类）→ `secondary-c` → 剪贴板 == 实时选区（CJK 恰一次、行以
     /// 换行拼接）；复制不改选区。选区建立与参与面依赖上游
     /// `TextSelection`/SelectableText 全覆盖（add-output-area-selection）。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn copy_selected_console_text_to_clipboard(cx: &mut TestAppContext) {
-        use gpui_kit::base::TextSelection;
-        use gpui_kit::{
+        use gpui::gpui_kit::base::TextSelection;
+        use gpui::gpui_kit::{
             MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, point, px,
         };
         use std::time::Duration;
 
-        cx.update(gpui_kit::init);
+        cx.update(gpui::gpui_kit::init);
         cx.executor().allow_parking();
         let (handle, app_entity) = open_app(cx, fresh_history_path(), None);
         app_entity.update(cx, |app, _cx| {
@@ -4118,13 +4124,13 @@ pub(crate) mod tests {
 
         // 预置剪贴板标记（隔离 + 可断言被覆盖）
         cx.update(|cx| {
-            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("MARKER".to_string()))
+            cx.write_to_clipboard(gpui::gpui_kit::ClipboardItem::new_string("MARKER".to_string()))
         });
 
         // 拖选：首条消息文本起点 → 末条通知文本终点（跨条目）
         let locate = |cx: &mut TestAppContext, needle: &str| {
             cx.update_window(handle, |_, window, _| {
-                gpui_kit::base::test_support::texts(window)
+                gpui::gpui_kit::base::test_support::texts(window)
                     .iter()
                     .find(|t| t.text().contains(needle))
                     .map(|t| t.bounds())
@@ -4151,7 +4157,7 @@ pub(crate) mod tests {
             last.origin.x + last.size.width - px(2.),
             last.origin.y + last.size.height * 0.5,
         );
-        let mods = gpui_kit::Modifiers::default();
+        let mods = gpui::gpui_kit::Modifiers::default();
         let focus_probe = |cx: &mut TestAppContext| {
             cx.update_window(handle, |_, window, cx| {
                 let app = app_entity.read(cx);
@@ -4331,11 +4337,11 @@ pub(crate) mod tests {
 
     /// task 5.1 验证（spec: Cmd+C without selection leaves clipboard
     /// untouched）：无选区时平台主修饰词 C 不写剪贴板。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn copy_without_selection_leaves_clipboard_untouched(cx: &mut TestAppContext) {
         use std::time::Duration;
 
-        cx.update(gpui_kit::init);
+        cx.update(gpui::gpui_kit::init);
         cx.executor().allow_parking();
         let (handle, app_entity) = open_app(cx, fresh_history_path(), None);
         app_entity.update(cx, |app, _cx| {
@@ -4369,7 +4375,7 @@ pub(crate) mod tests {
         let _ = render_texts(handle, cx);
 
         cx.update(|cx| {
-            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
+            cx.write_to_clipboard(gpui::gpui_kit::ClipboardItem::new_string(
                 "PRE-EXISTING".to_string(),
             ))
         });
@@ -4392,12 +4398,12 @@ pub(crate) mod tests {
         cx: &mut TestAppContext,
         tag: &str,
     ) -> (
-        gpui_kit::AnyWindowHandle,
-        gpui_kit::Entity<TerminalApp>,
+        gpui::gpui_kit::AnyWindowHandle,
+        gpui::gpui_kit::Entity<TerminalApp>,
         PathBuf,
     ) {
         use std::time::Duration;
-        cx.update(gpui_kit::init);
+        cx.update(gpui::gpui_kit::init);
         cx.executor().allow_parking();
         let (handle, app_entity) = open_app(cx, fresh_history_path(), None);
         app_entity.update(cx, |app, _cx| {
@@ -4448,15 +4454,15 @@ pub(crate) mod tests {
     /// hover → down → move×n → up）。坐标由调用方按文本 bounds 计算。
     /// `pub(crate)`: menu_tests 的焦点外移/notify 链两测试复用（D4）。
     pub(crate) fn drag_select(
-        handle: gpui_kit::AnyWindowHandle,
+        handle: gpui::gpui_kit::AnyWindowHandle,
         cx: &mut TestAppContext,
-        from: gpui_kit::Point<gpui_kit::Pixels>,
-        to: gpui_kit::Point<gpui_kit::Pixels>,
+        from: gpui::gpui_kit::Point<gpui::gpui_kit::Pixels>,
+        to: gpui::gpui_kit::Point<gpui::gpui_kit::Pixels>,
     ) {
-        use gpui_kit::{
+        use gpui::gpui_kit::{
             MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, point,
         };
-        let mods = gpui_kit::Modifiers::default();
+        let mods = gpui::gpui_kit::Modifiers::default();
         cx.update_window(handle, |_, window, cx| {
             let _ = window.dispatch_event(
                 PlatformInput::MouseMove(MouseMoveEvent {
@@ -4504,10 +4510,10 @@ pub(crate) mod tests {
     /// task 5.1 验证（spec: Selection survives unrelated frame updates ——
     /// Unrelated output keeps the selection）：选区上方内容不变的新增输出
     /// （新 turn 追加在下方）不扰动选区。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn unrelated_output_keeps_selection(cx: &mut TestAppContext) {
-        use gpui_kit::base::TextSelection;
-        use gpui_kit::{point, px};
+        use gpui::gpui_kit::base::TextSelection;
+        use gpui::gpui_kit::{point, px};
         use std::time::Duration;
 
         let (handle, app_entity, root) = setup_selection_session(cx, "sel-keep");
@@ -4539,7 +4545,7 @@ pub(crate) mod tests {
         // 底部行可选）—— sh 版时序下首条一直可见, 从未踩中。
         let first = cx
             .update_window(handle, |_, window, _| {
-                gpui_kit::base::test_support::texts(window)
+                gpui::gpui_kit::base::test_support::texts(window)
                     .iter()
                     .find(|t| t.text().contains("通知 notice"))
                     .map(|t| t.bounds())
@@ -4615,10 +4621,10 @@ pub(crate) mod tests {
     /// task 5.1 验证（spec: Selection cleared when its content changes ——
     /// Streaming output clears a displaced selection）：选区盖住的在途文本
     /// 被流式改写 → 选区清（不留错误内容上的陈旧高亮）。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn streaming_output_clears_displaced_selection(cx: &mut TestAppContext) {
-        use gpui_kit::base::TextSelection;
-        use gpui_kit::{point, px};
+        use gpui::gpui_kit::base::TextSelection;
+        use gpui::gpui_kit::{point, px};
         use std::time::Duration;
 
         let (handle, app_entity, root) = setup_selection_session(cx, "sel-clear");
@@ -4643,7 +4649,7 @@ pub(crate) mod tests {
         // 选中在途文本（改写目标）
         let inflight = cx
             .update_window(handle, |_, window, _| {
-                gpui_kit::base::test_support::texts(window)
+                gpui::gpui_kit::base::test_support::texts(window)
                     .iter()
                     .find(|t| t.text().contains("流式 in-flight"))
                     .map(|t| t.bounds())
@@ -4698,7 +4704,7 @@ pub(crate) mod tests {
         cx: &mut TestAppContext,
         history: PathBuf,
         startup: Option<PathBuf>,
-    ) -> (gpui_kit::AnyWindowHandle, gpui_kit::Entity<TerminalApp>) {
+    ) -> (gpui::gpui_kit::AnyWindowHandle, gpui::gpui_kit::Entity<TerminalApp>) {
         open_app_with_prefs(
             cx,
             history,
@@ -4714,13 +4720,13 @@ pub(crate) mod tests {
         history: PathBuf,
         theme_preference_path: PathBuf,
         startup: Option<PathBuf>,
-    ) -> (gpui_kit::AnyWindowHandle, gpui_kit::Entity<TerminalApp>) {
+    ) -> (gpui::gpui_kit::AnyWindowHandle, gpui::gpui_kit::Entity<TerminalApp>) {
         // settings 路径: 本 helper 的调用者都不写设置 → 进程私有 default 可读
         // (写入者必须注入自己的 temp — 见宿主半边写纪律)。
         let settings_path = crate::host::settings_file::default_path();
-        cx.update(gpui_kit::init);
+        cx.update(gpui::gpui_kit::init);
         let (handle, app) = cx.update(|cx| {
-            gpui_kit::open_window(
+            gpui::gpui_kit::open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds {
                         origin: Point::default(),
@@ -4760,7 +4766,7 @@ pub(crate) mod tests {
     /// 输出: pred 成立即返回; 5s 未落定 panic (带 what)。
     fn wait_startup_settled(
         cx: &mut TestAppContext,
-        app: &gpui_kit::Entity<TerminalApp>,
+        app: &gpui::gpui_kit::Entity<TerminalApp>,
         mut pred: impl FnMut(&TerminalApp) -> bool,
         what: &str,
     ) {
@@ -4793,7 +4799,7 @@ pub(crate) mod tests {
     /// 真实让时给服务线程, 5s 未落定 panic (带 what)。
     fn wait_sol_settled(
         cx: &mut TestAppContext,
-        app: &gpui_kit::Entity<TerminalApp>,
+        app: &gpui::gpui_kit::Entity<TerminalApp>,
         mut pred: impl FnMut(&TerminalApp) -> bool,
         what: &str,
     ) {
@@ -4830,12 +4836,12 @@ pub(crate) mod tests {
 
     /// 渲染一帧并收集全部文本 (空态/行存在性断言用)。
     pub(crate) fn render_texts(
-        handle: gpui_kit::AnyWindowHandle,
+        handle: gpui::gpui_kit::AnyWindowHandle,
         cx: &mut TestAppContext,
     ) -> Vec<String> {
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
-            gpui_kit::base::test_support::texts(window)
+            gpui::gpui_kit::base::test_support::texts(window)
                 .iter()
                 .map(|t| t.text().to_string())
                 .collect()
@@ -4849,7 +4855,7 @@ pub(crate) mod tests {
     // vm 测试 (陈旧结局不弹框不落树) 钉住。
 
     /// 4.2: 连续两次 begin_open → 最终状态 = 最后一次的目标 (旧 probe 被丢)。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn two_begin_opens_settle_on_latest_workspace(cx: &mut TestAppContext) {
         let ws_old = temp_dir("begin-old");
         let ws_new = temp_dir("begin-new");
@@ -4888,7 +4894,7 @@ pub(crate) mod tests {
     /// "从历史里挑最近的"已随自动恢复退场 — 那一半归 Launcher
     /// (`launcher::tests::history_entries_render_most_recent_first`);
     /// 本条只验交棒之后主窗侧的打开与装载 (launcher-startup 6.1)。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn startup_opens_the_chosen_workspace(cx: &mut TestAppContext) {
         let ws = temp_dir("restore");
         let project_dir = ws.join("foo");
@@ -4896,7 +4902,7 @@ pub(crate) mod tests {
         project_model::create_workspace_files(&ws).unwrap();
         fs::write(
             project_model::files::solutions_path(&ws),
-            serde_json::json!([{"type": "simple", "path": project_dir}]).to_string(),
+            app_core::serde_json::json!([{"type": "simple", "path": project_dir}]).to_string(),
         )
         .unwrap();
         let history = fresh_history_path();
@@ -4925,7 +4931,7 @@ pub(crate) mod tests {
     /// 3.1: 坏 marker → open_failure 记录 (正式构建: 同点 dialog+exit)。
     /// (启动期的 marker 预检已前移到 Launcher — 本条验的是主窗侧
     ///  `probe_open` 的权威探测, 即 Launcher 交棒后的竞态路径)
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn startup_corrupt_marker_records_open_failure(cx: &mut TestAppContext) {
         let ws = temp_dir("corrupt-marker");
         fs::write(ws.join(project_model::files::MARKER_FILE), "{ nope").unwrap();
@@ -4954,7 +4960,7 @@ pub(crate) mod tests {
     /// 3.2: 交棒后目录失效 → 记 open_failure 走 fatal, 而非静默回空态。
     /// (design D3: `Empty` 并入 `Failure` — Launcher 已预检过, 主窗再失效
     ///  只可能是竞态; `open_failure` 即错误框+退出路径的测试观测面)
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn startup_missing_target_is_fatal_not_empty_state(cx: &mut TestAppContext) {
         let ghost = std::env::temp_dir().join(format!("sw-ghost-{}", std::process::id()));
         let _ = fs::remove_dir_all(&ghost);
@@ -4986,7 +4992,7 @@ pub(crate) mod tests {
     /// 3.3 core: 确认创建后 (两文件落盘) → 打开为空工作区。
     /// (确认对话框本身是 rfd 胶水, 无头不触碰; 创建文件契约见
     ///  project_model::files 测试)
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn confirmed_creation_then_open_lands_workspace(cx: &mut TestAppContext) {
         let ws = temp_dir("create-open");
         project_model::create_workspace_files(&ws).unwrap();
@@ -5029,7 +5035,7 @@ pub(crate) mod tests {
     /// 5.2: create ask 合并 — 成功支进镜像 + 注册; 写失败支落 notice +
     /// **内存变更保留** (spec: in-memory state keeps the change — 服务侧
     /// 保留, 镜像照发; workspace-management: Save failure shown in UI)。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn add_solution_merges_and_surfaces_write_failure(cx: &mut TestAppContext) {
         let history = fresh_history_path();
         let (_handle, app_entity) = open_app(cx, history, None);
@@ -5099,7 +5105,7 @@ pub(crate) mod tests {
 
     /// change solution-create-flags 2.2: 提交缝透传 flag — 创建时指定
     /// register=false → 树快照里该 solution 的 item 值为 false (design D1)。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn create_seam_passes_register_flag(cx: &mut TestAppContext) {
         let history = fresh_history_path();
         let (_handle, app_entity) = open_app(cx, history, None);
@@ -5144,7 +5150,7 @@ pub(crate) mod tests {
     /// change solution-config-panel 4.1: configure 缝 — 一次 invoke 携带
     /// 两面值, 持久化项两个新值都落地且无 OpError 回执; 拒绝 → notice
     /// 点名「配置 solution」(design D8: 走既有 notice 链路)。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn configure_seam_saves_both_flags_and_names_rejection(cx: &mut TestAppContext) {
         let history = fresh_history_path();
         let (_handle, app_entity) = open_app(cx, history, None);
@@ -5191,7 +5197,7 @@ pub(crate) mod tests {
             );
             let on_disk = project_model::files::solutions_path(&ws);
             let text = fs::read_to_string(on_disk).unwrap();
-            let items: serde_json::Value = serde_json::from_str(&text).unwrap();
+            let items: app_core::serde_json::Value = app_core::serde_json::from_str(&text).unwrap();
             let first = &items[0];
             assert_eq!(
                 first["register_to_asset_manager"],
@@ -5229,13 +5235,13 @@ pub(crate) mod tests {
     /// 右键某行 → 点其中指定 label 的菜单项（app 级手势, 菜单内容取自快照
     /// 声明）。change `agent-launch-trust-menu` 用例共用。
     fn click_menu_item(
-        handle: gpui_kit::AnyWindowHandle,
+        handle: gpui::gpui_kit::AnyWindowHandle,
         row_id: String,
         label: &str,
         cx: &mut TestAppContext,
     ) {
-        use gpui_kit::Role;
-        use gpui_kit::test::{TestQueryExt, TestWindowExt};
+        use gpui::gpui_kit::Role;
+        use gpui::gpui_kit::test::{TestQueryExt, TestWindowExt};
 
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
@@ -5265,12 +5271,12 @@ pub(crate) mod tests {
 
     /// 右键某行 → 读菜单 label 集（菜单项必须与服务声明一一对应）。
     fn menu_labels(
-        handle: gpui_kit::AnyWindowHandle,
+        handle: gpui::gpui_kit::AnyWindowHandle,
         row_id: String,
         cx: &mut TestAppContext,
     ) -> Vec<String> {
-        use gpui_kit::Role;
-        use gpui_kit::test::{TestQueryExt, TestWindowExt};
+        use gpui::gpui_kit::Role;
+        use gpui::gpui_kit::test::{TestQueryExt, TestWindowExt};
 
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
@@ -5291,13 +5297,13 @@ pub(crate) mod tests {
 
     /// change `add-agent-templates` D4: project/worktree 只留单会话入口
     /// (`+ agent`)；真实手势 activate → 打开模板选择框 → 确认 Default 建会话。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn project_row_menu_entry_opens_template_picker_and_creates_session(
         cx: &mut TestAppContext,
     ) {
         use agent_subsystem::contract::TemplateId;
-        use gpui_kit::Role;
-        use gpui_kit::test::{TestQueryExt, TestWindowExt};
+        use gpui::gpui_kit::Role;
+        use gpui::gpui_kit::test::{TestQueryExt, TestWindowExt};
         use workspace_subsystem::contract::project_actions;
 
         let (handle, app_entity) = open_app(cx, fresh_history_path(), None);
@@ -5399,7 +5405,7 @@ pub(crate) mod tests {
 
     /// change `add-agent-templates`: 自定义模板经服务保存后可被模板选择框
     /// 选中建会话（配方原样抵达工厂）。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn create_path_records_chosen_template_recipe(cx: &mut TestAppContext) {
         use agent_subsystem::contract::{TemplateId, TemplateKind, TemplateDraft, ToolSwitches};
 
@@ -5477,7 +5483,7 @@ pub(crate) mod tests {
     /// 3.2: 路由键 = action_id — **改 label 文案不影响行内错误落签**。
     /// (design D7: 之前靠对 notice 文案做子串匹配来路由 — 文案一改错误
     ///  就静默漏掉; 现按 action_id)
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn inline_error_routing_ignores_label_wording(cx: &mut TestAppContext) {
         let history = fresh_history_path();
         let (handle, app_entity) = open_app(cx, history, None);
@@ -5534,7 +5540,7 @@ pub(crate) mod tests {
     }
 
     /// 3.2: 路由键 = action_id — **改 label 文案不影响表单签自关**。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn tab_auto_close_ignores_label_wording(cx: &mut TestAppContext) {
         let history = fresh_history_path();
         let (handle, app_entity) = open_app(cx, history, None);
@@ -5599,7 +5605,7 @@ pub(crate) mod tests {
     /// change workspace-kameo-migration (design D10): metrics 按域计数
     /// 补 workspace 一对 —— 一拍泵后采样面含 `workspace` 键 (投递失败/
     /// ask 超时归因到域, debug 第六行按域展开自动携带)。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn metrics_samples_workspace_actor_counts(cx: &mut TestAppContext) {
         let (_handle, app_entity) = open_app(cx, fresh_history_path(), None);
         // change retire-router-vml 4.2: actor 计数采样迁 threads section
@@ -5622,7 +5628,7 @@ pub(crate) mod tests {
 
     /// 5.1+5.4: agent 按 project root 分组 (含工作区外项目) + 状态栏显示
     /// project root 路径 (spec: Console status bar content)。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn agents_group_under_project_roots_and_status_bar_shows_root(cx: &mut TestAppContext) {
         let history = fresh_history_path();
         let (handle, app_entity) = open_app(cx, history, None);
@@ -5710,7 +5716,7 @@ pub(crate) mod tests {
 
     /// 5.2: 点 project 行只切折叠 — active 会话与 active tab 均不变
     /// (spec: Click project row does not switch main pane / collapse toggle)。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn project_row_click_keeps_active_session_and_tab(cx: &mut TestAppContext) {
         let history = fresh_history_path();
         let (handle, app_entity) = open_app(cx, history, None);
@@ -5774,17 +5780,17 @@ pub(crate) mod tests {
     /// 取中心槽的 (签列表, 活动下标) — 断言"没切 tab"用。
     fn center_tabs(
         cx: &mut TestAppContext,
-        app: &gpui_kit::Entity<TerminalApp>,
-    ) -> (Vec<gpui_kit::base::dock::PanelId>, usize) {
+        app: &gpui::gpui_kit::Entity<TerminalApp>,
+    ) -> (Vec<gpui::gpui_kit::base::dock::PanelId>, usize) {
         cx.update(|cx| {
             let app = app.read(cx);
             let area = app.dock_area.read(cx);
             let tree = area
-                .layout(gpui_kit::component::dock::DockPlacement::Center)
+                .layout(gpui::gpui_kit::component::dock::DockPlacement::Center)
                 .expect("center 槽在场");
             let mut found = (Vec::new(), 0usize);
             tree.root().walk(&mut |node| {
-                if let gpui_kit::base::dock::layout::PaneRef::Tabs { panels, active_ix } =
+                if let gpui::gpui_kit::base::dock::layout::PaneRef::Tabs { panels, active_ix } =
                     node.kind()
                 {
                     if found.0.is_empty() {
@@ -5798,10 +5804,10 @@ pub(crate) mod tests {
 
     /// 取元素 id 列表 (文档序) 与 test_text 列表。
     fn ids_and_texts(
-        handle: gpui_kit::AnyWindowHandle,
+        handle: gpui::gpui_kit::AnyWindowHandle,
         cx: &mut TestAppContext,
     ) -> (Vec<String>, Vec<String>) {
-        use gpui_kit::test::TestQueryExt;
+        use gpui::gpui_kit::test::TestQueryExt;
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             let ids = window
@@ -5809,7 +5815,7 @@ pub(crate) mod tests {
                 .iter()
                 .filter_map(|e| e.path().last().map(|id| id.to_string()))
                 .collect::<Vec<_>>();
-            let texts = gpui_kit::base::test_support::texts(window)
+            let texts = gpui::gpui_kit::base::test_support::texts(window)
                 .iter()
                 .map(|t| t.text().to_string())
                 .collect::<Vec<_>>();
@@ -5820,7 +5826,7 @@ pub(crate) mod tests {
 
     /// 2.5: 表单提交经 `ActionInvoke` → solution 行出现;
     /// `create_is_noop` 前置检行为不变 (重复提交零变化)。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn form_submit_creates_a_solution_row_via_action_invoke(cx: &mut TestAppContext) {
         let history = fresh_history_path();
         let (handle, app_entity) = open_app(cx, history, None);
@@ -5874,7 +5880,7 @@ pub(crate) mod tests {
 
     /// 4.4: 空态条件 = **零 solution** (project-model delta) —
     /// 零 solution 渲染 add-solution 入口, 有 solution 后消失。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn add_solution_entry_disappears_once_a_solution_exists(cx: &mut TestAppContext) {
         let history = fresh_history_path();
         let (handle, app_entity) = open_app(cx, history, None);
@@ -5905,7 +5911,7 @@ pub(crate) mod tests {
     /// 4.1: solution 行渲染 (change solution-overview D2) —
     /// 位于其 project 之上、id 带 `solution://` 命名空间前缀、与 project
     /// 行 id 不相等 (v1 两者 path 相同, 裸路径会撞)。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn solution_row_renders_above_its_project_with_namespaced_id(cx: &mut TestAppContext) {
         let history = fresh_history_path();
         let (handle, app_entity) = open_app(cx, history, None);
@@ -5952,10 +5958,10 @@ pub(crate) mod tests {
     /// 门拒 → notice 点名动作; 零声明 → 无菜单。
     /// (specs/node-actions: Menu is built from the snapshot;
     ///  spec: Solution row context menu offers declared actions)
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn solution_row_context_menu_dispatches_declared_actions(cx: &mut TestAppContext) {
-        use gpui_kit::Role;
-        use gpui_kit::test::{TestQueryExt, TestWindowExt};
+        use gpui::gpui_kit::Role;
+        use gpui::gpui_kit::test::{TestQueryExt, TestWindowExt};
 
         let history = fresh_history_path();
         let (handle, app_entity) = open_app(cx, history, None);
@@ -5968,7 +5974,7 @@ pub(crate) mod tests {
         fs::create_dir_all(&proj).unwrap();
         // serde_json 构造而非手拼: Windows 路径含 `\` 是非法 JSON 转义,
         // 手拼会让 load 在 Parse 就炸 (本机实测)。
-        let items = serde_json::json!([{"type": "simple", "path": proj.display().to_string()}]);
+        let items = app_core::serde_json::json!([{"type": "simple", "path": proj.display().to_string()}]);
         fs::write(project_model::files::solutions_path(&ws), items.to_string()).unwrap();
         app_entity.update(cx, |app, cx| app.begin_open(ws.clone(), cx));
         wait_sol_settled(cx, &app_entity, |a| a.domains.workspace_of(None).workspace.is_some(), "工作区打开");
@@ -6187,10 +6193,10 @@ pub(crate) mod tests {
     /// 默认名必须折成 `my-proj-<毫秒>` 才能过 git（按 basename 自建
     /// 分支, 名字非法 git 直接 fatal）。顺带覆盖 Windows 真机 git.exe
     /// PATH 解析（git setup 与 worktree add 都经 `crate::git` 出口）。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn create_worktree_menu_builds_default_name(cx: &mut TestAppContext) {
-        use gpui_kit::Role;
-        use gpui_kit::test::{TestQueryExt, TestWindowExt};
+        use gpui::gpui_kit::Role;
+        use gpui::gpui_kit::test::{TestQueryExt, TestWindowExt};
 
         let history = fresh_history_path();
         let (handle, app_entity) = open_app(cx, history, None);
@@ -6211,7 +6217,7 @@ pub(crate) mod tests {
         fs::write(proj.join("f.txt"), "v1").unwrap();
         git(&["add", "f.txt"]);
         git(&["commit", "-q", "-m", "init"]);
-        let items = serde_json::json!([{"type": "simple", "path": proj.display().to_string()}]);
+        let items = app_core::serde_json::json!([{"type": "simple", "path": proj.display().to_string()}]);
         fs::write(project_model::files::solutions_path(&ws), items.to_string()).unwrap();
 
         app_entity.update(cx, |app, cx| app.begin_open(ws.clone(), cx));
@@ -6310,10 +6316,10 @@ pub(crate) mod tests {
     /// equal-heads 拒绝（无副作用）反证: notice 含 "无可同步" ⇒ node =
     /// worktree 裸路径（错路径会是 no such worktree）, 动作文案 ⇒
     /// action_id = project.sync_from_worktree。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn project_row_sync_submenu_invokes_child(cx: &mut TestAppContext) {
-        use gpui_kit::Role;
-        use gpui_kit::test::{TestQueryExt, TestWindowExt};
+        use gpui::gpui_kit::Role;
+        use gpui::gpui_kit::test::{TestQueryExt, TestWindowExt};
 
         let history = fresh_history_path();
         let (handle, app_entity) = open_app(cx, history, None);
@@ -6341,7 +6347,7 @@ pub(crate) mod tests {
         ))
         .expect("worktree 注册");
 
-        let items = serde_json::json!([{"type": "simple", "path": proj.display().to_string()}]);
+        let items = app_core::serde_json::json!([{"type": "simple", "path": proj.display().to_string()}]);
         fs::write(project_model::files::solutions_path(&ws), items.to_string()).unwrap();
 
         app_entity.update(cx, |app, cx| app.begin_open(ws.clone(), cx));
@@ -6431,9 +6437,9 @@ pub(crate) mod tests {
 
     /// solution-git-sync 4.2: 行徽标 —— git 结果喂入后涉及行变色、未涉及
     /// 行保持未知、TreeChanged 刷新不丢; create 成功 → 新行即绿。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn repo_badge_follows_git_outcomes(cx: &mut TestAppContext) {
-        use gpui_kit::test::TestWindowExt;
+        use gpui::gpui_kit::test::TestWindowExt;
 
         fn git_proj(ws: &std::path::Path, name: &str) -> std::path::PathBuf {
             let root = ws.join(name);
@@ -6468,7 +6474,7 @@ pub(crate) mod tests {
         // macOS 上 temp_dir 的 /var 是 /private/var 的 symlink) — 不归一则
         // 键对不上行, Linux CI 无 symlink 所以一直绿 (存量 macOS 测试 bug)。
         let wt = fs::canonicalize(wt_parent.join("feat")).expect("wt 路径归一");
-        let items = serde_json::json!([
+        let items = app_core::serde_json::json!([
             {"type": "simple", "path": a.display().to_string()},
             {"type": "simple", "path": b.display().to_string()}
         ]);
@@ -6683,7 +6689,7 @@ pub(crate) mod tests {
     /// **git 拉取成功** → 右下角 `NoticeLevel::Info`「拉取完成」提示条
     /// （`GitOpFinished ok=true` → `Completed` → 泵映射 Info —— 不再是
     /// 居中红卡）。服务端真跑 `git pull`（bare origin + upstream）。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn git_pull_success_shows_info_notice(cx: &mut TestAppContext) {
         use std::time::Duration;
 
@@ -6719,7 +6725,7 @@ pub(crate) mod tests {
         g(&["remote", "add", "origin", &origin_s]);
         g(&["push", "-q", "-u", "origin", "main"]);
 
-        let items = serde_json::json!([{
+        let items = app_core::serde_json::json!([{
             "type": "simple",
             "path": repo.display().to_string()
         }]);
@@ -6798,7 +6804,7 @@ pub(crate) mod tests {
 
     /// 4.2: Solution 行左键 = **纯折叠** (D2) — 隐藏子行, 不动 active
     /// session、不切 tab、不抢焦点; 折叠态易失 (类型上就无持久化)。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn solution_row_click_toggles_collapse_only(cx: &mut TestAppContext) {
         let history = fresh_history_path();
         let (handle, app_entity) = open_app(cx, history, None);
@@ -6889,7 +6895,7 @@ pub(crate) mod tests {
     /// change `agent-launch-trust-menu` 5.1: 按钮已删 —— 本用例改按**元素 id**
     /// 断言"零 project 行 ⇒ 无可激活会话入口的节点", 并保留按钮文本不再出现
     /// 的反证 (入口只可能来自菜单)。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn no_project_workspace_renders_add_solution_and_no_session_entries(
         cx: &mut TestAppContext,
     ) {
@@ -6920,7 +6926,7 @@ pub(crate) mod tests {
         // 零 project 行 ⇒ 没有携带会话入口声明的节点 (菜单唯一来源是快照)
         let ids = cx
             .update_window(handle, |_, window, cx| {
-                use gpui_kit::test::TestQueryExt;
+                use gpui::gpui_kit::test::TestQueryExt;
                 window.render_frame(cx);
                 window
                     .elements()
@@ -6938,11 +6944,11 @@ pub(crate) mod tests {
 
     /// 4.1: 切换入口与空态提示两块渲染已删 (launcher-startup 4.1)。
     /// 按**元素 id** 断言 (文案会随文案改版漂移, id 不会)。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn workspace_overview_renders_neither_switch_entry_nor_empty_hint(cx: &mut TestAppContext) {
-        use gpui_kit::test::TestQueryExt;
+        use gpui::gpui_kit::test::TestQueryExt;
 
-        fn element_ids(cx: &mut TestAppContext, handle: gpui_kit::AnyWindowHandle) -> Vec<String> {
+        fn element_ids(cx: &mut TestAppContext, handle: gpui::gpui_kit::AnyWindowHandle) -> Vec<String> {
             cx.update_window(handle, |_, window, cx| {
                 window.render_frame(cx);
                 window
@@ -6991,7 +6997,7 @@ pub(crate) mod tests {
     ///
     /// 原链路起点的空态断言与门控尾部已随切换口删除
     /// (launcher-startup 4.4 / 6.2 — 空态不可达)。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn full_chain_create_add_agent(cx: &mut TestAppContext) {
         let history = fresh_history_path();
         let (handle, app_entity) = open_app(cx, history, None);
@@ -7085,11 +7091,11 @@ pub(crate) mod tests {
         cx: &mut TestAppContext,
         tag: &str,
     ) -> (
-        gpui_kit::AnyWindowHandle,
-        gpui_kit::Entity<TerminalApp>,
+        gpui::gpui_kit::AnyWindowHandle,
+        gpui::gpui_kit::Entity<TerminalApp>,
         agent_subsystem::contract::SessionId,
     ) {
-        cx.update(gpui_kit::init);
+        cx.update(gpui::gpui_kit::init);
         cx.executor().allow_parking();
         let (handle, app_entity) = open_app(cx, fresh_history_path(), None);
         app_entity.update(cx, |app, _cx| {
@@ -7126,7 +7132,7 @@ pub(crate) mod tests {
     /// 泵到投影不再含该会话（关闭链是两跳异步：idle 回执 → 分派 → ask）。
     fn wait_session_gone(
         cx: &mut TestAppContext,
-        app: &gpui_kit::Entity<TerminalApp>,
+        app: &gpui::gpui_kit::Entity<TerminalApp>,
         id: agent_subsystem::contract::SessionId,
     ) {
         use std::time::Duration;
@@ -7175,7 +7181,7 @@ pub(crate) mod tests {
 
     /// `None` 状态（不在清单）那一支的**真实分派**：直接关 → 失败点名
     /// 通知框，**不弹确认框**（若误走弹框分支，原生框会阻断 → 本测到点必红）。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn close_gate_absent_session_closes_without_prompt(cx: &mut TestAppContext) {
         use agent_subsystem::contract::SessionId;
         let (_handle, app, _id) = setup_close_session(cx, "close-absent");
@@ -7193,7 +7199,7 @@ pub(crate) mod tests {
 
     /// spec 场景 "Idle session closes without a prompt"：idle 关闭零打扰 ——
     /// `on_close_idle(..., Some(true))` 走直接关分支，全程不进弹框。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn idle_close_skips_prompt_and_closes(cx: &mut TestAppContext) {
         let (_handle, app, id) = setup_close_session(cx, "close-idle");
         app.update(cx, |app, cx| app.on_close_idle(id, Some(true), cx));
@@ -7202,7 +7208,7 @@ pub(crate) mod tests {
 
     /// spec 场景 "Confirming interrupts and closes" + design D2 决策执行体
     /// （rfd 之外的全部副作用 —— 无头可测）：确认 → 关闭。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn close_decision_confirmed_closes_session(cx: &mut TestAppContext) {
         let (_handle, app, id) = setup_close_session(cx, "close-yes");
         app.update(cx, |app, cx| app.on_close_decision(true, id, cx));
@@ -7211,7 +7217,7 @@ pub(crate) mod tests {
 
     /// spec 场景 "Cancelling keeps the session"：取消 → 会话与 active
     /// **逐字不变**、零 notice（spec: Interrupt confirmation … cancellation）。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn close_decision_cancelled_keeps_session(cx: &mut TestAppContext) {
         let (_handle, app, id) = setup_close_session(cx, "close-no");
         let before = cx.update(|cx| {
@@ -7255,7 +7261,7 @@ pub(crate) mod tests {
     /// task 4.1：`QuitIntent` 订阅与组件实体同生共死——挂载即订阅、
     /// 意图持续被消费（多次发射均落槽）、投影掉行随 `live_ids` retain
     /// 同落（退订后同一实体再发不再被消费）。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn quit_intent_subscription_mounts_and_lives_with_component(
         cx: &mut TestAppContext,
     ) {
@@ -7263,7 +7269,7 @@ pub(crate) mod tests {
         use pi_shell_rs::gpui_agent::terminal::Event as TerminalEvent;
         use std::time::Duration;
 
-        cx.update(gpui_kit::init);
+        cx.update(gpui::gpui_kit::init);
         cx.executor().allow_parking();
         let (handle, app_entity) = open_app(cx, fresh_history_path(), None);
         let _ = handle;
@@ -7360,7 +7366,7 @@ pub(crate) mod tests {
 
     /// task 4.2/4.3：idle 路径直接执行 Quit——不弹框、执行体为退进程
     /// **留行**（行在、转 `exited` = 红点态），计数走 quit 口不走 close 口。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn quit_idle_finishes_quit_and_keeps_row(cx: &mut TestAppContext) {
         use super::IdleOp;
         use std::time::Duration;
@@ -7410,7 +7416,7 @@ pub(crate) mod tests {
     /// 动词落 `dialog_op` 供决策取用；取消 → 槽取走、会话逐字不变。
     /// （弹框外壳已门控为 no-op——change no-native-dialogs-in-tests，
     /// 测试构建不弹原生框，任务可自由轮询。）
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn quit_busy_routes_to_confirm_slot_and_cancel_keeps_session(cx: &mut TestAppContext) {
         use super::IdleOp;
 
@@ -7455,7 +7461,7 @@ pub(crate) mod tests {
 
     /// task 4.2 配对序列：连点 × 与 /quit —— 后问覆盖先问（真实 ask 路），
     /// 回执按最后问的动词分派；非本回执的陈槽不被误取、按 Close 兑底。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn quit_pairing_last_ask_wins_and_unmatched_slot_survives(cx: &mut TestAppContext) {
         use agent_subsystem::contract::SessionId;
         use super::IdleOp;
@@ -7516,7 +7522,7 @@ pub(crate) mod tests {
     /// 测试构建走到 Quit 确认分支 → 门控外壳 no-op 立即完成——
     /// `run_until_parked` 即返（不阻塞、不弹原生框）、探针恰记 1 次、
     /// `dialog_op` 照常落槽并由任务按"取消"语义消费。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn confirm_branch_is_silent_in_test_build(cx: &mut TestAppContext) {
         use super::IdleOp;
 
@@ -7537,7 +7543,7 @@ pub(crate) mod tests {
 
     /// task 4.3 失败面：quit 未知 id → 回执 Err → notice 点名（与关闭
     /// 路径同款文案前缀，spec: Session control failure feedback）。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn quit_absent_session_fails_with_notice(cx: &mut TestAppContext) {
         use agent_subsystem::contract::SessionId;
 
@@ -7563,13 +7569,13 @@ pub(crate) mod tests {
         tag: &str,
         stub_fn: fn(&std::path::Path) -> std::path::PathBuf,
     ) -> (
-        gpui_kit::AnyWindowHandle,
-        gpui_kit::Entity<TerminalApp>,
+        gpui::gpui_kit::AnyWindowHandle,
+        gpui::gpui_kit::Entity<TerminalApp>,
         agent_subsystem::contract::SessionId,
-        gpui_kit::Entity<pi_shell_rs::gpui_agent::terminal::GPUIAgentTerminal>,
+        gpui::gpui_kit::Entity<pi_shell_rs::gpui_agent::terminal::GPUIAgentTerminal>,
     ) {
         use std::time::Duration;
-        cx.update(gpui_kit::init);
+        cx.update(gpui::gpui_kit::init);
         cx.executor().allow_parking();
         let (handle, app_entity) = open_app(cx, fresh_history_path(), None);
         app_entity.update(cx, |app, _cx| {
@@ -7620,9 +7626,9 @@ pub(crate) mod tests {
     /// （应用不退）。
     fn wait_process_exit_end_state(
         cx: &mut TestAppContext,
-        handle: gpui_kit::AnyWindowHandle,
-        app: &gpui_kit::Entity<TerminalApp>,
-        comp: &gpui_kit::Entity<pi_shell_rs::gpui_agent::terminal::GPUIAgentTerminal>,
+        handle: gpui::gpui_kit::AnyWindowHandle,
+        app: &gpui::gpui_kit::Entity<TerminalApp>,
+        comp: &gpui::gpui_kit::Entity<pi_shell_rs::gpui_agent::terminal::GPUIAgentTerminal>,
         id: agent_subsystem::contract::SessionId,
     ) {
         use agent_subsystem::contract::SessionStatus;
@@ -7678,7 +7684,7 @@ pub(crate) mod tests {
     }
 
     /// task 4.4 径 1：`/quit` 斜杠命令 → 退出意图 → 进程退 → 红点留行。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn quit_intent_e2e_via_slash_quit(cx: &mut TestAppContext) {
         let (handle, app, id, comp) = setup_quit_intent_session(cx, "quit-e2e-slash", write_idle_stub);
         cx.update_window(handle, |_, window, cx| {
@@ -7703,7 +7709,7 @@ pub(crate) mod tests {
 
     /// task 4.4 径 2：500ms 内双击 ctrl+c（手滑可触 —— busy 时确认框的
     /// 动因；上游 host_form_quit_paths_emit_single_intent 同径）。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn quit_intent_e2e_via_double_ctrl_c(cx: &mut TestAppContext) {
         let (handle, app, id, comp) = setup_quit_intent_session(cx, "quit-e2e-ctrlc", write_idle_stub);
         cx.update_window(handle, |_, window, cx| {
@@ -7715,7 +7721,7 @@ pub(crate) mod tests {
     }
 
     /// task 4.4 径 3：空输入 ctrl+d → 退出意图 → 进程退 → 红点留行。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn quit_intent_e2e_via_empty_ctrl_d(cx: &mut TestAppContext) {
         let (handle, app, id, comp) = setup_quit_intent_session(cx, "quit-e2e-ctrld", write_idle_stub);
         cx.update_window(handle, |_, window, cx| window.press("ctrl-d", cx))
@@ -7726,7 +7732,7 @@ pub(crate) mod tests {
     /// task 5.2 场景 "Subprocess exits on its own"：pi 自退（提交 prompt 后
     /// 进程结束 → Closed）→ 行留转红 + 断开通知 + 应用不退——与 quit 触发面
     /// 共用同一下游（无 quit 意图参与）。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn natural_process_exit_keeps_row_and_badges_exited(cx: &mut TestAppContext) {
         let (handle, app, id, comp) =
             setup_quit_intent_session(cx, "natural-exit", write_natural_exit_stub);
@@ -7740,7 +7746,7 @@ pub(crate) mod tests {
 
     /// task 5.2 场景 "User closes an exited session"：对已退出（红点）会话
     /// 点关闭 → 行移除、零弹框（无进程可终止）。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn close_exited_session_removes_item(cx: &mut TestAppContext) {
         use std::time::Duration;
 
@@ -7779,7 +7785,7 @@ pub(crate) mod tests {
     /// feedback 三场景): 失败选/失败关/失败建 → 状态保持原样 + notice 点名。
     /// 失败注入: select/close = 未知 id (回执 Err 路径); create = `.pi_bin`
     /// 指向坏二进制 (工厂 spawn 失败 — spec 场景原文 "pi cannot be started")。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn control_failure_feedback_covers_delta_scenarios(cx: &mut TestAppContext) {
         use workspace_subsystem::view::WorkspaceOverviewEvent;
         use agent_subsystem::contract::SessionId;
@@ -7897,7 +7903,7 @@ pub(crate) mod tests {
     /// fails session creation visibly): 全局设置里配了陈旧 pi 路径 →
     /// **既有** failed-create 通知框上浮且**点名该路径**, 无新会话行
     /// (工厂 Err → 服务回执 → 通知框, 与 .rpc_bin 坏二进制同链路)。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn stale_settings_path_fails_create_with_named_notice(cx: &mut TestAppContext) {
         let history = fresh_history_path();
         let (_handle, app_entity) = open_app(cx, history, None);
@@ -7984,7 +7990,7 @@ pub(crate) mod tests {
     // ===== 4.1: 资产注册接线（现走总线 → 镜像）=====
 
     /// 打开工作区 → 项目全量注册落树 (commit_open 钩子)。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn workspace_open_registers_projects_into_manager(cx: &mut TestAppContext) {
         let history = fresh_history_path();
         let (_handle, app_entity) = open_app(cx, history, None);
@@ -7995,7 +8001,7 @@ pub(crate) mod tests {
         project_model::create_workspace_files(&ws).unwrap();
         fs::write(
             project_model::files::solutions_path(&ws),
-            serde_json::json!([{"type": "simple", "path": project_dir}]).to_string(),
+            app_core::serde_json::json!([{"type": "simple", "path": project_dir}]).to_string(),
         )
         .unwrap();
 
@@ -8022,7 +8028,7 @@ pub(crate) mod tests {
 
     /// 启动边界 (spec: Solution load failures): corrupt solutions
     /// → open_failure + 工作区不打开。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn startup_load_failure_shows_error_and_no_workspace(cx: &mut TestAppContext) {
         let history = fresh_history_path();
         let ws = temp_dir("load-fail-startup");
@@ -8055,7 +8061,7 @@ pub(crate) mod tests {
     }
 
     /// 手动切换边界 (spec): unknown SolutionType → open_failure + 不打开。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn switch_load_failure_shows_error_and_no_workspace(cx: &mut TestAppContext) {
         let history = fresh_history_path();
         let (_handle, app_entity) = open_app(cx, history, None);
@@ -8090,7 +8096,7 @@ pub(crate) mod tests {
 
     /// 显式 reload 边界 (spec): 一项合法 + 一项死 path → MissingPath,
     /// 失败绝不缓存部分树 — 旧工作区原样保留 (不 2 不 0)。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn reload_failure_keeps_previous_workspace_without_partial(cx: &mut TestAppContext) {
         let history = fresh_history_path();
         let (_handle, app_entity) = open_app(cx, history, None);
@@ -8100,7 +8106,7 @@ pub(crate) mod tests {
         project_model::create_workspace_files(&ws).unwrap();
         fs::write(
             project_model::files::solutions_path(&ws),
-            serde_json::json!([{"type": "simple", "path": foo}]).to_string(),
+            app_core::serde_json::json!([{"type": "simple", "path": foo}]).to_string(),
         )
         .unwrap();
         app_entity.update(cx, |app, cx| app.begin_open(ws.clone(), cx));
@@ -8122,7 +8128,7 @@ pub(crate) mod tests {
         let dead = ws.join("nope-never");
         fs::write(
             project_model::files::solutions_path(&ws),
-            serde_json::json!([
+            app_core::serde_json::json!([
                 {"type": "simple", "path": foo},
                 {"type": "simple", "path": dead}
             ])
@@ -8159,7 +8165,7 @@ pub(crate) mod tests {
 
     /// add-solution → 增量注册, 新项目行无重启出现 (spec: register
     /// incrementally … without restarting)。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn add_solution_registers_project_incrementally(cx: &mut TestAppContext) {
         let history = fresh_history_path();
         let (_handle, app_entity) = open_app(cx, history, None);
@@ -8219,7 +8225,7 @@ pub(crate) mod tests {
 
     /// 切换工作区 → 注册集整体替换, 旧项目行无残留 (spec: Workspace
     /// switch replaces the registration … no stale rows)。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn switching_workspace_replaces_registration(cx: &mut TestAppContext) {
         let history = fresh_history_path();
         let (_handle, app_entity) = open_app(cx, history, None);
@@ -8229,7 +8235,7 @@ pub(crate) mod tests {
         project_model::create_workspace_files(&ws1).unwrap();
         fs::write(
             project_model::files::solutions_path(&ws1),
-            serde_json::json!([{"type": "simple", "path": one}]).to_string(),
+            app_core::serde_json::json!([{"type": "simple", "path": one}]).to_string(),
         )
         .unwrap();
         let ws2 = temp_dir("reg-switch-2");
@@ -8238,7 +8244,7 @@ pub(crate) mod tests {
         project_model::create_workspace_files(&ws2).unwrap();
         fs::write(
             project_model::files::solutions_path(&ws2),
-            serde_json::json!([{"type": "simple", "path": two}]).to_string(),
+            app_core::serde_json::json!([{"type": "simple", "path": two}]).to_string(),
         )
         .unwrap();
 
@@ -8290,7 +8296,7 @@ pub(crate) mod tests {
     /// 真实会话再切走, 断言 (a) 旧 id 从投影消失 (agent 真关了会话并回推
     /// 投影消失), (b) 每个 id 恰发一条 close 命令 → sessions 域 (typed
     /// 命令口 op_sends 计数)。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn switching_workspace_clears_old_sessions(cx: &mut TestAppContext) {
         use agent_subsystem::contract::SessionStatus;
 
@@ -8389,7 +8395,7 @@ pub(crate) mod tests {
     /// delete-worktree 会话前置门 = **删前清场** —— 属主 project 或
     /// worktree 根下有**任何状态**（含 Exited）的会话即拦、零消息发出、
     /// notice 点名；无任何会话才放行。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn worktree_delete_gated_by_any_session(cx: &mut TestAppContext) {
         use agent_subsystem::contract::{SessionId, SessionInfo, SessionStatus, SessionView};
         use workspace_subsystem::ACTION_DELETE_WORKTREE;
@@ -8571,7 +8577,7 @@ pub(crate) mod tests {
     /// dialog：无回执、需手动点「关闭」），且门拒文案**不落** notice 域 ——
     /// 与右下角提示条的 37 点分派相对（注：仓内唯一带此门的 worktree 动作
     /// 是「删除 worktree」，`git.pull` 无会话门）。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn worktree_gate_rejection_opens_centered_notice_error(cx: &mut TestAppContext) {
         use agent_subsystem::contract::{SessionId, SessionInfo, SessionStatus, SessionView};
         use std::time::Duration;
@@ -8708,7 +8714,7 @@ pub(crate) mod tests {
 
     /// change solution-git-worktree 5.3: hierarchy 第三层渲染 ——
     /// 有 worktree 的 project 展开见行、无 worktree 的 project 层为空。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn workspace_overview_renders_worktree_rows(cx: &mut TestAppContext) {
         use workspace_subsystem::{
             ProjectDesc, ProjectNode, SolutionItem, SolutionNode, TreeSnapshot, WorktreeNode,
@@ -8778,7 +8784,7 @@ pub(crate) mod tests {
         );
         let wt_ids = cx
             .update_window(handle, |_, window, cx| {
-                use gpui_kit::test::TestQueryExt;
+                use gpui::gpui_kit::test::TestQueryExt;
                 window.render_frame(cx);
                 window
                     .elements()
@@ -8812,7 +8818,7 @@ pub(crate) mod tests {
     /// change agent-worktree-sessions 1.3 (spec: Worktree session creation
     /// 场景 First session / Empty worktree layer renders no button):
     /// wt 行后紧跟其 agent 行; 会话入口在两类节点的右键菜单里。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn worktree_row_renders_sessions_and_declares_session_entries(
         cx: &mut TestAppContext,
     ) {
@@ -8914,7 +8920,7 @@ pub(crate) mod tests {
         // 顺序断言走元素 id 序 (agent 行无 test_text, texts() 看不见)
         let ids = cx
             .update_window(handle, |_, window, cx| {
-                use gpui_kit::test::TestQueryExt;
+                use gpui::gpui_kit::test::TestQueryExt;
                 window.render_frame(cx);
                 window
                     .elements()
@@ -8969,7 +8975,7 @@ pub(crate) mod tests {
     /// 点 wt 行菜单的会话入口
     /// → CreateReq{root=wt.path} → 会话 project_root=wt、成为 active、
     /// 中心 pane 切入，且 stub 真 spawn 的 pwd.txt 实证 cwd = wt 目录。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn worktree_menu_entry_creates_session_with_worktree_root(cx: &mut TestAppContext) {
         // 组件归约泵跨线程唤醒 gpui 前台任务（上游 `cfg(test)` 对依赖方不
         // 生效）——官方 I/O 测试语义, 见 embed_attach_mounts_component 同注。
@@ -9121,7 +9127,7 @@ pub(crate) mod tests {
     /// independent per container + First session in a worktree 的标签):
     /// project 与 wt 各建一会话 → `<proj>/pi-1` 与 `feat/pi-1` 并存、
     /// 互不顶号 (计数按 root 分桶, agent-subsystem 零改动)。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn worktree_and_project_counters_are_independent(cx: &mut TestAppContext) {
         let history = fresh_history_path();
         let (handle, app_entity) = open_app(cx, history, None);

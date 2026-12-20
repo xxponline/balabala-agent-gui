@@ -12,10 +12,10 @@
 
 #![cfg(test)]
 
-use gpui_kit::base::dock::PanelId;
-use gpui_kit::component::dock::DockPlacement;
-use gpui_kit::test::TestWindowExt;
-use gpui_kit::{
+use gpui::gpui_kit::base::dock::PanelId;
+use gpui::gpui_kit::component::dock::DockPlacement;
+use gpui::gpui_kit::test::TestWindowExt;
+use gpui::gpui_kit::{
     AnyWindowHandle, App, AppContext, Bounds, Entity, Point, TestAppContext, WindowBounds,
     WindowOptions, px, size,
 };
@@ -24,9 +24,9 @@ use crate::app::TerminalApp;
 
 /// 起完整 app (隔离全局历史/外部配置, 原 tree tests 口径)。
 pub fn boot(cx: &mut TestAppContext, w: f32, h: f32) -> (AnyWindowHandle, Entity<TerminalApp>) {
-    cx.update(gpui_kit::init);
+    cx.update(gpui::gpui_kit::init);
     let (handle, app) = cx.update(|cx| {
-        gpui_kit::open_window(
+        gpui::gpui_kit::open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds {
                     origin: Point::default(),
@@ -56,9 +56,9 @@ pub fn boot_history(
     cx: &mut TestAppContext,
     history: std::path::PathBuf,
 ) -> (AnyWindowHandle, Entity<TerminalApp>) {
-    cx.update(gpui_kit::init);
+    cx.update(gpui::gpui_kit::init);
     let (handle, app) = cx.update(|cx| {
-        gpui_kit::open_window(
+        gpui::gpui_kit::open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds {
                     origin: Point::default(),
@@ -107,7 +107,7 @@ pub fn center_tabs(
         let tree = area.layout(DockPlacement::Center).expect("center 槽在场");
         let mut found = (Vec::new(), 0usize);
         tree.root().walk(&mut |node| {
-            if let gpui_kit::base::dock::layout::PaneRef::Tabs { panels, active_ix } = node.kind()
+            if let gpui::gpui_kit::base::dock::layout::PaneRef::Tabs { panels, active_ix } = node.kind()
             {
                 if found.0.is_empty() {
                     found = (panels.to_vec(), active_ix);

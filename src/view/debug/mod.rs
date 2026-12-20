@@ -16,8 +16,8 @@
 
 use std::sync::{Mutex, OnceLock};
 
-use gpui_kit::component::dock::DockPlacement;
-use gpui_kit::{AnyView, App, AppContext, Context, Window};
+use gpui::gpui_kit::component::dock::DockPlacement;
+use gpui::gpui_kit::{AnyView, App, AppContext, Context, Window};
 
 use crate::app::TerminalApp;
 
@@ -36,7 +36,7 @@ pub mod threads_pipeline;
 pub type SectionFactory = fn(
     &'static str,
     &mut App,
-    gpui_kit::WeakEntity<TerminalApp>,
+    gpui::gpui_kit::WeakEntity<TerminalApp>,
     &crate::vm::handles::DomainHandles,
 ) -> AnyView;
 
@@ -141,7 +141,7 @@ pub fn register_builtin() {
 /// 动态 section id → 带载荷; `no_json` → 不经 JSON 构建 (菜单直接构造
 /// 实例, 也不需要 serde/schemars)。类型随本模块 `cfg(debug_assertions)`
 /// 门控 — release 二进制不进 action 名字符串 (task 6.2 字符串验收)。
-#[derive(Clone, PartialEq, gpui_kit::Action)]
+#[derive(Clone, PartialEq, gpui::gpui_kit::Action)]
 #[action(namespace = debug_console, no_json)]
 pub struct OpenDebugSection {
     /// 目标 section id (与注册表/开签 dedup 表同身份)。
@@ -187,7 +187,7 @@ impl TerminalApp {
         };
         let mut visible = false;
         tree.root().walk(&mut |node| {
-            if let gpui_kit::base::dock::layout::PaneRef::Tabs { panels, active_ix } = node.kind()
+            if let gpui::gpui_kit::base::dock::layout::PaneRef::Tabs { panels, active_ix } = node.kind()
                 && panels.get(active_ix) == Some(&panel)
             {
                 visible = true;
@@ -205,7 +205,7 @@ mod tests {
     fn stub_factory(
         _: &'static str,
         _: &mut App,
-        _: gpui_kit::WeakEntity<TerminalApp>,
+        _: gpui::gpui_kit::WeakEntity<TerminalApp>,
         _: &crate::vm::handles::DomainHandles,
     ) -> AnyView {
         unimplemented!("注册表测试不创建视图")

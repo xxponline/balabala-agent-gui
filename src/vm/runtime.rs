@@ -1,6 +1,6 @@
 //! 直起运行时（change `retire-router-vml` design D3）。
 //!
-//! - 自建自持：由主 crate 创建并持有，`&tokio::runtime::Handle` 经
+//! - 自建自持：由主 crate 创建并持有，`&app_core::tokio::runtime::Handle` 经
 //!   bootstrap 传入六个 `spawn_service`（D2 直起面）；
 //! - 最小线程数（1 worker）：Risks 条目"默认最小线程数"；阻塞活走
 //!   `spawn_blocking`；
@@ -12,12 +12,12 @@
 /// 自建 tokio 运行时（change `retire-router-vml` 5.1）。
 pub struct ActorRuntime {
     /// `Option` 仅为 [`Drop`] 能拿走所有权做非等待关停（见 Drop 注释）。
-    rt: Option<tokio::runtime::Runtime>,
+    rt: Option<app_core::tokio::runtime::Runtime>,
 }
 
 impl ActorRuntime {
     pub fn new() -> Self {
-        let rt = tokio::runtime::Builder::new_multi_thread()
+        let rt = app_core::tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()
             .thread_name("service-layer")
@@ -27,7 +27,7 @@ impl ActorRuntime {
     }
 
     /// 运行时句柄（bootstrap 直起面：`spawn_service(&handle, …)`）。
-    pub fn handle(&self) -> &tokio::runtime::Handle {
+    pub fn handle(&self) -> &app_core::tokio::runtime::Handle {
         self.rt.as_ref().expect("actor runtime alive").handle()
     }
 }

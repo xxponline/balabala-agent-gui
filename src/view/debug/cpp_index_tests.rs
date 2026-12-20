@@ -10,15 +10,15 @@
 //! **无 `TEST_LOCK`**: 状态随实例、镜像随 app — 每测独立 app/bootstrap。
 //! spawn 桩依赖 → `#[cfg(unix)]` (design D12)。
 //!
-//! 显式导入, 不用 glob — 防 `gpui_kit::*` 把 `#[test]` 解析到
-//! `gpui_kit::test`。helper 为 lua_index_tests 同款本地副本。
+//! 显式导入, 不用 glob — 防 `gpui::gpui_kit::*` 把 `#[test]` 解析到
+//! `gpui::gpui_kit::test`。helper 为 lua_index_tests 同款本地副本。
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use gpui_kit::component::dock::PanelHandle;
-use gpui_kit::test::TestWindowExt;
-use gpui_kit::{AnyWindowHandle, AppContext, Entity, TestAppContext};
+use gpui::gpui_kit::component::dock::PanelHandle;
+use gpui::gpui_kit::test::TestWindowExt;
+use gpui::gpui_kit::{AnyWindowHandle, AppContext, Entity, TestAppContext};
 
 use crate::app::TerminalApp;
 use crate::view::debug::panel::DebugSectionPanel;
@@ -69,7 +69,7 @@ fn section_entity(
 fn render_texts(handle: AnyWindowHandle, cx: &mut TestAppContext) -> Vec<String> {
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        gpui_kit::base::test_support::texts(window)
+        gpui::gpui_kit::base::test_support::texts(window)
             .iter()
             .map(|t| t.text().to_string())
             .collect()
@@ -110,7 +110,7 @@ fn wait_cpp_snapshot(
 /// 单测试多阶段 (lua_index_tests 同款): 装配/开签/空态/配置/注入/渲染
 /// 全在一个测试里, 合并控制负载。
 #[cfg(unix)]
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn cpp_index_section_open_configure_inject_and_render(cx: &mut TestAppContext) {
     let ws = temp_dir("ws");
     let fx = temp_dir("fx");

@@ -3,11 +3,11 @@
 //! `threads: None` → unavailable; **不可见即不采样** (OS 查询
 //! 调用计数探针: 可见时涨 / 切走冻结 / 关闭冻结)。
 //!
-//! 显式导入, 不用 glob — 防 `gpui_kit::*` 把 `#[test]` 解析到
-//! `gpui_kit::test` (panel_tests 同款教训)。helper 均为 panel_tests
+//! 显式导入, 不用 glob — 防 `gpui::gpui_kit::*` 把 `#[test]` 解析到
+//! `gpui::gpui_kit::test` (panel_tests 同款教训)。helper 均为 panel_tests
 //! 同款本地副本 (codebase 惯例: 样板本地复制不抽公共)。
 //!
-//! **单测试多阶段** (不拆多个 `#[gpui_kit::test]`): 每个测试 = 一个完整
+//! **单测试多阶段** (不拆多个 `#[gpui::gpui_kit::test]`): 每个测试 = 一个完整
 //! app 启动 = 一份 service 栈/tokio runtime — 高负载并行下多起 app 会
 //! 放大既有 pdm 时序 flake (HEAD c4b1365 同类), 合并控制负载。
 //!
@@ -20,10 +20,10 @@
 
 use std::time::Duration;
 
-use gpui_kit::base::dock::PanelId;
-use gpui_kit::component::dock::PanelHandle;
-use gpui_kit::test::TestWindowExt;
-use gpui_kit::{AnyWindowHandle, AppContext, Entity, TestAppContext};
+use gpui::gpui_kit::base::dock::PanelId;
+use gpui::gpui_kit::component::dock::PanelHandle;
+use gpui::gpui_kit::test::TestWindowExt;
+use gpui::gpui_kit::{AnyWindowHandle, AppContext, Entity, TestAppContext};
 
 use crate::app::TerminalApp;
 use crate::view::debug::DebugSection;
@@ -151,7 +151,7 @@ fn select_console(
 fn render_texts(handle: AnyWindowHandle, cx: &mut TestAppContext) -> Vec<String> {
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        gpui_kit::base::test_support::texts(window)
+        gpui::gpui_kit::base::test_support::texts(window)
             .iter()
             .map(|t| t.text().to_string())
             .collect()
@@ -164,7 +164,7 @@ fn render_texts(handle: AnyWindowHandle, cx: &mut TestAppContext) -> Vec<String>
 /// 阶段 A: 注入五项 → 断言渲染; 阶段 B: `threads: None` → unavailable;
 /// 阶段 C: 清注入走真值 — 可见时 OS 查询探针涨, 切走冻结, 关闭再冻结
 /// (spec: sampled only while visible)。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn renders_metrics_unavailable_and_invisible_stops_sampling(cx: &mut TestAppContext) {
     let (handle, app) = open_app(cx);
     register(DebugSection {

@@ -1,4 +1,4 @@
-//! init 接线集成测试（task 1.2/1.5 验证）：全局注册、经 `app_core::log` 宏的记录
+//! init 接线集成测试（task 1.2/1.5 验证）：全局注册、经 `log` 宏的记录
 //! 进 ring 与文件、幂等。
 
 use logging::{InitOptions, DEFAULT_KEEP, DEFAULT_MAX_SIZE};
@@ -25,7 +25,7 @@ fn init_registers_global_and_is_idempotent() {
     };
     let f1 = logging::init_with(opts.clone());
 
-    // 经 app_core::log 宏 (全局 logger = 我们的 funnel) → ring + 文件
+    // 经 log 宏 (全局 logger = 我们的 funnel) → ring + 文件
     log::info!(target: "init_test", "经全局宏的记录");
     let snap = logging::ring().snapshot();
     assert!(

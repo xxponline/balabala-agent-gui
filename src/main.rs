@@ -36,17 +36,17 @@ fn main() {
         }
     }
 
-    gpui_kit::application()
+    gpui::gpui_kit::application()
         // 图标资产 (tab 关闭 × 等 SVG): gpui 的默认 AssetSource 是 `()`,
-        // 不挂 gpui_kit::assets::Assets 则所有 svg 加载失败 (空白按钮, 2026-11-10
+        // 不挂 gpui::gpui_kit::assets::Assets 则所有 svg 加载失败 (空白按钮, 2026-11-10
         // headed 验收实测)
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(gpui::gpui_kit::assets::Assets)
         .run(|cx| {
-        gpui_kit::init(cx);
+        gpui::gpui_kit::init(cx);
         // 关窗即退: gpui 的 Default 在 macOS 上是 Explicit (实测关窗
         // 进程残留); LastWindowClosed 与 eframe 原行为一致, 否则
         // drain 循环与 pty 子进程会随僵尸进程残留。
-        cx.set_quit_mode(gpui_kit::QuitMode::LastWindowClosed);
+        cx.set_quit_mode(gpui::gpui_kit::QuitMode::LastWindowClosed);
         // 主题偏好 (add-theme-preference design D3): init 后立即读全局
         // 偏好并 apply, 先于 Launcher 打开 —— 钉住态首帧即生效 (顺带修
         // 旧缺口: gpui-component init 强制 Light, 此前要到主窗

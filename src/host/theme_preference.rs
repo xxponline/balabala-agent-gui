@@ -13,10 +13,11 @@
 //! **进程独享**临时路径 —— 会写文件的测试必须注入自己的 temp 路径,
 //! 默认路径只服务"无文件 → 默认值"前提 (同进程共享, 不用于断言写入)。
 
+use app_core::serde;
 use std::path::{Path, PathBuf};
 
-use gpui_kit::WindowAppearance;
-use gpui_kit::component::theme::ThemeMode;
+use gpui::gpui_kit::WindowAppearance;
+use gpui::gpui_kit::component::theme::ThemeMode;
 
 use crate::vm::theme_pref::{Appearance, ThemePreference};
 
@@ -50,23 +51,24 @@ pub fn appearance_of(appearance: WindowAppearance) -> Appearance {
 /// (有窗) 各调一次。
 pub fn apply_theme_preference(
     pref: ThemePreference,
-    window: Option<&mut gpui_kit::Window>,
-    cx: &mut gpui_kit::App,
+    window: Option<&mut gpui::gpui_kit::Window>,
+    cx: &mut gpui::gpui_kit::App,
 ) {
     match pref {
         ThemePreference::System => {
-            gpui_kit::component::theme::Theme::sync_system_appearance(window, cx)
+            gpui::gpui_kit::component::theme::Theme::sync_system_appearance(window, cx)
         }
         pinned => {
             // pinned 的 resolve 忽略外观参数 → 恒为自身
             let mode = resolve(pinned, cx.window_appearance());
-            gpui_kit::component::theme::Theme::change(mode, None, cx);
+            gpui::gpui_kit::component::theme::Theme::change(mode, None, cx);
         }
     }
 }
 
 /// 落盘形态 (`version` + `mode`), 结构纪律对齐 `History`。
-#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, app_core::serde::Serialize, app_core::serde::Deserialize)]
+#[serde(crate = "app_core::serde")]
 struct StoredPreference {
     version: u32,
     mode: ThemePreference,
@@ -76,7 +78,7 @@ struct StoredPreference {
 pub fn load_at(path: &Path) -> ThemePreference {
     std::fs::read_to_string(path)
         .ok()
-        .and_then(|c| serde_json::from_str::<StoredPreference>(&c).ok())
+        .and_then(|c| app_core::serde_json::from_str::<StoredPreference>(&c).ok())
         .filter(|s| s.version == PREFERENCE_VERSION)
         .map(|s| s.mode)
         .unwrap_or_default()
@@ -95,7 +97,7 @@ pub fn save_at(mode: ThemePreference, path: &Path) -> Result<(), String> {
         version: PREFERENCE_VERSION,
         mode,
     };
-    let json = serde_json::to_string_pretty(&stored).map_err(|e| format!("serialize: {e}"))?;
+    let json = app_core::serde_json::to_string_pretty(&stored).map_err(|e| format!("serialize: {e}"))?;
     std::fs::write(path, json).map_err(|e| format!("write {}: {e}", path.display()))
 }
 
@@ -125,8 +127,8 @@ pub fn default_path() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui_kit::TestAppContext;
-    use gpui_kit::component::theme::{Theme, ThemeMode};
+    use gpui::gpui_kit::TestAppContext;
+    use gpui::gpui_kit::component::theme::{Theme, ThemeMode};
 
     /// 每测独享文件 (pid + 纳秒, history 同款) —— 并行不互踩。
     fn temp_file(name: &str) -> PathBuf {
@@ -214,9 +216,9 @@ mod tests {
     /// 钉深文件启动: apply 后 mode == Dark。
     /// 自证性: init 强制 Light (gpui-component theme::init), 不 apply 则
     /// 断言必败; 无论测试平台外观如何, 钉住态都应胜出。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn startup_apply_honors_pinned_preference(cx: &mut TestAppContext) {
-        cx.update(gpui_kit::init);
+        cx.update(gpui::gpui_kit::init);
         let path = temp_file("pinned-dark");
         save_at(ThemePreference::Dark, &path).expect("save");
         let pref = load_at(&path);
@@ -233,9 +235,9 @@ mod tests {
 
     /// 无文件启动: apply 后 mode == 外观推导值 (spec: Missing or unreadable
     /// preference falls back to the default → System → 跟随)。
-    #[gpui_kit::test]
+    #[gpui::gpui_kit::test]
     fn startup_apply_missing_file_follows_appearance(cx: &mut TestAppContext) {
-        cx.update(gpui_kit::init);
+        cx.update(gpui::gpui_kit::init);
         let path = temp_file("absent");
         let _ = std::fs::remove_file(&path); // 保证不存在
         let pref = load_at(&path);

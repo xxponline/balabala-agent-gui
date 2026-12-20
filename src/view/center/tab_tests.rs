@@ -1,24 +1,24 @@
 //! center 签行为测试群 (原旧目录 tests 整块迁入, task 3.9)。
 //! 无头测试 (center-slot-multi-tab tasks 1.x/2.1/3.x/5.x):
 //! 签序不变量 / dedup 生命周期 / 只读 viewer / 焦点键盘跟随 active tab。
-//! 显式导入, 不用 glob — 防 `gpui_kit::*` 把 `#[test]` 宏遮蔽掉
+//! 显式导入, 不用 glob — 防 `gpui::gpui_kit::*` 把 `#[test]` 宏遮蔽掉
 //! (app.rs tests 同款教训)。
 
 use super::*;
 use crate::app::TerminalApp;
 use detail_content_subsystem::view::md::{MdView, ViewMode};
 use detail_content_subsystem::view::text::PureTextView;
-use gpui_kit::component::dock::BasePanel;
-use gpui_kit::component::dock::PanelHandle;
-use gpui_kit::test::{TestQueryExt, TestWindowExt};
-use gpui_kit::{AnyWindowHandle, AppContext, Focusable, TestAppContext};
+use gpui::gpui_kit::component::dock::BasePanel;
+use gpui::gpui_kit::component::dock::PanelHandle;
+use gpui::gpui_kit::test::{TestQueryExt, TestWindowExt};
+use gpui::gpui_kit::{AnyWindowHandle, AppContext, Focusable, TestAppContext};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 /// 中心 tab 组 (panels 预序, active_ix) — 签序断言的观测口。
 fn center_tabs(
     cx: &mut TestAppContext,
-    app: &gpui_kit::Entity<TerminalApp>,
+    app: &gpui::gpui_kit::Entity<TerminalApp>,
 ) -> (Vec<PanelId>, usize) {
     cx.update(|cx| {
         let app = app.read(cx);
@@ -26,7 +26,7 @@ fn center_tabs(
         let tree = area.layout(DockPlacement::Center).expect("center 槽在场");
         let mut found = (Vec::new(), 0usize);
         tree.root().walk(&mut |node| {
-            if let gpui_kit::base::dock::layout::PaneRef::Tabs { panels, active_ix } =
+            if let gpui::gpui_kit::base::dock::layout::PaneRef::Tabs { panels, active_ix } =
                 node.kind()
             {
                 if found.0.is_empty() {
@@ -38,7 +38,7 @@ fn center_tabs(
     })
 }
 
-fn console_id(cx: &mut TestAppContext, app: &gpui_kit::Entity<TerminalApp>) -> PanelId {
+fn console_id(cx: &mut TestAppContext, app: &gpui::gpui_kit::Entity<TerminalApp>) -> PanelId {
     cx.update(|cx| PanelId::from(app.read(cx).console_surface.entity_id()))
 }
 
@@ -51,13 +51,13 @@ fn write_temp_file(tag: &str, ext: &str, content: &str) -> String {
 
 /// 域句柄读口（等链判据源）。
 fn detail_of(
-    app: &gpui_kit::Entity<TerminalApp>,
+    app: &gpui::gpui_kit::Entity<TerminalApp>,
     cx: &mut TestAppContext,
 ) -> detail_content_subsystem::DetailDomain {
     cx.update(|cx| app.read(cx).domains.detail.clone())
 }
 
-fn opener_len(app: &gpui_kit::Entity<TerminalApp>, cx: &mut TestAppContext) -> usize {
+fn opener_len(app: &gpui::gpui_kit::Entity<TerminalApp>, cx: &mut TestAppContext) -> usize {
     cx.update(|cx| app.read(cx).domains.detail_opener.pending_len())
 }
 
@@ -82,7 +82,7 @@ fn wait_until(cx: &mut TestAppContext, mut cond: impl FnMut(&mut TestAppContext)
 fn open_object_in(
     cx: &mut TestAppContext,
     handle: AnyWindowHandle,
-    app: &gpui_kit::Entity<TerminalApp>,
+    app: &gpui::gpui_kit::Entity<TerminalApp>,
     obj: OpenObject,
 ) {
     let detail = detail_of(app, cx);
@@ -101,7 +101,7 @@ fn open_object_in(
 fn open_object_fire(
     cx: &mut TestAppContext,
     handle: AnyWindowHandle,
-    app: &gpui_kit::Entity<TerminalApp>,
+    app: &gpui::gpui_kit::Entity<TerminalApp>,
     obj: OpenObject,
 ) {
     cx.update_window(handle, |_, window, cx| {
@@ -119,9 +119,9 @@ fn open_object_fire(
 /// 裸 Entity<PureTextView>）。
 fn viewer_entity(
     cx: &mut TestAppContext,
-    app: &gpui_kit::Entity<TerminalApp>,
+    app: &gpui::gpui_kit::Entity<TerminalApp>,
     key: &str,
-) -> gpui_kit::Entity<PureTextView> {
+) -> gpui::gpui_kit::Entity<PureTextView> {
     cx.update(|cx| {
         let app = app.read(cx);
         let panel_id = app
@@ -133,7 +133,7 @@ fn viewer_entity(
         wrapped
             .panel()
             .as_any()
-            .downcast_ref::<gpui_kit::Entity<PureTextView>>()
+            .downcast_ref::<gpui::gpui_kit::Entity<PureTextView>>()
             .expect("inner 是 Entity<PureTextView>")
             .clone()
     })
@@ -145,8 +145,8 @@ fn viewer_entity(
 fn close_viewer(
     cx: &mut TestAppContext,
     handle: AnyWindowHandle,
-    app: &gpui_kit::Entity<TerminalApp>,
-    viewer: gpui_kit::Entity<PureTextView>,
+    app: &gpui::gpui_kit::Entity<TerminalApp>,
+    viewer: gpui::gpui_kit::Entity<PureTextView>,
 ) {
     cx.update_window(handle, |_, window, cx| {
         let area = app.read(cx).dock_area.clone();
@@ -158,7 +158,7 @@ fn close_viewer(
 
 
 
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn top_bar_always_visible(cx: &mut TestAppContext) {
     let (handle, _app) = open_app(cx);
     let _ = render(handle, cx);
@@ -203,7 +203,7 @@ fn top_bar_always_visible(cx: &mut TestAppContext) {
 
 // ---------- 1.x dedup 生命周期 ----------
 
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn open_object_without_handler_is_noop(cx: &mut TestAppContext) {
     let (handle, app) = open_app(cx);
     let (before, active_before) = center_tabs(cx, &app);
@@ -237,7 +237,7 @@ fn open_object_without_handler_is_noop(cx: &mut TestAppContext) {
     let _ = render(handle, cx);
 }
 
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn open_object_twice_yields_one_tab(cx: &mut TestAppContext) {
     let (handle, app) = open_app(cx);
     let path = write_temp_file("dedup", "rs", "fn dedup_probe() {}");
@@ -275,7 +275,7 @@ fn console_id_raw(app: &TerminalApp) -> PanelId {
     PanelId::from(app.console_surface.entity_id())
 }
 
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn closed_tab_can_be_reopened(cx: &mut TestAppContext) {
     let (handle, app) = open_app(cx);
     let path = write_temp_file("reopen", "rs", "fn reopen_probe() {}");
@@ -323,7 +323,7 @@ fn closed_tab_can_be_reopened(cx: &mut TestAppContext) {
 
 // ---------- 2.1 console 第一签不变量 ----------
 
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn console_is_first_and_unclosable(cx: &mut TestAppContext) {
     let (handle, app) = open_app(cx);
     let path = write_temp_file("first", "rs", "fn first_probe() {}");
@@ -359,7 +359,7 @@ fn console_is_first_and_unclosable(cx: &mut TestAppContext) {
 
 // ---------- 3.x 只读 viewer ----------
 
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn viewer_shows_content_readonly(cx: &mut TestAppContext) {
     let (handle, app) = open_app(cx);
     let path = write_temp_file("readonly", "rs", "fn readonly_probe() { let n = 1; }");
@@ -420,7 +420,7 @@ fn viewer_shows_content_readonly(cx: &mut TestAppContext) {
     let _ = render(handle, cx);
 }
 
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn rs_file_opens_viewer_non_rs_noop(cx: &mut TestAppContext) {
     let (handle, app) = open_app(cx);
     let rs = write_temp_file("claim", "rs", "fn claim_probe() {}");
@@ -477,7 +477,7 @@ fn rs_file_opens_viewer_non_rs_noop(cx: &mut TestAppContext) {
 /// `language("lua")` 生效 — syntect Lua 语法在场由 gpui-component
 /// highlighter 自测 `find_syntax("lua")` 保证, 本层断言口径与 rust
 /// viewer 测试一致)。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn lua_viewer_shows_content_readonly(cx: &mut TestAppContext) {
     let (handle, app) = open_app(cx);
     let path = write_temp_file("lua-ro", "lua", "local function lua_probe()\n  return 1\nend\n");
@@ -547,7 +547,7 @@ fn lua_viewer_shows_content_readonly(cx: &mut TestAppContext) {
 
 /// 4.2: 同一 `.lua` 开两次 → 不重开, 聚焦既有签 (spec scenario:
 /// Lua tab is read-only and deduplicated)。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn lua_open_twice_yields_one_tab_and_focuses(cx: &mut TestAppContext) {
     let (handle, app) = open_app(cx);
     let path = write_temp_file("lua-dedup", "lua", "local x = 1\n");
@@ -606,9 +606,9 @@ fn syntect_syntax_set_contains_lua() {
 /// md 面板实体（dedup 表 → dock → 两跳 downcast, viewer_entity 同款）。
 fn md_view_entity(
     cx: &mut TestAppContext,
-    app: &gpui_kit::Entity<TerminalApp>,
+    app: &gpui::gpui_kit::Entity<TerminalApp>,
     key: &str,
-) -> gpui_kit::Entity<MdView> {
+) -> gpui::gpui_kit::Entity<MdView> {
     cx.update(|cx| {
         let app = app.read(cx);
         let panel_id = app
@@ -620,7 +620,7 @@ fn md_view_entity(
         wrapped
             .panel()
             .as_any()
-            .downcast_ref::<gpui_kit::Entity<MdView>>()
+            .downcast_ref::<gpui::gpui_kit::Entity<MdView>>()
             .expect("inner 是 Entity<MdView>")
             .clone()
     })
@@ -629,7 +629,7 @@ fn md_view_entity(
 fn open_md(
     cx: &mut TestAppContext,
     handle: AnyWindowHandle,
-    app: &gpui_kit::Entity<TerminalApp>,
+    app: &gpui::gpui_kit::Entity<TerminalApp>,
     path: &str,
 ) {
     open_object_in(
@@ -647,8 +647,8 @@ fn open_md(
 fn close_md(
     cx: &mut TestAppContext,
     handle: AnyWindowHandle,
-    app: &gpui_kit::Entity<TerminalApp>,
-    md: gpui_kit::Entity<MdView>,
+    app: &gpui::gpui_kit::Entity<TerminalApp>,
+    md: gpui::gpui_kit::Entity<MdView>,
 ) {
     cx.update_window(handle, |_, window, cx| {
         let area = app.read(cx).dock_area.clone();
@@ -658,7 +658,7 @@ fn close_md(
     cx.run_until_parked();
 }
 
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn md_opens_rendered_with_dual_states(cx: &mut TestAppContext) {
     let (handle, app) = open_app(cx);
     let md = write_temp_file("md-open", "md", "# 标题\n\n正文 `code`");
@@ -687,7 +687,7 @@ fn md_opens_rendered_with_dual_states(cx: &mut TestAppContext) {
     let _ = render(handle, cx);
 }
 
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn md_dedup_close_reopen_resets_to_rendered(cx: &mut TestAppContext) {
     let (handle, app) = open_app(cx);
     let md = write_temp_file("md-dedup", "md", "# dedup");
@@ -727,7 +727,7 @@ fn md_dedup_close_reopen_resets_to_rendered(cx: &mut TestAppContext) {
     let _ = render(handle, cx);
 }
 
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn md_toggle_action_dispatches_in_place(cx: &mut TestAppContext) {
     let (handle, app) = open_app(cx);
     let md = write_temp_file("md-action", "md", "# action");
@@ -765,7 +765,7 @@ fn md_toggle_action_dispatches_in_place(cx: &mut TestAppContext) {
     let _ = render(handle, cx);
 }
 
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn md_toggle_absent_on_console_and_rs(cx: &mut TestAppContext) {
     let (handle, app) = open_app(cx);
     // console 恒为首签且默认 active (spec: permanent first tab)
@@ -795,7 +795,7 @@ fn md_toggle_absent_on_console_and_rs(cx: &mut TestAppContext) {
     assert!(!has_toggle, "rs viewer 无切换按钮 (spec: no toggle)");
 }
 
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn md_readonly_source_mode(cx: &mut TestAppContext) {
     let (handle, app) = open_app(cx);
     let md = write_temp_file("md-ro", "md", "# readonly probe");
@@ -831,7 +831,7 @@ fn md_readonly_source_mode(cx: &mut TestAppContext) {
     let _ = render(handle, cx);
 }
 
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn md_rendered_view_renders_format(cx: &mut TestAppContext) {
     let (handle, app) = open_app(cx);
     let md = write_temp_file("md-render", "md", "# 大标题\n\n- 项目一");
@@ -864,12 +864,12 @@ fn md_rendered_view_renders_format(cx: &mut TestAppContext) {
 // ---------- add-missive-chain-detail 4.2: MissiveChain 签族 ----------
 
 /// 链签队列在队数 (泵排水观测)。
-fn missive_opener_len(app: &gpui_kit::Entity<TerminalApp>, cx: &mut TestAppContext) -> usize {
+fn missive_opener_len(app: &gpui::gpui_kit::Entity<TerminalApp>, cx: &mut TestAppContext) -> usize {
     cx.update(|cx| app.read(cx).domains.detail_opener.pending_missive_len())
 }
 
 /// 走全链路开链签 (4.1 漏斗 → 域受理 → 泵排水 → open_tab)。
-fn open_missive_in(cx: &mut TestAppContext, app: &gpui_kit::Entity<TerminalApp>, id: i64) {
+fn open_missive_in(cx: &mut TestAppContext, app: &gpui::gpui_kit::Entity<TerminalApp>, id: i64) {
     let detail = detail_of(app, cx);
     let opens0 = detail.counters().opens;
     cx.update(|cx| app.update(cx, |app, _| app.open_missive_detail(id)));
@@ -885,9 +885,9 @@ fn open_missive_in(cx: &mut TestAppContext, app: &gpui_kit::Entity<TerminalApp>,
 /// 链面板实体 (账本 → dock → 两跳 downcast, viewer_entity 同款)。
 fn chain_viewer_entity(
     cx: &mut TestAppContext,
-    app: &gpui_kit::Entity<TerminalApp>,
+    app: &gpui::gpui_kit::Entity<TerminalApp>,
     key: &str,
-) -> gpui_kit::Entity<detail_content_subsystem::view::missive::MissiveChainView> {
+) -> gpui::gpui_kit::Entity<detail_content_subsystem::view::missive::MissiveChainView> {
     cx.update(|cx| {
         let app = app.read(cx);
         let panel_id = app
@@ -899,7 +899,7 @@ fn chain_viewer_entity(
         wrapped
             .panel()
             .as_any()
-            .downcast_ref::<gpui_kit::Entity<detail_content_subsystem::view::missive::MissiveChainView>>()
+            .downcast_ref::<gpui::gpui_kit::Entity<detail_content_subsystem::view::missive::MissiveChainView>>()
             .expect("inner 是 Entity<MissiveChainView>")
             .clone()
     })
@@ -909,8 +909,8 @@ fn chain_viewer_entity(
 fn close_chain(
     cx: &mut TestAppContext,
     handle: AnyWindowHandle,
-    app: &gpui_kit::Entity<TerminalApp>,
-    chain: gpui_kit::Entity<detail_content_subsystem::view::missive::MissiveChainView>,
+    app: &gpui::gpui_kit::Entity<TerminalApp>,
+    chain: gpui::gpui_kit::Entity<detail_content_subsystem::view::missive::MissiveChainView>,
 ) {
     cx.update_window(handle, |_, window, cx| {
         let area = app.read(cx).dock_area.clone();
@@ -922,7 +922,7 @@ fn close_chain(
 
 /// spec: Chain tab opens after the console —— 点行全链路开签: console
 /// 之后尾插即 active, console 仍钉首。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn missive_chain_opens_after_console(cx: &mut TestAppContext) {
     let (handle, app) = open_app(cx);
     let (tabs0, _) = center_tabs(cx, &app);
@@ -945,7 +945,7 @@ fn missive_chain_opens_after_console(cx: &mut TestAppContext) {
 /// spec: Chain identity is namespaced from file paths —— 文件签与链签
 /// 并存不串签 (同串隔离的账本不变量在 tabs.rs 单测钉; 这里钉全链路
 /// 并存与独立身份)。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn missive_chain_tab_coexists_with_file_tabs(cx: &mut TestAppContext) {
     let (handle, app) = open_app(cx);
     let path = write_temp_file("ns", "rs", "fn ns_probe() {}");
@@ -974,7 +974,7 @@ fn missive_chain_tab_coexists_with_file_tabs(cx: &mut TestAppContext) {
 
 /// spec: Closing a chain tab removes its dedup entry —— 关签经回边撤域
 /// entry (关签即丢) + 账本摘除; 重开 = 全新 (重新受理、签再现)。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn closed_chain_tab_can_be_reopened(cx: &mut TestAppContext) {
     let (handle, app) = open_app(cx);
     open_missive_in(cx, &app, 7);
@@ -1022,7 +1022,7 @@ fn open_app(
     cx: &mut TestAppContext,
 ) -> (
     AnyWindowHandle,
-    gpui_kit::Entity<TerminalApp>,
+    gpui::gpui_kit::Entity<TerminalApp>,
 ) {
     // task 4.2: 样板单源 `crate::view::test_kit`
     crate::view::test_kit::open_app(cx)

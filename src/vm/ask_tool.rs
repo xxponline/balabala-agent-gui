@@ -13,14 +13,14 @@
 //! spec 锚（agent-ask）: dead-session 边界要求点名会话 —— 展示分段即此用。
 
 use agent_subsystem::contract::SessionInfo;
-use kameo::actor::ActorRef;
+use app_core::kameo::actor::ActorRef;
 use missive_subsystem::contract::{KIND_CREATE, MissiveSnapshot, OpCall};
 use missive_subsystem::content::parse_ask;
 use missive_subsystem::ops::{self, ParsedRequest};
 use missive_subsystem::service::MissiveService;
 use pi_shell_rs::rpc::bridge::ToolSpec;
 use pi_shell_rs::rpc::{ToolExecResult, ToolExecutor};
-use serde_json::{Value, json};
+use app_core::serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -182,8 +182,8 @@ pub struct AskContext {
     pub missive: ActorRef<MissiveService>,
     /// 回执截止（防挂死模型；超时 → 错误结果）。
     pub ask_timeout: Duration,
-    /// 截止等待所依的运行时（`Handle::block_on` + `tokio::time`）。
-    pub runtime: tokio::runtime::Handle,
+    /// 截止等待所依的运行时（`Handle::block_on` + `app_core::tokio::time`）。
+    pub runtime: app_core::tokio::runtime::Handle,
     /// 会话归属 project 节点 id（change `iterate-handoff-forward-dialog`
     /// D1：由会话创建时记录的 `SessionLocation.project` 传入，不再在工具
     /// 调用时读工作区树解析）。
@@ -248,7 +248,7 @@ fn build_ask_content(raw: &Value) -> Result<String, String> {
         }
     }
 
-    let mut payload = serde_json::Map::new();
+    let mut payload = app_core::serde_json::Map::new();
     if let Some(context) = context {
         payload.insert("context".to_string(), Value::String(context));
     }
@@ -412,7 +412,7 @@ fn submit_create(ctx: &AskContext, raw: Value) -> Result<i64, String> {
         }
     };
 
-    let (tx, rx) = tokio::sync::oneshot::channel();
+    let (tx, rx) = app_core::tokio::sync::oneshot::channel();
     let call = OpCall {
         op: ParsedRequest::Create(request),
         reply: tx,
@@ -425,7 +425,7 @@ fn submit_create(ctx: &AskContext, raw: Value) -> Result<i64, String> {
     // timeout 必须在 async block 内构造 —— 与 `rt.block_on(sleep(..))`
     // 同款陷阱：参数急切求值发生在进 runtime 之前，timer 句柄拿不到。
     let outcome = ctx.runtime.block_on(async {
-        tokio::time::timeout(ctx.ask_timeout, rx).await
+        app_core::tokio::time::timeout(ctx.ask_timeout, rx).await
     });
     match outcome {
         Ok(Ok(Ok(snapshot))) => newest_id(&snapshot)

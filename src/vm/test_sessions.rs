@@ -111,13 +111,13 @@ impl SessionIo for SharedIo {
 /// 全局注入记录（`(composite, payload)` 序；与 outbox 登记的记录型通道
 /// 共享 —— 测试据此断言「内容真的进了目标会话」，生产同位是
 /// `CommanderSink` 的 pi RPC 注入）。
-fn delivered() -> &'static Mutex<Vec<(String, serde_json::Value)>> {
-    static DELIVERED: OnceLock<Mutex<Vec<(String, serde_json::Value)>>> = OnceLock::new();
+fn delivered() -> &'static Mutex<Vec<(String, app_core::serde_json::Value)>> {
+    static DELIVERED: OnceLock<Mutex<Vec<(String, app_core::serde_json::Value)>>> = OnceLock::new();
     DELIVERED.get_or_init(|| Mutex::new(Vec::new()))
 }
 
 /// 读全部注入记录（(composite, payload) 序）。
-pub fn delivered_payloads() -> Vec<(String, serde_json::Value)> {
+pub fn delivered_payloads() -> Vec<(String, app_core::serde_json::Value)> {
     delivered()
         .lock()
         .expect("delivered payloads")
@@ -136,7 +136,7 @@ pub fn clear_delivered() {
 struct RecordingSink(String);
 
 impl agent_subsystem::inject::FeedbackSink for RecordingSink {
-    fn deliver(&self, payload: serde_json::Value) -> Result<(), String> {
+    fn deliver(&self, payload: app_core::serde_json::Value) -> Result<(), String> {
         delivered()
             .lock()
             .expect("delivered payloads")
@@ -224,8 +224,8 @@ pub fn factory_with_outbox(
 /// 返回 (SessionId, 共享状态) — 真 spawn 路径无共享状态（None）。
 /// 默认走 Default 模板。
 pub fn create_session(
-    cx: &mut gpui_kit::TestAppContext,
-    app: &gpui_kit::Entity<crate::app::TerminalApp>,
+    cx: &mut gpui::gpui_kit::TestAppContext,
+    app: &gpui::gpui_kit::Entity<crate::app::TerminalApp>,
     root: &std::path::Path,
 ) -> (agent_subsystem::contract::SessionId, Option<SharedSession>) {
     create_session_with_template(
@@ -239,8 +239,8 @@ pub fn create_session(
 /// 带模板 id 的创建（change `add-agent-templates` D4：单入口弹出模板选择
 /// 框，测试在此确认所选模板 id）。
 pub fn create_session_with_template(
-    cx: &mut gpui_kit::TestAppContext,
-    app: &gpui_kit::Entity<crate::app::TerminalApp>,
+    cx: &mut gpui::gpui_kit::TestAppContext,
+    app: &gpui::gpui_kit::Entity<crate::app::TerminalApp>,
     root: &std::path::Path,
     template_id: agent_subsystem::contract::TemplateId,
 ) -> (agent_subsystem::contract::SessionId, Option<SharedSession>) {
@@ -250,8 +250,8 @@ pub fn create_session_with_template(
 
 /// 若模板选择框在途则确认指定模板 id（返回是否答了一次）。
 pub fn confirm_template_picker(
-    cx: &mut gpui_kit::TestAppContext,
-    app: &gpui_kit::Entity<crate::app::TerminalApp>,
+    cx: &mut gpui::gpui_kit::TestAppContext,
+    app: &gpui::gpui_kit::Entity<crate::app::TerminalApp>,
     template_id: agent_subsystem::contract::TemplateId,
 ) -> bool {
     let picker_id = cx.update(|cx| {
@@ -296,8 +296,8 @@ pub fn confirm_template_picker(
 
 /// 带显式归属位置 + 模板的创建。
 pub fn create_session_at(
-    cx: &mut gpui_kit::TestAppContext,
-    app: &gpui_kit::Entity<crate::app::TerminalApp>,
+    cx: &mut gpui::gpui_kit::TestAppContext,
+    app: &gpui::gpui_kit::Entity<crate::app::TerminalApp>,
     location: agent_subsystem::contract::SessionLocation,
     template_id: agent_subsystem::contract::TemplateId,
 ) -> (agent_subsystem::contract::SessionId, Option<SharedSession>) {
@@ -362,8 +362,8 @@ pub fn create_session_at(
 }
 
 pub fn inject_view(
-    cx: &mut gpui_kit::TestAppContext,
-    app: &gpui_kit::Entity<crate::app::TerminalApp>,
+    cx: &mut gpui::gpui_kit::TestAppContext,
+    app: &gpui::gpui_kit::Entity<crate::app::TerminalApp>,
     entries: Vec<(PathBuf, String, agent_subsystem::contract::SessionStatus)>,
     active_ix: Option<usize>,
 ) -> Vec<agent_subsystem::contract::SessionId> {
@@ -401,7 +401,7 @@ pub fn inject_view(
 
 /// 轮询等待（真实 tokio 线程 + 虚拟时钟混合；每轮推进泵）。
 pub fn wait_until(
-    cx: &mut gpui_kit::TestAppContext,
+    cx: &mut gpui::gpui_kit::TestAppContext,
     mut pred: impl FnMut() -> bool,
     what: &str,
 ) {

@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use dialog_subsystem::{DialogId, DialogSpec, Feedback, ReplyPort, Show};
-use gpui_kit::test::TestWindowExt;
-use gpui_kit::{AnyWindowHandle, App, AppContext, Entity, TestAppContext};
+use gpui::gpui_kit::test::TestWindowExt;
+use gpui::gpui_kit::{AnyWindowHandle, App, AppContext, Entity, TestAppContext};
 use notice_subsystem::{NoticeId, NoticeLevel, NoticeSpec};
 
 use crate::app::{DIALOG_WAKE_INTERVAL_MS, NOTICE_WAKE_INTERVAL_MS, TerminalApp};
@@ -53,7 +53,7 @@ fn drive(cx: &mut TestAppContext, pred: impl Fn(&mut App) -> bool) {
 fn render_texts(handle: AnyWindowHandle, cx: &mut TestAppContext) -> Vec<String> {
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        gpui_kit::base::test_support::texts(window)
+        gpui::gpui_kit::base::test_support::texts(window)
             .iter()
             .map(|t| t.text().to_string())
             .collect()
@@ -124,7 +124,7 @@ fn confirm_spec(tag: &str) -> DialogSpec {
 
 /// `notice_wake` 按拍取件：`Show` 效果 → 上屏；`Close` 效果（点击回投的
 /// 出槽）→ 撤下。服务侧零面板触碰（`advance_clock` 确定性驱动）。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn pump_shows_and_closes_notice_overlay_by_effects(cx: &mut TestAppContext) {
     let (handle, app) = open_app(cx);
     assert_eq!(
@@ -171,7 +171,7 @@ fn pump_shows_and_closes_notice_overlay_by_effects(cx: &mut TestAppContext) {
 
 /// spec「与弹框同屏并存」：居中 dialog 弹框呈现的同时提示条在右下角上屏 ——
 /// 两者 bounds 不相交（不遮挡），弹框仍可交互（确认键照常出回执）。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn notice_stack_coexists_with_dialog_overlay(cx: &mut TestAppContext) {
     let (handle, app) = open_app(cx);
 
@@ -201,7 +201,7 @@ fn notice_stack_coexists_with_dialog_overlay(cx: &mut TestAppContext) {
         .update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             let vp = window.viewport_size();
-            let found = gpui_kit::base::test_support::texts(window)
+            let found = gpui::gpui_kit::base::test_support::texts(window)
                 .iter()
                 .filter(|t| t.text() == "确认-共存" || t.text() == "共存-提示")
                 .map(|t| (t.text().to_string(), t.bounds()))

@@ -6,10 +6,10 @@
 //! `debug_assertions` 门控** (release 也要开签, design D3)。
 //! 视图经 [`AnyView`] 类型擦除持有 — 反应性 (notify → 重绘) 无损。
 
-use gpui_kit::base::dock::{PanelEvent, PanelId};
-use gpui_kit::component::ActiveTheme;
-use gpui_kit::component::dock::{BasePanel, Panel as ComponentPanel};
-use gpui_kit::{
+use gpui::gpui_kit::base::dock::{PanelEvent, PanelId};
+use gpui::gpui_kit::component::ActiveTheme;
+use gpui::gpui_kit::component::dock::{BasePanel, Panel as ComponentPanel};
+use gpui::gpui_kit::{
     AnyView, App, Context, EventEmitter, Focusable, FocusHandle, InteractiveElement,
     IntoElement, ParentElement, Render, SharedString, Styled, WeakEntity, Window, div,
 };

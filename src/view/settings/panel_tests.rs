@@ -4,11 +4,11 @@
 //! 开两次得单签且聚焦 (3.2)。样板 (debug panel_tests / menu_tests 同款,
 //! 本地副本 — 各测试文件自带 helpers 是本仓惯例)。
 
-use gpui_kit::base::dock::PanelId;
-use gpui_kit::App;
-use gpui_kit::component::dock::{DockPlacement, PanelHandle};
-use gpui_kit::test::TestWindowExt;
-use gpui_kit::{AnyView, AnyWindowHandle, AppContext, Context, Entity, Focusable, IntoElement, OwnedMenuItem, ParentElement, Render, TestAppContext, Window, div};
+use gpui::gpui_kit::base::dock::PanelId;
+use gpui::gpui_kit::App;
+use gpui::gpui_kit::component::dock::{DockPlacement, PanelHandle};
+use gpui::gpui_kit::test::TestWindowExt;
+use gpui::gpui_kit::{AnyView, AnyWindowHandle, AppContext, Context, Entity, Focusable, IntoElement, OwnedMenuItem, ParentElement, Render, TestAppContext, Window, div};
 
 use crate::app::TerminalApp;
 use crate::view::settings::{self, ConfigPanel, OpenConfigPanel, panel::SettingsPanel};
@@ -27,7 +27,7 @@ impl Render for StubPanel {
 fn stub_factory(
     _: &'static str,
     cx: &mut App,
-    _: gpui_kit::WeakEntity<TerminalApp>,
+    _: gpui::gpui_kit::WeakEntity<TerminalApp>,
     _: &crate::vm::handles::DomainHandles,
 ) -> AnyView {
     cx.new(|_| StubPanel).into()
@@ -52,7 +52,7 @@ fn center_tabs(cx: &mut TestAppContext, app: &Entity<TerminalApp>) -> (Vec<Panel
         let tree = area.layout(DockPlacement::Center).expect("center 槽在场");
         let mut found = (Vec::new(), 0usize);
         tree.root().walk(&mut |node| {
-            if let gpui_kit::base::dock::layout::PaneRef::Tabs { panels, active_ix } = node.kind() {
+            if let gpui::gpui_kit::base::dock::layout::PaneRef::Tabs { panels, active_ix } = node.kind() {
                 if found.0.is_empty() {
                     found = (panels.to_vec(), active_ix);
                 }
@@ -106,7 +106,7 @@ fn panel_entity(cx: &mut TestAppContext, app: &Entity<TerminalApp>, id: &str) ->
 
 /// task 2.2: `TerminalApp::new` → `settings::register_builtin` 接线 —
 /// 装配后注册表含探针面板 (cfg(test) 探针; 调用点被删则断言失败)。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn assembly_registers_settings_probe(cx: &mut TestAppContext) {
     let (_handle, _app) = open_app(cx);
 
@@ -118,7 +118,7 @@ fn assembly_registers_settings_probe(cx: &mut TestAppContext) {
 
 /// task 3.1 (dispatch): 模拟点击 Settings… 菜单项 → 全局监听 → 开签入口
 /// (与 Debug 菜单同链路: 平台 on_app_menu_action → cx.dispatch_action)。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn settings_menu_item_opens_panel_tab(cx: &mut TestAppContext) {
     register_stub("test::cfg-menu-open", "Test Cfg Open");
 
@@ -150,7 +150,7 @@ fn settings_menu_item_opens_panel_tab(cx: &mut TestAppContext) {
 /// task 3.2 (spec: opens as a center tab after the console / re-selecting
 /// focuses it): 开一次 → console 后尾插且聚焦; 再开同 id → **单签**且
 /// 再次聚焦 (dedup 命中走 select + focus, 不重复建签)。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn open_twice_yields_single_tab_and_focus(cx: &mut TestAppContext) {
     register_stub("test::cfg-twice", "Cfg Twice");
 
@@ -194,7 +194,7 @@ fn open_twice_yields_single_tab_and_focus(cx: &mut TestAppContext) {
 
 /// 关签后可重开 (specs/center-tabs: Closing a tab removes its entry
 /// — 关签回写走 LayoutChanged 回边)。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn close_then_reopen_yields_fresh_tab(cx: &mut TestAppContext) {
     register_stub("test::cfg-reopen", "Cfg Reopen");
 
@@ -229,7 +229,7 @@ fn close_then_reopen_yields_fresh_tab(cx: &mut TestAppContext) {
 
 /// task 5.2: 装配链注册 — `TerminalApp::new` 把 clangd 配置面板登记进
 /// service-config 注册表 (design D1/D8: release 级, 经注册表开签)。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn assembly_registers_cpp_clangd_panel(cx: &mut TestAppContext) {
     let (_handle, _app) = open_app(cx);
 
@@ -240,7 +240,7 @@ fn assembly_registers_cpp_clangd_panel(cx: &mut TestAppContext) {
 
 /// task 5.2 (菜单 + 开签): View > Settings… 列出面板标题; 菜单 action
 /// 派发 → 中槽开签 (console 后尾插 + 激活 + 标题)。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn cpp_clangd_panel_lists_in_menu_and_opens_via_action(cx: &mut TestAppContext) {
     let (handle, app) = open_app(cx);
     let _ = render(handle, cx);
@@ -311,7 +311,7 @@ fn open_app(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<TerminalApp>) {
 
 /// task 3.3: 装配链注册 — `TerminalApp::new` 把 General 设置面板登记进
 /// service-config 注册表 (release 级, 与 clangd 同位, 菜单构建前)。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn assembly_registers_general_panel(cx: &mut TestAppContext) {
     let (_handle, _app) = open_app(cx);
 
@@ -324,7 +324,7 @@ fn assembly_registers_general_panel(cx: &mut TestAppContext) {
 /// General (在 clangd 之后); action 派发 → 中槽开签 (console 后尾插 +
 /// 激活); 再选中 → 单签 + 聚焦既有签 (spec: re-selecting focuses the
 /// open panel)。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn general_panel_lists_in_menu_and_opens_via_action(cx: &mut TestAppContext) {
     let (handle, app) = open_app(cx);
     render(handle, cx);
@@ -418,7 +418,7 @@ fn general_panel_lists_in_menu_and_opens_via_action(cx: &mut TestAppContext) {
 
 // ---------- change add-agent-templates D6: Agent Templates 面板 ----------
 
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn agent_templates_panel_opens_and_mirror_updates_without_restart(cx: &mut TestAppContext) {
     use agent_subsystem::contract::{TemplateDraft, TemplateKind, ToolSwitches};
 

@@ -12,7 +12,7 @@
 //! 读它。两态的 `cfg` 收口在 `TerminalApp::new` 的**一处装配点**，
 //! 面板侧一律走本结构的读口（读口内部 `cfg` 分流）。
 
-use gpui_kit::Entity;
+use gpui::gpui_kit::Entity;
 
 use crate::app::TerminalApp;
 
@@ -57,7 +57,7 @@ impl DomainHandles {
     pub fn tree_view(
         &self,
         app: &TerminalApp,
-        _cx: &gpui_kit::App,
+        _cx: &gpui::gpui_kit::App,
     ) -> Option<workspace_subsystem::TreeSnapshot> {
         #[cfg(not(test))]
         {
@@ -82,7 +82,7 @@ impl DomainHandles {
     pub fn asset_view(
         &self,
         app: &TerminalApp,
-        _cx: &gpui_kit::App,
+        _cx: &gpui::gpui_kit::App,
     ) -> Option<asset_subsystem::contract::TreeSnapshot> {
         #[cfg(not(test))]
         {
@@ -103,7 +103,7 @@ impl DomainHandles {
     pub fn missive_view(
         &self,
         app: &TerminalApp,
-        _cx: &gpui_kit::App,
+        _cx: &gpui::gpui_kit::App,
     ) -> Option<missive_subsystem::contract::MissiveSnapshot> {
         #[cfg(not(test))]
         {
@@ -126,7 +126,7 @@ impl DomainHandles {
     pub fn missive_debug_result(
         &self,
         app: &TerminalApp,
-        _cx: &gpui_kit::App,
+        _cx: &gpui::gpui_kit::App,
     ) -> Option<(u64, missive_subsystem::contract::OpResult)> {
         #[cfg(not(test))]
         {
@@ -149,7 +149,7 @@ impl DomainHandles {
     pub fn lua_view(
         &self,
         app: &TerminalApp,
-        _cx: &gpui_kit::App,
+        _cx: &gpui::gpui_kit::App,
     ) -> Option<lua_language_subsystem::contract::IndexSnapshot> {
         #[cfg(not(test))]
         {
@@ -172,7 +172,7 @@ impl DomainHandles {
     pub fn lua_hits(
         &self,
         app: &TerminalApp,
-        _cx: &gpui_kit::App,
+        _cx: &gpui::gpui_kit::App,
     ) -> Option<(String, Vec<lua_language_subsystem::SymbolHit>)> {
         #[cfg(not(test))]
         {
@@ -193,7 +193,7 @@ impl DomainHandles {
     pub fn cpp_view(
         &self,
         app: &TerminalApp,
-        _cx: &gpui_kit::App,
+        _cx: &gpui::gpui_kit::App,
     ) -> Option<cpp_language_subsystem::contract::IndexSnapshot> {
         #[cfg(not(test))]
         {
@@ -216,7 +216,7 @@ impl DomainHandles {
     pub fn cpp_hits(
         &self,
         app: &TerminalApp,
-        _cx: &gpui_kit::App,
+        _cx: &gpui::gpui_kit::App,
     ) -> Option<(String, Vec<cpp_language_subsystem::SymbolHit>)> {
         #[cfg(not(test))]
         {
@@ -237,7 +237,7 @@ impl DomainHandles {
     pub fn agent_templates(
         &self,
         app: &TerminalApp,
-        _cx: &gpui_kit::App,
+        _cx: &gpui::gpui_kit::App,
     ) -> Option<agent_subsystem::contract::TemplatesSnapshot> {
         #[cfg(not(test))]
         {
@@ -260,7 +260,7 @@ impl DomainHandles {
     pub fn workspace_path(
         &self,
         app: &TerminalApp,
-        _cx: &gpui_kit::App,
+        _cx: &gpui::gpui_kit::App,
     ) -> Option<std::path::PathBuf> {
         #[cfg(not(test))]
         {
@@ -289,7 +289,7 @@ impl DomainHandles {
     pub fn workspace_ws_view(
         &self,
         app: &TerminalApp,
-        _cx: &gpui_kit::App,
+        _cx: &gpui::gpui_kit::App,
     ) -> Option<workspace_subsystem::vm::WsView> {
         #[cfg(not(test))]
         {
@@ -311,7 +311,7 @@ impl DomainHandles {
     pub fn workspace_save_error(
         &self,
         app: &TerminalApp,
-        _cx: &gpui_kit::App,
+        _cx: &gpui::gpui_kit::App,
     ) -> Option<String> {
         #[cfg(not(test))]
         {
@@ -334,7 +334,7 @@ impl DomainHandles {
     pub fn solution_form_error(
         &self,
         app: &TerminalApp,
-        _cx: &gpui_kit::App,
+        _cx: &gpui::gpui_kit::App,
     ) -> Option<String> {
         #[cfg(not(test))]
         {
@@ -354,7 +354,7 @@ impl DomainHandles {
     }
 
     /// 清行内错误 (打开新签即清 —— 陈错不跨签存续)。
-    pub fn clear_solution_form_error(&self, _cx: &mut gpui_kit::App) {
+    pub fn clear_solution_form_error(&self, _cx: &mut gpui::gpui_kit::App) {
         #[cfg(not(test))]
         {
             let _ = _cx;

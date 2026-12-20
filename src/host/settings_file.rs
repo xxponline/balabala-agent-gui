@@ -19,6 +19,7 @@
 //! 测试必须注入自己的 temp 路径，默认路径只服务"无文件 → 默认值"前提
 //! （同进程共享，不用于断言写入）。
 
+use app_core::serde;
 use std::path::{Path, PathBuf};
 
 use app_core::config::settings::AppSettings;
@@ -28,7 +29,8 @@ pub use app_core::config::settings::validate_agent_path;
 pub const SETTINGS_VERSION: u32 = 1;
 
 /// 落盘形态（`version` + 数据字段），结构纪律对齐 `StoredPreference`。
-#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, app_core::serde::Serialize, app_core::serde::Deserialize)]
+#[serde(crate = "app_core::serde")]
 struct StoredSettings {
     version: u32,
     pi_agent_path: String,
@@ -38,7 +40,7 @@ struct StoredSettings {
 pub fn load_at(path: &Path) -> AppSettings {
     std::fs::read_to_string(path)
         .ok()
-        .and_then(|c| serde_json::from_str::<StoredSettings>(&c).ok())
+        .and_then(|c| app_core::serde_json::from_str::<StoredSettings>(&c).ok())
         .filter(|s| s.version == SETTINGS_VERSION)
         .map(|s| AppSettings {
             pi_agent_path: s.pi_agent_path,
@@ -56,7 +58,7 @@ pub fn save_at(settings: &AppSettings, path: &Path) -> Result<(), String> {
         version: SETTINGS_VERSION,
         pi_agent_path: settings.pi_agent_path.clone(),
     };
-    let json = serde_json::to_string_pretty(&stored).map_err(|e| format!("serialize: {e}"))?;
+    let json = app_core::serde_json::to_string_pretty(&stored).map_err(|e| format!("serialize: {e}"))?;
     std::fs::write(path, json).map_err(|e| format!("write {}: {e}", path.display()))
 }
 

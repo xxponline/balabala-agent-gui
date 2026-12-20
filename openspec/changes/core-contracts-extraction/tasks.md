@@ -30,13 +30,13 @@
 
 ## 5. 调用点与宿主迁移
 
-- [ ] 5.1 `src/vm/mod.rs` `Domains::bootstrap` 与各 `*Domain` 句柄：句柄改为实现/转发 core 端口 trait（`Arc<dyn XxxVm>` 可注入），构造参数与 `Watch`/`WatchReq` 接线改命名 trait 注册；保持服务直起顺序与 on_crash 行为不变；验证 `cargo test --workspace` 中生命周期/隔离/启动测试全绿。宿主侧同样把 `gpui_kit`/`kameo`/`tokio`/`log`/`serde`/`serde_json` 的 `use` 改走 `app_core::…` / `core_ui::gpui_kit::…` 并去掉根 `Cargo.toml` 对这些第三方 crate 的直接依赖。
-- [ ] 5.2 宿主 `src/app.rs` 与 `src/view/**` 的契约类型路径、闭包调用（dialog/notice client 用法）改 core 端口；`TerminalApp` 字段类型不变（阶段 C 才瘦身）；验证宿主全量测试 `cargo test --bin balabala-agent-gui`（或 `cargo test --workspace`）绿。宿主侧同样把 `gpui_kit`/`kameo`/`tokio`/`log`/`serde`/`serde_json` 的 `use` 改走 `app_core::…` / `core_ui::gpui_kit::…` 并去掉根 `Cargo.toml` 对这些第三方 crate 的直接依赖。
-- [ ] 5.3 `core-ui` 落 `PanelFactory` / `PanelDecl` / `PanelBuildCtx` / `BuiltPanel` 定义（依赖 `core::vocab::{PanelKind, PanelKey, Slot, OpenObject}` 与 `core::contract::host_ui::HostUiPort` 占位签名）；验证 `cargo build -p core-ui`、现有宿主 `TabRegistry` 不引用它也能编译（纯新增）。
+- [x] 5.1 `src/vm/mod.rs` `Domains::bootstrap` 与各 `*Domain` 句柄：句柄改为实现/转发 core 端口 trait（`Arc<dyn XxxVm>` 可注入），构造参数与 `Watch`/`WatchReq` 接线改命名 trait 注册；保持服务直起顺序与 on_crash 行为不变；验证 `cargo test --workspace` 中生命周期/隔离/启动测试全绿。宿主侧同样把 `gpui_kit`/`kameo`/`tokio`/`log`/`serde`/`serde_json` 的 `use` 改走 `app_core::…` / `core_ui::gpui_kit::…` 并去掉根 `Cargo.toml` 对这些第三方 crate 的直接依赖。
+- [x] 5.2 宿主 `src/app.rs` 与 `src/view/**` 的契约类型路径、闭包调用（dialog/notice client 用法）改 core 端口；`TerminalApp` 字段类型不变（阶段 C 才瘦身）；验证宿主全量测试 `cargo test --bin balabala-agent-gui`（或 `cargo test --workspace`）绿。宿主侧同样把 `gpui_kit`/`kameo`/`tokio`/`log`/`serde`/`serde_json` 的 `use` 改走 `app_core::…` / `core_ui::gpui_kit::…` 并去掉根 `Cargo.toml` 对这些第三方 crate 的直接依赖。
+- [x] 5.3 `core-ui` 落 `PanelFactory` / `PanelDecl` / `PanelBuildCtx` / `BuiltPanel` 定义（依赖 `core::vocab::{PanelKind, PanelKey, Slot, OpenObject}` 与 `core::contract::host_ui::HostUiPort` 占位签名）；验证 `cargo build -p core-ui`、现有宿主 `TabRegistry` 不引用它也能编译（纯新增）。
 
 ## 6. 集成与回归验收
 
-- [ ] 6.1 全量回归与门禁：`cargo test --workspace` 绿；`core/src/contract/**` 无 kameo/oneshot/tokio 类型出现在签名；**第三方 facade 门禁**（新增测试/脚本）：除 `core`/`core-ui` 外任何 crate 的 `Cargo.toml` 不得直接依赖 `gpui-kit`/`kameo`/`tokio`/`log`/`serde`/`serde_json`（`core` 折叠 facade 允许清单见 `gates.rs`）；每个子系统 Cargo.toml 不再依赖任何 `crates/*`（除 `core`/`core-ui`，注：本 change 仅核心契约迁完，**依赖边清零归阶段 B**，此处只确认不再依赖 `shared-vocab`/`op-schema`/`service-config`）；`openspec validate core-contracts-extraction --strict` 通过。
+- [x] 6.1 全量回归与门禁：`cargo test --workspace` 绿；`core/src/contract/**` 无 kameo/oneshot/tokio 类型出现在签名；**第三方 facade 门禁**（新增测试/脚本）：除 `core`/`core-ui` 外任何 crate 的 `Cargo.toml` 不得直接依赖 `gpui-kit`/`kameo`/`tokio`/`log`/`serde`/`serde_json`（`core` 折叠 facade 允许清单见 `gates.rs`）；每个子系统 Cargo.toml 不再依赖任何 `crates/*`（除 `core`/`core-ui`，注：本 change 仅核心契约迁完，**依赖边清零归阶段 B**，此处只确认不再依赖 `shared-vocab`/`op-schema`/`service-config`）；`openspec validate core-contracts-extraction --strict` 通过。
 
 ## Workflow follow-up
 

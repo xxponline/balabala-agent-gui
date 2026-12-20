@@ -74,3 +74,79 @@ fn facade_reexports_are_reachable() {
     fn assert_serialize<T: crate::serde::Serialize>() {}
     assert_serialize::<u8>();
 }
+
+/// 6.1 第三方 facade 门禁：除 `core`/`core-ui`（折叠 re-export）外，任何
+/// crate（含宿主）不得直接依赖 gpui-kit/kameo/tokio/log/serde/serde_json/
+/// schemars；`logging` 基础设施 crate 允许直接依赖 `log` crate。
+#[test]
+fn third_party_only_via_facade() {
+    const BANNED: &[&str] = &["gpui-kit", "kameo", "tokio", "serde", "serde_json", "schemars"];
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut manifests: Vec<PathBuf> = vec![root.join("Cargo.toml")];
+    for entry in fs::read_dir(root.join("crates")).expect("crates dir") {
+        let p = entry.expect("entry").path().join("Cargo.toml");
+        if p.exists() {
+            manifests.push(p);
+        }
+    }
+    let mut bad = Vec::new();
+    for m in &manifests {
+        let m = &m.canonicalize().unwrap_or_else(|_| m.clone());
+        let crate_dir = m.parent().unwrap().file_name().unwrap().to_string_lossy().to_string();
+        // core/core-ui 是 facade 本身；logging 是宿主侧日志基础设施 crate
+        // （不进插件边界；log/serde/serde_json 由它自持）。
+        if crate_dir == "core" || crate_dir == "core-ui" {
+            continue;
+        }
+        if crate_dir == "logging" {
+            continue;
+        }
+        let text = fs::read_to_string(m).expect("read manifest");
+        let mut in_deps = false;
+        for line in text.lines() {
+            let t = line.trim();
+            if t.starts_with('[') {
+                in_deps = t == "[dependencies]" || t == "[dev-dependencies]";
+                continue;
+            }
+            if !in_deps || t.starts_with('#') {
+                continue;
+            }
+            let key = t.split(['=', ' ', '.']).next().unwrap_or("");
+            let banned_log = key == "log" && crate_dir != "logging";
+            if BANNED.contains(&key) || banned_log {
+                bad.push(format!("{}: {}", crate_dir, key));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "非 facade crate 直接依赖第三方: {bad:#?}");
+}
+
+/// 旧基建 crate 不再作为依赖出现（shared-vocab/op-schema/service-config）。
+#[test]
+fn no_legacy_infra_crates() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut manifests: Vec<PathBuf> = vec![root.join("Cargo.toml")];
+    for entry in fs::read_dir(root.join("crates")).expect("crates dir") {
+        let p = entry.expect("entry").path().join("Cargo.toml");
+        if p.exists() {
+            manifests.push(p);
+        }
+    }
+    let mut bad = Vec::new();
+    for m in &manifests {
+        let text = fs::read_to_string(m).expect("read manifest");
+        for legacy in ["shared-vocab", "op-schema", "service-config"] {
+            for line in text.lines() {
+                let t = line.trim();
+                if t.starts_with('#') || !t.contains(legacy) {
+                    continue;
+                }
+                if t.starts_with(legacy) || t.contains(&format!("package = \"{legacy}\"")) {
+                    bad.push(format!("{}: {legacy}", m.display()));
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "仍有旧基建 crate 依赖: {bad:#?}");
+}

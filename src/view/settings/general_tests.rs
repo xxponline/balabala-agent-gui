@@ -10,9 +10,9 @@
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use gpui_kit::component::dock::PanelHandle;
-use gpui_kit::test::TestWindowExt;
-use gpui_kit::{
+use gpui::gpui_kit::component::dock::PanelHandle;
+use gpui::gpui_kit::test::TestWindowExt;
+use gpui::gpui_kit::{
     AnyWindowHandle, AppContext, Bounds, Entity, Point, TestAppContext, WindowBounds,
     WindowOptions, px, size,
 };
@@ -60,9 +60,9 @@ fn open_app_with_settings(
     cx: &mut TestAppContext,
     settings_path: PathBuf,
 ) -> (AnyWindowHandle, Entity<TerminalApp>) {
-    cx.update(gpui_kit::init);
+    cx.update(gpui::gpui_kit::init);
     let (handle, app) = cx.update(|cx| {
-        gpui_kit::open_window(
+        gpui::gpui_kit::open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds {
                     origin: Point::default(),
@@ -119,7 +119,7 @@ fn general_view(cx: &mut TestAppContext, app: &Entity<TerminalApp>) -> Entity<Ge
 fn render_texts(handle: AnyWindowHandle, cx: &mut TestAppContext) -> Vec<String> {
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        gpui_kit::base::test_support::texts(window)
+        gpui::gpui_kit::base::test_support::texts(window)
             .iter()
             .map(|t| t.text().to_string())
             .collect()
@@ -170,7 +170,7 @@ fn click_save(view: &Entity<GeneralSettingsView>, cx: &mut TestAppContext) {
 /// task 3.2: 无效保存 → 行内错误点名路径, 存储值 (句柄 + 文件) 不动
 /// (spec: the panel shows an error naming the invalid path and the stored
 /// setting keeps its previous value)。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn invalid_save_shows_error_and_keeps_stored_value(cx: &mut TestAppContext) {
     let settings_path = fresh_settings_path("invalid");
     let (handle, app) = open_app_with_settings(cx, settings_path.clone());
@@ -215,7 +215,7 @@ fn invalid_save_shows_error_and_keeps_stored_value(cx: &mut TestAppContext) {
 /// task 3.2: 有效保存 → 立即落盘 + 句柄更新; 关签重开 (reload) → 输入
 /// 预填已存值 (spec: A valid value SHALL be persisted immediately /
 /// valid save persists and is visible after reload)。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn valid_save_persists_and_visible_after_reload(cx: &mut TestAppContext) {
     let settings_path = fresh_settings_path("valid");
     let pi_file = fresh_existing_file("valid");
@@ -298,7 +298,7 @@ fn valid_save_persists_and_visible_after_reload(cx: &mut TestAppContext) {
 
 /// task 3.2: Browse 取消 (测试构建门控恒回 None = 用户取消) → 字段不动
 /// (spec: Canceling the picker changes nothing)。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn browse_cancel_leaves_field_untouched(cx: &mut TestAppContext) {
     let settings_path = fresh_settings_path("browse");
     let (handle, app) = open_app_with_settings(cx, settings_path.clone());
@@ -333,7 +333,7 @@ fn browse_cancel_leaves_field_untouched(cx: &mut TestAppContext) {
 
 /// 注册链路冒烟: 面板标题/预填来自共享句柄 (装配注入不脱钩 — Default
 /// 新句柄的回归面)。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn panel_prefills_from_shared_handle(cx: &mut TestAppContext) {
     let settings_path = fresh_settings_path("prefill");
     let (handle, app) = open_app_with_settings(cx, settings_path.clone());
@@ -370,7 +370,7 @@ fn panel_prefills_from_shared_handle(cx: &mut TestAppContext) {
 /// 值落盘后, **新起的 app 实例** (装配期回灌 file → 句柄) 开面板即预填
 /// —— 端到端覆盖 文件 → new_inner 回灌 → 面板预填 (4.3 手动冒烟的
 /// "persists across restart" 自动面)。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn saved_value_survives_restart_via_new_app_instance(cx: &mut TestAppContext) {
     let settings_path = fresh_settings_path("restart");
     let pi_file = fresh_existing_file("restart");

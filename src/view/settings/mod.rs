@@ -21,7 +21,7 @@ pub mod panel;
 use std::sync::{Mutex, OnceLock};
 
 
-use gpui_kit::{AnyView, App, Context, Window};
+use gpui::gpui_kit::{AnyView, App, Context, Window};
 
 use crate::app::TerminalApp;
 
@@ -35,7 +35,7 @@ use crate::app::TerminalApp;
 pub type PanelFactory = fn(
     &'static str,
     &mut App,
-    gpui_kit::WeakEntity<TerminalApp>,
+    gpui::gpui_kit::WeakEntity<TerminalApp>,
     &crate::vm::handles::DomainHandles,
 ) -> AnyView;
 
@@ -102,7 +102,7 @@ pub fn register_builtin() {
 /// 菜单项 action (Settings… 子菜单项载荷): 点击 → `menu::install` 全局
 /// 监听 → [`TerminalApp::open_config_panel`]。类型常驻 release (机制非
 /// debug 专属)。
-#[derive(Clone, PartialEq, gpui_kit::Action)]
+#[derive(Clone, PartialEq, gpui::gpui_kit::Action)]
 #[action(namespace = settings, no_json)]
 pub struct OpenConfigPanel {
     /// 目标面板 id (与注册表/开签 dedup 表同身份)。
@@ -134,13 +134,13 @@ impl TerminalApp {
 struct ProbeView;
 
 #[cfg(test)]
-impl gpui_kit::Render for ProbeView {
+impl gpui::gpui_kit::Render for ProbeView {
     fn render(
         &mut self,
         _window: &mut Window,
         _cx: &mut Context<Self>,
-    ) -> impl gpui_kit::IntoElement {
-        use gpui_kit::{ParentElement, div};
+    ) -> impl gpui::gpui_kit::IntoElement {
+        use gpui::gpui_kit::{ParentElement, div};
         div().child("settings-probe")
     }
 }
@@ -149,10 +149,10 @@ impl gpui_kit::Render for ProbeView {
 fn probe_factory(
     _: &'static str,
     cx: &mut App,
-    _: gpui_kit::WeakEntity<TerminalApp>,
+    _: gpui::gpui_kit::WeakEntity<TerminalApp>,
     _: &crate::vm::handles::DomainHandles,
 ) -> AnyView {
-    use gpui_kit::AppContext; // 仅测试工厂建 ProbeView 用 (生产无内置面板)
+    use gpui::gpui_kit::AppContext; // 仅测试工厂建 ProbeView 用 (生产无内置面板)
     cx.new(|_| ProbeView).into()
 }
 
@@ -168,7 +168,7 @@ mod tests {
     fn never_called(
         _: &'static str,
         _: &mut App,
-        _: gpui_kit::WeakEntity<TerminalApp>,
+        _: gpui::gpui_kit::WeakEntity<TerminalApp>,
         _: &crate::vm::handles::DomainHandles,
     ) -> AnyView {
         unimplemented!("注册表测试不创建视图")

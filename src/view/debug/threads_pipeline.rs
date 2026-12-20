@@ -34,8 +34,8 @@
 use std::time::Duration;
 
 use agent_subsystem::service::dropped_frames;
-use gpui_kit::base::TestTextExt;
-use gpui_kit::{
+use gpui::gpui_kit::base::TestTextExt;
+use gpui::gpui_kit::{
     AnyView, App, AppContext, AsyncApp, Context, IntoElement, ParentElement, Render, Styled, Task,
     WeakEntity, Window, div,
 };
@@ -114,7 +114,7 @@ pub struct ThreadsPipelineSection {
 pub fn factory(
     id: &'static str,
     cx: &mut App,
-    app: gpui_kit::WeakEntity<TerminalApp>,
+    app: gpui::gpui_kit::WeakEntity<TerminalApp>,
     _handles: &crate::vm::handles::DomainHandles,
 ) -> AnyView {
     cx.new(|cx| ThreadsPipelineSection::new(id, app, cx)).into()

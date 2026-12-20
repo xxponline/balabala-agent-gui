@@ -9,6 +9,7 @@
 //! **本模块永不写 legacy 文件**; 原 `save`/`save_at` 写路径已随
 //! workspace 列表持久化一并移除 (task 6.2)。
 
+use app_core::serde;
 use std::path::{Path, PathBuf};
 
 use crate::launcher::history::History;
@@ -22,7 +23,8 @@ pub fn legacy_path() -> PathBuf {
 
 /// legacy 文件的完整形状 (工作区列表; 规则区段已退役 — 残留键被
 /// serde 忽略)。
-#[derive(serde::Deserialize, Default)]
+#[derive(app_core::serde::Deserialize, Default)]
+#[serde(crate = "app_core::serde")]
 pub(crate) struct LegacyPersisted {
     #[serde(default)]
     pub workspaces: Vec<PathBuf>,
@@ -33,7 +35,7 @@ pub(crate) struct LegacyPersisted {
 pub(crate) fn read_legacy(path: &Path) -> Option<LegacyPersisted> {
     std::fs::read_to_string(path)
         .ok()
-        .and_then(|c| serde_json::from_str(&c).ok())
+        .and_then(|c| app_core::serde_json::from_str(&c).ok())
 }
 
 /// 一次性播种历史: 未播种 → 置 `legacy_seeded` 并按文件顺序把 legacy

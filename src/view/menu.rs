@@ -10,16 +10,16 @@
 
 use crate::app::TerminalApp;
 use crate::vm::theme_pref::ThemePreference;
-use gpui_kit::base::input::Copy;
-use gpui_kit::component::menu::AppMenuBar;
-use gpui_kit::{Entity, Menu, MenuItem};
+use gpui::gpui_kit::base::input::Copy;
+use gpui::gpui_kit::component::menu::AppMenuBar;
+use gpui::gpui_kit::{Entity, Menu, MenuItem};
 
 /// 菜单 View > Theme 三选一的派发动作 (add-theme-preference 3.1)。
 /// handler 在 `TerminalApp` (3.2): 更新字段 → apply → 落盘 → 推会话 →
 /// `rebuild_menus` (刷勾选)。`no_json`: 纯内存 action, 不进序列化。
 /// (change vm-view-restructure D7: 自原 `theme_preference.rs` 归位菜单
 /// 派发侧 —— 只有本模块消费。)
-#[derive(Clone, PartialEq, gpui_kit::Action)]
+#[derive(Clone, PartialEq, gpui::gpui_kit::Action)]
 #[action(namespace = theme, no_json)]
 pub struct SetThemeMode {
     pub mode: ThemePreference,
@@ -147,7 +147,7 @@ fn settings_submenu(panels: &[crate::view::settings::ConfigPanel]) -> MenuItem {
 }
 
 /// design D3 第一步: 把 `build()` 的当前内容喂进 `GlobalState` —— 窗口内
-/// [`AppMenuBar::reload()`](gpui_kit::component::menu::AppMenuBar) 的唯一
+/// [`AppMenuBar::reload()`](gpui::gpui_kit::component::menu::AppMenuBar) 的唯一
 /// 数据源。[`install`](install) 与 `TerminalApp::rebuild_menus` **共用本函数**,
 /// 保证喂食口径单点 (两处各写一遍 = 必然漂移)。
 ///
@@ -155,8 +155,8 @@ fn settings_submenu(panels: &[crate::view::settings::ConfigPanel]) -> MenuItem {
 ///
 /// `copy_enabled` 透传给 [`build`] (design D3 的灰显来源, task 3.2);
 /// `theme_preference` 透传给 [`build`] (add-theme-preference 3.1 的勾选来源)。
-pub fn feed_global(cx: &mut gpui_kit::App, copy_enabled: bool, theme_preference: ThemePreference) {
-    gpui_kit::base::GlobalState::global_mut(cx).set_app_menus(
+pub fn feed_global(cx: &mut gpui::gpui_kit::App, copy_enabled: bool, theme_preference: ThemePreference) {
+    gpui::gpui_kit::base::GlobalState::global_mut(cx).set_app_menus(
         build(copy_enabled, theme_preference)
             .into_iter()
             .map(|m| m.owned())
@@ -183,7 +183,7 @@ pub fn feed_global(cx: &mut gpui_kit::App, copy_enabled: bool, theme_preference:
 /// (`weak.update` 重入 panic 同类教训, `notify_panels` 文档同款);
 /// `App::defer` 只在最外层 update finish 时 flush — 届时窗口已归还。
 pub fn install(
-    cx: &mut gpui_kit::Context<TerminalApp>,
+    cx: &mut gpui::gpui_kit::Context<TerminalApp>,
     copy_enabled: bool,
     theme_preference: ThemePreference,
 ) -> Option<Entity<AppMenuBar>> {
@@ -193,7 +193,7 @@ pub fn install(
     // design D1 后半 + D6: 实例只为挂载而建 → 只在非 mac 建 (macOS 挂原生,
     // 窗口内再挂一条会双份); macOS 恒 None, 字段与挂载两侧同 cfg 语义
     #[cfg(not(target_os = "macos"))]
-    let menu_bar = Some(gpui_kit::component::menu::AppMenuBar::new(cx));
+    let menu_bar = Some(gpui::gpui_kit::component::menu::AppMenuBar::new(cx));
     #[cfg(target_os = "macos")]
     let menu_bar = None;
     #[cfg(debug_assertions)]
@@ -204,7 +204,7 @@ pub fn install(
         // 经 `&mut *cx` 提升到 App 路径。全局监听存于 App 的
         // `global_action_listeners` — 菜单派发的全局 Bubble 段必查 (design
         // §spike: 焦点窗口 action 树或全局监听)。
-        let app: &mut gpui_kit::App = cx;
+        let app: &mut gpui::gpui_kit::App = cx;
         app.on_action::<crate::view::debug::OpenDebugSection>(move |action, cx| {
             let Some(handle) = cx.active_window() else {
                 return;
@@ -229,7 +229,7 @@ pub fn install(
     // 重入 — Debug 监听同款教训) → 实体五步链路。
     {
         let weak = cx.weak_entity();
-        let app: &mut gpui_kit::App = cx;
+        let app: &mut gpui::gpui_kit::App = cx;
         app.on_action::<SetThemeMode>(move |action, cx| {
             let Some(handle) = cx.active_window() else {
                 return;
@@ -249,7 +249,7 @@ pub fn install(
     // 派发在窗口 update lease 内）→ 重开/选签入口。**不随 debug 门控**。
     {
         let weak = cx.weak_entity();
-        let app: &mut gpui_kit::App = cx;
+        let app: &mut gpui::gpui_kit::App = cx;
         app.on_action::<crate::app::ShowAssetsPanel>(move |_action, cx| {
             let Some(handle) = cx.active_window() else {
                 return;
@@ -266,7 +266,7 @@ pub fn install(
     }
     {
         let weak = cx.weak_entity();
-        let app: &mut gpui_kit::App = cx;
+        let app: &mut gpui::gpui_kit::App = cx;
         app.on_action::<crate::app::ShowMissivesPanel>(move |_action, cx| {
             let Some(handle) = cx.active_window() else {
                 return;
@@ -286,7 +286,7 @@ pub fn install(
     // **不随 debug 门控** — release 常驻 (design D3)。
     {
         let weak = cx.weak_entity();
-        let app: &mut gpui_kit::App = cx;
+        let app: &mut gpui::gpui_kit::App = cx;
         app.on_action::<crate::view::settings::OpenConfigPanel>(move |action, cx| {
             let Some(handle) = cx.active_window() else {
                 return;
@@ -307,7 +307,7 @@ pub fn install(
     // **不随 debug 门控** — release 常驻 (B 方案)。
     {
         let weak = cx.weak_entity();
-        let app: &mut gpui_kit::App = cx;
+        let app: &mut gpui::gpui_kit::App = cx;
         app.on_action::<crate::view::log_viewer::OpenLogViewer>(move |_action, cx| {
             let Some(handle) = cx.active_window() else {
                 return;

@@ -9,21 +9,21 @@
 //! 与 app 级测试的分工: 这里只钉**库行为** (升级 gpui-kit 时先在这里
 //! 变红), 签族/账本语义在 `tab_tests.rs` 与 VM 无头层。
 
-use gpui_kit::base::dock::layout::PaneRef;
-use gpui_kit::base::dock::{DockArea, DockEvent, PanelEvent, PanelId};
-use gpui_kit::component::dock::{
+use gpui::gpui_kit::base::dock::layout::PaneRef;
+use gpui::gpui_kit::base::dock::{DockArea, DockEvent, PanelEvent, PanelId};
+use gpui::gpui_kit::component::dock::{
     BasePanel, DockPlacement, DockSkin, Panel as ComponentPanel, panel_handle,
 };
-use gpui_kit::{
+use gpui::gpui_kit::{
     AnyWindowHandle, App, AppContext, Bounds, Context, Entity, EventEmitter, FocusHandle,
     Focusable, IntoElement, ParentElement, Render, SharedString, Styled, TestAppContext,
     WindowBounds, WindowOptions, div, px, size,
 };
-use gpui_kit::base::TestTextExt;
-use gpui_kit::base::dock::InsertTarget;
-use gpui_kit::test::TestWindowExt;
-use gpui_kit::InteractiveElement;
-use gpui_kit::Point;
+use gpui::gpui_kit::base::TestTextExt;
+use gpui::gpui_kit::base::dock::InsertTarget;
+use gpui::gpui_kit::test::TestWindowExt;
+use gpui::gpui_kit::InteractiveElement;
+use gpui::gpui_kit::Point;
 
 /// 最小冒烟面板: title_bar/closable 可参数化, 其余取默认。
 struct Smoke {
@@ -57,7 +57,7 @@ impl Render for Smoke {
     }
 }
 
-use gpui_kit::Window;
+use gpui::gpui_kit::Window;
 
 impl Focusable for Smoke {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -101,9 +101,9 @@ impl Render for Root {
 fn boot_dock(
     cx: &mut TestAppContext,
 ) -> (AnyWindowHandle, Entity<DockArea>, Entity<Root>) {
-    cx.update(gpui_kit::init);
+    cx.update(gpui::gpui_kit::init);
     cx.update(|cx| {
-        let (handle, root) = gpui_kit::open_window(
+        let (handle, root) = gpui::gpui_kit::open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds {
                     origin: Point::default(),
@@ -161,7 +161,7 @@ fn texts(handle: AnyWindowHandle, cx: &mut TestAppContext) -> Vec<String> {
     handle
         .update(cx, |_, window, cx| {
             window.render_frame(cx);
-            gpui_kit::base::test_support::texts(window)
+            gpui::gpui_kit::base::test_support::texts(window)
                 .iter()
                 .map(|t| t.text().to_string())
                 .collect()
@@ -170,7 +170,7 @@ fn texts(handle: AnyWindowHandle, cx: &mut TestAppContext) -> Vec<String> {
 }
 
 /// ① 尾插 + 新签默认 activate (`InsertTarget::Tabs{ix: None}` 语义)。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn tail_insert_appends_and_activates(cx: &mut TestAppContext) {
     let (handle, area, _r) = boot_dock(cx);
     let a = cx.new(|cx| Smoke::new("a", "Alpha", true, true, cx));
@@ -183,7 +183,7 @@ fn tail_insert_appends_and_activates(cx: &mut TestAppContext) {
 }
 
 /// ② 单签 `title_bar()==false` 不画标题栏; 第二签出现才画 tab 条。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn single_no_bar_second_draws_tabs(cx: &mut TestAppContext) {
     let (handle, area, _r) = boot_dock(cx);
     let a = cx.new(|cx| Smoke::new("a", "AlphaNoBar", false, true, cx));
@@ -208,7 +208,7 @@ fn single_no_bar_second_draws_tabs(cx: &mut TestAppContext) {
 }
 
 /// ③ 关签回边: `remove_panel` 发 `LayoutChanged` 且成员序保持。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn close_emits_layout_changed_and_keeps_order(cx: &mut TestAppContext) {
     let (handle, area, _r) = boot_dock(cx);
     let a = cx.new(|cx| Smoke::new("a", "A", true, true, cx));
@@ -256,7 +256,7 @@ fn close_emits_layout_changed_and_keeps_order(cx: &mut TestAppContext) {
 }
 
 /// ④ move_panel 换序后, 后续尾插不改已搬位次 (次序归树, D8)。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn moved_order_survives_subsequent_append(cx: &mut TestAppContext) {
     let (handle, area, _r) = boot_dock(cx);
     let a = cx.new(|cx| Smoke::new("a", "A", true, true, cx));
