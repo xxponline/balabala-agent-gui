@@ -50,6 +50,11 @@
   `PanelDecl` / `PanelBuildCtx` / `BuiltPanel` 类型定义；**本 change 不切换
   注册**（`TabRegistry::builtin()` 静态表与 `App*Host` 原样运行，切换留
   阶段 C）。
+- **第三方 facade 折叠**（T1 spike 通过后的实施细化，§1.2）：`core` 折叠并
+  `pub use` re-export `tokio`/`kameo`/`log`/`serde`/`serde_json`，`core-ui`
+  折叠并 re-export `gpui-kit`（与 `app_core`）；宿主与各子系统 crate 只依赖
+  `core`（带 view 的加 `core-ui`），迁移时把第三方 `use` 走 re-export 并从
+  `Cargo.toml` 去掉直接依赖。契约签名仍不出现 kameo/oneshot/tokio 类型。
 - 三个基建 crate `shared-vocab` / `op-schema` / `service-config` 退役，宿主
   与各子系统改依赖 `core`（view 侧加 `core-ui`）。
 - 行为保持：不改 wake 节拍、版本门快照、on_crash 只上报不拉起、overlay、
@@ -82,5 +87,6 @@
   `Cargo.toml`（根与各 crate 依赖改指 `core`；`core` 依赖
   `serde/serde_json/tokio`（仅 `Handle`）不可引 gpui-kit/kameo/logging）。
 - 测试：现有行为测试全绿；契约相关测试随数据迁入 core（core 内 `cargo test`）。
-- 依赖门禁（新增验收）：`cargo tree -p core` 不含 gpui-kit/kameo/logging；
-  任何 `contract` 签名不出现 kameo/oneshot 类型。
+- 依赖门禁（新增验收）：`core/src/contract/**` 签名不出现 kameo/oneshot/tokio
+  类型；`core` 折叠 facade 依赖且不引 gpui-kit/logging/pi-shell-rs；除
+  core/core-ui 外任何 crate 不直接依赖 gpui-kit/kameo/tokio/log/serde/serde_json。

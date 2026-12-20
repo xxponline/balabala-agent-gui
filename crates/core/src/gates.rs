@@ -1,11 +1,10 @@
-//! 依赖/契约门禁测试（阶段 A task 1.2）。
+//! 依赖/契约门禁测试（阶段 A task 1.2 + T1 facade 定案 task 3.4）。
 //!
 //! - `core/src/contract/**` 不得出现三方/通道类型（`kameo` / `oneshot` /
-//!   `tokio::`）—— 端口签名只用 std Future 与 serde 数据；
-//! - `core` 的 `Cargo.toml` 不得依赖 `gpui-kit` / `kameo` / `logging` /
-//!   `pi-shell-rs`（tokio 仅作 `runtime::Handle` 类型使用）。
-//!
-//! （`cargo tree -p core` / `-p core-ui` 的命令行门禁见验收清单。）
+//!   `tokio::`）—— 端口签名只用 std Future 与 serde 数据（kameo 依赖存在于
+//!   core 仅作 facade 折叠，不暴露在契约面）；
+//! - `core` 的 `Cargo.toml`：必须折叠 facade 依赖（serde/serde_json/tokio/
+//!   kameo/log），不得依赖 `gpui-kit` / `logging` / `pi-shell-rs`。
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -31,7 +30,6 @@ fn contract_face_has_no_framework_or_channel_types() {
     for f in &files {
         let text = fs::read_to_string(f).expect("read");
         for (i, line) in text.lines().enumerate() {
-            // 去掉行注释后再判（注释可提及历史形态）。
             let code = line.split("//").next().unwrap_or("");
             for needle in ["kameo", "oneshot", "tokio::"] {
                 if code.contains(needle) {
@@ -47,14 +45,31 @@ fn contract_face_has_no_framework_or_channel_types() {
 }
 
 #[test]
-fn core_dependencies_stay_neutral() {
+fn core_is_the_third_party_facade() {
     let manifest =
         fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml")).expect("read");
-    for banned in ["gpui-kit", "kameo", "logging", "pi-shell-rs"] {
-        let dep_line = format!("{banned} ");
+    // facade 折叠必须依赖的第三方（T1 §1.2）。
+    for required in ["serde ", "serde_json ", "tokio ", "kameo ", "log "] {
         assert!(
-            !manifest.lines().any(|l| l.contains(&format!("{dep_line}=")) || l.starts_with(&dep_line)),
+            manifest.lines().any(|l| l.starts_with(required) || l.contains(&format!("{required}="))),
+            "core 必须折叠 facade 依赖 {required}"
+        );
+    }
+    // 禁止进 core 的依赖。
+    for banned in ["gpui-kit ", "logging ", "pi-shell-rs "] {
+        assert!(
+            !manifest.lines().any(|l| l.starts_with(banned) || l.contains(&format!("{banned}="))),
             "core 不得依赖 {banned}"
         );
     }
+}
+
+#[test]
+fn facade_reexports_are_reachable() {
+    let _ = crate::log::Level::Info;
+    let _ = std::mem::size_of::<crate::kameo::error::Infallible>();
+    let _: crate::serde_json::Value = crate::serde_json::json!({});
+    let _ = crate::tokio::runtime::Handle::try_current;
+    fn assert_serialize<T: crate::serde::Serialize>() {}
+    assert_serialize::<u8>();
 }

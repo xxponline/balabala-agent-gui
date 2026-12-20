@@ -117,12 +117,12 @@ core/                      ← 无 gpui（纯服务 crate 只依赖这个）
       mod.rs     ← Skeleton: declare / validate / wire / seal / resolve
       key.rs     ← PortKey<T> / PortDescriptor / Erased<T>
       init.rs    ← Subsystem / InitCtx / InitError
-  Cargo.toml     ← serde / serde_json / tokio（仅 Handle 类型，见 §1.2）
+  Cargo.toml     ← serde / serde_json / tokio / kameo / log（facade 折叠 + re-export，见 §1.2）
 
 core-ui/                   ← gpui 面（只有带 view 的 crate 与宿主依赖）
   src/
     panel.rs     ← PanelFactory / PanelDecl / PanelBuildCtx / BuiltPanel
-  Cargo.toml     ← core + gpui-kit
+  Cargo.toml     ← core + gpui-kit（facade 折叠 + re-export，见 §1.2）
 ```
 
 ### 1.1 归属表（代码里的现有类型 → 去向）
@@ -145,19 +145,30 @@ core-ui/                   ← gpui 面（只有带 view 的 crate 与宿主依�
 | `src/vm/tabs.rs` | `TabsVM`（账本实现） | **留宿主**（gpui Entity）；端口 trait `core::contract::tabs::TabsPort` |
 | `crates/logging` | 日志漏斗 | **不进 core**（`main` 第一行 init；flexi_logger 不该拖进全图重编译面） |
 
-### 1.2 依赖裁决
+### 1.2 依赖裁决（含 T1 facade 折叠，2026-12-20 spike 定案）
 
-- **tokio 进 `core`**（已确认；仅 `tokio::runtime::Handle` 类型，
-  `InitCtx::runtime()` 返回它）。理由：全部子系统已统一依赖 tokio（同一
-  features，TypeId 纪律在每份 Cargo.toml 里都写着），它不再是「某个实现
-  细节」；共享 runtime 的句柄必须有个能被 `core` 命名的类型。`kameo` 不进
-  core（端口 trait 里不出现 kameo 类型；适配器退到子系统内部）。
+- **`core` / `core-ui` 是第三方依赖的唯一入口（facade dylib）**：T1 spike
+  通过后（§7.4/§7.5，报告 `Docs/t1-dylib-spike-report.md`），进程内只允许
+  一份 `core`（无 gpui）与一份 `core-ui`（含 gpui-kit）动态库：
+  - `core` 静态折叠 `tokio` / `kameo` / `log` / `serde` / `serde_json` 并
+    `pub use` re-export（代码用 `app_core::{tokio, kameo, log, serde,
+    serde_json}`）；
+  - `core-ui` 静态折叠 `gpui-kit`（及其 gpui 栈）并 `pub use` re-export，
+    同时 `pub use app_core`（代码用 `core_ui::gpui_kit::…`）；
+  - **宿主与各子系统 crate 只依赖 `core`（带 view 的加 `core-ui`）**，不得
+    直接依赖上述第三方 crate —— 直接依赖会把它们静态编入插件 dylib 的第二份
+    副本 → TypeId / 全局单例 / `log` logger 分裂（spike §S1–S4 实测）。
+  - `app_core` 是 `core` 的依赖键别名（`package = "core"`）：extern 名取
+    `core` 会遮蔽 sysroot `core` 破坏 proc-macro 展开（change A D1）。
+- **契约签名仍不出现三方类型**：`core::contract` 端口签名不出现
+  `pi_shell_rs` / `gpui_kit` / `kameo` 类型（`core-ui` 的 gpui 签名除外）；
+  端口 trait 里不出现 kameo 类型（kameo 只在子系统内部适配器使用，经
+  `app_core::kameo` 引用）。`core` 依赖 kameo 是 **facade 折叠**需要，不是
+  契约面暴露。宿主适配器在宿主侧做三方类型 ↔ core 词汇的映射。
+- **`logging` crate（flexi_logger 漏斗）不进 core**：仍在 `main` 第一行
+  init；只有 `log` facade 折叠进 `core` 并 re-export。
 - **gpui-kit 只在 `core-ui`**：保住 `file-subsystem` 的「零 GUI 依赖」
   （其 Cargo.toml 注释明写）；核心契约不因 UI 变体重编。
-- **logging 不进 core**（同上 v1）。
-- **`core` 不出现三方类型**：端口签名里不允许出现 `pi_shell_rs` / `gpui_kit`
-  / `kameo` 类型（`core-ui` 的 gpui 签名除外，那是它的存在理由）。宿主适配器
-  在宿主侧做三方类型 ↔ core 词汇的映射。
 - **契约同包的重编译代价**：10 个域契约住一个 `core` 后，改任一契约 = 所有
   子系统重编（现状改 `dialog` 契约只重编 `agent`/`missive`/`detail` 等依赖
   方）。这是「子系统只依赖 core」的固有代价；若日后成为瓶颈，可把
@@ -679,8 +690,8 @@ application/init 初始化。生产需 pin toolchain 并整批重建/回归。
 ### 7.5 承诺强度
 
 - **T1 前置已达成（2026-12-20 spike 通过，go）**：现在承诺 T0 与 T1 方案 1
-  （按 §7.4 的聚合 facade dylib 形态，含视图 dll 化）；结论已回写本节，可
-  开 T1 实施 change。工具链/依赖升级必须整批重建 host + plugin + 共享
+  （按 §7.4 的聚合 facade dylib 形态，含视图 dll 化）；结论已回写本节，
+  T1 实施 change = `openspec/changes/t1-dylib-packaging`（依赖 A/B/C 合入后执行）。工具链/依赖升级必须整批重建 host + plugin + 共享
   dylib（见 §7.4 spike 结论与报告 S8）。
 - T2 的端口形态前提已在 §2 落地（命名 trait 端口 + serde owned + 无通道
   数据）——**但「子系统代码零改」不成立**：T2 要求服务/视图拆分（视图不能

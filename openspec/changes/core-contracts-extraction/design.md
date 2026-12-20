@@ -43,8 +43,10 @@
 
 - `crates/core` 模块：`vocab` / `schema` / `config` / `contract`（每域一个
   文件 + `tabs.rs` / `host_ui.rs` / `answers.rs` / `settings.rs` 宿主端口）。
-  `Cargo.toml` 依赖仅 `serde`（derive）、`serde_json`、`tokio`（仅
-  `runtime::Handle` 类型，Q 已确认）。**禁** gpui-kit / kameo / logging。
+  `Cargo.toml` 折叠 facade 依赖：`serde`、`serde_json`、`tokio`、`kameo`、
+  `log` 并全部 `pub use` re-export（T1 spike 定案，见 D8）；**禁** gpui-kit /
+  `logging`（crate）/ pi-shell-rs。**注**：端口签名仍不出现 kameo/oneshot/
+  tokio 类型（契约门禁保留），kameo 依赖仅作 facade 折叠。
 - **crate 标识裁决（实现期发现，已落）**：包名/目录仍为 `core`
   （`crates/core`），但**依赖键与代码路径统一用 `app_core`**
   （`app_core = { package = "core", path = "../core" }`）。原因：依赖方
@@ -54,7 +56,8 @@
   （`package = "core"`）后两块都可用。设计文档里的 `core::…` 为概念名，
   代码写作 `app_core::…`。
 - `crates/core-ui` 模块：`panel`（`PanelFactory` / `PanelDecl` /
-  `PanelBuildCtx` / `BuiltPanel`）；依赖 `core` + `gpui-kit`。
+  `PanelBuildCtx` / `BuiltPanel`）；依赖 `core` + `gpui-kit`，并
+  `pub use gpui_kit; pub use app_core;`（gpui 面 facade）。
 - `core::vocab` 额外收拢：`PanelKind`、`PanelKey`（原 `TabKey`）、`Slot`
   （原 `tabs.rs`）、`OpenObject`（原 `src/view/center/mod.rs`）、`AssetKind`
   （原 `asset-subsystem::contract`）——全部 serde owned，以便 `Effect::OpenTab
@@ -119,6 +122,25 @@
    构造参数类型路径）；`WorkspaceDomain` 等句柄实现或转发 core trait；
 5. `core-ui` 落面板类型定义（无人引用亦可，阶段 C 接）；
 6. 测试归位（contract 测试迁 core，行为测试零语义改写）与全量回归。
+
+### D8 T1 facade 折叠（2026-12-20 spike 通过后追加）
+
+- 背景：`Docs/t1-dylib-spike-report.md` §S1 实测——逐个把第三方依赖做
+  `.dylib` 不可复现（`no_std`/host-target 双份 rlib/同名 install_name 冲突）；
+  可行形态是**聚合 facade dylib**：只让 `core`（无 gpui）与 `core-ui`（含
+  gpui-kit）声明 `crate-type = ["dylib", "rlib"]`，第三方静态折叠进这两份
+  dylib 并经 `pub use` re-export；宿主与插件只链接 core/core-ui。
+- 本 change 落地的部分：
+  1. `core` 依赖/ re-export `tokio`、`kameo`、`log`、`serde`、`serde_json`；
+     `core-ui` re-export `gpui_kit` 与 `app_core`（任务 3.4）；
+  2. 各家 crate 在 4.x/5.x 迁移时把第三方 `use` 改走 `app_core::…` /
+     `core_ui::gpui_kit::…`，并去掉 `Cargo.toml` 里的直接第三方依赖；
+     6.1 加门禁断言。
+- 不做的部分（留给 T1 实施 change `t1-dylib-packaging`，依赖 A/B/C 合入）：
+  `crate-type` 切 dylib/cdylib、`-C prefer-dynamic`/rpath/`--target`、插件
+  `extern "C"` 注册入口、bundle/libstd 打包/codesign、工具链 pin 与整批重建。
+- 备选：不改 A、等 T1 阶段统一 facade 化（Q 已否：全仓 `use` 路径会返工
+  一遍）。
 
 ## Risks / Trade-offs
 
