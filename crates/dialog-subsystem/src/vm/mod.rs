@@ -32,10 +32,10 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
 
-use kameo::actor::{Actor, ActorRef, PreparedActor};
-use kameo::error::{Infallible, SendError};
-use kameo::mailbox;
-use kameo::message::{Context, Message};
+use app_core::kameo::actor::{Actor, ActorRef, PreparedActor};
+use app_core::kameo::error::{Infallible, SendError};
+use app_core::kameo::mailbox;
+use app_core::kameo::message::{Context, Message};
 
 use crate::contract::{
     Answer, Cancel, DialogId, DialogSpec, Effect, Feedback, ReplyPort, Show,
@@ -104,10 +104,10 @@ impl DialogVM {
         let me = self.me.clone();
         let id = entry.id;
         let timeout = entry.timeout;
-        tokio::spawn(async move {
-            tokio::time::sleep(timeout).await;
+        app_core::tokio::spawn(async move {
+            app_core::tokio::time::sleep(timeout).await;
             // `try_send` + 有界重投，**不走 `send()`**：有界信箱上的
-            // 自投会触发 kameo 的自死锁告警（误报 —— 本任务不是 actor
+            // 自投会触发 app_core::kameo 的自死锁告警（误报 —— 本任务不是 actor
             // 执行流），且 Risks [1] 禁止在 1-worker 运行时里同步等待。
             // 信箱瞬时满 → 短暂重投；actor 已停 → 静默终止（不重试）。
             let mut retries = 0u32;
@@ -116,7 +116,7 @@ impl DialogVM {
                     Ok(()) => break,
                     Err(SendError::MailboxFull(_)) if retries < 400 => {
                         retries += 1;
-                        tokio::time::sleep(Duration::from_millis(5)).await;
+                        app_core::tokio::time::sleep(Duration::from_millis(5)).await;
                     }
                     Err(_) => break, // actor 已停: 自投随寿命终止
                 }
@@ -159,10 +159,13 @@ impl DialogVM {
         if let Some(answer) = answer {
             // 回执口 = 发起方铸的"包一个 tell"; 投递失败在口内即弃 + 日志,
             // 这里**不等不重试** —— 队列照常推进 (spec: 不阻塞队列)。
-            (entry.reply)(Feedback {
-                id: entry.id,
-                answer,
-            });
+            app_core::contract::dialog::DialogReplySink::on_feedback(
+                &*entry.reply,
+                Feedback {
+                    id: entry.id,
+                    answer,
+                },
+            );
         }
         self.open_next();
     }
@@ -250,7 +253,7 @@ impl DialogDomain {
     /// supervision 链 ⇒ 自动 restart 结构上不存在；不建私有 runtime）。崩溃
     /// 后句柄 `try_send` 即败 → 发起方静默失败 + 留日志（spec「DialogVM
     /// 不可达」）。
-    pub fn spawn(handle: &tokio::runtime::Handle) -> Self {
+    pub fn spawn(handle: &app_core::tokio::runtime::Handle) -> Self {
         let shared = Arc::new(Shared::default());
         let pair = mailbox::bounded::<DialogVM>(VM_MAILBOX_BOUND);
         let prepared = PreparedActor::new(pair);
@@ -297,6 +300,42 @@ impl DialogDomain {
     /// 关闭且**无回执**（通知框 dismiss / 宿主撤旧）。返回 `false` 同上。
     pub fn cancel(&self, id: DialogId) -> bool {
         self.vm.tell(Cancel(id)).try_send().is_ok()
+    }
+}
+
+impl app_core::contract::dialog::DialogVm for DialogDomain {
+    fn show(
+        &self,
+        id: DialogId,
+        spec: DialogSpec,
+        timeout: std::time::Duration,
+        reply: std::sync::Arc<dyn app_core::contract::dialog::DialogReplySink>,
+    ) -> bool {
+        let show = Show {
+            id,
+            spec,
+            timeout,
+            reply,
+        };
+        match self.vm.tell(show).try_send() {
+            Ok(()) => true,
+            Err(err) => {
+                app_core::log::warn!("dialog: DialogVM 不可达, 发起失败 (静默): {err}");
+                false
+            }
+        }
+    }
+
+    fn cancel(&self, id: DialogId) -> bool {
+        DialogDomain::cancel(self, id)
+    }
+
+    fn answer(&self, id: DialogId, answer: Answer) -> bool {
+        DialogDomain::answer(self, id, answer)
+    }
+
+    fn take_effects(&self) -> Vec<Effect> {
+        DialogDomain::take_effects(self)
     }
 }
 

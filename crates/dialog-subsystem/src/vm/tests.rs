@@ -16,7 +16,7 @@ use crate::testkit::{
 // ---------------- 样板 ----------------
 
 async fn boot() -> DialogDomain {
-    let handle = tokio::runtime::Handle::current();
+    let handle = app_core::tokio::runtime::Handle::current();
     DialogDomain::spawn(&handle)
 }
 
@@ -36,7 +36,7 @@ fn show(dom: &DialogDomain, spec: DialogSpec, timeout: Duration, reply: ReplyPor
 }
 
 async fn settle(d: Duration) {
-    tokio::time::sleep(d).await;
+    app_core::tokio::time::sleep(d).await;
 }
 
 /// 轮询取件直到效果序列满足谓词（取走的全部保留 —— 跨拍累积断言）。
@@ -49,7 +49,7 @@ async fn wait_effects<F: Fn(&[Effect]) -> bool>(dom: &DialogDomain, pred: F) -> 
             return got;
         }
         assert!(Instant::now() < deadline, "效果未达预期: {got:?}");
-        tokio::time::sleep(Duration::from_millis(3)).await;
+        app_core::tokio::time::sleep(Duration::from_millis(3)).await;
     }
 }
 
@@ -62,7 +62,7 @@ async fn wait_receipts(got: &Receipts, n: usize) -> Vec<Feedback> {
             return r;
         }
         assert!(Instant::now() < deadline, "回执未达 {n} 条: {r:?}");
-        tokio::time::sleep(Duration::from_millis(3)).await;
+        app_core::tokio::time::sleep(Duration::from_millis(3)).await;
     }
 }
 
@@ -93,7 +93,7 @@ fn has_close(effs: &[Effect], id: DialogId) -> bool {
 
 /// task 2.2 / spec「第二个弹框排队」：队首产生结果前不开下一个；
 /// 队首回执恰一条，随后才轮到第二个。
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
 async fn second_dialog_queues_until_head_resolves() {
     let dom = boot().await;
     let got = receipts();
@@ -124,7 +124,7 @@ async fn second_dialog_queues_until_head_resolves() {
 
 /// task 2.2 / spec「排队期间不计时」：排队中的框**不起超时钟** ——
 /// 直投超时消息不产生回执；开框后自己的钟才开始走并兜底。
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
 async fn queued_dialog_clock_starts_only_on_open() {
     let dom = boot().await;
     let got = receipts();
@@ -168,7 +168,7 @@ async fn queued_dialog_clock_starts_only_on_open() {
 
 /// task 2.3 / spec「超时与人工竞争」：两种到达序各一次 —— 仅先到者产生
 /// 回执与关框，后到者查表落空零动作。
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
 async fn timeout_and_human_race_yields_single_winner() {
     for order in 0..2 {
         let dom = boot().await;
@@ -211,7 +211,7 @@ async fn timeout_and_human_race_yields_single_winner() {
 
 /// task 2.4 / spec「同键覆盖撤旧」（VM 侧）：排队中的撤销 = 静默移除
 /// （无效果）；开框中的撤销 = 关框出队；**撤旧无回执**。
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
 async fn cancel_revokes_queued_and_open_without_receipt() {
     let dom = boot().await;
     let got = receipts();
@@ -249,7 +249,7 @@ async fn cancel_revokes_queued_and_open_without_receipt() {
 /// task 2.4 / spec「关闭通知即出队」：通知框无回执（`default_answer`
 /// 恒 `None`），dismiss 即出队并呈现下一个；超时给长值保证观察窗内
 /// 不被超时钟抢先（超时臂另测）。
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
 async fn notice_dismiss_dequeues_without_receipt_or_clock() {
     let dom = boot().await;
     let got = receipts();
@@ -298,7 +298,7 @@ async fn notice_dismiss_dequeues_without_receipt_or_clock() {
 
 /// change `retire-notice-merge-dialog` / spec「通知超时自动关闭」：
 /// 通知框呈现后超时 → 关框出队、**不铸回执**，队列中下一个立即呈现。
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
 async fn notice_timeout_closes_and_dequeues_without_receipt() {
     let dom = boot().await;
     let got = receipts();
@@ -320,7 +320,7 @@ async fn notice_timeout_closes_and_dequeues_without_receipt() {
 
 /// change `retire-notice-merge-dialog` / spec「通知排队期间不计时」：
 /// 通知框在队列中等待时不起超时钟 —— 呈现前不会被自动关掉。
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
 async fn queued_notice_clock_starts_only_on_open() {
     let dom = boot().await;
     let got = receipts();
@@ -358,7 +358,7 @@ async fn queued_notice_clock_starts_only_on_open() {
 
 /// task 2.4 / spec「回执投递失败不阻塞队列」：发起方已停止 → 回执丢弃，
 /// 队列照常推进（下一个弹框照常开框）。
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
 async fn receipt_delivery_failure_does_not_block_queue() {
     let dom = boot().await;
     let (probe, got) = spawn_probe();
@@ -396,9 +396,9 @@ async fn receipt_delivery_failure_does_not_block_queue() {
 /// 起法验收：句柄可用（消息往返）、正常停后**无回执投递** fail-fast
 /// （`answer/cancel` 返回 `false`）—— 纯内存域无 crash 上报面，崩溃与正常
 /// 停在发起方看来同为"不可达"（client 侧静默失败 + 留日志）。
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
 async fn spawn_starts_usable_and_stopped_vm_fails_fast() {
-    let handle = tokio::runtime::Handle::current();
+    let handle = app_core::tokio::runtime::Handle::current();
     let dom = DialogDomain::spawn(&handle);
     let id = show(&dom, confirm("X"), Duration::from_secs(60), recording_port(&receipts()));
     wait_effects(&dom, |e| has_open(e, id)).await; // 句柄可用: 消息往返
@@ -413,7 +413,7 @@ async fn spawn_starts_usable_and_stopped_vm_fails_fast() {
 
 /// 单选 dialog 取消与超时默认反馈（change `iterate-handoff-forward-dialog`
 /// 2.3）：超时无人操作与人工取消都回 `{Cancel, 无标识}`，两者不可区分。
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
 async fn select_timeout_and_cancel_share_default_receipt() {
     let dom = boot().await;
     let select_spec = || DialogSpec::Select {

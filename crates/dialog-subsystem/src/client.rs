@@ -17,8 +17,8 @@ use std::hash::Hash;
 use std::sync::Arc;
 use std::time::Duration;
 
-use kameo::actor::ActorRef;
-use kameo::message::Message;
+use app_core::kameo::actor::ActorRef;
+use app_core::kameo::message::Message;
 
 use crate::contract::{Answer, Cancel, DialogId, DialogSpec, Feedback, ReplyPort, Show};
 use crate::vm::DialogVM;
@@ -47,11 +47,22 @@ where
         A: Message<M>,
         M: Send + 'static,
     {
-        let reply: ReplyPort = Arc::new(move |fb: Feedback| {
-            if let Err(err) = me.tell(wrap(fb)).try_send() {
-                log::warn!("dialog: 回执投递失败 (发起方不可达), 丢弃: {err}");
+        struct CallerSink<A: app_core::kameo::Actor, M> {
+            me: ActorRef<A>,
+            wrap: fn(Feedback) -> M,
+        }
+        impl<A, M> crate::contract::DialogReplySink for CallerSink<A, M>
+        where
+            A: app_core::kameo::Actor + Message<M>,
+            M: Send + 'static,
+        {
+            fn on_feedback(&self, fb: Feedback) {
+                if let Err(err) = self.me.tell((self.wrap)(fb)).try_send() {
+                    app_core::log::warn!("dialog: 回执投递失败 (发起方不可达), 丢弃: {err}");
+                }
             }
-        });
+        }
+        let reply: ReplyPort = Arc::new(CallerSink { me, wrap });
         Self {
             vm,
             reply,
@@ -78,14 +89,14 @@ where
         };
         // 先送达再记账: 不可达 ⇒ 整笔静默失败, 不留残簿记 (spec)。
         if self.vm.tell(show).try_send().is_err() {
-            log::warn!("dialog: DialogVM 不可达, 发起失败 (静默)");
+            app_core::log::warn!("dialog: DialogVM 不可达, 发起失败 (静默)");
             return None;
         }
         if let Some(old) = self.pending.insert(key, id) {
             // 同键覆盖撤旧: 旧框撤销; 其迟到回执由 `received` 对账丢弃
             // (spec: 已被撤销弹框的迟到回执 SHALL 被对账丢弃)。
             if self.vm.tell(Cancel(old)).try_send().is_err() {
-                log::warn!("dialog: 同键撤旧投递失败: {old}");
+                app_core::log::warn!("dialog: 同键撤旧投递失败: {old}");
             }
         }
         Some(id)
@@ -111,7 +122,7 @@ where
             return false;
         };
         if self.vm.tell(Cancel(id)).try_send().is_err() {
-            log::warn!("dialog: 撤销投递失败: {id}");
+            app_core::log::warn!("dialog: 撤销投递失败: {id}");
             return false;
         }
         true

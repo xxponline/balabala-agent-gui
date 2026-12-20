@@ -6,12 +6,12 @@
 
 use std::sync::{Arc, Mutex};
 
-use kameo::actor::{Actor, ActorRef, PreparedActor};
-use kameo::error::Infallible;
-use kameo::mailbox;
-use kameo::message::{Context, Message};
+use app_core::kameo::actor::{Actor, ActorRef, PreparedActor};
+use app_core::kameo::error::Infallible;
+use app_core::kameo::mailbox;
+use app_core::kameo::message::{Context, Message};
 
-use crate::contract::{Feedback, ReplyPort};
+use crate::contract::{Feedback, FnReplySink, ReplyPort};
 
 /// 回执记录器（同步断言面）。
 pub(crate) type Receipts = Arc<Mutex<Vec<Feedback>>>;
@@ -29,7 +29,9 @@ pub(crate) fn recorded(got: &Receipts) -> Vec<Feedback> {
 /// 铸一个"只记账"的回执口（直接构造 `Show` 的测试用；不经过 actor）。
 pub(crate) fn recording_port(got: &Receipts) -> ReplyPort {
     let got = got.clone();
-    Arc::new(move |fb: Feedback| got.lock().expect("receipts poisoned").push(fb))
+    Arc::new(FnReplySink(move |fb: Feedback| {
+        got.lock().expect("receipts poisoned").push(fb)
+    }))
 }
 
 /// 发起方探针 actor（[`crate::DialogClient`] 的 `me` —— 回执口包的就是
@@ -60,7 +62,7 @@ impl Message<ProbeMsg> for Probe {
     }
 }
 
-/// 起探针（须在 tokio 上下文内；裸 prepare + 裸 spawn，与直起面同纪律）。
+/// 起探针（须在 app_core::tokio 上下文内；裸 prepare + 裸 spawn，与直起面同纪律）。
 pub(crate) fn spawn_probe() -> (ActorRef<Probe>, Receipts) {
     let got = receipts();
     let pair = mailbox::bounded::<Probe>(16);

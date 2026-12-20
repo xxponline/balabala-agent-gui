@@ -11,6 +11,7 @@ pub mod panel;
 // 第三方 facade re-export。
 pub use app_core;
 pub use gpui_kit;
+pub use gpui_kit::*;
 
 #[cfg(test)]
 mod tests {

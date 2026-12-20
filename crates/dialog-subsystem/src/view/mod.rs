@@ -18,10 +18,10 @@
 //! 呈现走 `deferred(anchored(...))`（gpui-base `Dialog` 同款）—— 盖在
 //! 整窗之上、不参与父级 flex 布局。
 
-use gpui_kit::base::{TestSupportExt, TestTextExt};
-use gpui_kit::component::ActiveTheme;
-use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::{
+use gpui::gpui_kit::base::{TestSupportExt, TestTextExt};
+use gpui::gpui_kit::component::ActiveTheme;
+use gpui::gpui_kit::component::input::{Input, InputState};
+use gpui::gpui_kit::{
     AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
     StatefulInteractiveElement, Styled, Window, anchored, deferred, div, point, px,
 };
@@ -186,7 +186,7 @@ impl DialogView {
     }
 
     /// 读当前输入文本（测试缝）。
-    pub fn input_value(&self, cx: &gpui_kit::App) -> Option<String> {
+    pub fn input_value(&self, cx: &gpui::gpui_kit::App) -> Option<String> {
         self.input
             .as_ref()
             .map(|i| i.read(cx).value().to_string())
@@ -438,7 +438,7 @@ impl Render for DialogView {
                         .justify_center()
                         .occlude()
                         // 模态背景: 挡住下层交互 (presses stay off the backdrop)
-                        .bg(gpui_kit::rgba(0x000000).opacity(0.45))
+                        .bg(gpui::gpui_kit::rgba(0x000000).opacity(0.45))
                         .child(card),
                 ),
         )

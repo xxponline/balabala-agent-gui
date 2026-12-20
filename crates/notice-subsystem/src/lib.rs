@@ -44,8 +44,8 @@ pub mod view;
 
 pub use client::NoticeClient;
 pub use contract::{
-    Effect, ERROR_TIMEOUT, INFO_TIMEOUT, NoticeFeedback, NoticeFeedbackKind, NoticeId,
-    NoticeLevel, NoticePort, NoticeSpec, Show,
+    Effect, ERROR_TIMEOUT, FnNoticeSink, INFO_TIMEOUT, NoticeFeedback, NoticeFeedbackKind,
+    NoticeId, NoticeLevel, NoticePort, NoticeReplySink, NoticeSpec, NoticeVm, Show,
 };
 pub use view::NoticeView;
 pub use vm::{NoticeDomain, NoticeVM, VM_MAILBOX_BOUND};

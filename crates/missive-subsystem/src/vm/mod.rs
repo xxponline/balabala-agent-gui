@@ -339,7 +339,7 @@ impl MissiveVM {
         let show = notice_subsystem::Show {
             id: NoticeId::next(),
             spec: NoticeSpec::new(level, text),
-            reply: Arc::new(|_| {}),
+            reply: Arc::new(notice_subsystem::FnNoticeSink(|_| {})),
         };
         if notice.vm().tell(show).try_send().is_err() {
             log::warn!("notice: 转发提示条投递失败 (NoticeVM 不可达), 丢弃");

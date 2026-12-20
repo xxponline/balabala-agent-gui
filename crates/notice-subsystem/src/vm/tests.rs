@@ -2,7 +2,7 @@
 //! 容量与排队、上屏才起算的超时钟、超时/点击同一出队口、反馈恰一次、
 //! 起法（无服务注册表登记、崩溃后句柄 fail-fast）。
 //!
-//! **虚拟时钟驱动**（`start_paused`）：`tokio::time` 暂停后由运行时空闲时
+//! **虚拟时钟驱动**（`start_paused`）：`app_core::tokio::time` 暂停后由运行时空闲时
 //! 自动推进 —— 「上屏 5s/10s」的语义用按条覆盖的短时限等价缩放，顺序断言
 //! 确定性成立。全程零原生窗口：观察面 = 共享效果队列 + 反馈记录器。
 
@@ -14,7 +14,7 @@ use crate::testkit::{Feedbacks, feedbacks, recorded, recording_port};
 // ---------------- 样板 ----------------
 
 async fn boot() -> NoticeDomain {
-    let handle = tokio::runtime::Handle::current();
+    let handle = app_core::tokio::runtime::Handle::current();
     NoticeDomain::spawn(&handle)
 }
 
@@ -33,7 +33,7 @@ fn show(dom: &NoticeDomain, spec: NoticeSpec, reply: NoticePort) -> NoticeId {
 }
 
 async fn settle(d: Duration) {
-    tokio::time::sleep(d).await;
+    app_core::tokio::time::sleep(d).await;
 }
 
 /// 长时限（观察窗内不会被超时钟抢先）。
@@ -51,7 +51,7 @@ async fn wait_effects<F: Fn(&[Effect]) -> bool>(dom: &NoticeDomain, pred: F) -> 
             return got;
         }
         assert!(Instant::now() < deadline, "效果未达预期: {got:?}");
-        tokio::time::sleep(Duration::from_millis(3)).await;
+        app_core::tokio::time::sleep(Duration::from_millis(3)).await;
     }
 }
 
@@ -64,7 +64,7 @@ async fn wait_feedbacks(got: &Feedbacks, n: usize) -> Vec<NoticeFeedback> {
             return r;
         }
         assert!(Instant::now() < deadline, "反馈未达 {n} 条: {r:?}");
-        tokio::time::sleep(Duration::from_millis(3)).await;
+        app_core::tokio::time::sleep(Duration::from_millis(3)).await;
     }
 }
 
@@ -100,7 +100,7 @@ async fn fill_info(dom: &NoticeDomain, reply: &NoticePort, n: usize) -> Vec<Noti
 
 /// spec「error 满位时排队等待」：error 通道同屏 2 条满位后第 3 条不上屏，
 /// 任一屏内 error 消亡出空位后按入队顺序补位。
-#[tokio::test(start_paused = true)]
+#[app_core::tokio::test(crate = "app_core::tokio", start_paused = true)]
 async fn error_full_new_notice_waits_for_slot() {
     let dom = boot().await;
     let got = feedbacks();
@@ -131,7 +131,7 @@ async fn error_full_new_notice_waits_for_slot() {
 
 /// spec「通道互不争位」：info/warning 通道满 4 条不影响 error 通道 ——
 /// error 通知直接占据 error 通道空位上屏。
-#[tokio::test(start_paused = true)]
+#[app_core::tokio::test(crate = "app_core::tokio", start_paused = true)]
 async fn info_warning_full_does_not_block_error_lane() {
     let dom = boot().await;
     let got = feedbacks();
@@ -162,7 +162,7 @@ async fn info_warning_full_does_not_block_error_lane() {
 
 /// spec「满位后队列按入队顺序出队」：同通道已有 2 条排队中的通知，屏上
 /// 出现 1 个空位 → 先入队的上屏，后入队的继续等待。
-#[tokio::test(start_paused = true)]
+#[app_core::tokio::test(crate = "app_core::tokio", start_paused = true)]
 async fn queued_promotes_in_fifo_order() {
     let dom = boot().await;
     let got = feedbacks();
@@ -196,7 +196,7 @@ async fn queued_promotes_in_fifo_order() {
 
 /// spec「排队不计时」：入队时同屏已满、等待远超其时限后才上屏的提示条，
 /// 上屏后才走完自己的时限 —— 不因排队时长被提前关闭。
-#[tokio::test(start_paused = true)]
+#[app_core::tokio::test(crate = "app_core::tokio", start_paused = true)]
 async fn queued_notice_clock_starts_only_on_screen() {
     let dom = boot().await;
     let got = feedbacks();
@@ -232,7 +232,7 @@ async fn queued_notice_clock_starts_only_on_screen() {
 
 /// spec「超时自动消亡并补位」：上屏的短时限 info 通知消亡时，同通道队列
 /// 中的等待者立即上屏补位。
-#[tokio::test(start_paused = true)]
+#[app_core::tokio::test(crate = "app_core::tokio", start_paused = true)]
 async fn timeout_expires_and_promotes_waiter() {
     let dom = boot().await;
     let got = feedbacks();
@@ -264,7 +264,7 @@ async fn timeout_expires_and_promotes_waiter() {
 
 /// spec「点击立即出槽」（VM 臂）：点击屏上通知 → 立即出槽，同通道队首
 /// 等待者立即补位（与超时走同一出队口）。
-#[tokio::test(start_paused = true)]
+#[app_core::tokio::test(crate = "app_core::tokio", start_paused = true)]
 async fn click_discharges_immediately_and_promotes() {
     let dom = boot().await;
     let got = feedbacks();
@@ -292,7 +292,7 @@ async fn click_discharges_immediately_and_promotes() {
 
 /// spec「超时反馈为 Expired」：时限届满自动消亡 → 发起方收到一次 `Expired`，
 /// **且恰此一次**（重复/迟到的超时消息查表落空零动作）。
-#[tokio::test(start_paused = true)]
+#[app_core::tokio::test(crate = "app_core::tokio", start_paused = true)]
 async fn expiry_delivers_expired_feedback_exactly_once() {
     let dom = boot().await;
     let got = feedbacks();
@@ -314,7 +314,7 @@ async fn expiry_delivers_expired_feedback_exactly_once() {
 
 /// spec「点击反馈为 Clicked」：用户点击使其消失 → 发起方收到一次
 /// `Clicked`，**且恰此一次**（重复点击同一条零动作）。
-#[tokio::test(start_paused = true)]
+#[app_core::tokio::test(crate = "app_core::tokio", start_paused = true)]
 async fn click_delivers_clicked_feedback_exactly_once() {
     let dom = boot().await;
     let got = feedbacks();
@@ -343,11 +343,11 @@ async fn click_delivers_clicked_feedback_exactly_once() {
 
 /// spec「忽略反馈不影响呈现」：发起方不处理反馈（反馈口空转）时，通知
 /// 照常呈现、消亡与补位，队列推进不受影响。
-#[tokio::test(start_paused = true)]
+#[app_core::tokio::test(crate = "app_core::tokio", start_paused = true)]
 async fn ignored_feedback_does_not_affect_queue() {
     let dom = boot().await;
     // 发起方完全不接反馈 (空转口)
-    let silent: NoticePort = Arc::new(|_fb: NoticeFeedback| {});
+    let silent: NoticePort = Arc::new(crate::contract::FnNoticeSink(|_fb: NoticeFeedback| {}));
 
     let a = show(&dom, info("短命", Duration::from_millis(40)), silent.clone());
     wait_effects(&dom, |e| has_show(e, a)).await;
@@ -377,7 +377,7 @@ async fn ignored_feedback_does_not_affect_queue() {
 
 /// task 2.3：效果队列取件与 `pending_effects` 计数 —— 入队 → 计数 → 取件
 /// → 取空；`peek_effects` 非破坏。
-#[tokio::test(start_paused = true)]
+#[app_core::tokio::test(crate = "app_core::tokio", start_paused = true)]
 async fn effect_queue_take_and_pending_count() {
     let dom = boot().await;
     let got = feedbacks();
@@ -394,7 +394,7 @@ async fn effect_queue_take_and_pending_count() {
     let deadline = Instant::now() + Duration::from_secs(5);
     while dom.pending_effects() == 0 {
         assert!(Instant::now() < deadline, "Show 效果未入队");
-        tokio::time::sleep(Duration::from_millis(3)).await;
+        app_core::tokio::time::sleep(Duration::from_millis(3)).await;
     }
     assert_eq!(dom.pending_effects(), 1, "入队后计数 1");
     assert_eq!(dom.peek_effects().len(), 1, "窥视非破坏");
@@ -406,7 +406,7 @@ async fn effect_queue_take_and_pending_count() {
 
 /// task 2.3：起法 —— 句柄可用（消息往返），正常停后点击回投 fail-fast
 /// （返回 `false`）；纯内存域无 crash 上报面。
-#[tokio::test(start_paused = true)]
+#[app_core::tokio::test(crate = "app_core::tokio", start_paused = true)]
 async fn spawn_starts_usable_and_stopped_vm_fails_fast() {
     let dom = boot().await;
     let port = recording_port(&feedbacks());

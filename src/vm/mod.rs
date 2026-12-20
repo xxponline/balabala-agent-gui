@@ -385,7 +385,7 @@ pub(crate) fn tell_notice(
     let show = notice_subsystem::Show {
         id: notice_subsystem::NoticeId::next(),
         spec: notice_subsystem::NoticeSpec::new(level, text),
-        reply: Arc::new(|_| {}),
+        reply: Arc::new(notice_subsystem::FnNoticeSink(|_| {})),
     };
     if notice.vm().tell(show).try_send().is_err() {
         log::warn!("notice: 提示条投递失败 (NoticeVM 不可达), 丢弃");
@@ -861,7 +861,7 @@ impl Domains {
                 message: text,
             },
             timeout: dialog_subsystem::NOTICE_TIMEOUT,
-            reply: Arc::new(|_| {}),
+            reply: Arc::new(dialog_subsystem::FnReplySink(|_| {})),
         };
         if self.dialog.vm().tell(show).try_send().is_err() {
             log::warn!("dialog: 通知框投递失败 (DialogVM 不可达), 丢弃");
@@ -1343,7 +1343,7 @@ mod tests {
             .tell(notice_subsystem::Show {
                 id,
                 spec: notice_subsystem::NoticeSpec::new(notice_subsystem::NoticeLevel::Info, "装配冒烟"),
-                reply: Arc::new(|_| {}),
+                reply: Arc::new(notice_subsystem::FnNoticeSink(|_| {})),
             })
             .try_send()
             .expect("Show 受理");

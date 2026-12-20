@@ -11,7 +11,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use dialog_subsystem::{
-    Answer, DialogClient, DialogId, DialogSpec, Feedback, InputDecision, ReplyPort, Show,
+    Answer, DialogClient, DialogId, DialogSpec, Feedback, FnReplySink, InputDecision, ReplyPort,
+    Show,
 };
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{AnyWindowHandle, App, AppContext, Entity, TestAppContext};
@@ -78,7 +79,9 @@ fn show(
     let id = DialogId::next();
     let port: ReplyPort = {
         let got = got.clone();
-        Arc::new(move |fb| got.lock().expect("receipts").push(fb))
+        Arc::new(FnReplySink(move |fb: Feedback| {
+            got.lock().expect("receipts").push(fb)
+        }))
     };
     let vm = cx.update(|c| app.read(c).domains.dialog.vm());
     vm.tell(Show {

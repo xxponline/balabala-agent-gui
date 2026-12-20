@@ -1755,10 +1755,8 @@ dependencies = [
 name = "dialog-subsystem"
 version = "0.1.0"
 dependencies = [
- "gpui-kit",
- "kameo",
- "log",
- "tokio",
+ "core",
+ "core-ui",
 ]
 
 [[package]]
@@ -5882,10 +5880,8 @@ dependencies = [
 name = "notice-subsystem"
 version = "0.1.0"
 dependencies = [
- "gpui-kit",
- "kameo",
- "log",
- "tokio",
+ "core",
+ "core-ui",
 ]
 
 [[package]]

@@ -22,10 +22,10 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
 
-use kameo::actor::{Actor, ActorRef, PreparedActor};
-use kameo::error::{Infallible, SendError};
-use kameo::mailbox;
-use kameo::message::{Context, Message};
+use app_core::kameo::actor::{Actor, ActorRef, PreparedActor};
+use app_core::kameo::error::{Infallible, SendError};
+use app_core::kameo::mailbox;
+use app_core::kameo::message::{Context, Message};
 
 use crate::contract::{
     Effect, NoticeFeedback, NoticeFeedbackKind, NoticeId, NoticeLevel, NoticePort, NoticeSpec,
@@ -153,10 +153,10 @@ impl NoticeVM {
     /// arm 超时钟：`spawn(sleep(timeout) → self.tell(Timeout{id}))`。
     fn arm(&self, id: NoticeId, timeout: Duration) {
         let me = self.me.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(timeout).await;
+        app_core::tokio::spawn(async move {
+            app_core::tokio::time::sleep(timeout).await;
             // `try_send` + 有界重投，**不走 `send()`**：有界信箱上的自投会
-            // 触发 kameo 的自死锁告警（误报 —— 本任务不是 actor 执行流），
+            // 触发 app_core::kameo 的自死锁告警（误报 —— 本任务不是 actor 执行流），
             // 且禁止在 1-worker 运行时里同步等待。信箱瞬时满 → 短暂重投；
             // actor 已停 → 静默终止（不重试）。
             let mut retries = 0u32;
@@ -165,7 +165,7 @@ impl NoticeVM {
                     Ok(()) => break,
                     Err(SendError::MailboxFull(_)) if retries < 400 => {
                         retries += 1;
-                        tokio::time::sleep(Duration::from_millis(5)).await;
+                        app_core::tokio::time::sleep(Duration::from_millis(5)).await;
                     }
                     Err(_) => break, // actor 已停: 自投随寿命终止
                 }
@@ -207,7 +207,10 @@ impl NoticeVM {
         self.shared.push(Effect::Close { id });
         // 反馈口 = 发起方铸的"包一个 tell"; 投递失败在口内即弃 + 日志 ——
         // 这里**不等不重试**（spec: 反馈 SHALL NOT 影响队列推进）。
-        (entry.reply)(NoticeFeedback { id, kind });
+        app_core::contract::notice::NoticeReplySink::on_feedback(
+            &*entry.reply,
+            NoticeFeedback { id, kind },
+        );
         self.promote(lane);
     }
 
@@ -282,7 +285,7 @@ impl NoticeDomain {
     /// supervision 链 ⇒ 自动 restart 结构上不存在；不建私有 runtime）。崩溃
     /// 后句柄 `try_send` 即败 → 发起方静默失败 + 留日志（spec「通知域
     /// 不可达」）。
-    pub fn spawn(handle: &tokio::runtime::Handle) -> Self {
+    pub fn spawn(handle: &app_core::tokio::runtime::Handle) -> Self {
         let shared = Arc::new(Shared::default());
         let pair = mailbox::bounded::<NoticeVM>(VM_MAILBOX_BOUND);
         let prepared = PreparedActor::new(pair);
@@ -323,6 +326,32 @@ impl NoticeDomain {
     /// 返回 `false` = 投递即败（VM 信箱满 / 已停）。
     pub fn click(&self, id: NoticeId) -> bool {
         self.vm.tell(Click(id)).try_send().is_ok()
+    }
+}
+
+impl app_core::contract::notice::NoticeVm for NoticeDomain {
+    fn show(
+        &self,
+        id: NoticeId,
+        spec: NoticeSpec,
+        reply: std::sync::Arc<dyn app_core::contract::notice::NoticeReplySink>,
+    ) -> bool {
+        let show = Show { id, spec, reply };
+        match self.vm.tell(show).try_send() {
+            Ok(()) => true,
+            Err(err) => {
+                app_core::log::warn!("notice: NoticeVM 不可达, 发起失败 (静默): {err}");
+                false
+            }
+        }
+    }
+
+    fn click(&self, id: NoticeId) -> bool {
+        NoticeDomain::click(self, id)
+    }
+
+    fn take_effects(&self) -> Vec<Effect> {
+        NoticeDomain::take_effects(self)
     }
 }
 

@@ -2,17 +2,17 @@
 //! 反馈记录器 + 发起方探针 actor（[`crate::NoticeClient`] 的 `me`）。
 //!
 //! 与 `dialog_subsystem::testkit` 同款：同步断言面，零原生窗口、零真实网络。
-//! view 组测试（GUI 线程，不在 tokio 上下文）只用 `recording_port`，不起
+//! view 组测试（GUI 线程，不在 app_core::tokio 上下文）只用 `recording_port`，不起
 //! 探针 actor。
 
 use std::sync::{Arc, Mutex};
 
-use kameo::actor::{Actor, ActorRef, PreparedActor};
-use kameo::error::Infallible;
-use kameo::mailbox;
-use kameo::message::{Context, Message};
+use app_core::kameo::actor::{Actor, ActorRef, PreparedActor};
+use app_core::kameo::error::Infallible;
+use app_core::kameo::mailbox;
+use app_core::kameo::message::{Context, Message};
 
-use crate::contract::{NoticeFeedback, NoticePort};
+use crate::contract::{FnNoticeSink, NoticeFeedback, NoticePort};
 
 /// 反馈记录器（同步断言面）。
 pub(crate) type Feedbacks = Arc<Mutex<Vec<NoticeFeedback>>>;
@@ -30,7 +30,9 @@ pub(crate) fn recorded(got: &Feedbacks) -> Vec<NoticeFeedback> {
 /// 铸一个"只记账"的反馈口（直接构造 `Show` 的测试用；不经过 actor）。
 pub(crate) fn recording_port(got: &Feedbacks) -> NoticePort {
     let got = got.clone();
-    Arc::new(move |fb: NoticeFeedback| got.lock().expect("feedbacks poisoned").push(fb))
+    Arc::new(FnNoticeSink(move |fb: NoticeFeedback| {
+        got.lock().expect("feedbacks poisoned").push(fb)
+    }))
 }
 
 /// 发起方探针 actor（[`crate::NoticeClient`] 的 `me` —— 反馈口包的就是
@@ -61,7 +63,7 @@ impl Message<ProbeMsg> for Probe {
     }
 }
 
-/// 起探针（须在 tokio 上下文内；裸 prepare + 裸 spawn，与直起面同纪律）。
+/// 起探针（须在 app_core::tokio 上下文内；裸 prepare + 裸 spawn，与直起面同纪律）。
 pub(crate) fn spawn_probe() -> (ActorRef<Probe>, Feedbacks) {
     let got = feedbacks();
     let pair = mailbox::bounded::<Probe>(16);

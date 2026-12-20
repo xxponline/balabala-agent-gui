@@ -8,9 +8,9 @@
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use gpui_kit::component::ActiveTheme;
-use gpui_kit::test::TestWindowExt;
-use gpui_kit::{
+use gpui::gpui_kit::component::ActiveTheme;
+use gpui::gpui_kit::test::TestWindowExt;
+use gpui::gpui_kit::{
     AnyWindowHandle, AppContext, Bounds, Entity, Point, TestAppContext, WindowBounds,
     WindowOptions, px, size,
 };
@@ -25,12 +25,12 @@ use crate::vm::NoticeDomain;
 
 // ---------------- 样板 ----------------
 
-/// 测试静态 runtime（GUI 测试线程不在 tokio 上下文；dialog view 测试同款
+/// 测试静态 runtime（GUI 测试线程不在 app_core::tokio 上下文；dialog view 测试同款
 /// 惰性自持）。
 fn test_domain() -> NoticeDomain {
-    static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+    static RT: OnceLock<app_core::tokio::runtime::Runtime> = OnceLock::new();
     let rt = RT.get_or_init(|| {
-        tokio::runtime::Builder::new_multi_thread()
+        app_core::tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()
             .thread_name("notice-view-test")
@@ -42,9 +42,9 @@ fn test_domain() -> NoticeDomain {
 
 /// 以 view 为根开窗。
 fn open_view(cx: &mut TestAppContext, dom: NoticeDomain) -> (AnyWindowHandle, Entity<NoticeView>) {
-    cx.update(gpui_kit::init);
+    cx.update(gpui::gpui_kit::init);
     let (handle, view) = cx.update(|cx| {
-        gpui_kit::open_window(
+        gpui::gpui_kit::open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds {
                     origin: Point::default(),
@@ -128,7 +128,7 @@ fn wait_feedbacks(got: &Feedbacks, n: usize) -> Vec<NoticeFeedback> {
 fn render_texts(handle: AnyWindowHandle, cx: &mut TestAppContext) -> Vec<String> {
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        gpui_kit::base::test_support::texts(window)
+        gpui::gpui_kit::base::test_support::texts(window)
             .iter()
             .map(|t| t.text().to_string())
             .collect()
@@ -145,7 +145,7 @@ fn info(tag: &str) -> NoticeSpec {
 /// spec「三级别可区分」：info/warning/error 三条同屏呈现 —— 各自进所属行
 /// （级别写进样式钩子 id），且三级别强调色两两互异（ElementSnapshot 无颜色
 /// API → 同仓 badge 先例：token 互异作可辨性代理，配色读口 = `accent_of`）。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn three_levels_render_distinguishable_styles(cx: &mut TestAppContext) {
     let dom = test_domain();
     let got = feedbacks();
@@ -196,7 +196,7 @@ fn three_levels_render_distinguishable_styles(cx: &mut TestAppContext) {
 
 /// spec「无标题单段文案」：提示条只呈现该文案 —— 窗口内除消息本身零文本、
 /// 无标题区元素。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn single_message_renders_without_title(cx: &mut TestAppContext) {
     let dom = test_domain();
     let got = feedbacks();
@@ -239,7 +239,7 @@ fn single_message_renders_without_title(cx: &mut TestAppContext) {
 
 /// spec「右下角呈现且不遮挡弹框」的呈现臂：多条纵向堆叠、整体落在窗口
 /// 右下角（同屏并存臂在 bin 侧集成测试）。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn rows_stack_in_bottom_right_corner(cx: &mut TestAppContext) {
     let dom = test_domain();
     let got = feedbacks();
@@ -253,7 +253,7 @@ fn rows_stack_in_bottom_right_corner(cx: &mut TestAppContext) {
     let placed = cx
         .update_window(handle, |_, window, cx| {
             window.render_frame(cx);
-            gpui_kit::base::test_support::texts(window)
+            gpui::gpui_kit::base::test_support::texts(window)
                 .iter()
                 .map(|t| (t.text().to_string(), t.bounds()))
                 .collect::<Vec<_>>()
@@ -282,7 +282,7 @@ fn rows_stack_in_bottom_right_corner(cx: &mut TestAppContext) {
 /// spec「点击立即出槽」（view 臂）：点击屏上第一条 → **立即**消失（本地
 /// 移除，不等泵拍），同通道队首等待者经泵拍补位上屏；`Clicked` 反馈回投
 /// 发起方，恰一次。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn click_discharges_row_immediately_and_promotes_waiter(cx: &mut TestAppContext) {
     let dom = test_domain();
     let got = feedbacks();
@@ -336,7 +336,7 @@ fn click_discharges_row_immediately_and_promotes_waiter(cx: &mut TestAppContext)
 }
 
 /// 迟到 `Close`（id 对不上）不误关新条（view 侧按 id 匹配契约）。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn stale_close_does_not_dismiss_newer_row(cx: &mut TestAppContext) {
     let dom = test_domain();
     let got = feedbacks();

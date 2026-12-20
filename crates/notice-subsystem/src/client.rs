@@ -13,8 +13,8 @@
 
 use std::sync::Arc;
 
-use kameo::actor::ActorRef;
-use kameo::message::Message;
+use app_core::kameo::actor::ActorRef;
+use app_core::kameo::message::Message;
 
 use crate::contract::{NoticeFeedback, NoticeId, NoticePort, NoticeSpec, Show};
 use crate::vm::NoticeVM;
@@ -38,11 +38,22 @@ impl NoticeClient {
         A: Message<M>,
         M: Send + 'static,
     {
-        let reply: NoticePort = Arc::new(move |fb: NoticeFeedback| {
-            if let Err(err) = me.tell(wrap(fb)).try_send() {
-                log::warn!("notice: 反馈投递失败 (发起方不可达), 丢弃: {err}");
+        struct CallerSink<A: app_core::kameo::Actor, M> {
+            me: ActorRef<A>,
+            wrap: fn(NoticeFeedback) -> M,
+        }
+        impl<A, M> crate::contract::NoticeReplySink for CallerSink<A, M>
+        where
+            A: app_core::kameo::Actor + Message<M>,
+            M: Send + 'static,
+        {
+            fn on_feedback(&self, fb: NoticeFeedback) {
+                if let Err(err) = self.me.tell((self.wrap)(fb)).try_send() {
+                    app_core::log::warn!("notice: 反馈投递失败 (发起方不可达), 丢弃: {err}");
+                }
             }
-        });
+        }
+        let reply: NoticePort = Arc::new(CallerSink { me, wrap });
         Self { vm, reply }
     }
 
@@ -59,7 +70,7 @@ impl NoticeClient {
             reply: Arc::clone(&self.reply),
         };
         if self.vm.tell(show).try_send().is_err() {
-            log::warn!("notice: NoticeVM 不可达, 发起失败 (静默)");
+            app_core::log::warn!("notice: NoticeVM 不可达, 发起失败 (静默)");
             return None;
         }
         Some(id)

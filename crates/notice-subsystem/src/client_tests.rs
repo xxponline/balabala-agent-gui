@@ -14,12 +14,12 @@ use crate::vm::NoticeDomain;
 // ---------------- 样板 ----------------
 
 async fn boot() -> NoticeDomain {
-    let handle = tokio::runtime::Handle::current();
+    let handle = app_core::tokio::runtime::Handle::current();
     NoticeDomain::spawn(&handle)
 }
 
 async fn settle(d: Duration) {
-    tokio::time::sleep(d).await;
+    app_core::tokio::time::sleep(d).await;
 }
 
 async fn wait_effects<F: Fn(&[Effect]) -> bool>(dom: &NoticeDomain, pred: F) -> Vec<Effect> {
@@ -31,7 +31,7 @@ async fn wait_effects<F: Fn(&[Effect]) -> bool>(dom: &NoticeDomain, pred: F) -> 
             return got;
         }
         assert!(Instant::now() < deadline, "效果未达预期: {got:?}");
-        tokio::time::sleep(Duration::from_millis(3)).await;
+        app_core::tokio::time::sleep(Duration::from_millis(3)).await;
     }
 }
 
@@ -43,7 +43,7 @@ async fn wait_feedbacks(got: &Feedbacks, n: usize) -> Vec<NoticeFeedback> {
             return r;
         }
         assert!(Instant::now() < deadline, "反馈未达 {n} 条: {r:?}");
-        tokio::time::sleep(Duration::from_millis(3)).await;
+        app_core::tokio::time::sleep(Duration::from_millis(3)).await;
     }
 }
 
@@ -65,7 +65,7 @@ async fn wired() -> (NoticeDomain, NoticeClient, Feedbacks) {
 
 /// spec「发起即忘」：调用返回标识后发起方无需跟踪该条的后续状态 —— 上屏、
 /// 消亡与反馈全部在域内推进，反馈自己到发起方 mailbox；连发互不影响。
-#[tokio::test(start_paused = true)]
+#[app_core::tokio::test(crate = "app_core::tokio", start_paused = true)]
 async fn notify_is_fire_and_forget() {
     let (dom, client, got) = wired().await;
 
@@ -94,7 +94,7 @@ async fn notify_is_fire_and_forget() {
 
 /// spec「通知域不可达」：域不可达时发起动作静默失败并留日志，不阻塞、
 /// 不 panic，后续发起不受影响。
-#[tokio::test(start_paused = true)]
+#[app_core::tokio::test(crate = "app_core::tokio", start_paused = true)]
 async fn notify_fails_silently_when_domain_unreachable() {
     let dom = boot().await;
     let (probe, _got) = spawn_probe();
@@ -119,7 +119,7 @@ async fn notify_fails_silently_when_domain_unreachable() {
 
 /// 反馈通路端到端：发起 → 上屏 → 点击出槽 → `Clicked` 直达发起方 mailbox
 /// （design D7: 通路先通、行为后置）。
-#[tokio::test(start_paused = true)]
+#[app_core::tokio::test(crate = "app_core::tokio", start_paused = true)]
 async fn click_feedback_reaches_initiator_mailbox() {
     let (dom, client, got) = wired().await;
     let id = client

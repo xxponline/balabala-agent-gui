@@ -16,3 +16,7 @@ log = "0.4"
 
 [lints]
 workspace = true
+
+[features]
+# 仅测试构建：供下游 dev-dependency 开启 tokio test-util（生产不点亮）。
+test-support = ["tokio/test-util"]

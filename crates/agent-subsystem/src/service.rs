@@ -813,7 +813,7 @@ impl AgentService {
                 message: text,
             },
             timeout: NOTICE_TIMEOUT,
-            reply: Arc::new(|_| {}),
+            reply: Arc::new(dialog_subsystem::FnReplySink(|_| {})),
         };
         if vm.tell(show).try_send().is_err() {
             log::warn!("dialog: 通知框投递失败 (DialogVM 不可达), 丢弃");

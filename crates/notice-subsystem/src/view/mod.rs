@@ -16,9 +16,9 @@
 //!   [`NoticeDomain::click`]）—— VM 走与超时同一出队口出槽补位并回投
 //!   `Clicked`，迟到的 `Close` 效果按 id 匹配、不误关新条。
 
-use gpui_kit::base::{TestSupportExt, TestTextExt};
-use gpui_kit::component::{ActiveTheme, Theme};
-use gpui_kit::{
+use gpui::gpui_kit::base::{TestSupportExt, TestTextExt};
+use gpui::gpui_kit::component::{ActiveTheme, Theme};
+use gpui::gpui_kit::{
     Anchor, Context, Hsla, InteractiveElement, IntoElement, ParentElement, Render,
     StatefulInteractiveElement, Styled, Window, anchored, deferred, div, point, px,
 };

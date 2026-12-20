@@ -14,12 +14,12 @@ use crate::testkit::{K, Receipts, recorded, spawn_probe, wrap};
 // ---------------- 样板 ----------------
 
 async fn boot() -> DialogDomain {
-    let handle = tokio::runtime::Handle::current();
+    let handle = app_core::tokio::runtime::Handle::current();
     DialogDomain::spawn(&handle)
 }
 
 async fn settle(d: Duration) {
-    tokio::time::sleep(d).await;
+    app_core::tokio::time::sleep(d).await;
 }
 
 async fn wait_effects<F: Fn(&[Effect]) -> bool>(dom: &DialogDomain, pred: F) -> Vec<Effect> {
@@ -31,7 +31,7 @@ async fn wait_effects<F: Fn(&[Effect]) -> bool>(dom: &DialogDomain, pred: F) -> 
             return got;
         }
         assert!(Instant::now() < deadline, "效果未达预期: {got:?}");
-        tokio::time::sleep(Duration::from_millis(3)).await;
+        app_core::tokio::time::sleep(Duration::from_millis(3)).await;
     }
 }
 
@@ -43,7 +43,7 @@ async fn wait_receipts(got: &Receipts, n: usize) -> Vec<Feedback> {
             return r;
         }
         assert!(Instant::now() < deadline, "回执未达 {n} 条: {r:?}");
-        tokio::time::sleep(Duration::from_millis(3)).await;
+        app_core::tokio::time::sleep(Duration::from_millis(3)).await;
     }
 }
 
@@ -83,7 +83,7 @@ async fn wired() -> (DialogDomain, DialogClient<K>, Receipts) {
 
 /// 成功发起（spec「成功发起」）：分配唯一 id、登记待答簿记、请求送达 →
 /// VM 落 `Open` 效果。
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
 async fn show_registers_pending_and_opens() {
     let (dom, mut client, _got) = wired().await;
     let id = client
@@ -100,7 +100,7 @@ async fn show_registers_pending_and_opens() {
 
 /// `DialogVM` 不可达（spec「DialogVM 不可达」）：发起动作不产生回执、
 /// 日志留痕、发起方不被阻塞，**且不留残簿记**。
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
 async fn show_fails_silently_when_vm_unreachable() {
     let dom = boot().await;
     let (probe, _got) = spawn_probe();
@@ -123,7 +123,7 @@ async fn show_fails_silently_when_vm_unreachable() {
 }
 
 /// 陈旧回执（spec「陈旧回执」）：对不上任何在途记录 → 返回空，不触发业务。
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
 async fn stale_feedback_reconciles_to_none() {
     let (_dom, mut client, _got) = wired().await;
     let stale = Feedback {
@@ -139,7 +139,7 @@ async fn stale_feedback_reconciles_to_none() {
 
 /// 同键覆盖撤旧（spec「同键重发」「旧框迟到回执」）：簿记换新、旧框被
 /// 撤销、旧回执对账为空、新回执命中且**一次性出账**。
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
 async fn supersede_revokes_old_and_drops_late_receipt() {
     let (dom, mut client, _got) = wired().await;
 
@@ -192,7 +192,7 @@ async fn supersede_revokes_old_and_drops_late_receipt() {
 }
 
 /// `cancel` 面：撤簿记 + 撤旧送达；无在途 → `false`。
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
 async fn cancel_face_removes_pending_and_revokes() {
     let (dom, mut client, _got) = wired().await;
     let id = client
@@ -213,7 +213,7 @@ async fn cancel_face_removes_pending_and_revokes() {
 
 /// task 6.1：排队串行 + 超时兜底（开框起钟、default 回执与人工不可区分）
 /// + 同键覆盖撤旧，在一条链上一次性走通（spec 对应 scenario 全覆盖）。
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
 async fn full_chain_queue_timeout_supersede_in_one_pass() {
     let (dom, mut client, got) = wired().await;
 

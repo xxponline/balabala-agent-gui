@@ -8,24 +8,26 @@
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use gpui_kit::test::TestWindowExt;
-use gpui_kit::{
+use gpui::gpui_kit::test::TestWindowExt;
+use gpui::gpui_kit::{
     AnyWindowHandle, AppContext, Bounds, Entity, Point, TestAppContext, WindowBounds,
     WindowOptions, px, size,
 };
 
 use super::DialogView;
-use crate::contract::{Answer, DialogId, DialogSpec, Effect, Feedback, InputDecision, ReplyPort, Show};
+use crate::contract::{
+    Answer, DialogId, DialogSpec, Effect, Feedback, FnReplySink, InputDecision, ReplyPort, Show,
+};
 use crate::vm::DialogDomain;
 
 // ---------------- 样板 ----------------
 
-/// 测试静态 runtime（GUI 测试线程不在 tokio 上下文；detail-content view
+/// 测试静态 runtime（GUI 测试线程不在 app_core::tokio 上下文；detail-content view
 /// 测试同款惰性自持）。
 fn test_domain() -> DialogDomain {
-    static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+    static RT: OnceLock<app_core::tokio::runtime::Runtime> = OnceLock::new();
     let rt = RT.get_or_init(|| {
-        tokio::runtime::Builder::new_multi_thread()
+        app_core::tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()
             .thread_name("dialog-view-test")
@@ -54,9 +56,9 @@ fn show(
 ) -> DialogId {
     let id = DialogId::next();
     let got = got.clone();
-    let port: ReplyPort = Arc::new(move |fb: Feedback| {
+    let port: ReplyPort = Arc::new(FnReplySink(move |fb: Feedback| {
         got.lock().expect("receipts poisoned").push(fb);
-    });
+    }));
     dom.vm()
         .tell(Show {
             id,
@@ -84,9 +86,9 @@ fn wait_receipts(got: &Receipts, n: usize) -> Vec<Feedback> {
 
 /// 以 view 为根开窗。
 fn open_view(cx: &mut TestAppContext, dom: DialogDomain) -> (AnyWindowHandle, Entity<DialogView>) {
-    cx.update(gpui_kit::init);
+    cx.update(gpui::gpui_kit::init);
     let (handle, view) = cx.update(|cx| {
-        gpui_kit::open_window(
+        gpui::gpui_kit::open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds {
                     origin: Point::default(),
@@ -123,7 +125,7 @@ fn take_open(dom: &DialogDomain, id: DialogId) -> DialogSpec {
 fn render_texts(handle: AnyWindowHandle, cx: &mut TestAppContext) -> Vec<String> {
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        gpui_kit::base::test_support::texts(window)
+        gpui::gpui_kit::base::test_support::texts(window)
             .iter()
             .map(|t| t.text().to_string())
             .collect()
@@ -134,7 +136,7 @@ fn render_texts(handle: AnyWindowHandle, cx: &mut TestAppContext) -> Vec<String>
 // ---------------- 三型渲染 + 答复通路 ----------------
 
 /// Confirm 型：标题/正文/取消·确认两键上屏；「确认」→ `Confirm(true)`。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn confirm_view_renders_and_confirm_delivers(cx: &mut TestAppContext) {
     let dom = test_domain();
     let got = receipts();
@@ -163,7 +165,7 @@ fn confirm_view_renders_and_confirm_delivers(cx: &mut TestAppContext) {
 }
 
 /// 取消 = 该框型默认反馈经同一回执（与超时不可区分）。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn cancel_sends_spec_default_receipt(cx: &mut TestAppContext) {
     let dom = test_domain();
     let got = receipts();
@@ -184,7 +186,7 @@ fn cancel_sends_spec_default_receipt(cx: &mut TestAppContext) {
 }
 
 /// Input 型：`prefill` 仅预填（非回执值）；「确定」发 `{Confirm, Some(原文)}`。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn input_view_prefills_and_submit_delivers_text(cx: &mut TestAppContext) {
     let dom = test_domain();
     let got = receipts();
@@ -235,7 +237,7 @@ fn input_view_prefills_and_submit_delivers_text(cx: &mut TestAppContext) {
 }
 
 /// Input 型：取消得 `{Cancel, None}` —— 不回传预填文本。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn input_cancel_delivers_cancel_without_prefill(cx: &mut TestAppContext) {
     let dom = test_domain();
     let got = receipts();
@@ -263,7 +265,7 @@ fn input_cancel_delivers_cancel_without_prefill(cx: &mut TestAppContext) {
 }
 
 /// Input 型：清空后「确定」原样发 `{Confirm, Some("")}`（折 None 归发起方）。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn input_empty_confirm_passes_raw_empty_text(cx: &mut TestAppContext) {
     let dom = test_domain();
     let got = receipts();
@@ -296,7 +298,7 @@ fn input_empty_confirm_passes_raw_empty_text(cx: &mut TestAppContext) {
 }
 
 /// Notice 型：只有关闭键（无取消/确认）；dismiss 无回执、出队开下一框。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn notice_view_dismisses_without_receipt(cx: &mut TestAppContext) {
     let dom = test_domain();
     let got = receipts();
@@ -342,7 +344,7 @@ fn notice_view_dismisses_without_receipt(cx: &mut TestAppContext) {
 }
 
 /// 迟到 `Close`（id 对不上）不误关当前框（view 侧按 id 匹配契约）。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn stale_close_does_not_dismiss_newer_frame(cx: &mut TestAppContext) {
     let dom = test_domain();
     let got = receipts();
@@ -373,7 +375,7 @@ fn stale_close_does_not_dismiss_newer_frame(cx: &mut TestAppContext) {
 /// Select 型（change `iterate-handoff-forward-dialog` 2.2/2.3）：只显示
 /// label 不显示隐藏 id；未选中时确认不生效且不关框；选中后确认回执
 /// `{Confirm, Some(id)}`；取消回执 `{Cancel, None}`。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn select_renders_labels_and_confirm_returns_hidden_id(cx: &mut TestAppContext) {
     let dom = test_domain();
     let got = receipts();
@@ -451,7 +453,7 @@ fn select_renders_labels_and_confirm_returns_hidden_id(cx: &mut TestAppContext) 
 
 /// NoticeError 型（change `migrate-notice-to-notice-subsystem` 1.2）：
 /// 级别由变体名承担，级别词面不再上屏；标题/正文/关闭键照常渲染。
-#[gpui_kit::test]
+#[gpui::gpui_kit::test]
 fn notice_error_renders_without_level_word(cx: &mut TestAppContext) {
     let dom = test_domain();
     let got = receipts();

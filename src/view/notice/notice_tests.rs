@@ -71,7 +71,9 @@ fn notify(
     let id = NoticeId::next();
     let port: notice_subsystem::NoticePort = {
         let got = got.clone();
-        Arc::new(move |fb| got.lock().expect("feedbacks").push(fb))
+        Arc::new(notice_subsystem::FnNoticeSink(move |fb: notice_subsystem::NoticeFeedback| {
+            got.lock().expect("feedbacks").push(fb)
+        }))
     };
     let vm = cx.update(|c| app.read(c).domains.notice.vm());
     vm.tell(notice_subsystem::Show {
@@ -94,7 +96,9 @@ fn show_dialog(
     let id = DialogId::next();
     let port: ReplyPort = {
         let got = got.clone();
-        Arc::new(move |fb| got.lock().expect("receipts").push(fb))
+        Arc::new(dialog_subsystem::FnReplySink(move |fb: Feedback| {
+            got.lock().expect("receipts").push(fb)
+        }))
     };
     let vm = cx.update(|c| app.read(c).domains.dialog.vm());
     vm.tell(Show {
