@@ -52,6 +52,7 @@
 pub use app_core::vocab::ExecutedBy;
 
 /// 共享词汇（三方唯一交集）：DTO、版本化载荷、typed 消息与回执、握手推口。
+pub mod assembly;
 pub mod contract;
 /// **service 块**：资产域服务 actor（状态机 + 工厂/生命周期适配壳）与其
 /// 专属的枚举/过滤引擎、测试组。

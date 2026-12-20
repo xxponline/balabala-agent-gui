@@ -14,3 +14,7 @@ pub trait CrashReporter: Send + Sync + 'static {
     /// 服务 `service` 已崩（或直起失败）—— 上报为 `error` 态。
     fn service_crashed(&self, service: &'static str);
 }
+
+/// 崩溃上报口端口键。
+pub const CRASH_REPORTER_KEY: crate::skeleton::PortKey<dyn CrashReporter> =
+    crate::skeleton::PortKey::new("lifecycle.crash-reporter");

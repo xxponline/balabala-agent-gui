@@ -28,10 +28,8 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use arc_swap::ArcSwapOption;
-use file_subsystem::contract::{FileEvent, FileEvents, Open, OpenReply, ReadHandle, Unwatch, Watch};
-use file_subsystem::FileService;
-use missive_subsystem::contract::{GetChain, MissiveInfo, OpError, Status};
-use missive_subsystem::service::MissiveService;
+use app_core::contract::file::{FileEvent, FileEvents, FileServicePort, OpenReply};
+use app_core::contract::missive::{MissiveInfo, MissiveServicePort, OpError, Status};
 use app_core::kameo::actor::{Actor, ActorRef, Spawn};
 use app_core::kameo::error::Infallible;
 use app_core::kameo::mailbox;
@@ -222,11 +220,10 @@ fn chain_failure_reason(error: OpError) -> String {
 
 /// 域 actor 状态（**唯一写者**：一切可变状态只在本执行流上改）。
 pub struct DetailContentVM {
-    /// `file-subsystem` actor 句柄（装配期注入；`None` = 测试缺位/未装载）。
-    svc: Option<ActorRef<FileService>>,
-    /// `MissiveService` actor 句柄（装配期注入；链读面，design D7 ——
-    /// 一个 VM 与多个服务交往，view-model 纪律允许）。
-    missive_svc: Option<ActorRef<MissiveService>>,
+    /// file 服务端口（装配期注入；`None` = 测试缺位/未装载）。
+    svc: Option<Arc<dyn FileServicePort>>,
+    /// missive 服务端口（装配期注入；链读面，design D7）。
+    missive_svc: Option<Arc<dyn MissiveServicePort>>,
     /// 开签口（接口注入；实现在 `src/shell`）。
     opener: Arc<dyn TabOpener>,
     /// 回答口（接口注入；实现在主 crate —— 送达/记录编排，design D6）。
@@ -268,8 +265,8 @@ pub(crate) struct VmAnswerDone {
 
 impl Actor for DetailContentVM {
     type Args = (
-        Option<ActorRef<FileService>>,
-        Option<ActorRef<MissiveService>>,
+        Option<Arc<dyn FileServicePort>>,
+        Option<Arc<dyn MissiveServicePort>>,
         Arc<dyn TabOpener>,
         Arc<dyn AnswerPort>,
         Arc<Shared>,
@@ -284,10 +281,7 @@ impl Actor for DetailContentVM {
         // 本域无 VmSetService：file-subsystem 装载期直起，见 design D9）。
         // 面向 missive_svc 无握手：链读是拉面（GetChain ask），零推送。
         if let Some(svc) = &svc {
-            let req = Watch {
-                subscriber: Arc::new(VmEvents(me.clone())),
-            };
-            if svc.tell(req).try_send().is_err() {
+            if !svc.watch(Arc::new(VmEvents(me.clone()))) {
                 shared.c_failed_sends.fetch_add(1, Ordering::Relaxed);
             }
         }
@@ -373,18 +367,8 @@ impl DetailContentVM {
             });
             return;
         };
-        let reply = match app_core::tokio::time::timeout(
-            VM_ASK_TIMEOUT,
-            svc.ask(Open {
-                path: path.clone(),
-            }),
-        )
-        .await
-        {
-            Ok(Ok(reply)) => reply,
-            Ok(Err(_)) => OpenReply::Failed {
-                reason: "文件服务不可达".to_string(),
-            },
+        let reply = match app_core::tokio::time::timeout(VM_ASK_TIMEOUT, svc.open(path.clone())).await {
+            Ok(reply) => reply,
             Err(_elapsed) => OpenReply::Failed {
                 reason: "文件服务超时".to_string(),
             },
@@ -498,18 +482,15 @@ impl DetailContentVM {
         self.shared.c_open_asks.fetch_add(1, Ordering::Relaxed);
         let outcome: Result<Vec<MissiveInfo>, String> = match self.missive_svc.clone() {
             None => Err("书信服务未就绪".to_string()),
-            Some(svc) => {
-                match app_core::tokio::time::timeout(
-                    self.shared.ask_timeout(),
-                    svc.ask(GetChain { id: anchor }),
-                )
-                .await
-                {
-                    Ok(Ok(result)) => result.map_err(chain_failure_reason),
-                    Ok(Err(_)) => Err("书信服务不可达".to_string()),
-                    Err(_elapsed) => Err("书信服务超时".to_string()),
-                }
-            }
+            Some(svc) => match app_core::tokio::time::timeout(
+                self.shared.ask_timeout(),
+                svc.get_chain(anchor),
+            )
+            .await
+            {
+                Ok(result) => result.map_err(chain_failure_reason),
+                Err(_elapsed) => Err("书信服务超时".to_string()),
+            },
         };
         self.settle_chain(anchor, outcome);
     }
@@ -644,13 +625,7 @@ impl DetailContentVM {
         self.shared.c_closes.fetch_add(1, Ordering::Relaxed);
         self.publish();
         if let Some(svc) = &self.svc {
-            if svc
-                .tell(Unwatch {
-                    path: path.to_path_buf(),
-                })
-                .try_send()
-                .is_err()
-            {
+            if !svc.unwatch(path.to_path_buf()) {
                 self.shared.c_failed_sends.fetch_add(1, Ordering::Relaxed);
             }
         }
@@ -835,8 +810,8 @@ pub struct DetailDomain {
 impl DetailDomain {
     /// 起域 actor（有界信箱 fail-fast；bootstrap 装载后调用）。
     pub fn spawn(
-        service: Option<ActorRef<FileService>>,
-        missive: Option<ActorRef<MissiveService>>,
+        service: Option<Arc<dyn FileServicePort>>,
+        missive: Option<Arc<dyn MissiveServicePort>>,
         opener: Arc<dyn TabOpener>,
         answer: Arc<dyn AnswerPort>,
     ) -> Self {

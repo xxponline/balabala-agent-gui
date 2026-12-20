@@ -150,3 +150,42 @@ fn no_legacy_infra_crates() {
     }
     assert!(bad.is_empty(), "仍有旧基建 crate 依赖: {bad:#?}");
 }
+
+/// 阶段 B 依赖门禁：子系统 crate 的 `[dependencies]`（normal 边）不得出现
+/// 其它子系统或旧基建 crate 的 path 依赖（仅允许 core / core-ui / 第三方；
+/// 真实实现只可作 `[dev-dependencies]` 测试夹具）。
+#[test]
+fn subsystem_manifests_have_no_internal_normal_deps() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut bad = Vec::new();
+    for entry in fs::read_dir(root.join("crates")).expect("crates dir") {
+        let dir = entry.expect("entry").path();
+        let name = dir.file_name().unwrap().to_string_lossy().to_string();
+        if !name.ends_with("-subsystem") {
+            continue;
+        }
+        let manifest = dir.join("Cargo.toml");
+        let text = fs::read_to_string(&manifest).expect("read manifest");
+        let mut in_normal_deps = false;
+        for line in text.lines() {
+            let t = line.trim();
+            if t.starts_with('[') {
+                in_normal_deps = t == "[dependencies]";
+                continue;
+            }
+            if !in_normal_deps || t.starts_with('#') || !t.contains("path = ") {
+                continue;
+            }
+            if t.contains("path = \"../core\"") || t.contains("package = \"core\"")
+                || t.contains("path = \"../core-ui\"")
+            {
+                continue;
+            }
+            bad.push(format!("{name}: {t}"));
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "子系统 normal 依赖边引入了非 core/core-ui path 依赖: {bad:#?}"
+    );
+}

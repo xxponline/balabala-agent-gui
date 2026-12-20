@@ -15,6 +15,7 @@
 //! 配置写路径（design D6/D10）：`SetClangdPathReq` ask → 服务校验 →
 //! `app_core::config::save` 落 `.balabala.clangd.json`（服务唯一写者）。
 
+pub mod assembly;
 pub mod contract;
 pub mod service;
 pub mod types;

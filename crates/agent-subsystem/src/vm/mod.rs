@@ -921,6 +921,8 @@ impl Message<VmTakeSelect> for SessionsVM {
 pub struct SessionsDomain {
     vm: ActorRef<SessionsVM>,
     shared: Arc<Shared>,
+    /// 会话服务 actor（`watch` 订阅经此将命名 trait 端口投给服务推送表）。
+    agent: Option<ActorRef<AgentService>>,
 }
 
 impl SessionsDomain {
@@ -935,16 +937,31 @@ impl SessionsDomain {
             .published
             .store(Some(Arc::new(SessionsSnapshot::default())));
         let vm = SessionsVM::spawn_with_mailbox(
-            (agent, shared.clone()),
+            (agent.clone(), shared.clone()),
             mailbox::bounded::<SessionsVM>(VM_MAILBOX_BOUND),
         );
         drop(_guard);
-        Self { vm, shared }
+        Self { vm, shared, agent }
     }
 
     /// 服务句柄换绑（实例重建路径: STATE_CHANGE→Available 臂; 同 id 幂等）。
     pub fn set_agent(&self, agent: Option<ActorRef<AgentService>>) -> bool {
         self.send(VmSetAgent(agent))
+    }
+
+    /// 订阅会话投影推送（命名 trait 端口 `AgentEvents`）：向服务注册
+    /// `Watch`（注册即推当前快照）。服务 actor 缺位/不可达 → `false`。
+    pub fn watch(
+        &self,
+        subscriber: Arc<dyn app_core::contract::agent::AgentEvents>,
+    ) -> bool {
+        let Some(agent) = &self.agent else {
+            return false;
+        };
+        agent
+            .tell(crate::contract::Watch { deliver: subscriber })
+            .try_send()
+            .is_ok()
     }
 
     // ---- 快照读口（无锁; render 不等域计算）----
@@ -1374,7 +1391,7 @@ mod tests {
             &handle,
             || {},
             crate::testkit::stub_factory(script),
-            Some(dialog.vm()),
+            Some(Arc::new(dialog.clone())),
         )
         .expect("直起 agent");
         let dom = SessionsDomain::spawn(Some(agent.clone()));
@@ -1893,6 +1910,12 @@ mod tests {
 
 impl app_core::contract::agent::SessionsVm for SessionsDomain {
     fn version(&self) -> u64 { SessionsDomain::version(self) }
+    fn sessions_view(&self) -> Option<Arc<app_core::vocab::SessionView>> {
+        self.snapshot().sessions_view.clone().map(Arc::new)
+    }
+    fn watch(&self, subscriber: Arc<dyn app_core::contract::agent::AgentEvents>) -> bool {
+        SessionsDomain::watch(self, subscriber)
+    }
     fn take_effects(&self) -> Vec<app_core::contract::agent::Effect> { SessionsDomain::take_effects(self) }
     fn select(&self, id: SessionId) -> bool { SessionsDomain::select(self, id) }
     fn begin_create(&self, location: app_core::vocab::SessionLocation) -> bool { SessionsDomain::begin_create(self, location) }

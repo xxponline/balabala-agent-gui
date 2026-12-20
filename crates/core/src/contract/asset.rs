@@ -1,6 +1,7 @@
 //! `asset` 域契约（阶段 A 迁移）：资产树 DTO / 请求载荷 / 快照 / 错误 +
 //! 端口 trait + `Effect`。
 
+use std::any::Any;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -230,14 +231,14 @@ pub trait AssetEvents: Send + Sync + 'static {
 }
 
 /// Asset 服务端口（请求-响应，`PortFuture`）。
-pub trait AssetServicePort: Send + Sync + 'static {
+pub trait AssetServicePort: Send + Sync + Any + 'static {
     fn register(&self, reg: AssetRegistration) -> PortFuture<OpResult>;
     fn refresh(&self) -> PortFuture<OpResult>;
     fn action(&self, invoke: ActionInvoke) -> PortFuture<OpResult>;
 }
 
 /// Asset VM 端口（tell 命令 + 快照读口 + 效果取件）。
-pub trait AssetVm: Send + Sync + 'static {
+pub trait AssetVm: Send + Sync + Any + 'static {
     fn version(&self) -> u64;
     fn view(&self) -> Option<TreeSnapshot>;
     fn take_effects(&self) -> Vec<Effect>;
@@ -245,3 +246,10 @@ pub trait AssetVm: Send + Sync + 'static {
     fn refresh(&self) -> bool;
     fn action(&self, node: Option<String>, action_id: String) -> bool;
 }
+
+/// asset 服务端口键。
+pub const ASSET_SERVICE_KEY: crate::skeleton::PortKey<dyn AssetServicePort> =
+    crate::skeleton::PortKey::new("asset.service");
+/// asset VM 端口键。
+pub const ASSET_VM_KEY: crate::skeleton::PortKey<dyn AssetVm> =
+    crate::skeleton::PortKey::new("asset.vm");

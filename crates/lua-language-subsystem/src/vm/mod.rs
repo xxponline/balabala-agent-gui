@@ -374,5 +374,14 @@ impl LuaDomain {
     }
 }
 
+impl app_core::contract::lua::LuaVm for LuaDomain {
+    fn version(&self) -> u64 { LuaDomain::version(self) }
+    fn view(&self) -> Option<IndexSnapshot> { LuaDomain::view(self) }
+    fn hits(&self) -> Option<(String, Vec<SymbolHit>)> { LuaDomain::hits(self) }
+    fn take_effects(&self) -> Vec<app_core::contract::lua::Effect> { LuaDomain::take_effects(self) }
+    fn set_roots(&self, roots: Vec<PathBuf>) -> bool { LuaDomain::set_roots(self, roots) }
+    fn search(&self, query: String) -> bool { LuaDomain::search(self, query) }
+}
+
 #[cfg(test)]
 mod tests;

@@ -216,6 +216,22 @@ pub fn default_template() -> AgentTemplate {
     }
 }
 
+
+/// agent 服务端口键。
+pub const AGENT_SERVICE_KEY: crate::skeleton::PortKey<dyn AgentServicePort> =
+    crate::skeleton::PortKey::new("agent.service");
+/// sessions VM 端口键。
+pub const SESSIONS_VM_KEY: crate::skeleton::PortKey<dyn SessionsVm> =
+    crate::skeleton::PortKey::new("agent.sessions");
+/// 会话生命周期端口键（workspace 清场消费）。
+pub const SESSION_LIFECYCLE_KEY: crate::skeleton::PortKey<dyn SessionLifecyclePort> =
+    crate::skeleton::PortKey::new("agent.session-lifecycle");
+/// 会话工厂端口键。
+pub const SESSION_FACTORY_KEY: crate::skeleton::PortKey<SessionFactoryPort> =
+    crate::skeleton::PortKey::new("agent.session-factory");
+/// idle 查询等待上界（转发/关闭链共用）。
+pub const IDLE_TIMEOUT: Duration = Duration::from_secs(2);
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -616,7 +632,7 @@ impl AgentEvents for FnAgentEvents {
 }
 
 /// Agent 服务端口（请求-响应，`PortFuture`）。
-pub trait AgentServicePort: Send + Sync + 'static {
+pub trait AgentServicePort: Send + Sync + Any + 'static {
     fn select(&self, id: SessionId) -> PortFuture<ControlResult<SelectOk>>;
     fn create(
         &self,
@@ -635,8 +651,12 @@ pub trait AgentServicePort: Send + Sync + 'static {
 }
 
 /// Sessions VM 端口（tell 命令 + 版本/效果取件）。
-pub trait SessionsVm: Send + Sync + 'static {
+pub trait SessionsVm: Send + Sync + Any + 'static {
     fn version(&self) -> u64;
+    /// 当前会话投影（`None` = 首推未达）；missive/宿主读口。
+    fn sessions_view(&self) -> Option<std::sync::Arc<crate::vocab::SessionView>>;
+    /// 订阅会话投影推送（注册即推当前快照；命名 trait 端口）。
+    fn watch(&self, subscriber: std::sync::Arc<dyn AgentEvents>) -> bool;
     fn take_effects(&self) -> Vec<Effect>;
     fn select(&self, id: SessionId) -> bool;
     fn begin_create(&self, location: SessionLocation) -> bool;

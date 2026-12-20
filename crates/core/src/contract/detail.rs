@@ -4,6 +4,7 @@
 //! `OpenTab(PanelKey)` 形态（阶段 C 的 `QueueOpener` 退役落点；本阶段
 //! `QueueOpener` 行为暂留）。
 
+use std::any::Any;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -149,7 +150,7 @@ pub enum Effect {
 }
 
 /// 详情 VM 端口（tell 命令 + 快照读口）。
-pub trait DetailVm: Send + Sync + 'static {
+pub trait DetailVm: Send + Sync + Any + 'static {
     /// 当前版本化快照（`None` = 尚未发布过）。
     fn snapshot(&self) -> Option<Arc<DetailSnapshot>>;
     /// 当前快照版本（wake 第一道门比对键；未发布 = 0）。
@@ -167,3 +168,7 @@ pub trait DetailVm: Send + Sync + 'static {
     /// 关签联动：撤内容 + 停听/取消在途读。
     fn close(&self, path: PathBuf);
 }
+
+/// detail VM 端口键。
+pub const DETAIL_VM_KEY: crate::skeleton::PortKey<dyn DetailVm> =
+    crate::skeleton::PortKey::new("detail.vm");

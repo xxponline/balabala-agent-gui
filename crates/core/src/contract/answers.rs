@@ -70,3 +70,10 @@ pub fn inert_answer_port() -> Arc<dyn AnswerDeliveryPort> {
     }
     Arc::new(Inert)
 }
+
+/// 回答/转发注入通道登记件端口键（共享件 `AnswerOutbox`）。
+pub const ANSWER_OUTBOX_KEY: crate::skeleton::PortKey<AnswerOutbox> =
+    crate::skeleton::PortKey::new("answer.outbox");
+/// 宿主回答交付口端口键。
+pub const ANSWER_DELIVERY_KEY: crate::skeleton::PortKey<dyn AnswerDeliveryPort> =
+    crate::skeleton::PortKey::new("answer.delivery");

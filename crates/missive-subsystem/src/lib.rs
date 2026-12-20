@@ -32,6 +32,7 @@
 //! 依赖方向：`vm → service + contract`、`view → contract (+ ops)`、
 //! `service → contract (+ store/ops)`，service 不认识 vm。
 
+pub mod assembly;
 pub mod contract;
 /// 转发交付流水线（change `iterate-handoff-forward-dialog` D4：自 bin
 /// `handoff.rs` 迁入 missive-subsystem）。

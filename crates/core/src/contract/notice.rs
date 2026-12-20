@@ -4,6 +4,7 @@
 //! - [`NoticeReplySink`]：反馈口（命名 trait，取代 `Arc<dyn Fn>` 闭包）；
 //! - [`NoticeVm`]：VM 端口（tell 形 + 效果取件）。
 
+use std::any::Any;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -143,7 +144,7 @@ impl<F: Fn(NoticeFeedback) + Send + Sync + 'static> NoticeReplySink for FnNotice
 }
 
 /// VM 端口（tell 形：仅表受理/拒绝入队；效果出 = [`NoticeVm::take_effects`]）。
-pub trait NoticeVm: Send + Sync + 'static {
+pub trait NoticeVm: Send + Sync + Any + 'static {
     /// 发起一条提示条（反馈口在消亡时调用一次；发起方可忽略）。
     fn show(&self, id: NoticeId, spec: NoticeSpec, reply: Arc<dyn NoticeReplySink>) -> bool;
     /// 点击消亡（GUI → VM）。
@@ -165,6 +166,11 @@ pub enum Effect {
         id: NoticeId,
     },
 }
+
+
+/// notice VM 端口键（`Arc<dyn NoticeVm>`）。
+pub const NOTICE_VM_KEY: crate::skeleton::PortKey<dyn NoticeVm> =
+    crate::skeleton::PortKey::new("notice.vm");
 
 #[cfg(test)]
 mod tests {

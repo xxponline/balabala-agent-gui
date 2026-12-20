@@ -9,6 +9,7 @@
 //! 函数：两文件契约 / marker 校验 / 创建落盘 / launcher 预检判决，
 //! change merge-workspace-domain 1.2 —— 服务未起也可调）。
 
+pub mod assembly;
 pub mod contract;
 pub mod git;
 pub mod lifecycle;

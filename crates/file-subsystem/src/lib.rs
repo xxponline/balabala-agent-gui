@@ -30,6 +30,7 @@
 //! 变更必达通知、只带 path 不带内容）。
 
 /// 消息词汇（五动词 + 三态回执 + 推送事件与推口）。
+pub mod assembly;
 pub mod contract;
 /// work 线程：读文件、有效性校验、mtime 轮询监听。
 pub mod local_file;

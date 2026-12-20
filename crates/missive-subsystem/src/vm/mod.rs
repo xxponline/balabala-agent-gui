@@ -30,16 +30,15 @@ use std::time::Duration;
 
 use arc_swap::ArcSwapOption;
 
-use agent_subsystem::contract::{AgentFilter, AgentInfo, QueryAgents};
-use agent_subsystem::inject::AnswerOutbox;
-use agent_subsystem::service::AgentService;
-use agent_subsystem::vm::SessionsDomain;
-use dialog_subsystem::client::DialogClient;
-use dialog_subsystem::contract::{
-    Answer, DialogOption, DialogSpec, Feedback, InputDecision,
+use app_core::contract::agent::{AgentFilter, AgentInfo, AgentServicePort, SessionsVm};
+use app_core::contract::answers::AnswerOutbox;
+use app_core::contract::dialog::{
+    Answer, DialogClient, DialogOption, DialogReplySink, DialogSpec, DialogVm, Feedback,
+    InputDecision,
 };
-use dialog_subsystem::DialogVM;
-use notice_subsystem::{NoticeDomain, NoticeId, NoticeLevel, NoticeSpec};
+use app_core::contract::notice::{
+    FnNoticeSink, NoticeId, NoticeLevel, NoticeSpec, NoticeVm,
+};
 
 use crate::contract::{
     CompleteReq, MissiveSnapshot, MissivesChanged, OpCall, OpError, OpResult, SetWorkspaceReq,
@@ -88,18 +87,16 @@ pub enum MissiveMsg {
 /// 缺位只留日志/降级。bin 在 `Domains` 装配期注入；测试按需构造。
 #[derive(Clone, Default)]
 pub struct MissiveVmDeps {
-    /// 会话服务句柄（`QueryAgents` 查有效会话）。
-    pub agent: Option<ActorRef<AgentService>>,
-    /// 会话投影（送达二次验证：存活/忙闲路由）。
-    pub sessions: Option<SessionsDomain>,
+    /// 会话服务端口（`AgentServicePort::query_agents` 查有效会话）。
+    pub agent: Option<Arc<dyn AgentServicePort>>,
+    /// 会话投影端口（送达二次验证：存活/忙闲路由）。
+    pub sessions: Option<Arc<dyn SessionsVm>>,
     /// 注入通道（会话创建时工厂登记；转发注入共用同一份）。
     pub outbox: Option<AnswerOutbox>,
-    /// dialog 域句柄（发起单选框）。
-    pub dialog: Option<ActorRef<DialogVM>>,
-    /// notice 域句柄（发起转发提示条 —— change
-    /// `migrate-notice-to-notice-subsystem` 4.2 / design D7：直投、
-    /// 无 `DlgKey` 簿记、无同键撤旧）。
-    pub notice: Option<NoticeDomain>,
+    /// dialog VM 端口（发起单选框）。
+    pub dialog: Option<Arc<dyn DialogVm>>,
+    /// notice VM 端口（发起转发提示条 —— design D7：直投、无簿记无撤旧）。
+    pub notice: Option<Arc<dyn NoticeVm>>,
 }
 
 /// 版本化快照（读面单元）：不可变，整体替换。
@@ -188,15 +185,15 @@ pub struct MissiveVM {
     held: Option<PathBuf>,
     /// watch 握手已投递到的服务 actor（服务重建 ⇒ id 变化自动重发）。
     watched_for: Option<ActorId>,
-    /// 会话服务句柄（转发查询）。
-    agent: Option<ActorRef<AgentService>>,
+    /// 会话服务端口（转发查询）。
+    agent: Option<Arc<dyn AgentServicePort>>,
     /// 会话投影与注入通道（转发投递）。
-    sessions: Option<SessionsDomain>,
+    sessions: Option<Arc<dyn SessionsVm>>,
     outbox: Option<AnswerOutbox>,
     /// dialog 脚手架（转发单选框；回执 tell 回本 actor mailbox）。
     dialog: Option<DialogClient<DlgKey>>,
-    /// notice 域句柄（转发提示条直投；D7：无簿记无撤旧）。
-    notice: Option<NoticeDomain>,
+    /// notice VM 端口（转发提示条直投；D7：无簿记无撤旧）。
+    notice: Option<Arc<dyn NoticeVm>>,
 }
 
 /// 入站命令（GUI → VM；均 tell —— 受理与否由 try_send 同步判定）。
@@ -232,6 +229,19 @@ impl MissiveEvents for VmEvents {
     }
 }
 
+/// dialog 回执口：`Feedback` → `MissiveMsg::DialogFb` tell 回本 actor mailbox。
+struct MissiveDialogSink {
+    me: ActorRef<MissiveVM>,
+}
+
+impl DialogReplySink for MissiveDialogSink {
+    fn on_feedback(&self, fb: Feedback) {
+        if let Err(err) = self.me.tell(MissiveMsg::DialogFb(fb)).try_send() {
+            app_core::log::warn!("dialog: 回执投递失败 (发起方不可达), 丢弃: {err}");
+        }
+    }
+}
+
 impl Actor for MissiveVM {
     type Args = (Option<ActorRef<MissiveService>>, MissiveVmDeps, Arc<Shared>);
     type Error = Infallible;
@@ -240,9 +250,10 @@ impl Actor for MissiveVM {
         (svc, deps, shared): Self::Args,
         me: ActorRef<Self>,
     ) -> Result<Self, Self::Error> {
-        let dialog = deps
-            .dialog
-            .map(|vm| DialogClient::new(vm, me.clone(), MissiveMsg::DialogFb));
+        let dialog = deps.dialog.map(|vm| {
+            let reply: Arc<dyn DialogReplySink> = Arc::new(MissiveDialogSink { me: me.clone() });
+            DialogClient::new(vm, reply)
+        });
         Ok(Self {
             svc,
             me,
@@ -344,12 +355,12 @@ impl MissiveVM {
             return;
         };
         // 空口直投 (change migrate-notice… D5 同款): 反馈 v1 不消费。
-        let show = notice_subsystem::Show {
-            id: NoticeId::next(),
-            spec: NoticeSpec::new(level, text),
-            reply: Arc::new(notice_subsystem::FnNoticeSink(|_| {})),
-        };
-        if notice.vm().tell(show).try_send().is_err() {
+        let ok = notice.show(
+            NoticeId::next(),
+            NoticeSpec::new(level, text),
+            Arc::new(FnNoticeSink(|_| {})),
+        );
+        if !ok {
             app_core::log::warn!("notice: 转发提示条投递失败 (NoticeVM 不可达), 丢弃");
         }
     }
@@ -397,15 +408,14 @@ impl MissiveVM {
         let fut = async move {
             let result = app_core::tokio::time::timeout(
                 FORWARD_QUERY_TIMEOUT,
-                agent.ask(QueryAgents(AgentFilter {
+                agent.query_agents(AgentFilter {
                     project: Some(project),
                     idle: Some(true),
-                })),
+                }),
             )
             .await;
             let outcome = match result {
-                Ok(Ok(list)) => Ok(list),
-                Ok(Err(_)) => Err("会话服务不可达".to_string()),
+                Ok(list) => Ok(list),
                 Err(_) => Err("查询有效会话超时".to_string()),
             };
             let _ = me
@@ -487,8 +497,8 @@ impl MissiveVM {
                 let fut = async move {
                     if let Err(reason) = forward::forward_confirmed(
                         &outbox,
-                        &sessions,
-                        &agent,
+                        sessions.as_ref(),
+                        agent.as_ref(),
                         &svc,
                         missive_id,
                         &agent_id,

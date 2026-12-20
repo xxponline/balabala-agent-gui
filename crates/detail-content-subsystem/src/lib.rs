@@ -27,6 +27,7 @@
 //! close）。
 
 /// vm 块：域 actor、快照、认领门与开签口。
+pub mod assembly;
 pub mod vm;
 /// view 块：只读 viewer（task 3.1 落地）。
 pub mod view;

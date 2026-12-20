@@ -264,8 +264,12 @@ mod forward_orchestration {
         SessionView,
     };
     use agent_subsystem::inject::{AnswerOutbox, FeedbackSink};
-    use agent_subsystem::service::AgentService;
+    use agent_subsystem::service::{AgentService, AgentServiceAdapter};
     use agent_subsystem::session::{LaunchOpts, Liveness, SessionFactory, SessionIo};
+    use agent_subsystem::vm::SessionsDomain;
+    use app_core::contract::agent::{AgentServicePort, SessionsVm};
+    use app_core::contract::dialog::DialogVm;
+    use app_core::contract::notice::NoticeVm;
     use dialog_subsystem::contract::{Answer, DialogSpec, InputDecision};
     use dialog_subsystem::{DialogDomain, Effect};
     use notice_subsystem::{NoticeDomain, NoticeId, NoticeLevel, NoticeSpec};
@@ -506,11 +510,13 @@ mod forward_orchestration {
         let dom = MissiveDomain::spawn_with_deps(
             Some(svc.clone()),
             MissiveVmDeps {
-                agent,
-                sessions,
+                agent: agent.map(|a| {
+                    Arc::new(AgentServiceAdapter(a)) as Arc<dyn AgentServicePort>
+                }),
+                sessions: sessions.map(|s| Arc::new(s) as Arc<dyn SessionsVm>),
                 outbox: Some(outbox.clone()),
-                dialog: Some(dialog.vm()),
-                notice: Some(notice.clone()),
+                dialog: Some(Arc::new(dialog.clone()) as Arc<dyn DialogVm>),
+                notice: Some(Arc::new(notice.clone()) as Arc<dyn NoticeVm>),
             },
         );
         assert!(dom.bind_workspace(dir.clone()), "绑定工作区命令受理");

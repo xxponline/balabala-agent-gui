@@ -9,6 +9,8 @@
 use super::*;
 use crate::vm::{DetailCounters, EntryState};
 use file_subsystem::contract::{FileChanged, Progress, ReadComplete, ReadHandle};
+use file_subsystem::service::FileServiceAdapter;
+use missive_subsystem::service::MissiveServiceAdapter;
 use file_subsystem::FileService;
 use crate::testkit::{TempWorkspace, chain_of, complete_missive, create_missive};
 use std::sync::Mutex;
@@ -64,7 +66,7 @@ fn wired_real() -> (DetailDomain, Arc<ProbeOpener>) {
         file_subsystem::spawn_service(&app_core::tokio::runtime::Handle::current(), || {})
             .expect("spawn file-subsystem");
     let opener = ProbeOpener::handle();
-    let domain = DetailDomain::spawn(Some(svc), None, opener.clone(), inert_answer_port());
+    let domain = DetailDomain::spawn(Some(Arc::new(FileServiceAdapter(svc))), None, opener.clone(), inert_answer_port());
     (domain, opener)
 }
 
@@ -634,7 +636,7 @@ async fn missive_chain_lands_ordered_with_selection() {
     let c = create_missive(&svc, Some(b), "tail").await;
 
     let opener = ProbeOpener::handle();
-    let domain = DetailDomain::spawn(None, Some(svc), opener.clone(), inert_answer_port());
+    let domain = DetailDomain::spawn(None, Some(Arc::new(MissiveServiceAdapter(svc))), opener.clone(), inert_answer_port());
     domain.open_missive(b); // 中间成员开签（链读不从链头起）
     let ok = wait_for(
         || {
@@ -716,7 +718,7 @@ async fn answer_submit_dispatches_through_port_without_touching_content() {
 
     let recording = RecordingPort::handle();
     let opener = ProbeOpener::handle();
-    let domain = DetailDomain::spawn(None, Some(svc), opener.clone(), recording.clone());
+    let domain = DetailDomain::spawn(None, Some(Arc::new(MissiveServiceAdapter(svc))), opener.clone(), recording.clone());
     domain.open_missive(q);
     let ok = wait_for(
         || {
@@ -877,7 +879,7 @@ async fn racing_intent_during_inflight_load_opens_separate_tab() {
 async fn unknown_missive_fails_with_named_reason() {
     let ws = TempWorkspace::new(&app_core::tokio::runtime::Handle::current()).await;
     let opener = ProbeOpener::handle();
-    let domain = DetailDomain::spawn(None, Some(ws.svc.clone()), opener, inert_answer_port());
+    let domain = DetailDomain::spawn(None, Some(Arc::new(MissiveServiceAdapter(ws.svc.clone()))), opener, inert_answer_port());
 
     domain.open_missive(999_999);
 
@@ -901,7 +903,7 @@ async fn unbound_workspace_fails_with_named_reason() {
     let svc = missive_subsystem::service::spawn_service(&app_core::tokio::runtime::Handle::current(), || {})
         .expect("spawn missive-subsystem"); // 不绑工作区
     let opener = ProbeOpener::handle();
-    let domain = DetailDomain::spawn(None, Some(svc), opener, inert_answer_port());
+    let domain = DetailDomain::spawn(None, Some(Arc::new(MissiveServiceAdapter(svc))), opener, inert_answer_port());
 
     domain.open_missive(7);
 
@@ -957,7 +959,7 @@ async fn chain_read_timeout_fails_with_named_reason() {
     }
 
     let opener = ProbeOpener::handle();
-    let domain = DetailDomain::spawn(None, Some(ws.svc.clone()), opener, inert_answer_port());
+    let domain = DetailDomain::spawn(None, Some(Arc::new(MissiveServiceAdapter(ws.svc.clone()))), opener, inert_answer_port());
     *domain.shared.ask_timeout.lock().expect("seam") = Some(Duration::from_millis(2));
 
     domain.open_missive(2500);

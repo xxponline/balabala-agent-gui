@@ -22,6 +22,8 @@ use crate::testkit::{
 };
 use crate::vm::{DetailDomain, EntryState, ObjectKey, QueueOpener};
 use file_subsystem::contract::FileChanged;
+use file_subsystem::service::FileServiceAdapter;
+use missive_subsystem::service::MissiveServiceAdapter;
 use file_subsystem::contract::FileEvent;
 use missive_subsystem::contract::MissiveType;
 
@@ -60,7 +62,7 @@ fn test_detail() -> DetailDomain {
             .expect("detail view test runtime")
     });
     let svc = file_subsystem::spawn_service(rt.handle(), || {}).expect("spawn file-subsystem");
-    DetailDomain::spawn(Some(svc), None, Arc::new(QueueOpener::new()), crate::vm::inert_answer_port())
+    DetailDomain::spawn(Some(Arc::new(FileServiceAdapter(svc))), None, Arc::new(QueueOpener::new()), crate::vm::inert_answer_port())
 }
 
 /// 三链成员 id（head → mid → tail；mid = 中间开签点）。
@@ -113,7 +115,7 @@ fn test_detail_chain_with_port(
     });
     let detail = DetailDomain::spawn(
         None,
-        Some(ws.svc.clone()),
+        Some(Arc::new(MissiveServiceAdapter(ws.svc.clone()))),
         Arc::new(QueueOpener::new()),
         port,
     );
@@ -132,7 +134,7 @@ fn test_detail_answered() -> (DetailDomain, TempWorkspace, i64) {
     });
     let detail = DetailDomain::spawn(
         None,
-        Some(ws.svc.clone()),
+        Some(Arc::new(MissiveServiceAdapter(ws.svc.clone()))),
         Arc::new(QueueOpener::new()),
         crate::vm::inert_answer_port(),
     );
@@ -789,7 +791,7 @@ fn typed_chain_with_port(
         }
         (ws, ids)
     });
-    let detail = DetailDomain::spawn(None, Some(ws.svc.clone()), Arc::new(QueueOpener::new()), port);
+    let detail = DetailDomain::spawn(None, Some(Arc::new(MissiveServiceAdapter(ws.svc.clone()))), Arc::new(QueueOpener::new()), port);
     (detail, ws, ids)
 }
 

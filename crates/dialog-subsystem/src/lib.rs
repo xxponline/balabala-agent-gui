@@ -33,6 +33,7 @@
 //! （change 不迁移既有路径）。
 
 /// 发起方脚手架（design D2）：`show / received / cancel` 三面。
+pub mod assembly;
 pub mod client;
 /// 跨边界词汇最小集（design D10）：业务键与执行逻辑不进本 crate。
 pub mod contract;

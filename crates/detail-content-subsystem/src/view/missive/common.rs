@@ -3,7 +3,7 @@
 //! 数据与无体裁记录的兜底面（spec: A common member renders as markdown；
 //! 未知体裁 / 解析失败也落这里）。
 
-use missive_subsystem::contract::MissiveInfo;
+use app_core::contract::missive::MissiveInfo;
 
 use gpui::gpui_kit::component::text::TextView;
 use gpui::gpui_kit::{

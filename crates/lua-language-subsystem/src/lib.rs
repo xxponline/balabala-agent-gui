@@ -21,6 +21,7 @@
 //! `service → contract + types`，service 不认识 vm。
 
 /// 消息契约（typed 消息 + DTO + 推口）。
+pub mod assembly;
 pub mod contract;
 pub mod service;
 pub mod types;

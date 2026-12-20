@@ -8,12 +8,6 @@ description = "详情内容子系统：文件/书信链内容主权 —— Detai
 # facade（T1 定案 §1.2）：第三方依赖只经 app_core / gpui(core-ui)。
 app_core = { package = "core", path = "../core" }
 gpui = { package = "core-ui", path = "../core-ui" }
-# change detail-content-file-subsystem design D9: 依赖单向 detail-content →
-# file-subsystem（阶段 B 去边前的过渡：FileService actor 装配句柄）。
-file-subsystem = { path = "../file-subsystem" }
-# add-missive-chain-detail design D7: 依赖单向 detail-content-subsystem →
-# missive-subsystem（阶段 B 去边前的过渡：链读 ask 句柄）。
-missive-subsystem = { path = "../missive-subsystem" }
 # 版本化快照的无锁读面（第三方静态编译无跨界状态；不属 facade 折叠清单）。
 arc-swap = "1"
 
@@ -21,4 +15,7 @@ arc-swap = "1"
 workspace = true
 
 [dev-dependencies]
+# 仅测试夹具：真实 file/missive 服务（生产装配只用 core 端口）。
+file-subsystem = { path = "../file-subsystem" }
+missive-subsystem = { path = "../missive-subsystem" }
 gpui = { package = "core-ui", path = "../core-ui", features = ["test-support"] }

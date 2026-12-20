@@ -17,8 +17,8 @@
 
 use std::collections::HashMap;
 
-use missive_subsystem::content::parse_ask;
-use missive_subsystem::contract::{MissiveInfo, MissiveType, Status};
+use app_core::contract::missive_content::parse_ask;
+use app_core::contract::missive::{MissiveInfo, MissiveType, Status};
 
 mod ack_questions;
 mod ask_questions;

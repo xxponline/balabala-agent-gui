@@ -317,7 +317,7 @@ impl TerminalApp {
 
         // 服务层启动接线 (task 6.1): 扫 plugins/ 建 Catalog + 装载核心假
         // 服务 + GUI mailbox/订阅; 失败即启动失败 (扫描目录不存在 = 空, 不错)
-        let mut domains = crate::vm::Domains::bootstrap(Some(cx))?;
+        let mut domains = crate::vm::assembly::bootstrap(Some(cx))?;
         // change add-global-settings (spec: Saved value survives restart):
         // **启动回灌** —— 宿主读盘, 结果作参数写入共享句柄 (D25 只回灌不
         // 发起; ThemePrefVM note_loaded 同款)。装配期最早可得句柄处, 先于

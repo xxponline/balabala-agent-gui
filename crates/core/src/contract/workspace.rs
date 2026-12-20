@@ -1,6 +1,7 @@
 //! `workspace` 域契约（阶段 A 迁移）：solutions 配置/树/快照/错误词汇 +
 //! 视图数据（`WsView`/`WorkspaceSnapshot`）+ 端口 trait + `Effect`。
 
+use std::any::Any;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -1036,14 +1037,14 @@ pub trait WorkspaceEvents: Send + Sync + 'static {
 }
 
 /// Workspace 服务端口（请求-响应，`PortFuture`）。
-pub trait WorkspaceServicePort: Send + Sync + 'static {
+pub trait WorkspaceServicePort: Send + Sync + Any + 'static {
     fn open(&self, path: PathBuf) -> PortFuture<OpResult>;
     fn call(&self, invoke: ActionInvoke) -> PortFuture<OpResult>;
     fn get_tree(&self) -> PortFuture<OpResult>;
 }
 
 /// Workspace VM 端口（tell 命令 + 快照读口 + 效果取件）。
-pub trait WorkspaceVm: Send + Sync + 'static {
+pub trait WorkspaceVm: Send + Sync + Any + 'static {
     fn snapshot(&self) -> Arc<WorkspaceSnapshot>;
     fn version(&self) -> u64;
     fn take_effects(&self) -> Vec<Effect>;
@@ -1058,6 +1059,14 @@ pub trait WorkspaceVm: Send + Sync + 'static {
     fn form_clear_error(&self) -> bool;
     fn consume_successes(&self, ids: &[String]) -> bool;
 }
+
+
+/// workspace 服务端口键。
+pub const WORKSPACE_SERVICE_KEY: crate::skeleton::PortKey<dyn WorkspaceServicePort> =
+    crate::skeleton::PortKey::new("workspace.service");
+/// workspace VM 端口键。
+pub const WORKSPACE_VM_KEY: crate::skeleton::PortKey<dyn WorkspaceVm> =
+    crate::skeleton::PortKey::new("workspace.vm");
 
 #[cfg(test)]
 mod tests {

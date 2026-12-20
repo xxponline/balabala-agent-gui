@@ -5,6 +5,7 @@
 //! 而前移；请求 DTO 携带 `schemars::JsonSchema` 派生，core 以 facade 折叠
 //! schemars——4.2 定案）。
 
+use std::any::Any;
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
@@ -484,7 +485,7 @@ pub trait MissiveEvents: Send + Sync + 'static {
 }
 
 /// Missive 服务端口（请求-响应 `PortFuture` + tell）。
-pub trait MissiveServicePort: Send + Sync + 'static {
+pub trait MissiveServicePort: Send + Sync + Any + 'static {
     fn ops(&self, op: ParsedRequest) -> PortFuture<OpResult>;
     fn get_state(&self) -> PortFuture<Result<MissiveSnapshot, OpError>>;
     fn get_chain(&self, id: i64) -> PortFuture<ChainResult>;
@@ -492,7 +493,7 @@ pub trait MissiveServicePort: Send + Sync + 'static {
 }
 
 /// Missive VM 端口（tell 命令 + 快照读口）。
-pub trait MissiveVm: Send + Sync + 'static {
+pub trait MissiveVm: Send + Sync + Any + 'static {
     fn version(&self) -> u64;
     fn view(&self) -> Option<MissiveSnapshot>;
     fn debug_result(&self) -> Option<(u64, OpResult)>;
@@ -501,3 +502,10 @@ pub trait MissiveVm: Send + Sync + 'static {
     fn begin_forward(&self, missive_id: i64) -> bool;
     fn complete(&self, missive_id: i64) -> bool;
 }
+
+/// missive 服务端口键。
+pub const MISSIVE_SERVICE_KEY: crate::skeleton::PortKey<dyn MissiveServicePort> =
+    crate::skeleton::PortKey::new("missive.service");
+/// missive VM 端口键。
+pub const MISSIVE_VM_KEY: crate::skeleton::PortKey<dyn MissiveVm> =
+    crate::skeleton::PortKey::new("missive.vm");

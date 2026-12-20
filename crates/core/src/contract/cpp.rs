@@ -1,6 +1,7 @@
 //! `cpp` 域契约（阶段 A 迁移）：后端中立数据类型 + 请求/回执/快照词汇 +
 //! 端口 trait + `Effect`。
 
+use std::any::Any;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -156,6 +157,14 @@ pub struct IndexStatus {
     pub configured_dir: Option<PathBuf>,
 }
 
+
+/// cpp 服务端口键。
+pub const CPP_SERVICE_KEY: crate::skeleton::PortKey<dyn CppServicePort> =
+    crate::skeleton::PortKey::new("cpp.service");
+/// cpp VM 端口键。
+pub const CPP_VM_KEY: crate::skeleton::PortKey<dyn CppVm> =
+    crate::skeleton::PortKey::new("cpp.vm");
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -280,14 +289,14 @@ pub trait CppEvents: Send + Sync + 'static {
 }
 
 /// Cpp 服务端口（请求-响应，`PortFuture`）。
-pub trait CppServicePort: Send + Sync + 'static {
+pub trait CppServicePort: Send + Sync + Any + 'static {
     fn set_roots(&self, roots: Vec<PathBuf>, workspace_dir: Option<PathBuf>) -> PortFuture<OpResult>;
     fn search(&self, query: String) -> PortFuture<SearchHits>;
     fn set_clangd_path(&self, workspace_dir: PathBuf, clangd_dir: PathBuf) -> PortFuture<OpResult>;
 }
 
 /// Cpp VM 端口（tell 命令 + 快照读口 + 效果取件）。
-pub trait CppVm: Send + Sync + 'static {
+pub trait CppVm: Send + Sync + Any + 'static {
     fn version(&self) -> u64;
     fn view(&self) -> Option<IndexSnapshot>;
     fn hits(&self) -> Option<(String, Vec<SymbolHit>)>;

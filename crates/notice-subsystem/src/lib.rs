@@ -34,6 +34,7 @@
 //! 立项；本版**无声音提醒**（仓库零音频设施，将来在"上屏"事件挂副作用）。
 
 /// 发起方脚手架（design D2）：`notify` 一个调用面，发起即忘。
+pub mod assembly;
 pub mod client;
 /// 跨边界词汇最小集（design D1）：业务键与执行逻辑不进本 crate。
 pub mod contract;

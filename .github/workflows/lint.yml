@@ -38,3 +38,8 @@ jobs:
         # `--locked` 安全的前提是它排在 pin 切换之后（design D5 / 迁移步骤 5）：
         # 若在 Cargo.lock 有意重写之前加入，这一步会失败。
         run: cargo clippy --workspace --all-targets --locked
+
+      - name: dependency gate (subsystem normal edges)
+        # 阶段 B（change skeleton-registration-assembly 5.1）：子系统 normal
+        # 依赖边只许 core/core-ui/第三方，不得出现其它子系统或旧基建 crate。
+        run: ./scripts/dep-gate.sh

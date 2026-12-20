@@ -4,6 +4,7 @@
 //! - [`DialogReplySink`]：回执口（命名 trait，取代 `Arc<dyn Fn>` 闭包）；
 //! - [`DialogVm`]：VM 端口（tell 形，仅表受理 + 效果取件）。
 
+use std::any::Any;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -201,7 +202,7 @@ impl<F: Fn(Feedback) + Send + Sync + 'static> DialogReplySink for FnReplySink<F>
 }
 
 /// VM 端口（tell 形：仅表受理/拒绝入队；效果出 = [`DialogVm::take_effects`]）。
-pub trait DialogVm: Send + Sync + 'static {
+pub trait DialogVm: Send + Sync + Any + 'static {
     /// 发起弹框（`reply` 在裁决时被调用一次；`NoticeError` 忽略回执）。
     fn show(
         &self,
@@ -231,6 +232,89 @@ pub enum Effect {
         id: DialogId,
     },
 }
+
+
+
+/// 发起方内嵌对话脚手架（`K` = 发起方业务键，永不跨边界）。
+///
+/// 阶段 B 从 `dialog-subsystem::client::DialogClient` 的 kameo 版迁入 core
+/// 端口面：`vm: Arc<dyn DialogVm>` + 发起方回执口 `Arc<dyn DialogReplySink>`；
+/// agent / missive 经各自 actor 的 reply sink 使用同一份待答簿记与对账逻辑。
+pub struct DialogClient<K> {
+    vm: Arc<dyn DialogVm>,
+    reply: Arc<dyn DialogReplySink>,
+    pending: std::collections::HashMap<K, DialogId>,
+}
+
+impl<K> DialogClient<K>
+where
+    K: Eq + std::hash::Hash + Clone,
+{
+    /// 构造脚手架（`reply` = 发起方回执口，裁决时投回发起方 mailbox）。
+    pub fn new(vm: Arc<dyn DialogVm>, reply: Arc<dyn DialogReplySink>) -> Self {
+        Self {
+            vm,
+            reply,
+            pending: std::collections::HashMap::new(),
+        }
+    }
+
+    /// 发起一个弹框；同键覆盖撤旧；VM 不可达 → `None` + 日志留痕。
+    pub fn show(&mut self, key: K, spec: DialogSpec, timeout: std::time::Duration) -> Option<DialogId> {
+        let id = DialogId::next();
+        // 先送达再记账: 不可达 ⇒ 整笔静默失败, 不留残簿记。
+        if !self.vm.show(id, spec, timeout, Arc::clone(&self.reply)) {
+            crate::log::warn!("dialog: DialogVM 不可达, 发起失败 (静默)");
+            return None;
+        }
+        if let Some(old) = self.pending.insert(key, id) {
+            if !self.vm.cancel(old) {
+                crate::log::warn!("dialog: 同键撤旧投递失败: {old}");
+            }
+        }
+        Some(id)
+    }
+
+    /// 对账回执：命中在途弹框 → 返回 `(业务键, 答复)` 并一次性出账；
+    /// 陈旧/迟到回执 → `None`。
+    pub fn received(&mut self, fb: &Feedback) -> Option<(K, Answer)> {
+        let id = fb.id;
+        let key = self
+            .pending
+            .iter()
+            .find(|entry| *entry.1 == id)
+            .map(|(k, _)| (*k).clone())?;
+        self.pending.remove(&key);
+        Some((key, fb.answer.clone()))
+    }
+
+    /// 撤销该键的在途弹框；已无在途 → `false`。
+    pub fn cancel(&mut self, key: &K) -> bool {
+        let Some(id) = self.pending.remove(key) else {
+            return false;
+        };
+        if !self.vm.cancel(id) {
+            crate::log::warn!("dialog: 撤销投递失败: {id}");
+            return false;
+        }
+        true
+    }
+
+    /// 簿记读口（测试/诊断）。
+    pub fn pending_id(&self, key: &K) -> Option<DialogId> {
+        self.pending.get(key).copied()
+    }
+
+    /// 在途条数（测试/诊断）。
+    pub fn pending_len(&self) -> usize {
+        self.pending.len()
+    }
+}
+
+
+/// dialog VM 端口键（`Arc<dyn DialogVm>`）。
+pub const DIALOG_VM_KEY: crate::skeleton::PortKey<dyn DialogVm> =
+    crate::skeleton::PortKey::new("dialog.vm");
 
 #[cfg(test)]
 mod tests {

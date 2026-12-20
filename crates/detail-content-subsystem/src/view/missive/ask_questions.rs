@@ -8,8 +8,8 @@
 //! source of truth）—— 点预设即用其文本覆盖自答框，再编辑以框内文本
 //! 为准；没有独立的选中态。
 
-use missive_subsystem::content::{QuestionItem, parse_ask};
-use missive_subsystem::contract::MissiveInfo;
+use app_core::contract::missive_content::{QuestionItem, parse_ask};
+use app_core::contract::missive::MissiveInfo;
 
 use gpui::gpui_kit::base::TestTextExt;
 use gpui::gpui_kit::component::input::Textarea;
@@ -75,7 +75,7 @@ pub(crate) fn body(
 fn submit_row(
     m: &MissiveInfo,
     form: &AskFormRender,
-    payload: missive_subsystem::content::AskPayload,
+    payload: app_core::contract::missive_content::AskPayload,
     cx: &Context<'_, MissiveChainView>,
 ) -> AnyElement {
     let inflight = form.flow == AnswerFlow::InFlight;

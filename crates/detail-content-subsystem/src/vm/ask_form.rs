@@ -4,7 +4,7 @@
 //! context SHALL NOT appear in it）。校验与组包同处一处 —— 视图提交口
 //! 只管读框、派发，判定不散落。
 
-use missive_subsystem::content::{AckItem, AskPayload, compose_ack};
+use app_core::contract::missive_content::{AckItem, AskPayload, compose_ack};
 
 /// 全答校验 + 组包。
 ///
@@ -52,7 +52,7 @@ pub fn compose_form(payload: &AskPayload, answers: &[String]) -> Result<String, 
 }
 
 /// 题目标签：有 index 用 `[index] title`，否则裸 title。
-fn question_label(question: &missive_subsystem::content::QuestionItem) -> String {
+fn question_label(question: &app_core::contract::missive_content::QuestionItem) -> String {
     match question.index.as_deref() {
         Some(index) => format!("[{index}] {}", question.title),
         None => question.title.clone(),
@@ -62,7 +62,7 @@ fn question_label(question: &missive_subsystem::content::QuestionItem) -> String
 #[cfg(test)]
 mod tests {
     use super::*;
-    use missive_subsystem::content::QuestionItem;
+    use app_core::contract::missive_content::QuestionItem;
 
     fn payload() -> AskPayload {
         AskPayload {
@@ -114,8 +114,8 @@ mod tests {
         assert!(!text.contains("共享背景"), "context 不进对账: {text}");
 
         // 组包产物必过体裁校验器（格式单一来源的回环）。
-        missive_subsystem::content::validate(
-            missive_subsystem::contract::MissiveType::AckQuestions,
+        app_core::contract::missive_content::validate(
+            app_core::contract::missive::MissiveType::AckQuestions,
             &text,
         )
         .expect("composed text passes ack validation");

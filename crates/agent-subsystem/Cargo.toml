@@ -17,10 +17,11 @@ pi-shell-rs = { git = "https://github.com/xxponline/pi-shell-rs.git", rev = "770
 arc-swap = "1"
 indexmap = "2"
 # 阶段 B 去边前的过渡：dialog 句柄/脚手架。
-dialog-subsystem = { path = "../dialog-subsystem" }
 
 [lints]
 workspace = true
 
 [dev-dependencies]
+# 仅测试夹具：dialog 域真实实现（生产装配只用 core 端口）。
+dialog-subsystem = { path = "../dialog-subsystem" }
 gpui = { package = "core-ui", path = "../core-ui", features = ["test-support"] }

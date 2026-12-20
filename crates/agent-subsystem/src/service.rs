@@ -26,12 +26,10 @@ use crate::contract::{
 use crate::template::{AgentTemplate, default_template};
 // change add-dialog-module task 4.2: dialog 模块首个使用方 —— 内嵌
 // `DialogClient<DlgKey>` (design D2 形态 1: 回执 tell 回本 actor mailbox)。
-use dialog_subsystem::client::DialogClient;
-use dialog_subsystem::contract::{
-    Answer, DialogId, DialogOption, DialogSpec, Feedback, InputDecision,
-    NOTICE_TIMEOUT,
+use app_core::contract::dialog::{
+    Answer, DialogClient, DialogId, DialogOption, DialogReplySink, DialogSpec, DialogVm,
+    Feedback, FnReplySink, InputDecision, NOTICE_TIMEOUT,
 };
-use dialog_subsystem::DialogVM;
 use crate::session::{LaunchOpts, SessionFactory, QUIT_TIMEOUT, SessionHandle, SessionIo};
 use arc_swap::ArcSwap;
 use app_core::vocab::{composite_id, display_label};
@@ -204,7 +202,7 @@ pub struct AgentService {
     dialog: Option<DialogClient<DlgKey>>,
     /// dialog 域句柄（change `add-agent-templates` D4：服务自发的失败
     /// notice 直投 Notice 框；测试直构面为 None）。
-    dialog_vm: Option<ActorRef<DialogVM>>,
+    dialog_vm: Option<Arc<dyn DialogVm>>,
     /// 模板存储绑定的工作区目录（change `add-agent-templates` D2）。
     workspace: Option<PathBuf>,
     /// 自定义模板（Default 永不入列，按存储序）。
@@ -804,18 +802,16 @@ impl AgentService {
         let Some(vm) = &self.dialog_vm else {
             return;
         };
-        let show = dialog_subsystem::Show {
-            id: DialogId::next(),
-            // change `migrate-notice-to-notice-subsystem`: dialog 的通知框
-            // 只剩错误级一型, 级别由变体名 `NoticeError` 承担 (无 `MessageLevel`)。
-            spec: DialogSpec::NoticeError {
+        let ok = vm.show(
+            DialogId::next(),
+            DialogSpec::NoticeError {
                 title: "操作失败".to_string(),
                 message: text,
             },
-            timeout: NOTICE_TIMEOUT,
-            reply: Arc::new(dialog_subsystem::FnReplySink(|_| {})),
-        };
-        if vm.tell(show).try_send().is_err() {
+            NOTICE_TIMEOUT,
+            Arc::new(FnReplySink(|_| {})),
+        );
+        if !ok {
             app_core::log::warn!("dialog: 通知框投递失败 (DialogVM 不可达), 丢弃");
         }
     }
@@ -935,10 +931,23 @@ fn default_factory() -> SessionFactory {
     Arc::new(|_, _| Err("agent: session spawn 未接线 (change task 3.2)".into()))
 }
 
+/// dialog 回执口：`Feedback` → `AgentMsg::DialogFb` tell 回本 actor mailbox。
+struct AgentDialogSink {
+    me: ActorRef<AgentService>,
+}
+
+impl DialogReplySink for AgentDialogSink {
+    fn on_feedback(&self, fb: Feedback) {
+        if let Err(err) = self.me.tell(AgentMsg::DialogFb(fb)).try_send() {
+            app_core::log::warn!("dialog: 回执投递失败 (发起方不可达), 丢弃: {err}");
+        }
+    }
+}
+
 impl Actor for AgentService {
     /// (会话工厂, dialog 域句柄) —— 后者在 `on_start` 铸进
     /// [`DialogClient`]（回执口要 `me`，只能在拿到自身引用时建）。
-    type Args = (SessionFactory, Option<ActorRef<DialogVM>>);
+    type Args = (SessionFactory, Option<Arc<dyn DialogVm>>);
     type Error = Infallible;
 
     async fn on_start(
@@ -947,9 +956,12 @@ impl Actor for AgentService {
     ) -> Result<Self, Self::Error> {
         let mut svc = Self::with_session_factory(factory);
         // change add-dialog-module task 4.2: 回执口 = "包一个 tell" ——
-        // wrap = `AgentMsg::DialogFb`（消息构造器，design D2）。
+        // 回执口以命名 trait `DialogReplySink` 包 `AgentMsg::DialogFb` tell。
         svc.dialog_vm = dialog.clone();
-        svc.dialog = dialog.map(|vm| DialogClient::new(vm, me.clone(), AgentMsg::DialogFb));
+        svc.dialog = dialog.map(|vm| {
+            let reply: Arc<dyn DialogReplySink> = Arc::new(AgentDialogSink { me: me.clone() });
+            DialogClient::new(vm, reply)
+        });
         // 状态轮询：25ms **typed 自投**（D4 —— 自寻址信封 → 自消息；
         // 首拍跳过与旧 start() 同：此刻尚未转 available，自投会被拒）。
         // 轮询面：进程存活位由上游事件泵线程置/清 —— 无轮询则后台退出
@@ -1176,7 +1188,7 @@ pub fn spawn_service_with(
     handle: &app_core::tokio::runtime::Handle,
     on_crash: impl FnOnce() + Send + 'static,
     factory: SessionFactory,
-    dialog: Option<ActorRef<DialogVM>>,
+    dialog: Option<Arc<dyn DialogVm>>,
 ) -> Result<ActorRef<AgentService>, String> {
     let pair = mailbox::bounded::<AgentService>(SERVICE_MAILBOX_BOUND);
     let prepared = PreparedActor::new(pair);
@@ -2152,7 +2164,7 @@ mod tests {
             &handle,
             || {},
             stub_factory(Arc::clone(&script)),
-            Some(dialog.vm()),
+            Some(Arc::new(dialog.clone())),
         )
         .expect("直起 agent");
         let CreateOk(id) = agent
@@ -2739,7 +2751,7 @@ mod tests {
             &handle,
             || {},
             stub_factory(Arc::clone(&script)),
-            Some(dialog.vm()),
+            Some(Arc::new(dialog.clone())),
         )
         .expect("agent");
         let ws = temp_dir(&format!("picker-ws-{tag}"));

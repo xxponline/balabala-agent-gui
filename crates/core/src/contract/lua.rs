@@ -1,6 +1,7 @@
 //! `lua` 域契约（阶段 A 迁移）：后端中立数据类型 + 请求/回执/快照词汇 +
 //! 端口 trait + `Effect`。
 
+use std::any::Any;
 use std::sync::Arc;
 
 use super::PortFuture;
@@ -171,13 +172,13 @@ pub trait LuaEvents: Send + Sync + 'static {
 }
 
 /// Lua 服务端口（请求-响应，`PortFuture`）。
-pub trait LuaServicePort: Send + Sync + 'static {
+pub trait LuaServicePort: Send + Sync + Any + 'static {
     fn set_roots(&self, roots: Vec<PathBuf>) -> PortFuture<OpResult>;
     fn search(&self, query: String) -> PortFuture<SearchHits>;
 }
 
 /// Lua VM 端口（tell 命令 + 快照读口 + 效果取件）。
-pub trait LuaVm: Send + Sync + 'static {
+pub trait LuaVm: Send + Sync + Any + 'static {
     fn version(&self) -> u64;
     fn view(&self) -> Option<IndexSnapshot>;
     fn hits(&self) -> Option<(String, Vec<SymbolHit>)>;
@@ -185,3 +186,10 @@ pub trait LuaVm: Send + Sync + 'static {
     fn set_roots(&self, roots: Vec<PathBuf>) -> bool;
     fn search(&self, query: String) -> bool;
 }
+
+/// lua 服务端口键。
+pub const LUA_SERVICE_KEY: crate::skeleton::PortKey<dyn LuaServicePort> =
+    crate::skeleton::PortKey::new("lua.service");
+/// lua VM 端口键。
+pub const LUA_VM_KEY: crate::skeleton::PortKey<dyn LuaVm> =
+    crate::skeleton::PortKey::new("lua.vm");

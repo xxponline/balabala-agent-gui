@@ -13,13 +13,12 @@ pub use app_core::contract::agent::{
     LaunchOpts, Liveness, QuitOutcome, SessionAttach, SessionFactoryPort as SessionFactory,
     SessionIoPort as SessionIo,
 };
+/// idle 查询等待上界（core 端口常量单一来源）。
+pub use app_core::contract::agent::IDLE_TIMEOUT;
 
 /// 优雅退出的等待上界（change `graceful-session-close` design D3）：
 /// 取上游默认 5s。**必须严格小于 VM 侧的 `CLOSE_TIMEOUT`**。
 pub const QUIT_TIMEOUT: Duration = Duration::from_secs(5);
-
-/// idle 查询的等待上界（design D5）：2s 足够；超时/失败折成 `None`。
-pub const IDLE_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// 会话注册表条目（服务侧全部可变状态，driver 单线程顺序访问无锁）。
 pub struct SessionHandle {

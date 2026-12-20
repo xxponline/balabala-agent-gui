@@ -6,6 +6,7 @@
 //! - [`FileEvents`]：服务 → 订阅者推送口（命名 trait，取代 `PushPort` /
 //!   `VmHandle`）。
 
+use std::any::Any;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -133,7 +134,7 @@ pub trait FileEvents: Send + Sync + 'static {
 }
 
 /// 文件服务端口。
-pub trait FileServicePort: Send + Sync + 'static {
+pub trait FileServicePort: Send + Sync + Any + 'static {
     /// 读一个文件（三态回执；成功自动挂监听）。
     fn open(&self, path: PathBuf) -> PortFuture<OpenReply>;
     /// 中止在途读（tell，幂等）。
@@ -143,6 +144,11 @@ pub trait FileServicePort: Send + Sync + 'static {
     /// 文件级停听（tell，幂等）。
     fn unwatch(&self, path: PathBuf) -> bool;
 }
+
+
+/// file 服务端口键（`Arc<dyn FileServicePort>`）。
+pub const FILE_SERVICE_KEY: crate::skeleton::PortKey<dyn FileServicePort> =
+    crate::skeleton::PortKey::new("file.service");
 
 #[cfg(test)]
 mod tests {

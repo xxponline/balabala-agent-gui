@@ -11,11 +11,9 @@
 //! 不成立都返回 `Err(reason)` 且零注入、零记录、无用户可见通知，调用方
 //! 只记日志；书信留在 `new` 可重试。不建后继书信、不 finalize。
 
-use agent_subsystem::contract::{IsIdle, SessionInfo, SessionStatus};
-use agent_subsystem::inject::AnswerOutbox;
-use agent_subsystem::service::AgentService;
-use agent_subsystem::session::IDLE_TIMEOUT;
-use agent_subsystem::vm::SessionsDomain;
+use app_core::contract::agent::{AgentServicePort, SessionsVm, IDLE_TIMEOUT};
+use app_core::contract::answers::AnswerOutbox;
+use app_core::vocab::{SessionInfo, SessionStatus};
 use app_core::vocab::ID_SEPARATOR;
 use app_core::kameo::actor::ActorRef;
 use crate::contract::{
@@ -100,8 +98,8 @@ pub async fn fresh_new_forwardable(
 /// `Err(reason)`，零记录、零注入（调用方只记日志）。
 pub async fn deliver_first(
     outbox: &AnswerOutbox,
-    sessions: &SessionsDomain,
-    agent: &ActorRef<AgentService>,
+    sessions: &dyn SessionsVm,
+    agent: &dyn AgentServicePort,
     missive: &ActorRef<MissiveService>,
     forward_id: i64,
     target_id: &str,
@@ -112,8 +110,7 @@ pub async fn deliver_first(
     };
 
     // 2) 路由 + 存活闸：找不到 / Exited = 无效目标（零变更）
-    let snap = sessions.snapshot();
-    let Some(view) = &snap.sessions_view else {
+    let Some(view) = sessions.sessions_view() else {
         return Err(format!("会话 {} 不在会话投影中，未转发", display_name(target_id)));
     };
     let Some(target) = find_session(&view.sessions, target_id) else {
@@ -126,8 +123,7 @@ pub async fn deliver_first(
     let name = target.label().to_string();
 
     // 3) 新鲜投影 + IDLE 精查（spec: fresh evidence / invalid ⇒ 零变更）
-    let fresh_snap = sessions.snapshot();
-    let Some(fresh_view) = &fresh_snap.sessions_view else {
+    let Some(fresh_view) = sessions.sessions_view() else {
         return Err(format!("会话 {name} 不在会话投影中，未转发"));
     };
     let Some(fresh) = find_session(&fresh_view.sessions, target_id) else {
@@ -146,16 +142,13 @@ pub async fn deliver_first(
             if fresh.busy { "busy" } else { "not running" }
         ));
     }
-    match app_core::tokio::time::timeout(IDLE_TIMEOUT, agent.ask(IsIdle(session_id))).await {
-        Ok(Ok(Some(true))) => {}
-        Ok(Ok(Some(false))) => {
+    match app_core::tokio::time::timeout(IDLE_TIMEOUT, agent.is_idle(session_id)).await {
+        Ok(Some(true)) => {}
+        Ok(Some(false)) => {
             return Err(format!("会话 {name} 正忙，未转发"));
         }
-        Ok(Ok(None)) => {
+        Ok(None) => {
             return Err(format!("会话 {name} 的空闲状态不可答，未转发"));
-        }
-        Ok(Err(_)) => {
-            return Err(format!("会话 {name} 空闲探测失败（服务不可达）"));
         }
         Err(_) => {
             return Err(format!("会话 {name} 空闲探测超时"));
@@ -219,8 +212,8 @@ pub async fn record_forward(
 /// 返回 `Err(reason)` 时保证零注入、零记录（调用方只记日志）。
 pub async fn forward_confirmed(
     outbox: &AnswerOutbox,
-    sessions: &SessionsDomain,
-    agent: &ActorRef<AgentService>,
+    sessions: &dyn SessionsVm,
+    agent: &dyn AgentServicePort,
     missive: &ActorRef<MissiveService>,
     forward_id: i64,
     target_id: &str,
@@ -236,7 +229,9 @@ mod tests {
         Create, CreateOk, TemplateId, SessionId, SessionView,
     };
     use agent_subsystem::inject::FeedbackSink;
+    use agent_subsystem::service::{AgentService, AgentServiceAdapter};
     use agent_subsystem::session::{LaunchOpts, Liveness, SessionFactory, SessionIo};
+    use agent_subsystem::vm::SessionsDomain;
     use crate::contract::{
         CreateReq, OpCall, SetWorkspaceReq,
     };
@@ -426,7 +421,7 @@ mod tests {
         }
     }
 
-    async fn spawn_agent(script: Script) -> ActorRef<AgentService> {
+    async fn spawn_agent(script: Script) -> AgentServiceAdapter {
         let factory: SessionFactory = Arc::new(move |_name, _opts: LaunchOpts| {
             Ok(Box::new(TestSession(script.clone())) as Box<dyn SessionIo>)
         });
@@ -449,7 +444,7 @@ mod tests {
             .expect("create ask");
         let CreateOk(id) = created;
         assert_eq!(id, SessionId(1), "注册表首个会话 id = 1");
-        agent
+        AgentServiceAdapter(agent)
     }
 
     async fn project(sessions: &SessionsDomain, status: SessionStatus, busy: bool) {
