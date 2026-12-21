@@ -1686,12 +1686,11 @@ mod tests {
         agent.kill();
     }
 
-    /// change `agent-launch-trust-menu` task 1.2（design D4）：入口选定的
-    /// `LaunchTrust` 经 VM → `Create` → 工厂**原样抵达**（VM 不折算、不
-    /// 丢弃、不自定默认）；两口径共用同一命名/登记路径（spec: only the
-    /// override differs between the two entries）。
+    /// change `add-agent-templates` task 3.1/4.3：入口选定的模板配方经
+    /// VM → `Create` → 工厂**原样抵达**（VM 不折算、不丢弃、不自定默认）；
+    /// 同 root 两次创建的配方互不泄漏。
     #[test]
-    fn create_forwards_launch_trust_to_factory() {
+    fn create_forwards_template_recipe_to_factory() {
         let script = Arc::new(Mutex::new(crate::testkit::StubScript::default()));
         let _guard = vm_runtime().enter();
         let agent =
@@ -1714,7 +1713,7 @@ mod tests {
         let root = PathBuf::from("/p-trust");
         assert!(
             dom.create(root.clone(), crate::contract::TemplateId::DEFAULT, SessionLocation::from_working_dir(root.clone())),
-            "Approve create 应受理"
+            "Default create 应受理"
         );
         let default_recipe = crate::template::default_template().recipe();
         assert_eq!(recorded(1), vec![default_recipe.clone()], "配方原样下行");
