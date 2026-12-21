@@ -16,6 +16,7 @@ use app_core::contract::agent::{
 };
 use app_core::contract::dialog::DIALOG_VM_KEY;
 use app_core::contract::lifecycle::CRASH_REPORTER_KEY;
+use app_core::contract::workspace::WORKSPACE_SKILLS_KEY;
 use app_core::kameo::actor::ActorRef;
 use app_core::skeleton::{InitCtx, InitError, PortKey, Subsystem};
 
@@ -40,15 +41,20 @@ impl Subsystem for AgentActorSubsystem {
         ctx.require(DIALOG_VM_KEY);
         ctx.require(SESSION_FACTORY_KEY);
         ctx.require(CRASH_REPORTER_KEY);
+        // change add-workspace-skills-injection D3：建会话时向 workspace 域
+        // 请求工作区级 skill 目录（边 agent → workspace.skills）。
+        ctx.require(WORKSPACE_SKILLS_KEY);
         ctx.provide_with(AGENT_ACTOR_KEY, move |deps| -> Result<Arc<ActorRef<AgentService>>, InitError> {
             let factory: SessionFactoryPort = (*deps.get(SESSION_FACTORY_KEY)?).clone();
             let dialog = deps.get(DIALOG_VM_KEY)?;
             let crash = deps.get(CRASH_REPORTER_KEY)?;
+            let skills = deps.get(WORKSPACE_SKILLS_KEY)?;
             let actor = crate::service::spawn_service_with(
                 &rt,
                 move || crash.service_crashed("agent"),
                 factory,
                 Some(dialog),
+                Some(skills),
             )
             .map_err(|e| InitError::new(format!("直起 agent: {e}")))?;
             Ok(Arc::new(actor))
@@ -158,4 +164,42 @@ pub fn subsystems() -> Vec<Box<dyn Subsystem>> {
         Box::new(AgentSessionsSubsystem),
         Box::new(AgentSessionLifecycleSubsystem),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use app_core::skeleton::{GapReason, Skeleton};
+
+    fn rt() -> app_core::tokio::runtime::Handle {
+        static RT: std::sync::OnceLock<app_core::tokio::runtime::Runtime> =
+            std::sync::OnceLock::new();
+        RT.get_or_init(|| {
+            app_core::tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("test rt")
+        })
+        .handle()
+        .clone()
+    }
+
+    /// change add-workspace-skills-injection 3.1：agent actor 装配声明了
+    /// `WORKSPACE_SKILLS_KEY` 依赖（缺提供方 → wire 报 agent/workspace.skills）。
+    #[test]
+    fn agent_actor_requires_workspace_skills_port() {
+        let sk = Skeleton::new(rt());
+        sk.declare_subsystem(&AgentActorSubsystem)
+            .expect("declare 只登记不解析");
+        let gaps = match sk.wire() {
+            Ok(_) => panic!("缺 workspace.skills 提供方应 wire 失败"),
+            Err(gaps) => gaps,
+        };
+        assert!(
+            gaps.iter().any(|g| g.subsystem == "agent"
+                && g.key_id == "workspace.skills"
+                && g.reason == GapReason::MissingProvider),
+            "wire 缺口应点名 agent/workspace.skills: {gaps:?}"
+        );
+    }
 }

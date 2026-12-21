@@ -327,3 +327,91 @@ fn injected_manifest_filters_disabled_tools() {
     r.tools.common_missive = false;
     assert!(names(&r).is_empty());
 }
+
+/// change add-workspace-skills-injection 3.3：工作区 skill 目录逐项展开为
+/// `--skill <dir>`，位于 `--tools` 之后、`--system-prompt` 之前，且既有
+/// 旗标与"第一个 -e 是桥"的语义不变。
+#[test]
+fn skill_dirs_are_injected_in_launch_tail() {
+    let bin = ensure_fake_rpc_pi();
+    let cwd = temp_cwd("skills");
+    fs::write(cwd.join("rpc-bridge-dump"), "").expect("取证标记应写出");
+    let mut recipe = default_template().recipe();
+    recipe.system_prompt = "提示词".to_string();
+    recipe.skill_dirs = vec![PathBuf::from("/ws/Skills"), PathBuf::from("/ws/more-skills")];
+    let io = RpcSessionIo::spawn_with_bridge_and_bin(
+        bin.to_str().unwrap(),
+        &cwd,
+        recipe,
+        probe_injection(),
+    )
+    .expect("桥装配 spawn 应成功");
+    let argv = fs::read_to_string(cwd.join("argv.txt")).expect("argv 取证应落盘");
+    let lines: Vec<&str> = argv.lines().collect();
+    // 第一个 -e 仍是桥
+    let pos = lines.iter().position(|l| *l == "-e").expect("argv 含 -e");
+    assert!(
+        lines[pos + 1].contains("pi-shell-bridge-"),
+        "第一个 -e 必须是工具桥: {argv}"
+    );
+    // 每个目录一对 `--skill <dir>`，顺序同 recipe
+    let skill_pairs: Vec<&str> = lines
+        .windows(2)
+        .filter_map(|w| (w[0] == "--skill").then_some(w[1]))
+        .collect();
+    assert_eq!(
+        skill_pairs,
+        vec!["/ws/Skills", "/ws/more-skills"],
+        "skill 目录逐个展开: {argv}"
+    );
+    // 位置：--tools 之后、--system-prompt 之前
+    let tools_idx = lines
+        .windows(2)
+        .find_map(|w| (w[0] == "--tools").then_some(0usize))
+        .map(|_| lines.iter().position(|l| *l == "--tools").unwrap())
+        .expect("argv 含 --tools");
+    let skill_idx = lines.iter().position(|l| *l == "--skill").expect("argv 含 --skill");
+    let prompt_idx = lines
+        .iter()
+        .position(|l| *l == "--system-prompt")
+        .expect("argv 含 --system-prompt");
+    assert!(
+        tools_idx < skill_idx && skill_idx < prompt_idx,
+        "--skill 位于 --tools 后、--system-prompt 前: {argv}"
+    );
+    // 既有旗标不丢
+    assert_eq!(
+        arg_value(&lines, "--tools"),
+        Some("read,bash,edit,write,ask_user,handoff_to_implement,common_missive")
+    );
+    assert!(lines.contains(&"--approve"));
+    assert!(trust_extension(&lines).is_some(), "信任报告扩展仍在");
+    drop(io);
+    let _ = fs::remove_dir_all(&cwd);
+}
+
+/// change add-workspace-skills-injection 3.3：无 skill 目录（默认配方）
+/// 不产生任何 `--skill` 旗标。
+#[test]
+fn no_skill_dirs_emits_no_skill_flag() {
+    let bin = ensure_fake_rpc_pi();
+    let cwd = temp_cwd("no-skills");
+    fs::write(cwd.join("rpc-bridge-dump"), "").expect("取证标记应写出");
+    let recipe = default_template().recipe();
+    assert!(recipe.skill_dirs.is_empty(), "模板配方默认无 skill");
+    let io = RpcSessionIo::spawn_with_bridge_and_bin(
+        bin.to_str().unwrap(),
+        &cwd,
+        recipe,
+        probe_injection(),
+    )
+    .expect("桥装配 spawn 应成功");
+    let argv = fs::read_to_string(cwd.join("argv.txt")).expect("argv 取证应落盘");
+    let lines: Vec<&str> = argv.lines().collect();
+    assert!(
+        !lines.contains(&"--skill"),
+        "无 skill 目录时不得出现 --skill: {argv}"
+    );
+    drop(io);
+    let _ = fs::remove_dir_all(&cwd);
+}

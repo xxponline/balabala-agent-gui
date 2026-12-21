@@ -1050,6 +1050,14 @@ pub trait WorkspaceServicePort: Send + Sync + Any + 'static {
     fn get_tree(&self) -> PortFuture<OpResult>;
 }
 
+/// Workspace 技能注入端口（change add-workspace-skills-injection D1）：
+/// agent-subsystem 建会话时向 workspace 域请求"应注入哪些 skill 目录"。
+/// 只回答路径（pi CLI 词汇 `--skill` 留在 agent 侧）；未绑定工作区 /
+/// 无命中 = 空列表，不报错。
+pub trait WorkspaceSkillsPort: Send + Sync + Any + 'static {
+    fn skill_dirs(&self) -> PortFuture<Vec<PathBuf>>;
+}
+
 /// Workspace VM 端口（tell 命令 + 快照读口 + 效果取件）。
 pub trait WorkspaceVm: Send + Sync + Any + 'static {
     fn snapshot(&self) -> Arc<WorkspaceSnapshot>;
@@ -1086,6 +1094,9 @@ pub const WORKSPACE_SERVICE_KEY: crate::skeleton::PortKey<dyn WorkspaceServicePo
 /// workspace VM 端口键。
 pub const WORKSPACE_VM_KEY: crate::skeleton::PortKey<dyn WorkspaceVm> =
     crate::skeleton::PortKey::new("workspace.vm");
+/// workspace 技能注入端口键（change add-workspace-skills-injection D1）。
+pub const WORKSPACE_SKILLS_KEY: crate::skeleton::PortKey<dyn WorkspaceSkillsPort> =
+    crate::skeleton::PortKey::new("workspace.skills");
 
 #[cfg(test)]
 mod tests {

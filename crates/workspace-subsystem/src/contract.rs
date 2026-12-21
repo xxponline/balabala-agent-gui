@@ -36,6 +36,11 @@ pub struct OpCall {
     pub reply: app_core::tokio::sync::oneshot::Sender<OpResult>,
 }
 
+/// 取当前工作区根下的 skill 目录列表（change add-workspace-skills-injection
+/// D2：ask；未绑定/无命中 = 空列表）。
+#[derive(Clone, Copy)]
+pub struct GetSkillDirs;
+
 /// 取当前项目树快照（ask）。
 #[derive(Clone, Copy)]
 pub struct GetTree;

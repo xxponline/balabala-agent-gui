@@ -423,6 +423,7 @@ mod forward_orchestration {
             || {},
             factory,
             None,
+            None,
         )
         .expect("spawn agent")
     }

@@ -430,6 +430,7 @@ mod tests {
             || {},
             factory,
             None,
+            None,
         )
         .expect("spawn agent");
         let created = agent

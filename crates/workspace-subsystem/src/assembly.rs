@@ -12,12 +12,13 @@ use app_core::contract::agent::{
 };
 use app_core::contract::lifecycle::CRASH_REPORTER_KEY;
 use app_core::contract::workspace::{
-    WorkspaceServicePort, WorkspaceVm, WORKSPACE_SERVICE_KEY, WORKSPACE_VM_KEY,
+    WorkspaceServicePort, WorkspaceSkillsPort, WorkspaceVm, WORKSPACE_SERVICE_KEY,
+    WORKSPACE_SKILLS_KEY, WORKSPACE_VM_KEY,
 };
 use app_core::kameo::actor::ActorRef;
 use app_core::skeleton::{InitCtx, InitError, PortKey, Subsystem};
 
-use crate::service::{WorkspaceService, WorkspaceServiceAdapter};
+use crate::service::{WorkspaceService, WorkspaceServiceAdapter, WorkspaceSkillsAdapter};
 use crate::vm::WorkspaceDomain;
 
 /// 内部端口键：`WorkspaceService` actor 句柄。
@@ -72,6 +73,28 @@ impl AgentEvents for WorkspaceSessionEvents {
     fn on_templates(&self, _snapshot: TemplatesSnapshot) {}
 }
 
+/// `WorkspaceSkillsPort` 参与者（change add-workspace-skills-injection D2）：
+/// workspace 域回答"哪些 skill 目录应注入 agent 会话"。
+pub struct WorkspaceSkillsSubsystem;
+
+impl Subsystem for WorkspaceSkillsSubsystem {
+    fn id(&self) -> &'static str {
+        "workspace.skills"
+    }
+
+    fn declare(&self, ctx: &InitCtx<'_>) -> Result<(), InitError> {
+        ctx.require(WORKSPACE_ACTOR_KEY);
+        ctx.provide_with(
+            WORKSPACE_SKILLS_KEY,
+            |deps| -> Result<Arc<dyn WorkspaceSkillsPort>, InitError> {
+                let actor = (*deps.get(WORKSPACE_ACTOR_KEY)?).clone();
+                Ok(Arc::new(WorkspaceSkillsAdapter(actor)) as Arc<dyn WorkspaceSkillsPort>)
+            },
+        );
+        Ok(())
+    }
+}
+
 pub struct WorkspaceVmSubsystem;
 
 impl Subsystem for WorkspaceVmSubsystem {
@@ -101,6 +124,7 @@ pub fn subsystems() -> Vec<Box<dyn Subsystem>> {
     vec![
         Box::new(WorkspaceActorSubsystem),
         Box::new(WorkspaceServiceSubsystem),
+        Box::new(WorkspaceSkillsSubsystem),
         Box::new(WorkspaceVmSubsystem),
     ]
 }

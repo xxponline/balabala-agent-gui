@@ -77,12 +77,15 @@ pub fn filter_injected_tools(recipe: &LaunchRecipe, tools: Vec<ToolSpec>) -> Vec
 
 /// 每次 spawn 追加的启动尾部（change `add-agent-templates` D5）：
 ///
-/// 顺序: 信任报告扩展 `-e <临时 .ts>` → 模板工具旗标 / 暂存提示词 →
+/// 顺序: 信任报告扩展 `-e <临时 .ts>` → 模板工具旗标 → 工作区 skill
+///       目录（change add-workspace-skills-injection D5）→ 暂存提示词 →
 ///       信任旗标（`--approve` / `--no-approve`）；恒在**桥 args 之后**
 ///       （`bridge_injection.rs` 取第一个 `-e` 验工具桥）。
 ///
 /// 工具: 启用工具非空 → `--tools <逗号列表>`（内置 + 已启用注入名，稳定
 ///       顺序）；全关 → `--no-builtin-tools`（不加入任何 `mcp__` 条目）。
+/// 技能: `recipe.skill_dirs` 每项展开为 `--skill <dir>`（pi 可重复）；
+///       空列表不加任何旗标。
 /// 提示词: 非空 → 暂存临时文件并 `--system-prompt <path>`，守卫随会话
 ///         IO 持有；空 → 不加任何 system-prompt 旗标。
 fn launch_tail(recipe: &LaunchRecipe) -> Result<(Vec<String>, Option<StagedPromptFile>), String> {
@@ -98,6 +101,10 @@ fn launch_tail(recipe: &LaunchRecipe) -> Result<(Vec<String>, Option<StagedPromp
     } else {
         tail.push("--tools".to_string());
         tail.push(names.join(","));
+    }
+    for dir in &recipe.skill_dirs {
+        tail.push("--skill".to_string());
+        tail.push(dir.to_string_lossy().into_owned());
     }
     if !recipe.system_prompt.is_empty() {
         let file = stage_prompt_file(&recipe.system_prompt)?;

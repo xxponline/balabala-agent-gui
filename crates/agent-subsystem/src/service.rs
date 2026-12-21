@@ -31,6 +31,7 @@ use app_core::contract::dialog::{
     Feedback, FnReplySink, InputDecision, NOTICE_TIMEOUT,
 };
 use crate::session::{LaunchOpts, SessionFactory, QUIT_TIMEOUT, SessionHandle, SessionIo};
+use app_core::contract::workspace::WorkspaceSkillsPort;
 use arc_swap::ArcSwap;
 use app_core::vocab::{composite_id, display_label};
 use app_core::kameo::actor::{Actor, ActorRef, PreparedActor};
@@ -211,6 +212,9 @@ pub struct AgentService {
     template_push: Arc<TemplatePushCore>,
     /// 在途创建选择框的会话归属位置（单槽；D4）。
     pending_create_location: Option<SessionLocation>,
+    /// 工作区级 skill 目录来源（change add-workspace-skills-injection D3）：
+    /// `None` = 直构测试面（按"无 skill"处理）。
+    skills: Option<Arc<dyn WorkspaceSkillsPort>>,
 }
 
 impl AgentService {
@@ -230,6 +234,7 @@ impl AgentService {
             custom_templates: Vec::new(),
             template_push: Arc::new(TemplatePushCore::new(TemplatesSnapshot::default())),
             pending_create_location: None,
+            skills: None,
         }
     }
 
@@ -538,14 +543,28 @@ impl AgentService {
         }
     }
 
+    /// 向 workspace 域取工作区级 skill 目录（change add-workspace-skills-injection
+    /// D3/D7）：每次建会话现查；端口缺位（直构测试面）或失败 → 空列表，
+    /// 不阻断建会话。
+    async fn resolve_skill_dirs(&self) -> Vec<PathBuf> {
+        let Some(port) = self.skills.clone() else {
+            return Vec::new();
+        };
+        port.skill_dirs().await
+    }
+
     /// `create`：名额计数 → 工厂产会话 → 登记 + 置 active；工厂 Err →
     /// 无新行、无投影、Err 回执（spec delta 场景 3）。`trust` 只下行到工厂
     /// （change `agent-launch-trust-menu` D5：不记入会话行）。
+    /// 2.3：经 workspace 端口取工作区级 skill 目录
+    /// （change add-workspace-skills-injection D3）：结果写进配方，
+    /// `launch_tail` 展开为 `--skill <dir>`。
     fn core_create(
         &mut self,
         root: PathBuf,
         template_id: TemplateId,
         location: SessionLocation,
+        skill_dirs: Vec<PathBuf>,
     ) -> ControlResult<CreateOk> {
         debug_assert_eq!(
             location.working_dir, root,
@@ -566,11 +585,13 @@ impl AgentService {
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "/".to_string());
         let name = format!("{proj}/pi-{n}");
+        let mut recipe = template.recipe();
+        recipe.skill_dirs = skill_dirs;
         match (self.factory)(
             name.clone(),
             LaunchOpts {
                 root: root.clone(),
-                recipe: template.recipe(),
+                recipe,
                 location: location.clone(),
             },
         ) {
@@ -838,7 +859,7 @@ impl AgentService {
     ///
     /// 取消 / 超时兜底都送 `default` 值经同一回执 —— 本臂只见 `Answer`，
     /// 无"被取消"分支（design D6）；`Confirm(false)` = 不关，零动作。
-    pub fn on_dialog_fb(&mut self, fb: Feedback) {
+    pub async fn on_dialog_fb(&mut self, fb: Feedback) {
         let Some(client) = self.dialog.as_mut() else {
             return;
         };
@@ -883,10 +904,15 @@ impl AgentService {
                     return;
                 };
                 let template_id = TemplateId(raw_id);
+                // 模板选择确认也是建会话路径（spec agent-skills: 每个会话）——
+                // 与 Message<Create> 同源现查 skill 目录（change
+                // add-workspace-skills-injection D3 补口）。
+                let skill_dirs = self.resolve_skill_dirs().await;
                 if let Err(err) = self.core_create(
                     location.working_dir.clone(),
                     template_id,
                     location,
+                    skill_dirs,
                 ) {
                     let msg = format!("创建会话失败: {}", err.0);
                     app_core::log::warn!("{msg}");
@@ -945,16 +971,22 @@ impl DialogReplySink for AgentDialogSink {
 }
 
 impl Actor for AgentService {
-    /// (会话工厂, dialog 域句柄) —— 后者在 `on_start` 铸进
-    /// [`DialogClient`]（回执口要 `me`，只能在拿到自身引用时建）。
-    type Args = (SessionFactory, Option<Arc<dyn DialogVm>>);
+    /// (会话工厂, dialog 域句柄, workspace skill 端口) —— dialog 在
+    /// `on_start` 铸进 [`DialogClient`]（回执口要 `me`，只能在拿到自身
+    /// 引用时建）。
+    type Args = (
+        SessionFactory,
+        Option<Arc<dyn DialogVm>>,
+        Option<Arc<dyn WorkspaceSkillsPort>>,
+    );
     type Error = Infallible;
 
     async fn on_start(
-        (factory, dialog): Self::Args,
+        (factory, dialog, skills): Self::Args,
         me: ActorRef<Self>,
     ) -> Result<Self, Self::Error> {
         let mut svc = Self::with_session_factory(factory);
+        svc.skills = skills;
         // change add-dialog-module task 4.2: 回执口 = "包一个 tell" ——
         // 回执口以命名 trait `DialogReplySink` 包 `AgentMsg::DialogFb` tell。
         svc.dialog_vm = dialog.clone();
@@ -1007,7 +1039,8 @@ impl Message<Create> for AgentService {
         msg: Create,
         _ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
-        self.core_create(msg.root, msg.template_id, msg.location)
+        let skill_dirs = self.resolve_skill_dirs().await;
+        self.core_create(msg.root, msg.template_id, msg.location, skill_dirs)
     }
 }
 
@@ -1147,7 +1180,7 @@ impl Message<AgentMsg> for AgentService {
     type Reply = ();
     async fn handle(&mut self, msg: AgentMsg, _ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
         match msg {
-            AgentMsg::DialogFb(fb) => self.on_dialog_fb(fb),
+            AgentMsg::DialogFb(fb) => self.on_dialog_fb(fb).await,
             AgentMsg::BeginCloseConfirm(id) => {
                 self.begin_close_confirm(id);
             }
@@ -1170,7 +1203,7 @@ pub fn spawn_service(
     handle: &app_core::tokio::runtime::Handle,
     on_crash: impl FnOnce() + Send + 'static,
 ) -> Result<ActorRef<AgentService>, String> {
-    spawn_service_with(handle, on_crash, default_factory(), None)
+    spawn_service_with(handle, on_crash, default_factory(), None, None)
 }
 
 /// 直起（带会话工厂）：原 `agent_subsystem_factory_with` 的直起等价位 ——
@@ -1189,12 +1222,13 @@ pub fn spawn_service_with(
     on_crash: impl FnOnce() + Send + 'static,
     factory: SessionFactory,
     dialog: Option<Arc<dyn DialogVm>>,
+    skills: Option<Arc<dyn WorkspaceSkillsPort>>,
 ) -> Result<ActorRef<AgentService>, String> {
     let pair = mailbox::bounded::<AgentService>(SERVICE_MAILBOX_BOUND);
     let prepared = PreparedActor::new(pair);
     let actor_ref = prepared.actor_ref().clone();
     handle.spawn(async move {
-        let outcome = match prepared.run((factory, dialog)).await {
+        let outcome = match prepared.run((factory, dialog, skills)).await {
             Ok((_, ActorStopReason::Panicked(err))) => Some(err),
             Err(err) if err.is_panic() => Some(err),
             _ => None, // 正常停 (kill/stop) / 运行时取消 (关窗) —— 零动作
@@ -1220,7 +1254,7 @@ pub(crate) fn spawn_bridged(factory: SessionFactory) -> ActorRef<AgentService> {
     let pair = mailbox::bounded::<AgentService>(SERVICE_MAILBOX_BOUND);
     let prepared = PreparedActor::new(pair);
     let me = prepared.actor_ref().clone();
-    let _join = prepared.spawn((factory, None));
+    let _join = prepared.spawn((factory, None, None));
     me
 }
 
@@ -1374,7 +1408,7 @@ mod tests {
 
         // create 成功 → 新 id + 置 active + 入清单
         let created = svc
-            .core_create(PathBuf::from("/p3"), TemplateId::DEFAULT, SessionLocation::from_working_dir(PathBuf::from("/p3")))
+            .core_create(PathBuf::from("/p3"), TemplateId::DEFAULT, SessionLocation::from_working_dir(PathBuf::from("/p3")), Vec::new())
             .expect("create ok")
             .0;
         assert_eq!(svc.active(), Some(created), "新建即 active");
@@ -1407,7 +1441,7 @@ mod tests {
 
         // 全部关完再建同 root → p3/pi-2: 名额计数不随关闭回退
         // (N 每项目起 1, 同项目内不复用 — spec)
-        svc.core_create(PathBuf::from("/p3"), TemplateId::DEFAULT, SessionLocation::from_working_dir(PathBuf::from("/p3"))).expect("second create ok");
+        svc.core_create(PathBuf::from("/p3"), TemplateId::DEFAULT, SessionLocation::from_working_dir(PathBuf::from("/p3")), Vec::new()).expect("second create ok");
         let view = svc.session_view();
         assert_eq!(view.sessions.len(), 1, "只剩新会话");
         assert_eq!(view.sessions[0].name, "p3/pi-2", "名额递增不复用 (spec)");
@@ -1421,7 +1455,7 @@ mod tests {
         let mut svc = AgentService::with_session_factory(failing);
 
         let err = svc
-            .core_create(PathBuf::from("/p"), TemplateId::DEFAULT, SessionLocation::from_working_dir(PathBuf::from("/p")))
+            .core_create(PathBuf::from("/p"), TemplateId::DEFAULT, SessionLocation::from_working_dir(PathBuf::from("/p")), Vec::new())
             .expect_err("工厂失败必须 Err");
         assert!(err.0.contains("pi missing"), "点名工厂错误: {}", err.0);
         assert!(svc.session_view().sessions.is_empty(), "失败无新行");
@@ -1461,7 +1495,7 @@ mod tests {
 
         // create → 注册表 + active 变化
         let created = svc
-            .core_create(PathBuf::from("/p2"), TemplateId::DEFAULT, SessionLocation::from_working_dir(PathBuf::from("/p2")))
+            .core_create(PathBuf::from("/p2"), TemplateId::DEFAULT, SessionLocation::from_working_dir(PathBuf::from("/p2")), Vec::new())
             .expect("create ok")
             .0;
         let vs = views(&got);
@@ -2165,6 +2199,7 @@ mod tests {
             || {},
             stub_factory(Arc::clone(&script)),
             Some(Arc::new(dialog.clone())),
+            None,
         )
         .expect("直起 agent");
         let CreateOk(id) = agent
@@ -2458,6 +2493,7 @@ mod tests {
                 raw.clone(),
                 TemplateId::DEFAULT,
                 SessionLocation::from_working_dir(raw.clone()),
+                Vec::new(),
             )
             .expect("create")
             .0;
@@ -2492,7 +2528,7 @@ mod tests {
             };
             svc.factory = factory;
             let info = svc
-                .core_create(PathBuf::from(root), TemplateId::DEFAULT, loc)
+                .core_create(PathBuf::from(root), TemplateId::DEFAULT, loc, Vec::new())
                 .expect("create")
                 .0;
             let view = svc.session_view();
@@ -2667,6 +2703,7 @@ mod tests {
                 PathBuf::from("/p-tpl"),
                 TemplateId(1),
                 SessionLocation::from_working_dir(PathBuf::from("/p-tpl")),
+                Vec::new(),
             )
             .expect("create from template")
             .0;
@@ -2752,6 +2789,7 @@ mod tests {
             || {},
             stub_factory(Arc::clone(&script)),
             Some(Arc::new(dialog.clone())),
+            None,
         )
         .expect("agent");
         let ws = temp_dir(&format!("picker-ws-{tag}"));
@@ -2908,6 +2946,81 @@ mod tests {
         let _ = std::fs::remove_dir_all(&ws);
     }
 
+    // ---- change add-workspace-skills-injection 3.2：skill 目录随建会话下行 ----
+
+    struct StubSkills(Vec<PathBuf>);
+
+    impl WorkspaceSkillsPort for StubSkills {
+        fn skill_dirs(&self) -> app_core::contract::PortFuture<Vec<PathBuf>> {
+            let dirs = self.0.clone();
+            Box::pin(async move { dirs })
+        }
+    }
+
+    /// 3.2：`Create` 先 await workspace 端口，返回的 skill 目录写入
+    /// `LaunchOpts.recipe.skill_dirs`。
+    #[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
+    async fn create_injects_workspace_skill_dirs_into_recipe() {
+        let seen: Arc<Mutex<Option<Vec<PathBuf>>>> = Arc::new(Mutex::new(None));
+        let script = Arc::new(Mutex::new(StubScript::default()));
+        let capture = Arc::clone(&seen);
+        let factory: SessionFactory = Arc::new(move |_name, opts| {
+            *capture.lock().expect("capture") = Some(opts.recipe.skill_dirs.clone());
+            Ok(Box::new(StubSession::new(Arc::clone(&script))) as Box<dyn SessionIo>)
+        });
+        let skill_dir = PathBuf::from("/ws/Skills");
+        let handle = app_core::tokio::runtime::Handle::current();
+        let agent = spawn_service_with(
+            &handle,
+            || {},
+            factory,
+            None,
+            Some(Arc::new(StubSkills(vec![skill_dir.clone()]))),
+        )
+        .expect("直起 agent");
+        let root = PathBuf::from("/repos/skills");
+        agent
+            .ask(Create {
+                root: root.clone(),
+                template_id: TemplateId::DEFAULT,
+                location: SessionLocation::from_working_dir(root),
+            })
+            .await
+            .expect("create ask");
+        assert_eq!(
+            seen.lock().expect("capture").as_ref(),
+            Some(&vec![skill_dir]),
+            "workspace 端口返回的 skill 目录应写进配方"
+        );
+    }
+
+    /// 3.2：无 workspace 端口（直构测试面）且无 skill 目录 → 空列表，
+    /// 建会话不失败。
+    #[test]
+    fn create_without_skills_has_empty_skill_dirs() {
+        let seen: Arc<Mutex<Option<Vec<PathBuf>>>> = Arc::new(Mutex::new(None));
+        let script = Arc::new(Mutex::new(StubScript::default()));
+        let capture = Arc::clone(&seen);
+        let factory: SessionFactory = Arc::new(move |_name, opts| {
+            *capture.lock().expect("capture") = Some(opts.recipe.skill_dirs.clone());
+            Ok(Box::new(StubSession::new(Arc::clone(&script))) as Box<dyn SessionIo>)
+        });
+        let mut svc = AgentService::with_session_factory(factory);
+        assert!(svc.skills.is_none(), "直构面无端口");
+        let root = PathBuf::from("/repos/plain");
+        svc.core_create(
+            root.clone(),
+            TemplateId::DEFAULT,
+            SessionLocation::from_working_dir(root),
+            Vec::new(),
+        )
+        .expect("create ok");
+        assert_eq!(
+            seen.lock().expect("capture").clone(),
+            Some(Vec::new()),
+            "无 skill → 配方 skill_dirs 为空"
+        );
+    }
 }
 
 /// `AgentServicePort` 适配器（core 端口 trait ← kameo actor 句柄）。

@@ -178,6 +178,10 @@ pub struct LaunchRecipe {
     pub trusted: bool,
     pub system_prompt: String,
     pub tools: ToolSwitches,
+    /// 工作区级 skill 目录（change add-workspace-skills-injection D4）：
+    /// 非模板字段 —— `AgentTemplate::recipe()` 留空，由服务在 `create` 时
+    /// 向 workspace 端口取回后填入；每项在启动尾部展开为 `--skill <dir>`。
+    pub skill_dirs: Vec<PathBuf>,
 }
 
 impl AgentTemplate {
@@ -186,6 +190,7 @@ impl AgentTemplate {
             trusted: self.trusted,
             system_prompt: self.system_prompt.clone(),
             tools: self.tools,
+            skill_dirs: Vec::new(),
         }
     }
 }

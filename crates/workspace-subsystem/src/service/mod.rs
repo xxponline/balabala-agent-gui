@@ -25,7 +25,8 @@ use crate::contract::{
     ACTION_CONFIGURE, ACTION_CREATE, ACTION_CREATE_WORKTREE,
     ACTION_DELETE_WORKTREE, ACTION_PULL, ACTION_PUSH, ACTION_SYNC_PROJECT_FROM_WORKTREE,
     ACTION_SYNC_WORKTREE_FROM_PROJECT, ActionInvoke, ConfigureReq, CreateReq, CreateWorktreeReq,
-    GetTree, GitOpDone, GitOpFinished, Open, OpenDone, OpCall, OpError, OpResult, ProjectDesc,
+    GetSkillDirs, GetTree, GitOpDone, GitOpFinished, Open, OpenDone, OpCall, OpError, OpResult,
+    ProjectDesc,
     ProjectNode, RepoState, RepoStatus, SolutionItem, SolutionNode, TreeChanged, TreeSnapshot,
     WatchReq, WORKTREES_DIR, WorktreeNode, WorkspaceEvents, parse_project_node, parse_solution_node,
     project_actions, solution_actions, worktree_actions,
@@ -404,6 +405,35 @@ impl WorkspaceService {
     /// `get_tree`：镜像补拉（无状态变更）。
     async fn on_get_tree(&self) -> TreeSnapshot {
         self.snapshot().await
+    }
+
+    /// 工作区级 skill 目录（change add-workspace-skills-injection D2）：
+    /// 读已绑定工作区根，保留 `is_dir()` 且文件名忽略 ASCII 大小写等于
+    /// `skills` 的条目，按文件名排序（argv 稳定）；未绑定/无命中/读失败
+    /// 一律空列表不报错。fs 走阻塞池（与 `open_core` 同纪律）。
+    async fn on_get_skill_dirs(&self) -> Vec<PathBuf> {
+        let Some(root) = self.workspace_dir.clone() else {
+            return Vec::new();
+        };
+        app_core::tokio::task::spawn_blocking(move || {
+            let Ok(entries) = std::fs::read_dir(&root) else {
+                return Vec::new();
+            };
+            let mut dirs: Vec<PathBuf> = entries
+                .flatten()
+                .filter(|e| {
+                    e.file_name()
+                        .to_str()
+                        .is_some_and(|n| n.eq_ignore_ascii_case("skills"))
+                })
+                .filter(|e| e.path().is_dir())
+                .map(|e| e.path())
+                .collect();
+            dirs.sort();
+            dirs
+        })
+        .await
+        .unwrap_or_default()
     }
 
     /// 操作 — **写入口单点**（design D6；OpCall 嵌入式回执 D3）。
@@ -1143,6 +1173,17 @@ impl Message<GetTree> for WorkspaceService {
     }
 }
 
+impl Message<GetSkillDirs> for WorkspaceService {
+    type Reply = Vec<PathBuf>;
+    async fn handle(
+        &mut self,
+        _msg: GetSkillDirs,
+        _ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.on_get_skill_dirs().await
+    }
+}
+
 impl Message<WatchReq> for WorkspaceService {
     type Reply = ();
     async fn handle(
@@ -1265,6 +1306,8 @@ pub(crate) fn spawn_bridged_gated(
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod skills_tests;
 
 /// `WorkspaceServicePort` 适配器（core 端口 trait ← kameo actor 句柄）。
 #[derive(Clone)]
@@ -1297,6 +1340,26 @@ impl app_core::contract::workspace::WorkspaceServicePort for WorkspaceServiceAda
             match svc.ask(GetTree).await {
                 Ok(result) => Ok(result),
                 Err(err) => Err(app_core::contract::workspace::OpError::Persist(format!("ask failed: {err}"))),
+            }
+        })
+    }
+}
+
+/// `WorkspaceSkillsPort` 适配器（change add-workspace-skills-injection D2）：
+/// 不可达/回执丢失折为空列表（skill 注入失败不得阻断建会话）。
+#[derive(Clone)]
+pub struct WorkspaceSkillsAdapter(pub ActorRef<WorkspaceService>);
+
+impl app_core::contract::workspace::WorkspaceSkillsPort for WorkspaceSkillsAdapter {
+    fn skill_dirs(&self) -> app_core::contract::PortFuture<Vec<PathBuf>> {
+        let svc = self.0.clone();
+        Box::pin(async move {
+            match svc.ask(GetSkillDirs).await {
+                Ok(dirs) => dirs,
+                Err(err) => {
+                    app_core::log::warn!("workspace skills: 查询失败（本次不注入 skill）: {err}");
+                    Vec::new()
+                }
             }
         })
     }
