@@ -23,6 +23,12 @@ fn main() {
     // 输出经分级宏。失败不阻断启动 (降级无文件)。
     logging::init();
 
+    // T1 打包验收 smoke：仅环境变量触发（真实窗口 bootstrap/插件注册首帧）。
+    if let Ok(report) = std::env::var("BALABALA_T1_SMOKE_REPORT") {
+        crate::host::smoke::run(std::path::PathBuf::from(report));
+        return;
+    }
+
     // Windows GUI 子系统下 (release, 无控制台) crossterm 的 ANSI 支持探测修复:
     // `supports_ansi()` 先试 enable_vt_processing (需有效控制台句柄, GUI 进程必败),
     // 失败则回退看 TERM != "dumb"。Windows 默认不设 TERM → 返回 false →

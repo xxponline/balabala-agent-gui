@@ -636,6 +636,7 @@ dependencies = [
  "futures",
  "indexmap 2.14.2",
  "libc",
+ "libloading",
  "logging",
  "lua-language-subsystem",
  "missive-subsystem",
@@ -4914,11 +4915,9 @@ dependencies = [
 name = "logging"
 version = "0.1.0"
 dependencies = [
+ "core",
  "directories",
  "flexi_logger",
- "log",
- "serde",
- "serde_json",
 ]
 
 [[package]]

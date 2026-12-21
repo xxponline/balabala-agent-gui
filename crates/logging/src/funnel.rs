@@ -1,7 +1,7 @@
 //! 单漏斗（design D3）：宿主 `log` 宏记录与插件转发记录都经此
-//! [`log::Log`] 实现 → 闸3 权威过滤 → ring → JSONL 文件。
+//! [`app_core::log::Log`] 实现 → 闸3 权威过滤 → ring → JSONL 文件。
 //!
-//! 与 flexi 的分工：本类型自持 `log::Log`（格式、ring、控制台归我们），
+//! 与 flexi 的分工：本类型自持 `app_core::log::Log`（格式、ring、控制台归我们），
 //! flexi 的 [`FileLogWriter`] 提供滚动机制（Age∩Size、时间戳命名、保留
 //! 份数、阻塞直写），其 [`json_format`] 只做 Record→JSON 行的序列化——
 //! 时间戳取共享 `DeferredNow`，与 ring 内条目同源。
@@ -12,7 +12,7 @@ use flexi_logger::writers::{FileLogWriter, LogWriter};
 use flexi_logger::{
     Age, Cleanup, Criterion, DeferredNow, FileSpec, LogSpecification, Naming, WriteMode,
 };
-use log::{LevelFilter, Metadata, Record};
+use app_core::log::{LevelFilter, Metadata, Record};
 use std::cell::RefCell;
 use std::io::Write as _;
 use std::path::PathBuf;
@@ -142,7 +142,7 @@ pub(crate) fn json_format(
     record: &Record<'_>,
 ) -> std::io::Result<()> {
     let entry = SRC.with(|c| entry_from(now, record, &c.borrow()));
-    let mut line = serde_json::to_string(&entry).map_err(std::io::Error::other)?;
+    let mut line = app_core::serde_json::to_string(&entry).map_err(std::io::Error::other)?;
     line.push('\n');
     w.write_all(line.as_bytes())
 }
@@ -170,7 +170,7 @@ fn write_console(entry: &LogEntry) {
     );
 }
 
-impl log::Log for Funnel {
+impl app_core::log::Log for Funnel {
     fn enabled(&self, metadata: &Metadata<'_>) -> bool {
         self.spec
             .read()
@@ -206,7 +206,7 @@ impl log::Log for Funnel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use log::Log as _;
+    use app_core::log::Log as _;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn temp_dir(tag: &str) -> PathBuf {
@@ -217,7 +217,7 @@ mod tests {
     }
 
     // 单表达式内建 Record: format_args! 的临时值活到语句末, 不外泄
-    fn log_msg(funnel: &Funnel, level: log::Level, target: &str, msg: &str) {
+    fn log_msg(funnel: &Funnel, level: app_core::log::Level, target: &str, msg: &str) {
         funnel.log(
             &Record::builder()
                 .level(level)
@@ -243,7 +243,7 @@ mod tests {
     fn record_is_readable_immediately_after_emission() {
         let dir = temp_dir("immediate");
         let funnel = Funnel::build(opts(Some(dir.clone()), "debug", DEFAULT_MAX_SIZE, 14), Arc::new(Ring::new(8)));
-        log_msg(&funnel, log::Level::Info, "agent_subsystem::shell", "立即可读");
+        log_msg(&funnel, app_core::log::Level::Info, "agent_subsystem::shell", "立即可读");
         funnel.flush();
         let found = std::fs::read_dir(&dir)
             .unwrap()
@@ -261,7 +261,7 @@ mod tests {
     fn jsonl_line_parses_with_required_fields() {
         let dir = temp_dir("schema");
         let funnel = Funnel::build(opts(Some(dir.clone()), "debug", DEFAULT_MAX_SIZE, 14), Arc::new(Ring::new(8)));
-        log_msg(&funnel, log::Level::Warn, "sample_plugin::foo", "插件消息");
+        log_msg(&funnel, app_core::log::Level::Warn, "sample_plugin::foo", "插件消息");
         funnel.flush();
         let line = std::fs::read_dir(&dir)
             .unwrap()
@@ -269,7 +269,7 @@ mod tests {
             .flat_map(|e| std::fs::read_to_string(e.path()).unwrap_or_default().lines().map(str::to_string).collect::<Vec<_>>())
             .find(|l| l.contains("插件消息"))
             .expect("应有该行");
-        let v: serde_json::Value = serde_json::from_str(&line).unwrap();
+        let v: app_core::serde_json::Value = app_core::serde_json::from_str(&line).unwrap();
         assert_eq!(v["level"], "WARN");
         assert_eq!(v["tag"], "sample-plugin");
         assert_eq!(v["target"], "sample_plugin::foo");
@@ -284,7 +284,7 @@ mod tests {
         // 体积保险丝调小: 每条 ~200B, 600B 保险丝 → 几条即转
         let funnel = Funnel::build(opts(Some(dir.clone()), "debug", 600, 1), Arc::new(Ring::new(64)));
         for i in 0..30 {
-            log_msg(&funnel, log::Level::Info, "logging", &format!("rotation probe line {i:03} with some padding bytes to grow"));
+            log_msg(&funnel, app_core::log::Level::Info, "logging", &format!("rotation probe line {i:03} with some padding bytes to grow"));
         }
         funnel.flush();
         let files: Vec<_> = std::fs::read_dir(&dir)
@@ -310,7 +310,7 @@ mod tests {
         );
         assert!(funnel.file.is_none(), "应降级为无文件输出");
         // 降级下 ring 仍工作 (spec: 启动不被日志阻断)
-        log_msg(&funnel, log::Level::Info, "logging", "降级仍可用");
+        log_msg(&funnel, app_core::log::Level::Info, "logging", "降级仍可用");
         assert_eq!(funnel.ring().snapshot().len(), 1);
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -319,14 +319,14 @@ mod tests {
     fn level_filter_gates_records() {
         let ring = Arc::new(Ring::new(8));
         let funnel = Funnel::build(opts(None, "info", DEFAULT_MAX_SIZE, 14), ring.clone());
-        log_msg(&funnel, log::Level::Debug, "logging", "debug 被过滤");
-        log_msg(&funnel, log::Level::Info, "logging", "info 放行");
+        log_msg(&funnel, app_core::log::Level::Debug, "logging", "debug 被过滤");
+        log_msg(&funnel, app_core::log::Level::Info, "logging", "info 放行");
         let snap = ring.snapshot();
         assert_eq!(snap.len(), 1);
         assert_eq!(snap[0].msg, "info 放行");
         // 运行时调级 (spec: Runtime filter change affects plugin records 的机制面)
         funnel.set_level_filter(LevelFilter::Debug);
-        log_msg(&funnel, log::Level::Debug, "logging", "调级后放行");
+        log_msg(&funnel, app_core::log::Level::Debug, "logging", "调级后放行");
         assert_eq!(ring.snapshot().len(), 2);
         assert_eq!(funnel.level_filter(), LevelFilter::Debug);
     }
@@ -337,24 +337,24 @@ mod tests {
     /// 控件调级 (`set_level_filter`) 同样保针。
     #[test]
     fn kameo_info_chatter_filtered_by_default_refinement() {
-        fn meta(level: log::Level, target: &str) -> log::Metadata<'_> {
-            log::Metadata::builder().level(level).target(target).build()
+        fn meta(level: app_core::log::Level, target: &str) -> app_core::log::Metadata<'_> {
+            app_core::log::Metadata::builder().level(level).target(target).build()
         }
         let funnel =
             Funnel::build(opts(None, "debug,kameo=warn", DEFAULT_MAX_SIZE, 14), Arc::new(Ring::new(8)));
         // kameo INFO span chatter → 滤 (原刷屏面: lifecycle/handle_message)
-        assert!(!funnel.enabled(&meta(log::Level::Info, "kameo::actor::kind")));
-        assert!(!funnel.enabled(&meta(log::Level::Debug, "kameo::actor::spawn")));
+        assert!(!funnel.enabled(&meta(app_core::log::Level::Info, "kameo::actor::kind")));
+        assert!(!funnel.enabled(&meta(app_core::log::Level::Debug, "kameo::actor::spawn")));
         // kameo warn/error → 放行 (依赖收集语义保留)
-        assert!(funnel.enabled(&meta(log::Level::Warn, "kameo::actor::kind")));
+        assert!(funnel.enabled(&meta(app_core::log::Level::Warn, "kameo::actor::kind")));
         // 他域 info/debug → 放行 (gpui 依赖 INFO 一行 / spec: Debug build
         // emits debug records by default)
-        assert!(funnel.enabled(&meta(log::Level::Info, "gpui_macos")));
-        assert!(funnel.enabled(&meta(log::Level::Debug, "workspace_subsystem::vm")));
+        assert!(funnel.enabled(&meta(app_core::log::Level::Info, "gpui_macos")));
+        assert!(funnel.enabled(&meta(app_core::log::Level::Debug, "workspace_subsystem::vm")));
         // 控件调级保针 (viewer set_record_level 路径)
         funnel.set_level_filter(LevelFilter::Debug);
-        assert!(!funnel.enabled(&meta(log::Level::Info, "kameo::actor::kind")));
-        assert!(funnel.enabled(&meta(log::Level::Debug, "workspace_subsystem::vm")));
+        assert!(!funnel.enabled(&meta(app_core::log::Level::Info, "kameo::actor::kind")));
+        assert!(funnel.enabled(&meta(app_core::log::Level::Debug, "workspace_subsystem::vm")));
         assert_eq!(funnel.level_filter(), LevelFilter::Debug, "默认级读数不变");
     }
 

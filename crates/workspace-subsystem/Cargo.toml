@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 description = "工作区子系统：solutions 加载/配置语义、git 出口、Workspace 域 VM 与面板"
 
+[lib]
+crate-type = ["cdylib", "rlib"]
+
 [dependencies]
 # facade（T1 定案 §1.2）：第三方依赖只经 app_core / gpui(core-ui)。
 app_core = { package = "core", path = "../core" }

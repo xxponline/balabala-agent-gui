@@ -50,6 +50,16 @@ for crate in "${SUBSYSTEMS[@]}"; do
   fi
 done
 
+# T1 task 1.3：生产构建（normal 边）不点亮 core / core-ui 的 test-support。
+prod_features="$(cargo tree -p balabala-agent-gui --edges normal -f "{p}|{f}" --locked 2>/dev/null || cargo tree -p balabala-agent-gui --edges normal -f "{p}|{f}")"
+if printf '%s\n' "$prod_features" | grep -E "^(core|core-ui) v.*test-support|^(core|core-ui) v[^|]*\|.*test-support" >/dev/null; then
+  echo "✗ 生产构建点亮了 test-support feature"
+  printf '%s\n' "$prod_features" | grep -E "^(core|core-ui) v" | head -5
+  fail=1
+else
+  echo "✓ 生产构建（normal 边）未点亮 core/core-ui test-support"
+fi
+
 if [[ "$fail" -ne 0 ]]; then
   echo "依赖门禁失败"
   exit 1

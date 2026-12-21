@@ -36,3 +36,5 @@ pub mod vm;
 /// change workspace-view-crate-move (design D2): workspace 域 view 块 —
 /// 面板只表达语义, 宿主窄缝 (WorkspaceOverviewHost) 实现在 bin 的 src/shell。
 pub mod view;
+// T1 插件/内置统一注册入口：把本 crate 的 `assembly::subsystems()` 声明进宿主共享 `Skeleton`。
+app_core::export_plugin!(workspace_register, "workspace");

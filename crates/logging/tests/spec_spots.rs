@@ -85,7 +85,7 @@ fn records_survive_sigkill() {
             console: false,
         });
         for i in 0..200 {
-            log::info!(target: "kill_probe", "record {i:03}");
+            app_core::log::info!(target: "kill_probe", "record {i:03}");
         }
         // 标记在全部 write 返回之后 —— 父进程见标记即知 200 条已 durable
         std::fs::write(PathBuf::from(dir).join("ready"), b"1").unwrap();

@@ -449,36 +449,10 @@ pub(super) fn wire(
     declare(&HostPortsSubsystem { weak: weak.clone() })?;
     declare(&HostPanelsSubsystem { weak })?;
 
-    for sub in dialog_subsystem::assembly::subsystems() {
-        declare(sub.as_ref())?;
-    }
-    for sub in notice_subsystem::assembly::subsystems() {
-        declare(sub.as_ref())?;
-    }
-    for sub in file_subsystem::assembly::subsystems() {
-        declare(sub.as_ref())?;
-    }
-    for sub in asset_subsystem::assembly::subsystems() {
-        declare(sub.as_ref())?;
-    }
-    for sub in lua_language_subsystem::assembly::subsystems() {
-        declare(sub.as_ref())?;
-    }
-    for sub in cpp_language_subsystem::assembly::subsystems() {
-        declare(sub.as_ref())?;
-    }
-    for sub in workspace_subsystem::assembly::subsystems() {
-        declare(sub.as_ref())?;
-    }
-    for sub in agent_subsystem::assembly::subsystems() {
-        declare(sub.as_ref())?;
-    }
-    for sub in missive_subsystem::assembly::subsystems() {
-        declare(sub.as_ref())?;
-    }
-    for sub in detail_content_subsystem::assembly::subsystems() {
-        declare(sub.as_ref())?;
-    }
+    // T1：内置清单与加载的插件走同一 C 注册协议（顺序 = 既有装配顺序）。
+    let report = crate::host::plugins::register_plugins(&sk)
+        .map_err(|e| format!("插件注册失败: {e}"))?;
+    app_core::log::info!("{}", crate::host::plugins::verify_marker(&report));
 
     sk.wire().map_err(|gaps| {
         let lines: Vec<String> = gaps.iter().map(|g| format!("  - {g}")).collect();

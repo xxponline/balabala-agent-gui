@@ -5,13 +5,12 @@ edition.workspace = true
 description = "核心日志组件: 结构化 JSONL 落盘 + ring + 插件 sink (change add-core-logging design D1/D3)"
 
 [dependencies]
-log = "0.4"
+# T1 依赖门禁：第三方 log/serde/serde_json 经 core facade re-export。
+app_core = { package = "core", path = "../core" }
 # design D1: 骨干 = flexi_logger。本组件自持 log::Log 实现 (单漏斗 D3),
 # flexi 提供: FileLogWriter 滚动机制 (Age/Dating/Cleanup) + LogSpecification
 # 解析 (RUST_LOG 风格) + DeferredNow 时间戳。
 flexi_logger = "0.32"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
 # 日志目录与 history/theme 同居 (ProjectDirs)
 directories = "6"
 

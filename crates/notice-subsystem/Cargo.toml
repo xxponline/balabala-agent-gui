@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 description = "瞬态提示条通知域：右下角堆叠 overlay + 双通道队列/超时 VM（纯内存域）"
 
+[lib]
+crate-type = ["cdylib", "rlib"]
+
 [dependencies]
 # facade（T1 定案 §1.2）：第三方依赖只经 core/core-ui（不直接依赖 kameo/tokio/log/serde/gpui-kit）。
 app_core = { package = "core", path = "../core" }

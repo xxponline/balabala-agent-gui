@@ -36,3 +36,5 @@ pub use view::ClangdConfigView;
 #[cfg(debug_assertions)]
 pub use view::CppIndexView;
 pub use vm::{CppCounters, CppDomain, CppEffect, CppVM, CppVmSnapshot};
+// T1 插件/内置统一注册入口：把本 crate 的 `assembly::subsystems()` 声明进宿主共享 `Skeleton`。
+app_core::export_plugin!(cpp_register, "cpp");

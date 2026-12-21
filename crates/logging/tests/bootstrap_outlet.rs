@@ -36,7 +36,7 @@ fn degraded_start_logs_exactly_one_prefixed_line_to_stderr() {
             ..logging::InitOptions::production()
         });
         // 降级后漏斗仍可用（进程没被日志阻断）
-        log::info!(target: "bootstrap.test", "降级后记录仍可达");
+        app_core::log::info!(target: "bootstrap.test", "降级后记录仍可达");
         return;
     }
 

@@ -80,7 +80,9 @@ fn facade_reexports_are_reachable() {
 /// schemars；`logging` 基础设施 crate 允许直接依赖 `log` crate。
 #[test]
 fn third_party_only_via_facade() {
-    const BANNED: &[&str] = &["gpui-kit", "kameo", "tokio", "serde", "serde_json", "schemars"];
+    // T1 task 1.3：除 core/core-ui（facade dylib 本体）外，任何 crate
+    // （宿主与插件，含 logging）都不得直接依赖折叠第三方。
+    const BANNED: &[&str] = &["gpui-kit", "kameo", "tokio", "log", "serde", "serde_json", "schemars"];
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut manifests: Vec<PathBuf> = vec![root.join("Cargo.toml")];
     for entry in fs::read_dir(root.join("crates")).expect("crates dir") {
@@ -93,12 +95,8 @@ fn third_party_only_via_facade() {
     for m in &manifests {
         let m = &m.canonicalize().unwrap_or_else(|_| m.clone());
         let crate_dir = m.parent().unwrap().file_name().unwrap().to_string_lossy().to_string();
-        // core/core-ui 是 facade 本身；logging 是宿主侧日志基础设施 crate
-        // （不进插件边界；log/serde/serde_json 由它自持）。
+        // core/core-ui 是 facade 本身（折叠第三方并 re-export）。
         if crate_dir == "core" || crate_dir == "core-ui" {
-            continue;
-        }
-        if crate_dir == "logging" {
             continue;
         }
         let text = fs::read_to_string(m).expect("read manifest");
@@ -247,4 +245,41 @@ fn phase_c_view_seams_are_retired() {
         }
     }
     assert!(bad.is_empty(), "阶段 C 退役门禁未过: {bad:#?}");
+}
+/// T1 task 1.3：生产构建不得点亮 `test-support` feature。
+/// 检查所有 manifest：normal `[dependencies]` 不得请求 `test-support`，
+/// `[features] default` 不得包含 `test-support`。
+#[test]
+fn production_manifests_do_not_enable_test_support() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut manifests: Vec<PathBuf> = vec![root.join("Cargo.toml")];
+    for entry in fs::read_dir(root.join("crates")).expect("crates dir") {
+        let p = entry.expect("entry").path().join("Cargo.toml");
+        if p.exists() {
+            manifests.push(p);
+        }
+    }
+    let mut bad = Vec::new();
+    for m in &manifests {
+        let m = &m.canonicalize().unwrap_or_else(|_| m.clone());
+        let text = fs::read_to_string(m).expect("read manifest");
+        let mut section = String::new();
+        for line in text.lines() {
+            let t = line.trim();
+            if t.starts_with('[') {
+                section = t.to_string();
+                continue;
+            }
+            if t.starts_with('#') || t.is_empty() {
+                continue;
+            }
+            if (section == "[dependencies]" || section.starts_with("[target.")) && t.contains("test-support") {
+                bad.push(format!("{}: normal deps 请求 test-support: {t}", m.display()));
+            }
+            if section == "[features]" && t.starts_with("default") && t.contains("test-support") {
+                bad.push(format!("{}: default feature 含 test-support: {t}", m.display()));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "生产面不得点亮 test-support: {bad:#?}");
 }

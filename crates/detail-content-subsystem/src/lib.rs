@@ -40,3 +40,5 @@ pub use vm::{
     claim_file, AnswerFlow, AnswerPort, DetailDomain, DetailSnapshot, EntryBody, EntryState,
     EntryView, FileViewKind, ObjectKey, VM_MAILBOX_BOUND, inert_answer_port,
 };
+// T1 插件/内置统一注册入口：把本 crate 的 `assembly::subsystems()` 声明进宿主共享 `Skeleton`。
+app_core::export_plugin!(detail_register, "detail");

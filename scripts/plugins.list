@@ -1,0 +1,11 @@
+# domain lib_file export_symbol (顺序 = 装配注册顺序；与 src/host/plugins.rs 清单一致)
+dialog libdialog_subsystem.dylib dialog_register
+notice libnotice_subsystem.dylib notice_register
+file libfile_subsystem.dylib file_register
+asset libasset_subsystem.dylib asset_register
+lua liblua_language_subsystem.dylib lua_register
+cpp libcpp_language_subsystem.dylib cpp_register
+workspace libworkspace_subsystem.dylib workspace_register
+agent libagent_subsystem.dylib agent_register
+missive libmissive_subsystem.dylib missive_register
+detail libdetail_content_subsystem.dylib detail_register

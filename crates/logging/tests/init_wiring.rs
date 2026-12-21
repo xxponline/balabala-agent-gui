@@ -26,7 +26,7 @@ fn init_registers_global_and_is_idempotent() {
     let f1 = logging::init_with(opts.clone());
 
     // 经 log 宏 (全局 logger = 我们的 funnel) → ring + 文件
-    log::info!(target: "init_test", "经全局宏的记录");
+    app_core::log::info!(target: "init_test", "经全局宏的记录");
     let snap = logging::ring().snapshot();
     assert!(
         snap.iter().any(|e| e.msg == "经全局宏的记录" && e.src == "host"),

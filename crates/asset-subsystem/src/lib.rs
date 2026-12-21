@@ -64,4 +64,5 @@ pub mod vm;
 /// **view 块**：`AssetOverview` 右槽面板（原 `panel/`；只读快照 + 命令
 /// 出口经宿主窄缝 `AssetHost` 回访, 零服务触碰）。
 pub mod view;
-
+// T1 插件/内置统一注册入口：把本 crate 的 `assembly::subsystems()` 声明进宿主共享 `Skeleton`。
+app_core::export_plugin!(asset_register, "asset");

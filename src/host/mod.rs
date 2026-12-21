@@ -21,6 +21,8 @@
 
 // 主题偏好的宿主半边 (change vm-view-restructure D7 拆半: 镜像 IO +
 // gpui apply; 纯状态住 `crate::vm::theme_pref`)
+pub mod plugins;
+pub mod smoke;
 pub mod theme_preference;
 
 // 应用全局设置文件镜像 IO + pi 路径校验 (change add-global-settings D6:

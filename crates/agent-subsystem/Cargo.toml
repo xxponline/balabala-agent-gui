@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 description = "会话子系统：进程内会话服务 actor + Sessions 域 VM + 会话句柄/注入/配对"
 
+[lib]
+crate-type = ["cdylib", "rlib"]
+
 [dependencies]
 # facade（T1 定案 §1.2）：第三方依赖只经 app_core / gpui(core-ui)。
 app_core = { package = "core", path = "../core" }

@@ -22,7 +22,7 @@ pub use funnel::{Funnel, FunnelOptions, DEFAULT_KEEP, DEFAULT_MAX_SIZE};
 pub use ring::{Ring, DEFAULT_RING_CAPACITY};
 
 use flexi_logger::LogSpecification;
-use log::LevelFilter;
+use app_core::log::LevelFilter;
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, OnceLock};
@@ -129,10 +129,10 @@ pub fn init_with(opts: InitOptions) -> &'static Funnel {
     let funnel = FUNNEL.get_or_init(|| built);
     // 已被别处 set (测试) 时忽略; max_level 恒设 Trace:
     // 闸2 放开, 闸1 (STATIC: release=Info) 与 闸3 (spec) 负责收敛。
-    let _ = log::set_logger(funnel);
-    log::set_max_level(LevelFilter::Trace);
+    let _ = app_core::log::set_logger(funnel);
+    app_core::log::set_max_level(LevelFilter::Trace);
     // 启动标记 (spec: Launcher-phase records are captured 的首个消费者)
-    log::info!(
+    app_core::log::info!(
         target: "logging",
         "logging initialized: dir={dir_display}, spec={}",
         opts.spec

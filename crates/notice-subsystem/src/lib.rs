@@ -54,3 +54,5 @@ pub use vm::{NoticeDomain, NoticeVM, VM_MAILBOX_BOUND};
 /// crate 内单测替身：反馈记录探针（vm/client/view 三组测试共用）。
 #[cfg(test)]
 mod testkit;
+// T1 插件/内置统一注册入口：把本 crate 的 `assembly::subsystems()` 声明进宿主共享 `Skeleton`。
+app_core::export_plugin!(notice_register, "notice");

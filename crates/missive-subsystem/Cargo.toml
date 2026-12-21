@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 description = "书信子系统：书信服务（SQLite 存储）+ MissiveVM + 面板/调试视图"
 
+[lib]
+crate-type = ["cdylib", "rlib"]
+
 [dependencies]
 # facade（T1 定案 §1.2）：第三方依赖只经 app_core / gpui(core-ui)。
 app_core = { package = "core", path = "../core" }

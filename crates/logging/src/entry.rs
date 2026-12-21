@@ -5,11 +5,12 @@
 //! [`entry_from`] 产出同一形状——形状一致是结构性保证而非约定。
 
 use flexi_logger::DeferredNow;
-use log::Record;
-use serde::Serialize;
+use app_core::log::Record;
+use app_core::serde::Serialize;
 
 /// 一条日志记录（JSONL 行的内存形态，也是查看器 ring 的元素）。
 #[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(crate = "app_core::serde")]
 pub struct LogEntry {
     /// RFC3339 本地时间（毫秒精度 + 时区偏移）。
     pub ts: String,
@@ -74,7 +75,7 @@ mod tests {
     #[test]
     fn entry_shape_carries_required_fields() {
         let record = Record::builder()
-            .level(log::Level::Warn)
+            .level(app_core::log::Level::Warn)
             .target("agent_subsystem::shell")
             .file(Some("src/shell.rs"))
             .line(Some(313))
@@ -91,7 +92,7 @@ mod tests {
         assert_eq!(e.line, Some(313));
         assert!(e.ts.contains('T'), "RFC3339 必含日期时间分隔: {}", e.ts);
         // serde 形状: 必需字段全在
-        let v = serde_json::to_value(&e).unwrap();
+        let v = app_core::serde_json::to_value(&e).unwrap();
         for key in ["ts", "level", "tag", "target", "src", "msg", "file", "line"] {
             assert!(v.get(key).is_some(), "缺少字段 {key}");
         }

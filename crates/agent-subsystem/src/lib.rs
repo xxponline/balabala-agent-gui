@@ -52,3 +52,5 @@ pub use service::AgentService;
 
 #[cfg(test)]
 pub(crate) mod testkit;
+// T1 插件/内置统一注册入口：把本 crate 的 `assembly::subsystems()` 声明进宿主共享 `Skeleton`。
+app_core::export_plugin!(agent_register, "agent");

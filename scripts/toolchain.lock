@@ -1,0 +1,4 @@
+# T1 toolchain pin（构建断言，见 build.rs）。升级 = 改这两行 → 整批重建 →
+# 复跑 scripts/verify-shared.sh；证据见 Docs/t1-dylib-rollout.md。
+rustc 1.99.1
+cargo 1.99.1

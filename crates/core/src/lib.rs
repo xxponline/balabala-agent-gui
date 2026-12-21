@@ -16,6 +16,7 @@
 //! re-export。
 
 pub mod config;
+pub mod plugin;
 pub mod contract;
 pub mod schema;
 pub mod skeleton;

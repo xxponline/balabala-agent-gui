@@ -5,7 +5,7 @@
 //! 系统按定义不可用——`log` 全局槽被占用、日志目录不可写、或插件镜像还没
 //! 等到宿主注入 sink——因此没有任何 leveled 通道可以承载这条消息。
 //!
-//! 出口**不得**反向调用 `log::`（否则在"安装 logger 失败"分支里会递归），
+//! 出口**不得**反向调用 `app_core::log::`（否则在"安装 logger 失败"分支里会递归），
 //! 也不得承载普通运行时诊断：那类一律走 leveled 记录（`logging` spec:
 //! "Production runtime output goes through the logging system"）。
 //!

@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 description = "文件读路子系统的纯服务：Open/Progress/Cancel/Watch/Unwatch 五动词与 work 线程读路径"
 
+[lib]
+crate-type = ["cdylib", "rlib"]
+
 [dependencies]
 # facade（T1 定案 §1.2）：只依赖 app_core（kameo/tokio/log 经 re-export）；零 GUI 依赖。
 app_core = { package = "core", path = "../core" }
