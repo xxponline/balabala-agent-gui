@@ -127,4 +127,4 @@ Completed changes are archived under `openspec/changes/archive/`.
 
 ## License
 
-[MIT](LICENSE) © xxponline
+[MITNC-1.0](LICENSE)（MIT + NO CLAUDE）© xxponline
