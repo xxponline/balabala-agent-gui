@@ -64,6 +64,8 @@ use workspace_subsystem::vm::{WorkspaceDomain, WorkspaceSnapshot};
 use crate::vm::theme_pref::ThemePrefVM;
 // change retire-router-vml 3.2 (design D3/D4): 直起运行时 + 登记件。
 use crate::vm::runtime::ActorRuntime;
+// 消费点 = `Domains::registry` 字段 (debug 门) —— release 无用点。
+#[cfg(debug_assertions)]
 use crate::vm::registry::ServiceRegistry;
 // 消费方全在 debug 门内 (状态拍 / metrics 域整体) —— release 无用点。
 #[cfg(debug_assertions)]
@@ -307,6 +309,9 @@ pub struct Domains {
     pub detail: detail_content_subsystem::DetailDomain,
     /// lua 域 handle（change clean-batch-actor-migration，asset 同款）：
     /// 状态住 worker 线程的 VM actor, 本字段是唯一出入口 —— 两态同型。
+    /// 读点 = debug 门命令口 (`submit_lua_*`) + 测试镜像口 (`lua_view`/
+    /// `lua_hits`); 生产读面走 `DomainHandles::lua` —— release 无读点。
+    #[cfg_attr(not(any(debug_assertions, test)), allow(dead_code))]
     pub lua: LuaDomain,
     /// cpp 域 handle（change clean-batch-actor-migration，asset 同款）。
     pub cpp: CppDomain,

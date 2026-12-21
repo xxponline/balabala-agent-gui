@@ -1,7 +1,11 @@
 //! 宿主开签类动词（阶段 C task 4.1 移出 app.rs，保持 app.rs 瘦身）。
 
+// DockPlacement / App 仅 `is_section_visible` 消费 —— 该口 debug 门控。
+#[cfg(debug_assertions)]
 use gpui::gpui_kit::component::dock::DockPlacement;
-use gpui::gpui_kit::{App, Context, Window};
+#[cfg(debug_assertions)]
+use gpui::gpui_kit::App;
+use gpui::gpui_kit::{Context, Window};
 
 use crate::app::TerminalApp;
 
