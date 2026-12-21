@@ -769,6 +769,13 @@ impl Workspace {
     }
 }
 
+/// 左槽侧栏快照（save_error + ws 两读合一，一帧一致取值）。
+#[derive(Clone)]
+pub struct SidebarSnapshot {
+    pub save_error: Option<String>,
+    pub ws: Option<WsView>,
+}
+
 /// 当前工作区视图（None = 未打开 → 无行）。
 #[derive(Clone)]
 pub struct WsView {
@@ -1046,6 +1053,14 @@ pub trait WorkspaceServicePort: Send + Sync + Any + 'static {
 /// Workspace VM 端口（tell 命令 + 快照读口 + 效果取件）。
 pub trait WorkspaceVm: Send + Sync + Any + 'static {
     fn snapshot(&self) -> Arc<WorkspaceSnapshot>;
+    /// 侧栏快照（默认由 `snapshot()` 派生；测试桩可直供）。
+    fn sidebar_snapshot(&self) -> Option<SidebarSnapshot> {
+        let snap = self.snapshot();
+        Some(SidebarSnapshot {
+            save_error: snap.save_error.clone(),
+            ws: snap.ws_view(),
+        })
+    }
     fn version(&self) -> u64;
     fn take_effects(&self) -> Vec<Effect>;
     fn open(&self, path: PathBuf) -> bool;
@@ -1058,6 +1073,10 @@ pub trait WorkspaceVm: Send + Sync + Any + 'static {
     fn form_ok(&self) -> bool;
     fn form_clear_error(&self) -> bool;
     fn consume_successes(&self, ids: &[String]) -> bool;
+    /// 视图侧网关拒绝等提示（入本域 Effect::Notice 队列；默认 no-op）。
+    fn reject(&self, _text: String) -> bool {
+        false
+    }
 }
 
 

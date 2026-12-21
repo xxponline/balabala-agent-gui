@@ -2,10 +2,10 @@
 //!
 //! **change workspace-view-crate-move 3.1 迁入本 crate**（design D2 窄缝
 //! 形态对齐 `asset_subsystem::AssetHost`）：面板只表达语义，**不触
-//! `TerminalApp` 类型** —— 树镜像预检、行内错误、提交全部经
+//! `宿主根实体` 类型** —— 树镜像预检、行内错误、提交全部经
 //! `SolutionConfigHost` 窄缝，宿主实现由 `src/shell` 提供（持宿主
 //! 弱引用 + `DomainHandles`）。观测面（字段/方法/
-//! 常量/预检）随迁升 `pub`：驱动 `TerminalApp` 的集成测试留 bin 侧
+//! 常量/预检）随迁升 `pub`：驱动 `宿主根实体` 的集成测试留 bin 侧
 //! （asset 5.5 先例，design D5）。
 //!
 //! **change solution-multi-project D7**：一份面板两态共用**同一个
@@ -46,49 +46,35 @@ use crate::valid_checker::{norm_path, path_taken_excluding};
 
 type ClickListener = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
+fn canon_path(p: &Path) -> PathBuf {
+    std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+}
+
+fn gate_projects_of(snap: &TreeSnapshot) -> Vec<(String, Vec<PathBuf>, PathBuf)> {
+    snap.hierarchy
+        .iter()
+        .flat_map(|s| s.projects.iter())
+        .map(|p| {
+            (
+                p.desc.name.clone(),
+                p.worktrees.iter().map(|w| canon_path(&w.path)).collect(),
+                canon_path(&p.desc.root),
+            )
+        })
+        .collect()
+}
+
+fn gate_sessions_of(view: &app_core::vocab::SessionView) -> Vec<(String, PathBuf)> {
+    view.sessions
+        .iter()
+        .map(|s| (s.name.clone(), canon_path(s.working_dir())))
+        .collect()
+}
+
+
 /// dedup key（固定身份 — 与文件 path / section id 双双独立;
 /// specs/center-tabs: Re-entry selects the single tab）。
 pub const SOLUTION_CONFIG_TAB_KEY: &str = "solution-config";
-
-/// 面板 → GUI 宿主的**窄缝**（change workspace-view-crate-move design D2；
-/// 形态对齐 `asset_subsystem::AssetHost`：*面板只表达语义，不触
-/// `TerminalApp` 类型*）。
-///
-/// 面板因此可以住在库 crate 里 —— 宿主实现由 `src/shell` 提供，持宿主
-/// 弱引用 + `DomainHandles`（与 `AppAssetHost` 同形，
-/// 一个载体实现两 trait，design D4）。
-pub trait SolutionConfigHost: Send + Sync + 'static {
-    /// 预检树镜像读源（mirror 单份真值，view 不留副本）。宿主实体已死 →
-    /// `None`：与旧 `upgrade().and_then(handles.tree_view…)` 逐字同义。
-    fn tree_view(&self, cx: &App) -> Option<TreeSnapshot>;
-
-    /// 行内错误读源。宿主实体已死 → `None`（同上）。
-    fn form_error(&self, cx: &App) -> Option<String>;
-
-    /// 提交缝（→ `TerminalApp::request_create_solution` → Create invoke,
-    /// design D3）。`paths` 按行序（change solution-multi-project D7）。
-    /// 宿主实体已死 → no-op（与旧 `.update(..).ok()` 同义）。
-    fn create_solution(
-        &self,
-        name: String,
-        paths: Vec<PathBuf>,
-        register: bool,
-        git: bool,
-        cx: &mut App,
-    );
-
-    /// configure 缝（change solution-config-panel 2.1, design D1）：edit
-    /// 模式一次提交携带两面值 + **整表路径列表**（change
-    /// solution-multi-project D5）。宿主实体已死 → no-op。
-    fn configure_solution(
-        &self,
-        node: &str,
-        register: bool,
-        git: bool,
-        paths: Vec<PathBuf>,
-        cx: &mut App,
-    );
-}
 
 /// 表单模式（change solution-config-panel design D1）：一份面板、两态。
 /// - `Create`：add-solution 表单（固定 key `solution-config`, 不变）；
@@ -204,8 +190,8 @@ pub struct SolutionConfigPanel {
     /// tab 标题（`title()` 直读, 测试经此断言）。
     pub title: SharedString,
     /// 宿主窄缝（design D2）：预检读源、行内错误、提交全部经它 ——
-    /// 面板不触 `TerminalApp` 类型。
-    host: Arc<dyn SolutionConfigHost>,
+    /// 面板不触 `宿主根实体` 类型。
+    workspace: Arc<dyn app_core::contract::workspace::WorkspaceVm>,
     /// 自身面板身份（= entity_id 派生）, 供摘表比对。
     panel_id: PanelId,
     /// 保持对 name 输入的观察订阅（create 模式; 丢弃即失联）。
@@ -229,7 +215,7 @@ pub struct SolutionConfigPanel {
 
 impl SolutionConfigPanel {
     pub fn new(
-        host: Arc<dyn SolutionConfigHost>,
+        workspace: Arc<dyn app_core::contract::workspace::WorkspaceVm>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -243,7 +229,7 @@ impl SolutionConfigPanel {
             register_to_asset_manager: true,
             git_enabled: true,
             title: SOLUTION_CONFIG_TAB_KEY.into(),
-            host,
+            workspace,
             panel_id: PanelId::from(cx.entity_id()),
             _name_sub,
             _browse_task: None,
@@ -263,23 +249,24 @@ impl SolutionConfigPanel {
     /// 不可用（2.5）。
     pub fn new_for_solution(
         node: String,
-        host: Arc<dyn SolutionConfigHost>,
+        workspace: Arc<dyn app_core::contract::workspace::WorkspaceVm>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let name_input = cx.new(|cx| InputState::new(window, cx));
         let watched = name_input.clone();
         let _name_sub = cx.observe(&watched, |_, _, cx| cx.notify());
-        // 构造发生在开签的 app.update 内 — 同步读宿主镜像会撞 TerminalApp
+        // 构造发生在开签的 app.update 内 — 同步读宿主镜像会撞 宿主根实体
         // 租约 (entity_map: cannot read while it is already being updated)。
         // 预填由首帧 `follow_mirror` 承接; 标题延后到 update 外补 (defer
         // 面板实体已活, 首帧前落地)。
         let title_fallback = parse_solution_node(Some(&node)).unwrap_or_else(|| node.clone());
-        let host_for_defer = Arc::clone(&host);
+        let host_for_defer = Arc::clone(&workspace);
         let node_for_defer = node.clone();
         let this = cx.entity();
         cx.defer(move |cx| {
-            let Some(item) = Self::mirror_item(&host_for_defer, &node_for_defer, cx) else {
+            let _ = cx;
+            let Some(item) = Self::mirror_item(&host_for_defer, &node_for_defer) else {
                 return; // 不可用 (2.5): 标题退回 name, 首帧渲染点名行
             };
             let label = format!("{} · {}", item.name(), item.type_name());
@@ -307,7 +294,7 @@ impl SolutionConfigPanel {
             register_to_asset_manager: true,
             git_enabled: true,
             title: title_fallback.into(),
-            host,
+            workspace,
             panel_id: PanelId::from(cx.entity_id()),
             _name_sub,
             _browse_task: None,
@@ -398,23 +385,145 @@ impl SolutionConfigPanel {
     /// 节点缺席 → `None`）。静态缝: 构造期与渲染期共用。
     /// change solution-multi-project D2: 节点 id 由 `name` 派生。
     fn mirror_item(
-        host: &Arc<dyn SolutionConfigHost>,
+        vm: &Arc<dyn app_core::contract::workspace::WorkspaceVm>,
         node: &str,
-        cx: &App,
     ) -> Option<SolutionItem> {
-        let tree = host.tree_view(cx)?;
+        let tree = Self::tree_of(vm)?;
         tree.solutions
             .iter()
             .find(|i| solution_node_id(i.name()) == node)
             .cloned()
     }
 
+    fn tree_of(
+        vm: &Arc<dyn app_core::contract::workspace::WorkspaceVm>,
+    ) -> Option<TreeSnapshot> {
+        let snap = vm.snapshot();
+        snap.tree_view_override
+            .clone()
+            .or_else(|| snap.tree_view.clone())
+    }
+
+    fn tree_view(&self) -> Option<TreeSnapshot> {
+        Self::tree_of(&self.workspace)
+    }
+
+    fn form_error(&self) -> Option<String> {
+        self.workspace.snapshot().sol_config_error.clone()
+    }
+
+    fn create_solution(
+        &self,
+        name: String,
+        paths: Vec<PathBuf>,
+        register: bool,
+        git: bool,
+    ) {
+        let snap = self.workspace.snapshot();
+        if snap.workspace.is_none() {
+            return;
+        }
+        let tree = snap
+            .tree_view_override
+            .as_ref()
+            .or(snap.tree_view.as_ref());
+        let dup = tree.is_some_and(|t| {
+            crate::create_is_noop(&t.solutions, &name)
+                || paths.iter().any(|p| {
+                    crate::path_taken(&t.solutions, p)
+                        || t.tree().projects.iter().any(|proj| proj.root == *p)
+                })
+        });
+        if dup {
+            return;
+        }
+        let ok = self.workspace.op(
+            crate::ActionInvoke {
+                node: None,
+                action_id: crate::contract::ACTION_CREATE.to_string(),
+                args: Some(app_core::vocab::payload::Payload::new(
+                    crate::contract::CreateReq {
+                        name,
+                        paths,
+                        register_to_asset_manager: Some(register),
+                        git_enabled: Some(git),
+                    },
+                )),
+            },
+            "添加 solution".to_string(),
+        );
+        if ok {
+            self.workspace.form_start();
+        } else {
+            let msg = "添加 solution 失败: workspace vm 不可达".to_string();
+            self.workspace.form_fail(msg);
+        }
+    }
+
+    fn configure_solution(
+        &self,
+        node: &str,
+        register: bool,
+        git: bool,
+        paths: Vec<PathBuf>,
+    ) {
+        let snap = self.workspace.snapshot();
+        if snap.workspace.is_none() {
+            return;
+        }
+        let tree = snap
+            .tree_view_override
+            .as_ref()
+            .or(snap.tree_view.as_ref());
+        let stored: Vec<PathBuf> = tree
+            .and_then(|t| {
+                t.solutions
+                    .iter()
+                    .find(|i| solution_node_id(i.name()) == node)
+                    .map(|i| i.paths().to_vec())
+            })
+            .unwrap_or_default();
+        let fresh: Vec<PathBuf> = paths.iter().map(|p| canon_path(p)).collect();
+        let removed: Vec<PathBuf> = stored
+            .iter()
+            .filter(|p| !fresh.contains(&canon_path(p)))
+            .map(|p| canon_path(p))
+            .collect();
+        let projects = tree
+            .map(gate_projects_of)
+            .unwrap_or_default();
+        let sessions = snap
+            .sessions_view
+            .as_ref()
+            .map(gate_sessions_of)
+            .unwrap_or_default();
+        if let Some((proj, busy)) = crate::vm::removal_gate(&removed, &projects, &sessions) {
+            let msg = format!("配置 solution失败: {proj} 下有 agent 会话 ({busy})");
+            self.workspace.reject(msg);
+            return;
+        }
+        let _ = self.workspace.op(
+            crate::ActionInvoke {
+                node: Some(node.to_string()),
+                action_id: crate::contract::ACTION_CONFIGURE.to_string(),
+                args: Some(app_core::vocab::payload::Payload::new(
+                    crate::contract::ConfigureReq {
+                        register_to_asset_manager: Some(register),
+                        git_enabled: Some(git),
+                        paths: Some(paths),
+                    },
+                )),
+            },
+            "配置 solution".to_string(),
+        );
+    }
+
     /// edit 模式的镜像 item（节点不在快照 → `None`, 2.5 不可用态）。
-    pub fn mirror_item_for(&self, cx: &App) -> Option<SolutionItem> {
+    pub fn mirror_item_for(&self, _cx: &App) -> Option<SolutionItem> {
         let FormMode::Edit { node } = &self.mode else {
             return None;
         };
-        Self::mirror_item(&self.host, node, cx)
+        Self::mirror_item(&self.workspace, node)
     }
 
     /// edit 模式的镜像对 (register, git)（2.1）。
@@ -506,7 +615,7 @@ impl SolutionConfigPanel {
     /// edit 模式: name 取镜像（只读行, 恒过）, `exclude` = 本节点（自己
     /// 的既有成员不算重复）。
     pub fn prechecks(&self, cx: &App) -> Prechecks {
-        let tree = self.host.tree_view(cx);
+        let tree = self.tree_view();
         let (name, exclude) = match &self.mode {
             FormMode::Create => (self.name_value(cx), None),
             FormMode::Edit { node } => (
@@ -583,11 +692,11 @@ impl SolutionConfigPanel {
         // edit 模式（design D1）: 一次 configure 携带两面值 + 整表成员,
         // 不自关（spec: SHALL stay open after submitting）。
         if let FormMode::Edit { node } = self.mode.clone() {
-            self.host.configure_solution(&node, register, git, paths, cx);
+            self.configure_solution(&node, register, git, paths);
             return;
         }
         let name = self.name_value(cx);
-        self.host.create_solution(name, paths, register, git, cx);
+        self.create_solution(name, paths, register, git);
     }
 }
 
@@ -970,7 +1079,7 @@ impl Render for SolutionConfigPanel {
                             )
                             // 行内错误是 create 的回执面 (design D8: edit 不写
                             // form_error) — edit 不渲染, 失败走 notice 红条。
-                            .children((!edit).then(|| self.host.form_error(cx)).flatten().map(|err| {
+                            .children((!edit).then(|| self.form_error()).flatten().map(|err| {
                                 div()
                                     // 观测锚点: 行内错误可见性按 **id**
                                     // 断言, 不按文案 (design D7 — label

@@ -1,5 +1,5 @@
 //! view 块自足冒烟（change `align-dialog-crate` task 3.3；cpp/detail-content
-//! 先例）：**以 `DialogView` 为根开窗，不需要 `TerminalApp`** —— 证明面板
+//! 先例）：**以 `DialogView` 为根开窗，不需要 `宿主根实体`** —— 证明面板
 //! 离开 bin 可活（构造期注入 `DialogDomain`，效果由测试直取直送，零泵）。
 //!
 //! 覆盖三型渲染锚点（Confirm/Input/Notice）与答复通路（确认/取消=默认反馈/

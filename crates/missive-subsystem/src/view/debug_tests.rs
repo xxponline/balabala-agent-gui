@@ -15,7 +15,7 @@ use gpui::gpui_kit::{
     WindowOptions, px, size,
 };
 
-use super::{MissivesDebugHost, MissivesDebugView};
+use super::MissivesDebugView;
 use crate::contract::{
     KIND_COMPLETE, KIND_CREATE, KIND_DELETE, KIND_FINALIZE, MissiveInfo, MissiveSnapshot, OpError,
     OpResult, Status, missive_actions,
@@ -48,19 +48,17 @@ impl FakeHost {
     }
 }
 
-impl MissivesDebugHost for FakeHost {
-    fn snapshot(&self, _cx: &App) -> Option<MissiveSnapshot> {
-        lock(&self.snapshot).clone()
+impl app_core::contract::missive::MissiveVm for FakeHost {
+    fn version(&self) -> u64 { 0 }
+    fn view(&self) -> Option<MissiveSnapshot> { lock(&self.snapshot).clone() }
+    fn debug_result(&self) -> Option<(u64, OpResult)> { lock(&self.result).clone() }
+    fn bind_workspace(&self, _workspace_dir: std::path::PathBuf) -> bool { false }
+    fn debug_op(&self, op: ParsedRequest) -> bool {
+        lock(&self.dispatched).push(op);
+        true
     }
-
-    fn dispatch(&self, request: ParsedRequest, _cx: &mut App) -> Result<(), String> {
-        lock(&self.dispatched).push(request);
-        Ok(())
-    }
-
-    fn result(&self, _cx: &App) -> Option<(u64, OpResult)> {
-        lock(&self.result).clone()
-    }
+    fn begin_forward(&self, _missive_id: i64) -> bool { false }
+    fn complete(&self, _missive_id: i64) -> bool { false }
 }
 
 fn open_view(
@@ -68,7 +66,7 @@ fn open_view(
 ) -> (AnyWindowHandle, Entity<MissivesDebugView>, Arc<FakeHost>) {
     cx.update(gpui::gpui_kit::init);
     let host = Arc::new(FakeHost::default());
-    let for_view: Arc<dyn MissivesDebugHost> = host.clone();
+    let for_view: Arc<dyn app_core::contract::missive::MissiveVm> = host.clone();
     let (handle, view) = cx.update(|cx| {
         gpui::gpui_kit::open_window(
             WindowOptions {
@@ -306,19 +304,17 @@ impl ServiceHost {
     }
 }
 
-impl MissivesDebugHost for ServiceHost {
-    fn snapshot(&self, _cx: &App) -> Option<MissiveSnapshot> {
-        lock(&self.snapshot).clone()
+impl app_core::contract::missive::MissiveVm for ServiceHost {
+    fn version(&self) -> u64 { 0 }
+    fn view(&self) -> Option<MissiveSnapshot> { lock(&self.snapshot).clone() }
+    fn debug_result(&self) -> Option<(u64, OpResult)> { lock(&self.result).clone() }
+    fn bind_workspace(&self, _workspace_dir: std::path::PathBuf) -> bool { false }
+    fn debug_op(&self, op: ParsedRequest) -> bool {
+        self.run(op);
+        true
     }
-
-    fn dispatch(&self, request: ParsedRequest, _cx: &mut App) -> Result<(), String> {
-        self.run(request);
-        Ok(())
-    }
-
-    fn result(&self, _cx: &App) -> Option<(u64, OpResult)> {
-        lock(&self.result).clone()
-    }
+    fn begin_forward(&self, _missive_id: i64) -> bool { false }
+    fn complete(&self, _missive_id: i64) -> bool { false }
 }
 
 fn open_service_view(
@@ -326,7 +322,7 @@ fn open_service_view(
 ) -> (AnyWindowHandle, Entity<MissivesDebugView>, Arc<ServiceHost>) {
     cx.update(gpui::gpui_kit::init);
     let host = Arc::new(ServiceHost::new());
-    let for_view: Arc<dyn MissivesDebugHost> = host.clone();
+    let for_view: Arc<dyn app_core::contract::missive::MissiveVm> = host.clone();
     let (handle, view) = cx.update(|cx| {
         gpui::gpui_kit::open_window(
             WindowOptions {

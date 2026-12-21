@@ -2,7 +2,7 @@
 //! 配置面板视图经窄缝 trait 回访宿主，不直接写文件。
 
 pub mod panel;
-pub use panel::{AgentTemplatesHost, AgentTemplatesView};
+pub use panel::AgentTemplatesView;
 
 #[cfg(test)]
 mod panel_tests;

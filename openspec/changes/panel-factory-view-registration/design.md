@@ -197,7 +197,8 @@ pub struct BuiltPanel {
   `validate` 断言 claims 无重叠，风险为零；若未来多族认领，显式排序字段。
 - **`app.rs` 瘦身量化**：删除 8 个 `App*Host`、4 处 `impl TerminalApp` 扩展、
   动词皮与 `QueueOpener` 接线；行数下降作为验收观测值（目标实施期定），
-  不设硬阈值以防为凑数搬家。
+  不设硬阈值以防为凑数搬家。**实测**：`src/app.rs` 9222 → 9149 行
+  （-73 行；另 95 行开签类动词迁 `src/app_tabs.rs`，端口/工厂装配行数守恒）。
 
 ## Migration Plan
 

@@ -27,7 +27,8 @@ use gpui::gpui_kit::{
 };
 
 use crate::view::common;
-use crate::vm::{DetailDomain, EntryState};
+use crate::vm::EntryState;
+use app_core::contract::detail::DetailVm;
 
 /// 查看模式（design D1; 默认 Rendered — proposal 定案, 不记忆）。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -51,7 +52,7 @@ pub struct MdView {
     /// 文件路径（entry 键）。
     path: PathBuf,
     /// 域句柄（内容唯一来源 —— 面板零存储）。
-    detail: DetailDomain,
+    detail: Arc<dyn DetailVm>,
     /// 已灌入的内容（重复落地判据）。
     applied: Option<Arc<str>>,
     /// Rendered 态的焦点 handle（Source 态转发给 Editor — design D4）。
@@ -64,7 +65,7 @@ impl MdView {
     /// 以域句柄构造（**不读盘**；双态 state 构造期一次建好）。
     pub fn new(
         path: PathBuf,
-        detail: DetailDomain,
+        detail: Arc<dyn DetailVm>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {

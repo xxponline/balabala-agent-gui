@@ -20,7 +20,7 @@ use super::text::PureTextView;
 use crate::testkit::{
     TempWorkspace, complete_missive, create_missive, create_typed_missive, insert_raw_missive,
 };
-use crate::vm::{DetailDomain, EntryState, ObjectKey, QueueOpener};
+use crate::vm::{DetailDomain, EntryState, ObjectKey};
 use file_subsystem::contract::FileChanged;
 use file_subsystem::service::FileServiceAdapter;
 use missive_subsystem::service::MissiveServiceAdapter;
@@ -62,7 +62,7 @@ fn test_detail() -> DetailDomain {
             .expect("detail view test runtime")
     });
     let svc = file_subsystem::spawn_service(rt.handle(), || {}).expect("spawn file-subsystem");
-    DetailDomain::spawn(Some(Arc::new(FileServiceAdapter(svc))), None, Arc::new(QueueOpener::new()), crate::vm::inert_answer_port())
+    DetailDomain::spawn(Some(Arc::new(FileServiceAdapter(svc))), None, crate::vm::inert_answer_port())
 }
 
 /// 三链成员 id（head → mid → tail；mid = 中间开签点）。
@@ -116,7 +116,6 @@ fn test_detail_chain_with_port(
     let detail = DetailDomain::spawn(
         None,
         Some(Arc::new(MissiveServiceAdapter(ws.svc.clone()))),
-        Arc::new(QueueOpener::new()),
         port,
     );
     (detail, ws, ids)
@@ -135,7 +134,6 @@ fn test_detail_answered() -> (DetailDomain, TempWorkspace, i64) {
     let detail = DetailDomain::spawn(
         None,
         Some(Arc::new(MissiveServiceAdapter(ws.svc.clone()))),
-        Arc::new(QueueOpener::new()),
         crate::vm::inert_answer_port(),
     );
     (detail, ws, id)
@@ -226,7 +224,7 @@ fn open_text_panel(
                 ..Default::default()
             },
             cx,
-            |window, cx| cx.new(|cx| PureTextView::new(path, detail, window, cx)),
+            |window, cx| { let detail: Arc<dyn app_core::contract::detail::DetailVm> = Arc::new(detail); cx.new(|cx| PureTextView::new(path, detail, window, cx)) },
         )
         .expect("open text window")
     });
@@ -241,7 +239,7 @@ fn open_md_view(
     detail: DetailDomain,
 ) -> (AnyWindowHandle, Entity<MdView>) {
     cx.update(gpui::gpui_kit::init);
-    // standalone 面板无 TerminalApp —— 切换键位自 bind (app.rs
+    // standalone 面板无 宿主根实体 —— 切换键位自 bind (app.rs
     // platform_binding 同款载荷; context=None 任意 context 匹配)。
     cx.update(|cx| {
         let binding = gpui::gpui_kit::KeyBinding::load(
@@ -265,7 +263,7 @@ fn open_md_view(
                 ..Default::default()
             },
             cx,
-            |window, cx| cx.new(|cx| MdView::new(path, detail, window, cx)),
+            |window, cx| { let detail: Arc<dyn app_core::contract::detail::DetailVm> = Arc::new(detail); cx.new(|cx| MdView::new(path, detail, window, cx)) },
         )
         .expect("open md window")
     });
@@ -643,7 +641,7 @@ fn open_chain_panel(
                 ..Default::default()
             },
             cx,
-            |window, cx| cx.new(|cx| MissiveChainView::new(anchor, detail, window, cx)),
+            |window, cx| { let detail: Arc<dyn app_core::contract::detail::DetailVm> = Arc::new(detail); cx.new(|cx| MissiveChainView::new(anchor, detail, window, cx)) },
         )
         .expect("open chain window")
     });
@@ -791,7 +789,7 @@ fn typed_chain_with_port(
         }
         (ws, ids)
     });
-    let detail = DetailDomain::spawn(None, Some(Arc::new(MissiveServiceAdapter(ws.svc.clone()))), Arc::new(QueueOpener::new()), port);
+    let detail = DetailDomain::spawn(None, Some(Arc::new(MissiveServiceAdapter(ws.svc.clone()))), port);
     (detail, ws, ids)
 }
 

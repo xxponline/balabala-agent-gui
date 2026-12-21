@@ -113,19 +113,6 @@ pub struct OpenConfigPanel {
 // 实现在本模块 (而非 app.rs): 与 debug 的 `open_debug_section` 同构 —
 // 方法体引用注册表, 留在 settings 模块保持 app.rs 无机制细节。
 
-impl TerminalApp {
-    /// 配置面板开签 (specs/app-menu-bar: opens as a center tab after the
-    /// console, or focus the existing tab if it is already open)。
-    /// dedup key = 面板 id (独立于 `open_tabs` 文件路径身份 — 同字符串
-    /// 互不干扰): 命中 `select_panel` 聚焦既有签; 未命中查注册表建签
-    /// 尾插 (`add_panel_view(Center)` 尾插, console 恒 index 0);
-    /// 未登记 id → no-op (与 unclaimed object 同语义)。
-    pub fn open_config_panel(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        // task 3.5 (D8): 账本单入口 (debug 同构); 未登记 id 由建面器落
-        // None 兜住。
-        self.open_tab(crate::vm::tabs::TabKind::ConfigPanel, id.to_string(), window, cx);
-    }
-}
 
 // ---------- cfg(test) 装配探针 ----------
 

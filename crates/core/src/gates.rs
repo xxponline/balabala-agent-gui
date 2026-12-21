@@ -189,3 +189,62 @@ fn subsystem_manifests_have_no_internal_normal_deps() {
         "子系统 normal 依赖边引入了非 core/core-ui path 依赖: {bad:#?}"
     );
 }
+/// 阶段 C 6.1 门禁：`*Host`/`App*Host` 实现、`impl TerminalApp` 扩展块、
+/// `TabRegistry::builtin`/`KindMeta`、`QueueOpener` 引用清零；子系统
+/// view 源码无 `TerminalApp` 引用。
+#[test]
+fn phase_c_view_seams_are_retired() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut files = Vec::new();
+    walk_rs(&root.join("src"), &mut files);
+    for entry in fs::read_dir(root.join("crates")).expect("crates dir") {
+        let p = entry.expect("entry").path().join("src");
+        if p.exists() {
+            walk_rs(&p, &mut files);
+        }
+    }
+    let needles = [
+        ["Queue", "Opener"].concat(),
+        ["TabRegistry", "::builtin"].concat(),
+        ["KindMeta"].concat(),
+        ["detail_", "opener"].concat(),
+        ["impl ", "TerminalApp {"].concat(),
+    ];
+    let mut bad = Vec::new();
+    for f in &files {
+        if f.ends_with("gates.rs") {
+            continue;
+        }
+        let text = fs::read_to_string(f).expect("read");
+        for (i, line) in text.lines().enumerate() {
+            for n in &needles {
+                if line.contains(n.as_str()) {
+                    // src/view 外的 impl TerminalApp 允许（app.rs / app_tabs.rs）。
+                    if n.ends_with("TerminalApp {")
+                        && !f.components().any(|c| c.as_os_str() == "view")
+                    {
+                        continue;
+                    }
+                    bad.push(format!("{}:{}: {n}", f.display(), i + 1));
+                }
+            }
+            // App*Host 类名 / 旧 Host trait impl（排除 testkit 端口名）。
+            let code = line.split("//").next().unwrap_or("");
+            let has_app_host = code.match_indices("App").any(|(idx, _)| {
+                let rest = &code[idx + 3..];
+                rest.starts_with(|c: char| c.is_ascii_uppercase())
+                    && rest.split(|c: char| !c.is_alphanumeric()).next().is_some_and(|w| w.ends_with("Host"))
+            });
+            if has_app_host || (code.contains("impl ") && code.contains("Host for")) {
+                bad.push(format!("{}:{}: {}", f.display(), i + 1, code.trim()));
+            }
+            // 子系统 view 源码不得出现 TerminalApp。
+            let in_view = f.components().any(|c| c.as_os_str() == "view")
+                && !f.starts_with(root.join("src"));
+            if in_view && (line.contains("TerminalApp") || line.contains("WeakEntity<TerminalApp>")) {
+                bad.push(format!("{}:{}: {}", f.display(), i + 1, line.trim()));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "阶段 C 退役门禁未过: {bad:#?}");
+}

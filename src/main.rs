@@ -6,6 +6,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod app_tabs;
 // 界面区 shell（view-model spec 四区之二, change vm-view-restructure D1）
 mod view;
 mod host; // 宿主能力区 (D25 第四区, task 2.10 成形)

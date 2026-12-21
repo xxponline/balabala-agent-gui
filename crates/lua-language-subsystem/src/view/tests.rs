@@ -18,7 +18,8 @@ use gpui::gpui_kit::{
     WindowOptions, px, size,
 };
 
-use super::{LuaHost, LuaIndexView};
+use super::LuaIndexView;
+use app_core::contract::lua::{Effect as LuaEffect, LuaVm};
 use crate::contract::IndexSnapshot;
 use crate::types::{
     DiagnosticSeverity, IndexPhase, IndexStatus, LuaDiagnostic, SymbolHit, SymbolKind,
@@ -56,29 +57,34 @@ impl FakeHost {
     }
 }
 
-impl LuaHost for FakeHost {
-    fn snapshot(&self, _cx: &App) -> Option<IndexSnapshot> {
+impl LuaVm for FakeHost {
+    fn version(&self) -> u64 {
+        0
+    }
+    fn view(&self) -> Option<IndexSnapshot> {
         lock(&self.snapshot).clone()
     }
-
-    fn hits(&self, _cx: &App) -> Option<(String, Vec<SymbolHit>)> {
+    fn hits(&self) -> Option<(String, Vec<SymbolHit>)> {
         lock(&self.hits).clone()
     }
-
-    fn set_roots(&self, roots: Vec<PathBuf>, _cx: &mut App) {
-        lock(&self.roots).push(roots);
+    fn take_effects(&self) -> Vec<LuaEffect> {
+        Vec::new()
     }
-
-    fn search(&self, query: String, _cx: &mut App) {
+    fn set_roots(&self, roots: Vec<PathBuf>) -> bool {
+        lock(&self.roots).push(roots);
+        true
+    }
+    fn search(&self, query: String) -> bool {
         lock(&self.searches).push(query);
+        true
     }
 }
 
-/// 以 view 为根开窗 (无需 TerminalApp — 视图自持窄缝)。
+/// 以 view 为根开窗 (无需 宿主根实体 — 视图自持窄缝)。
 fn open_view(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<LuaIndexView>, Arc<FakeHost>) {
     cx.update(gpui::gpui_kit::init);
     let host = Arc::new(FakeHost::default());
-    let for_view: Arc<dyn LuaHost> = host.clone();
+    let for_view: Arc<dyn LuaVm> = host.clone();
     let (handle, view) = cx.update(|cx| {
         gpui::gpui_kit::open_window(
             WindowOptions {

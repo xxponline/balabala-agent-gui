@@ -15,7 +15,8 @@ use app_core::contract::workspace::{
     WorkspaceServicePort, WorkspaceVm, WORKSPACE_SERVICE_KEY, WORKSPACE_VM_KEY,
 };
 use app_core::kameo::actor::ActorRef;
-use app_core::skeleton::{InitCtx, InitError, PortKey, Subsystem};
+use app_core::skeleton::{InitCtx, InitError, PanelDecl, PortKey, Subsystem};
+use app_core::vocab::{PanelKind, Slot};
 
 use crate::service::{WorkspaceService, WorkspaceServiceAdapter};
 use crate::vm::WorkspaceDomain;

@@ -9,6 +9,9 @@
 use std::sync::Arc;
 
 use app_core::contract::asset::{AssetServicePort, AssetVm, ASSET_SERVICE_KEY, ASSET_VM_KEY};
+use app_core::contract::tabs::TABS_KEY;
+use app_core::skeleton::PanelDecl;
+use app_core::vocab::{PanelKind, Slot};
 use app_core::contract::lifecycle::CRASH_REPORTER_KEY;
 use app_core::kameo::actor::ActorRef;
 use app_core::skeleton::{InitCtx, InitError, PortKey, Subsystem};
@@ -78,11 +81,57 @@ impl Subsystem for AssetVmSubsystem {
     }
 }
 
+/// AssetTree 面板工厂（启动期预建族；vm/tabs 注入工厂字段，ui 经 build 上下文）。
+struct AssetTreeFactory {
+    vm: Arc<dyn AssetVm>,
+    tabs: Arc<dyn app_core::contract::tabs::TabsPort>,
+}
+
+impl gpui::panel::PanelFactory for AssetTreeFactory {
+    fn decl(&self) -> PanelDecl {
+        PanelDecl::new(PanelKind::AssetTree, Slot::Right, false)
+    }
+
+    fn build(&self, ctx: &mut gpui::panel::PanelBuildCtx) -> Option<gpui::panel::BuiltPanel> {
+        use gpui::gpui_kit::AppContext;
+        let vm = self.vm.clone();
+        let tabs = self.tabs.clone();
+        let ui = ctx.ui.clone();
+        let entity = ctx.cx.new(|cx| crate::view::AssetOverview::new(vm, tabs, ui, cx));
+        Some(gpui::panel::BuiltPanel::of(entity))
+    }
+}
+
+/// AssetTree 面板族参与者。
+pub struct AssetPanelSubsystem;
+
+impl Subsystem for AssetPanelSubsystem {
+    fn id(&self) -> &'static str {
+        "asset.panel"
+    }
+
+    fn declare(&self, ctx: &InitCtx<'_>) -> Result<(), InitError> {
+        ctx.require(ASSET_VM_KEY);
+        ctx.require(TABS_KEY);
+        ctx.declare_panel::<dyn gpui::panel::PanelFactory>(
+            PanelDecl::new(PanelKind::AssetTree, Slot::Right, false),
+            |deps| {
+                let vm = deps.get(ASSET_VM_KEY)?;
+                let tabs = deps.get(TABS_KEY)?;
+                let factory: Arc<dyn gpui::panel::PanelFactory> = Arc::new(AssetTreeFactory { vm, tabs });
+                Ok(factory)
+            },
+        );
+        Ok(())
+    }
+}
+
 /// 本 crate 的装配参与者列表（actor → service/vm 依赖由拓扑序保证）。
 pub fn subsystems() -> Vec<Box<dyn Subsystem>> {
     vec![
         Box::new(AssetActorSubsystem),
         Box::new(AssetServiceSubsystem),
         Box::new(AssetVmSubsystem),
+        Box::new(AssetPanelSubsystem),
     ]
 }

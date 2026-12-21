@@ -29,38 +29,13 @@ use crate::contract::{
     ACTION_COMPLETE, ACTION_FORWARD, MissiveInfo, MissiveSnapshot, Status,
 };
 
-/// 面板 → GUI 宿主的**窄缝**（形态对齐 `AssetHost` / `LuaHost`）：
-/// 面板只表达语义，不触 `TerminalApp` 类型 —— 因此可以住在库 crate 里。
-pub trait MissiveHost: Send + Sync + 'static {
-    /// 右 dock 是否开着 —— 未渲染时跳过同步工作。
-    fn right_dock_open(&self, cx: &App) -> bool;
-
-    /// 书信视图镜像（`missive.changed` 推来的纯数据快照）。
-    fn missive_view(&self, cx: &App) -> Option<MissiveSnapshot>;
-
-    /// 把键盘焦点交回当前中心面板。
-    fn focus_active_center_panel(&self, window: &mut Window, cx: &mut App);
-
-    /// 关闭右 dock。
-    fn close_right_dock(&self, window: &mut Window, cx: &mut App);
-
-    /// 打开该书信的链详情签（add-missive-chain-detail D4：点击缝 ——
-    /// 面板只表达语义，经 app 漏斗转达 detail 域）。
-    fn open_missive(&self, id: i64, cx: &mut App);
-
-    /// 触发一次转发（change `iterate-handoff-forward-dialog` D5）：`转发`
-    /// 入口只向书信域发起请求；视图不查候选、不弹框、不自行送达/记录 ——
-    /// 选择/提示框由 dialog 模块 overlay 呈现，行状态随快照回来。
-    fn request_forward(&self, missive_id: i64, cx: &mut App);
-
-    /// 直接完成一封 `new` 书信（change add-common-missive 2.3）：`完成`
-    /// 入口只提交一次 complete 操作，状态随快照回来；失败由域内提示条报出。
-    fn request_complete(&self, missive_id: i64, cx: &mut App);
-}
-
 /// 右槽书信面板实体。
 pub struct MissivesPanel {
-    host: Arc<dyn MissiveHost>,
+    vm: Arc<dyn app_core::contract::missive::MissiveVm>,
+    detail: Arc<dyn app_core::contract::detail::DetailVm>,
+    #[allow(dead_code)]
+    tabs: Arc<dyn app_core::contract::tabs::TabsPort>,
+    ui: Arc<dyn app_core::contract::host_ui::HostUiPort>,
     /// `Focusable` 契约要求（dock 交互会聚焦此 handle）。
     focus: FocusHandle,
     /// 最近同步的视图代数（观测/测试用；相等 = 零工作）。
@@ -76,9 +51,18 @@ pub struct MissivesPanel {
 
 impl MissivesPanel {
     /// 构造面板。
-    pub fn new(host: Arc<dyn MissiveHost>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        vm: Arc<dyn app_core::contract::missive::MissiveVm>,
+        detail: Arc<dyn app_core::contract::detail::DetailVm>,
+        tabs: Arc<dyn app_core::contract::tabs::TabsPort>,
+        ui: Arc<dyn app_core::contract::host_ui::HostUiPort>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         Self {
-            host,
+            vm,
+            detail,
+            tabs,
+            ui,
             focus: cx.focus_handle(),
             last_generation: None,
             view_pulls: 0,
@@ -93,14 +77,19 @@ impl MissivesPanel {
     }
 
     /// 镜像读取（无镜像 = 空视图）。
-    fn snapshot(&self, cx: &App) -> Option<MissiveSnapshot> {
-        self.host.missive_view(cx)
+    fn snapshot(&self, _cx: &App) -> Option<MissiveSnapshot> {
+        self.vm.view()
     }
 
     /// 数据变化入口（`notify_panels` 转发）：dock 关闭 = 面板未渲染 →
     /// 跳过同步工作；开着则按代数做 O(1) 失效检测后重绘。
     pub fn on_data_changed(&mut self, cx: &mut Context<Self>) {
-        if !self.host.right_dock_open(cx) {
+        let mut unit = ();
+        let mut call = app_core::contract::host_ui::ViewCall::new(&mut unit, &mut **cx);
+        if !self
+            .ui
+            .is_slot_open_in(app_core::vocab::Slot::Right, &mut call)
+        {
             return;
         }
         self.sync_generation(cx);
@@ -157,7 +146,9 @@ impl Render for MissivesPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // 渲染路径惰性补同步（隐藏期间错过的失效在重开时补齐）。
         self.sync_generation(cx);
-        let host_refocus = self.host.clone();
+        let ui_refocus = self.ui.clone();
+        let vm_actions = self.vm.clone();
+        let detail_actions = self.detail.clone();
         let snapshot = self.snapshot(cx).unwrap_or_default();
         let muted = cx.theme().muted_foreground;
         let danger = cx.theme().danger;
@@ -187,13 +178,13 @@ impl Render for MissivesPanel {
                     .into_any_element()
             } else {
                 let mut rows: Vec<AnyElement> = {
-                    let host_rows = host_refocus.clone();
                     snapshot
                         .missives
                         .iter()
                         .map(|missive| {
-                            let host = host_rows.clone();
-                            missive_row(missive, muted, accent, host, missive.id)
+                            let vm = vm_actions.clone();
+                            let detail = detail_actions.clone();
+                            missive_row(missive, muted, accent, vm, detail, missive.id)
                         })
                         .collect()
                 };
@@ -212,13 +203,13 @@ impl Render for MissivesPanel {
                             .into_any_element(),
                     );
                     rows.extend({
-                        let host_rows = host_refocus.clone();
                         snapshot
                             .finished
                             .iter()
                             .map(|missive| {
-                                let host = host_rows.clone();
-                                missive_row(missive, muted, accent, host, missive.id)
+                                let vm = vm_actions.clone();
+                                let detail = detail_actions.clone();
+                                    missive_row(missive, muted, accent, vm, detail, missive.id)
                             })
                             .collect::<Vec<_>>()
                     });
@@ -247,7 +238,9 @@ impl Render for MissivesPanel {
             .flex_col()
             // 点击冒泡：把键盘交回 active center tab（asset 面板同款纪律）。
             .on_click(cx.listener(move |_, _event: &ClickEvent, window, cx| {
-                host_refocus.focus_active_center_panel(window, cx);
+                let ui = ui_refocus.clone();
+                let mut call = app_core::contract::host_ui::ViewCall::new(window, &mut **cx);
+                ui.focus_active_center_in(&mut call);
             }))
             .child(
                 div()
@@ -322,7 +315,9 @@ impl Render for MissivesPanel {
                                     .child("×")
                                     .on_click(cx.listener(
                                         |this, _event: &ClickEvent, window, cx| {
-                                            this.host.close_right_dock(window, cx);
+                                            let ui = this.ui.clone();
+                                            let mut call = app_core::contract::host_ui::ViewCall::new(window, &mut **cx);
+                                            ui.close_dock_in(app_core::vocab::Slot::Right, &mut call);
                                         },
                                     )),
                             ),
@@ -343,7 +338,8 @@ fn missive_row(
     missive: &MissiveInfo,
     muted: gpui::gpui_kit::Hsla,
     accent: gpui::gpui_kit::Hsla,
-    host: Arc<dyn MissiveHost>,
+    vm: Arc<dyn app_core::contract::missive::MissiveVm>,
+    detail: Arc<dyn app_core::contract::detail::DetailVm>,
     id: i64,
 ) -> AnyElement {
     let status_color = match missive.status {
@@ -354,9 +350,9 @@ fn missive_row(
     };
     // 左键（既有行为不变）：与菜单项同一 host/id 对，共用 open_missive。
     let on_open = {
-        let host = host.clone();
-        move |_event: &ClickEvent, _window: &mut Window, cx: &mut App| {
-            host.open_missive(id, cx);
+        let detail = detail.clone();
+        move |_event: &ClickEvent, _window: &mut Window, _cx: &mut App| {
+            detail.open_missive(id);
         }
     };
     // 右键菜单：从行携带的描述符同步构建 —— 零往返，label 归服务（D6）。
@@ -380,20 +376,20 @@ fn missive_row(
             let mut menu = menu;
             for desc in actions.iter() {
                 // 点击闭包拿自己的 clone（同 workspace 行形态）。
-                let host = host.clone();
+                let vm = vm.clone();
+                let detail = detail.clone();
                 let open_id = id;
                 let label = desc.label.clone();
                 let action_id = desc.id.clone();
                 menu = menu.item(
                     PopupMenuItem::new(label).on_click(move |_event, _window, cx| {
+                        let _ = cx;
                         if action_id == ACTION_FORWARD {
-                            // `转发`：只向书信域发起请求（弹框/校验/投递在域内）。
-                            host.request_forward(open_id, cx);
+                            vm.begin_forward(open_id);
                         } else if action_id == ACTION_COMPLETE {
-                            // `完成`：只提交一次 complete 操作（状态随快照回来）。
-                            host.request_complete(open_id, cx);
+                            vm.complete(open_id);
                         } else {
-                            host.open_missive(open_id, cx);
+                            detail.open_missive(open_id);
                         }
                     }),
                 );

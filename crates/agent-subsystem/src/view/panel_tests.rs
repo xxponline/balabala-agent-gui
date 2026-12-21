@@ -9,7 +9,8 @@ use gpui::gpui_kit::{
     WindowOptions, px, size,
 };
 
-use super::{AgentTemplatesHost, AgentTemplatesView};
+use super::AgentTemplatesView;
+use app_core::contract::agent::{Effect as AgentEffect, SessionsVm};
 use crate::contract::{
     TemplateDraft, TemplateId, TemplateKind, TemplateView, TemplatesSnapshot,
 };
@@ -26,16 +27,33 @@ struct FakeHost {
     deleted: Mutex<Vec<TemplateId>>,
 }
 
-impl AgentTemplatesHost for FakeHost {
-    fn snapshot(&self, _cx: &App) -> Option<TemplatesSnapshot> {
-        lock(&self.snapshot).clone()
-    }
-    fn save(&self, draft: TemplateDraft, _cx: &mut App) {
+impl SessionsVm for FakeHost {
+    fn version(&self) -> u64 { 0 }
+    fn sessions_view(&self) -> Option<Arc<app_core::vocab::SessionView>> { None }
+    fn templates_snapshot(&self) -> Option<TemplatesSnapshot> { lock(&self.snapshot).clone() }
+    fn watch(&self, _subscriber: Arc<dyn app_core::contract::agent::AgentEvents>) -> bool { false }
+    fn take_effects(&self) -> Vec<AgentEffect> { Vec::new() }
+    fn select(&self, _id: app_core::vocab::SessionId) -> bool { false }
+    fn begin_create(&self, _location: app_core::vocab::SessionLocation) -> bool { false }
+    fn bind_workspace(&self, _dir: std::path::PathBuf) -> bool { false }
+    fn save_template(&self, draft: TemplateDraft) -> bool {
         lock(&self.saved).push(draft);
+        true
     }
-    fn delete(&self, id: TemplateId, _cx: &mut App) {
+    fn delete_template(&self, id: TemplateId) -> bool {
         lock(&self.deleted).push(id);
+        true
     }
+    fn close(&self, _id: app_core::vocab::SessionId) -> bool { false }
+    fn close_silent(&self, _id: app_core::vocab::SessionId) -> bool { false }
+    fn quit(&self, _id: app_core::vocab::SessionId) -> bool { false }
+    fn rename_prompt(&self, _id: app_core::vocab::SessionId) -> bool { false }
+    fn ask_idle(&self, _id: app_core::vocab::SessionId) -> bool { false }
+    fn finish_mount(&self, _id: app_core::vocab::SessionId) -> bool { false }
+    fn wants_submit(&self) -> Vec<app_core::vocab::SessionId> { Vec::new() }
+    fn take_successes(&self) -> Vec<crate::contract::CtrlOp> { Vec::new() }
+    fn take_idle_for_close(&self) -> Option<(app_core::vocab::SessionId, Option<bool>)> { None }
+    fn take_pending_select(&self) -> Option<app_core::vocab::SessionId> { None }
 }
 
 fn snapshot_with(custom: Vec<TemplateView>) -> TemplatesSnapshot {
@@ -58,7 +76,7 @@ fn open_panel(
 ) -> (AnyWindowHandle, Entity<AgentTemplatesView>, Arc<FakeHost>) {
     cx.update(gpui::gpui_kit::init);
     let host = Arc::new(FakeHost::default());
-    let for_view: Arc<dyn AgentTemplatesHost> = host.clone();
+    let for_view: Arc<dyn SessionsVm> = host.clone();
     let (handle, view) = cx.update(|cx| {
         gpui::gpui_kit::open_window(
             WindowOptions {

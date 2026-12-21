@@ -1,9 +1,9 @@
 //! `lua-index` debug section 视图 (design D1: view 住 crate, 主 crate 只接线;
 //! change lua-language-subsystem-bus design D2: 数据经**窄缝 `LuaHost`**——
 //! 形态对齐 asset `AssetHost` / agent `TerminalBus`, view 不触
-//! `TerminalApp` 类型, 故仍可住在库 crate 里)。
+//! `宿主根实体` 类型, 故仍可住在库 crate 里)。
 //!
-//! **构造无 window** (factory 签名 `fn(&str, &mut Context<TerminalApp>)`,
+//! **构造无 window** (factory 签名 `fn(&str, &mut Context<宿主根实体>)`,
 //! design D1 的三行 adapter) — `InputState::new` 需 window, 故输入实体在
 //! **首帧渲染时惰性创建** (render 拿得到 `&mut Window`), 仅一次。
 //!
@@ -42,32 +42,12 @@ async fn native_pick_folder() -> Option<PathBuf> {
     None
 }
 
-/// 面向 GUI 宿主的**窄缝**（change lua-language-subsystem-bus design D2；
-/// 形态对齐 asset `AssetHost` / agent `TerminalBus`——view 只表达语义,
-/// 不触 `TerminalApp` 类型, 宿主实现由 binary 侧提供）。
-pub trait LuaHost: Send + Sync + 'static {
-    /// 索引快照镜像（服务经 `lua.index_changed` 推来的带内快照;
-    /// `None` = 尚未推过 → 视图按空态显示）。
-    fn snapshot(&self, cx: &App) -> Option<IndexSnapshot>;
-
-    /// 搜索结果镜像:（回显 query, 命中）——视图按当前输入比对新鲜度,
-    /// 不符即显空（spec: 陈旧回执不覆盖当前查询）。
-    fn hits(&self, cx: &App) -> Option<(String, Vec<SymbolHit>)>;
-
-    /// 注入 root 集（ask；空 = 清空）——失败由宿主点名进 notice
-    /// （spec: failure ... naming the operation）。
-    fn set_roots(&self, roots: Vec<PathBuf>, cx: &mut App);
-
-    /// 发起符号搜索 ask（实时搜索 = 每次输入/状态变化一发）。
-    fn search(&self, query: String, cx: &mut App);
-}
-
 /// 命中/诊断行渲染上限 — 调试视图防巨量结果拖垮布局 (超出显示截断行)。
 const ROW_LIMIT: usize = 100;
 
 pub struct LuaIndexView {
     /// 宿主窄缝（design D2）：镜像读取与 ask 发送全部经它。
-    host: Arc<dyn LuaHost>,
+    vm: Arc<dyn app_core::contract::lua::LuaVm>,
     /// 上次提交的搜索串（`None` = 尚未提交——首帧即发, 保证"注入即见"）。
     last_query: Option<String>,
     /// 上次提交时的快照新鲜度 (roots, file_count, phase)——索引状态变化
@@ -86,7 +66,7 @@ pub struct LuaIndexView {
 }
 
 impl LuaIndexView {
-    pub fn new(cx: &mut Context<Self>, host: Arc<dyn LuaHost>) -> Self {
+    pub fn new(cx: &mut Context<Self>, vm: Arc<dyn app_core::contract::lua::LuaVm>) -> Self {
         let task = cx.spawn(async move |this, cx: &mut AsyncApp| {
             loop {
                 cx.background_executor()
@@ -99,7 +79,7 @@ impl LuaIndexView {
             }
         });
         Self {
-            host,
+            vm,
             last_query: None,
             last_freshness: None,
             root_input: None,
@@ -135,7 +115,7 @@ impl LuaIndexView {
                     }
                 });
                 // 选完即注入 — 与 inject 按钮同一 set_roots 入口 (经窄缝)。
-                view.host.set_roots(vec![inject], cx);
+                view.vm.set_roots(vec![inject]);
                 cx.notify();
             })
             .ok();
@@ -164,13 +144,12 @@ impl LuaIndexView {
         };
         let text = input.read(cx).value().to_string();
         let trimmed = text.trim();
-        self.host.set_roots(
+        self.vm.set_roots(
             if trimmed.is_empty() {
                 Vec::new()
             } else {
                 vec![PathBuf::from(trimmed)]
             },
-            cx,
         );
         cx.notify(); // 立即反映 InProgress/Empty
     }
@@ -244,7 +223,7 @@ impl Render for LuaIndexView {
         self.ensure_inputs(window, cx);
 
         // 经宿主窄缝读镜像 (design D2; 1s tick 醒来重读, 快照带内)。
-        let snap = self.host.snapshot(cx);
+        let snap = self.vm.view();
         let status = snap.as_ref().map(|s| s.status.clone()).unwrap_or(IndexStatus {
             roots: Vec::new(),
             file_count: 0,
@@ -274,12 +253,12 @@ impl Render for LuaIndexView {
         {
             self.last_query = Some(query.clone());
             self.last_freshness = freshness;
-            self.host.search(query.clone(), cx);
+            self.vm.search(query.clone());
         }
         // 回执新鲜度: 回显 query == 当前输入才显示 (陈旧回执显空)。
         let hits: Vec<SymbolHit> = self
-            .host
-            .hits(cx)
+            .vm
+            .hits()
             .filter(|(q, _)| q == &query)
             .map(|(_, h)| h)
             .unwrap_or_default();

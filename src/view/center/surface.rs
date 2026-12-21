@@ -25,10 +25,9 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-/// 摘除闭包（typed 摘除动作；`BuiltPanel.remove` / `SiteEntry.remove` 同型）。
-pub type RemoveFn = Rc<dyn Fn(&mut DockArea, &mut Window, &mut Context<DockArea>)>;
-/// 交焦闭包（`BuiltPanel.focus` / `SiteEntry.focus` 同型）。
-pub type FocusFn = Rc<dyn Fn(&mut Window, &mut App)>;
+/// 面板工厂产物与闭包别名（阶段 C 1.1 自本文件迁 `core-ui`，此处 re-export
+/// 保既有 `crate::view::center::surface::*` 路径兼容）。
+pub use gpui::panel::{BuiltPanel, FocusFn, NotifyFn, RemoveFn};
 
 use gpui::gpui_kit::base::dock::layout::PaneRef;
 use gpui::gpui_kit::base::dock::{DockArea, DockEvent, PanelId, PanelView};
@@ -38,7 +37,8 @@ use gpui::gpui_kit::{App, Context, Entity, Subscription, WeakEntity, Window};
 use crate::vm::tabs::{plan, Slot, TabEdit, TabKey, TabsVM};
 
 use crate::app::TerminalApp;
-use crate::view::center::registry::TabRegistry;
+use app_core::skeleton::SealedSkeleton;
+use gpui::panel::PanelBuildCtx;
 
 /// 槽位映射: VM 的 `Slot` 与库的 `DockPlacement` 一对一 (D19)。
 /// `From` impl 受孤儿规则压制 (两边类型都不归主 crate), 留壳侧函数。
@@ -51,60 +51,12 @@ pub fn placement_of(slot: Slot) -> DockPlacement {
     }
 }
 
-/// 启动期常驻实体 (pinned/boot 族的建面源)。换底后的 console 面板经
-/// [`TabSurface::rebind`] 重绑, 不经此。
-#[derive(Clone)]
+/// 启动期预建族产物（阶段 C：typed 实体收敛为 `BuiltPanel`）。
+/// 换底后的 console 面板经 [`TabSurface::rebind`] 重绑, 不经此。
 pub struct BootViews {
-    pub console: Entity<crate::view::console_surface::ConsoleSurface>,
-    pub asset: Entity<asset_subsystem::view::AssetOverview>,
-    pub missives: Entity<missive_subsystem::panel::MissivesPanel>,
-}
-
-/// 建面器产物: 视图 + typed 摘除闭包 + 交焦闭包。
-pub struct BuiltPanel {
-    pub view: Arc<dyn PanelView>,
-    pub remove: RemoveFn,
-    pub focus: Option<FocusFn>,
-    /// 数据变更重绘通道 (替代今天 `notify_panels` 里逐 Entity 手写:
-    /// 签在 site 在场即被 notify, 关签自动消失, 无陈句柄)。
-    pub notify: Rc<dyn Fn(&mut App)>,
-}
-
-impl BuiltPanel {
-    /// 常规实体面板 (P: 组件层 Panel —— `remove_panel`/`focus_handle`
-    /// 都从具体 `Entity<P>` 现搭)。
-    pub fn of<P>(panel: Entity<P>) -> Self
-    where
-        P: gpui::gpui_kit::component::dock::Panel + 'static,
-    {
-        let view = gpui::gpui_kit::component::dock::panel_handle(panel.clone());
-        let for_remove = panel.clone();
-        let remove: RemoveFn =
-            Rc::new(move |area: &mut DockArea, window: &mut Window, cx| {
-                area.remove_panel(for_remove.clone(), window, cx);
-            });
-        // 交焦走**视图面** handle (`Arc<dyn PanelView>::focus_handle`) —
-        // 与旧 `area.panel(id).map(|p| p.focus_handle(cx))` 逐字同路径。
-        // 实体默认 Focusable handle 不等价: 面板可覆写为内层视图 handle
-        // (DebugSectionPanel/SettingsPanel 皆然 —— 测试钉的就是它)。
-        let for_focus = view.clone();
-        let focus: Option<FocusFn> = Some(Rc::new(
-            move |window: &mut Window, cx: &mut App| {
-                let handle = for_focus.focus_handle(cx);
-                handle.focus(window, cx);
-            },
-        ));
-        let for_notify = panel.clone();
-        let notify: Rc<dyn Fn(&mut App)> = Rc::new(move |cx: &mut App| {
-            for_notify.update(cx, |_, cx| cx.notify());
-        });
-        Self {
-            view,
-            remove,
-            focus,
-            notify,
-        }
-    }
+    pub console: BuiltPanel,
+    pub asset: BuiltPanel,
+    pub missives: BuiltPanel,
 }
 
 /// site 表条目: 账本键 → 现场句柄。
@@ -112,7 +64,7 @@ pub(crate) struct SiteEntry {
     panel_id: PanelId,
     remove: RemoveFn,
     focus: Option<FocusFn>,
-    notify: Rc<dyn Fn(&mut App)>,
+    notify: NotifyFn,
 }
 
 /// 每槽对齐面 (Center/Left/Right 各一; Bottom 无族不建, D19)。
@@ -121,8 +73,8 @@ pub struct TabSurface {
     pub(crate) dock: Entity<DockArea>,
     pub(crate) tabs: Entity<TabsVM>,
     pub(crate) app: WeakEntity<TerminalApp>,
-    pub(crate) registry: Arc<TabRegistry>,
-    pub(crate) boot: BootViews,
+    pub(crate) sealed: Arc<SealedSkeleton>,
+    pub(crate) ui: Arc<dyn app_core::contract::host_ui::HostUiPort>,
     /// 构造期域句柄 (spec R2) —— registry 的静态 `build` 跑在 TerminalApp
     /// 的 update 租约内、读不到 app, 面板句柄由此下发。
     pub(crate) handles: crate::vm::handles::DomainHandles,
@@ -143,8 +95,7 @@ impl TabSurface {
         dock: Entity<DockArea>,
         tabs: Entity<TabsVM>,
         app: WeakEntity<TerminalApp>,
-        registry: Arc<TabRegistry>,
-        boot: BootViews,
+        sealed: Arc<SealedSkeleton>,
         handles: crate::vm::handles::DomainHandles,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -154,8 +105,8 @@ impl TabSurface {
             dock: dock.clone(),
             tabs: tabs.clone(),
             app,
-            registry,
-            boot,
+            sealed,
+            ui: handles.ui.clone(),
             handles,
             site: HashMap::new(),
             by_panel: HashMap::new(),
@@ -255,10 +206,22 @@ impl TabSurface {
                         }
                     }
                     TabEdit::Add(key) => {
-                        let Some(meta) = self.registry.meta(key.kind).map(|m| m.build) else {
+                        let Ok(factory) = self
+                            .sealed
+                            .panels()
+                            .factory_for_key::<dyn gpui::panel::PanelFactory>(&key)
+                        else {
                             continue;
                         };
-                        let Some(built) = meta(self, &key, window, cx) else {
+                        let ui = self.ui.clone();
+                        let app: &mut App = &mut *cx;
+                        let mut bctx = PanelBuildCtx {
+                            key: &key,
+                            window,
+                            cx: app,
+                            ui: &ui,
+                        };
+                        let Some(built) = factory.build(&mut bctx) else {
                             continue;
                         };
                         let view = built.view.clone();
@@ -306,9 +269,8 @@ impl TabSurface {
             })
             .cloned()
             .collect();
-        if !removed.is_empty()
-            && let Some(detail) = self.handles.detail.clone()
-        {
+        if !removed.is_empty() {
+            let detail = self.handles.detail.clone();
             for key in removed {
                 match key.kind {
                     crate::vm::tabs::TabKind::File => {
@@ -394,6 +356,19 @@ impl TabSurface {
     #[allow(dead_code)] // 3.7 场景测试的观测口 (接线批消费)
     pub fn applied_active(&self) -> Option<&TabKey> {
         self.applied_active.as_ref()
+    }
+
+    /// 数据变更重绘: 指定族全部在场签 notify（阶段 C wake 用）。
+    pub fn notify_kind(&self, kind: crate::vm::tabs::TabKind, cx: &mut Context<Self>) {
+        let closures: Vec<NotifyFn> = self
+            .site
+            .iter()
+            .filter(|(k, _)| k.kind == kind)
+            .map(|(_, e)| e.notify.clone())
+            .collect();
+        for f in closures {
+            f(cx);
+        }
     }
 
     /// 数据变更重绘: 指定键的签在 site 在场才 notify (今天 notify_panels

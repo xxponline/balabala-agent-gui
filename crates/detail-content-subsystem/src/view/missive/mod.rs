@@ -16,6 +16,7 @@
 //! 字段在场与状态换页。
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use app_core::contract::missive_content::parse_ask;
 use app_core::contract::missive::{MissiveInfo, MissiveType, Status};
@@ -37,7 +38,8 @@ use gpui::gpui_kit::{
 };
 
 use crate::view::common as view_common;
-use crate::vm::{AnswerFlow, DetailDomain, EntryBody, EntryState, ObjectKey};
+use crate::vm::{AnswerFlow, EntryBody, EntryState, ObjectKey};
+use app_core::contract::detail::DetailVm;
 
 /// 书信链只读 viewer 实体（spec: missive chain viewer）。
 pub struct MissiveChainView {
@@ -47,7 +49,7 @@ pub struct MissiveChainView {
     /// 锚 id（entry 键；一链一签的身份）。
     anchor: i64,
     /// 域句柄（链数据唯一来源 —— 面板零存储）。
-    detail: DetailDomain,
+    detail: Arc<dyn DetailVm>,
     /// 焦点 handle（面板自身 —— 无 editor，键盘路由到面板即可）。
     focus: FocusHandle,
     /// 回答输入框（首帧惰性建；文本住视图 —— spec: failure keeps the
@@ -75,7 +77,7 @@ impl MissiveChainView {
     /// 以域句柄构造（**不取链**；entry 由 VM 先开签立好，链随后落地）。
     pub fn new(
         anchor: i64,
-        detail: DetailDomain,
+        detail: Arc<dyn DetailVm>,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -304,7 +306,7 @@ pub(crate) struct AskFormRender {
     /// 回答流程态（单飞门 + 失败行；与底部答案框同源）。
     pub flow: AnswerFlow,
     /// 域句柄（提交派发经既有 submit 端口）。
-    pub detail: DetailDomain,
+    pub detail: Arc<dyn DetailVm>,
     /// 组包错误（空题点名；None = 无错）。
     pub error: Option<String>,
 }

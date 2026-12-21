@@ -16,7 +16,10 @@ use gpui::gpui_kit::{
     WindowOptions, px, size,
 };
 
-use super::{ClangdConfigHost, ClangdConfigView};
+use super::ClangdConfigView;
+use app_core::contract::cpp::{CppVm, Effect as CppEffect};
+use app_core::contract::workspace::{Effect as WsEffect, WorkspaceSnapshot, WorkspaceVm};
+use std::sync::Arc as StdArc;
 use crate::contract::IndexSnapshot;
 use crate::types::{ClangdSource, IndexPhase, IndexStatus};
 
@@ -46,18 +49,38 @@ impl FakeHost {
     }
 }
 
-impl ClangdConfigHost for FakeHost {
-    fn snapshot(&self, _cx: &App) -> Option<IndexSnapshot> {
-        lock(&self.snapshot).clone()
-    }
-
-    fn bind(&self, _cx: &mut App) {
-        *lock(&self.bound) = true;
-    }
-
-    fn set_clangd_path(&self, clangd_dir: PathBuf, _cx: &mut App) {
+impl CppVm for FakeHost {
+    fn version(&self) -> u64 { 0 }
+    fn view(&self) -> Option<IndexSnapshot> { lock(&self.snapshot).clone() }
+    fn hits(&self) -> Option<(String, Vec<crate::types::SymbolHit>)> { None }
+    fn take_effects(&self) -> Vec<CppEffect> { Vec::new() }
+    fn set_roots(&self, _roots: Vec<PathBuf>, _ws: Option<PathBuf>) -> bool { true }
+    fn search(&self, _query: String) -> bool { true }
+    fn set_clangd_path(&self, _workspace_dir: PathBuf, clangd_dir: PathBuf) -> bool {
         lock(&self.submitted).push(clangd_dir);
+        true
     }
+    fn watch(&self, _workspace_dir: Option<PathBuf>) -> bool {
+        *lock(&self.bound) = true;
+        true
+    }
+}
+
+struct EmptyWorkspace;
+impl WorkspaceVm for EmptyWorkspace {
+    fn snapshot(&self) -> StdArc<WorkspaceSnapshot> { StdArc::new(WorkspaceSnapshot::default()) }
+    fn version(&self) -> u64 { 0 }
+    fn take_effects(&self) -> Vec<WsEffect> { Vec::new() }
+    fn open(&self, _path: PathBuf) -> bool { false }
+    fn op(&self, _invoke: app_core::contract::workspace::ActionInvoke, _label: String) -> bool { false }
+    fn sessions(&self, _view: app_core::vocab::SessionView) -> bool { false }
+    fn collapse_solution(&self, _id: String, _on: bool) -> bool { false }
+    fn collapse_project(&self, _root: PathBuf, _on: bool) -> bool { false }
+    fn form_start(&self) -> bool { false }
+    fn form_fail(&self, _text: String) -> bool { false }
+    fn form_ok(&self) -> bool { false }
+    fn form_clear_error(&self) -> bool { false }
+    fn consume_successes(&self, _ids: &[String]) -> bool { false }
 }
 
 /// 状态快照工厂 (测试行文用)。
@@ -90,13 +113,14 @@ fn status(
     }
 }
 
-/// 以面板为根开窗 (无需 TerminalApp — 视图自持窄缝)。
+/// 以面板为根开窗 (无需 宿主根实体 — 视图自持窄缝)。
 fn open_panel(
     cx: &mut TestAppContext,
 ) -> (AnyWindowHandle, Entity<ClangdConfigView>, Arc<FakeHost>) {
     cx.update(gpui::gpui_kit::init);
     let host = Arc::new(FakeHost::default());
-    let for_view: Arc<dyn ClangdConfigHost> = host.clone();
+    let for_view: Arc<dyn CppVm> = host.clone();
+    let ws: Arc<dyn WorkspaceVm> = Arc::new(EmptyWorkspace);
     let (handle, view) = cx.update(|cx| {
         gpui::gpui_kit::open_window(
             WindowOptions {
@@ -107,7 +131,7 @@ fn open_panel(
                 ..Default::default()
             },
             cx,
-            |_window, cx| cx.new(|cx| ClangdConfigView::new(cx, Arc::clone(&for_view))),
+            |_window, cx| cx.new(|cx| ClangdConfigView::new(cx, Arc::clone(&for_view), ws.clone())),
         )
         .expect("open panel window")
     });

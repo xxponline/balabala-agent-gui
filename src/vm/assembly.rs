@@ -18,7 +18,13 @@ use app_core::contract::lifecycle::{CrashReporter, CRASH_REPORTER_KEY};
 use app_core::contract::missive::MISSIVE_SERVICE_KEY;
 use app_core::contract::notice::{NoticeVm, NOTICE_VM_KEY};
 use app_core::contract::settings::SETTINGS_HANDLE_KEY;
-use app_core::skeleton::{InitCtx, InitError, SealedSkeleton, Skeleton, Subsystem};
+use app_core::skeleton::{InitCtx, InitError, PanelDecl, SealedSkeleton, Skeleton, Subsystem};
+use app_core::contract::host_ui::{HostUiPort, HOST_UI_KEY, ViewCall};
+use app_core::contract::tabs::{TabsPort, TABS_KEY};
+use app_core::vocab::{PanelKind, Slot};
+use gpui::gpui_kit::{Window, WeakEntity};
+use crate::app::TerminalApp;
+use crate::vm::handles::DomainHandles;
 
 use super::answer::HostAnswerPort;
 use super::registry::ServiceRegistry;
@@ -40,7 +46,6 @@ use lua_language_subsystem::vm::LuaDomain;
 use missive_subsystem::vm::MissiveDomain;
 use workspace_subsystem::vm::WorkspaceDomain;
 use asset_subsystem::service::AssetServiceAdapter;
-use detail_content_subsystem::vm::QueueOpener;
 use missive_subsystem::service::MissiveServiceAdapter;
 use notice_subsystem::NoticeDomain;
 
@@ -175,13 +180,255 @@ impl Subsystem for HostAnswerDeliverySubsystem {
     }
 }
 
+/// 宿主界面端口适配器（持弱引用 TerminalApp，调用期 upgrade；失败 no-op/false）。
+struct AppHostUi {
+    app: Option<WeakEntity<TerminalApp>>,
+}
+
+impl HostUiPort for AppHostUi {
+    fn is_slot_open(&self, slot: Slot) -> bool {
+        let Some(app) = self.app.as_ref().and_then(|w| w.upgrade()) else {
+            return false;
+        };
+        // App 由调用期同步读（read 需 App 上下文）；此处无 cx，按实体存在性
+        // 不可读，故仅 is_slot_open 走调用期附加上下文版本。
+        let _ = app;
+        false
+    }
+
+    fn is_slot_open_in(&self, slot: Slot, call: &mut ViewCall<'_>) -> bool {
+        let Some(weak) = self.app.clone() else {
+            return false;
+        };
+        let Some(entity) = weak.upgrade() else {
+            return false;
+        };
+        let app = unsafe { call.app_part::<App>() };
+        let a = entity.read(app);
+        let area = a.dock_area.read(app);
+        match slot {
+            Slot::Center => area
+                .layout(gpui::gpui_kit::component::dock::DockPlacement::Center)
+                .is_some(),
+            other => {
+                let placement = crate::view::center::surface::placement_of(other);
+                area.is_dock_open(placement)
+            }
+        }
+    }
+
+    fn focus_active_center(&self) {}
+
+    fn close_dock(&self, _slot: Slot) {}
+
+    fn focus_active_center_in(&self, call: &mut ViewCall<'_>) {
+        let Some(weak) = self.app.clone() else {
+            return;
+        };
+        let (window, app) = unsafe { call.parts::<Window, App>() };
+        let _ = weak.update(app, |app, cx| {
+            app.focus_active_center_panel(window, cx);
+        });
+    }
+
+    fn close_dock_in(&self, slot: Slot, call: &mut ViewCall<'_>) {
+        if !matches!(slot, Slot::Right) {
+            return;
+        }
+        let Some(weak) = self.app.clone() else {
+            return;
+        };
+        let (window, app) = unsafe { call.parts::<Window, App>() };
+        let _ = weak.update(app, |app, cx| {
+            app.close_right_dock(window, cx);
+        });
+    }
+}
+
+/// 签账本端口适配器（持弱引用 TerminalApp，调用期 upgrade；失败 false/no-op）。
+struct AppTabs {
+    app: Option<WeakEntity<TerminalApp>>,
+}
+
+impl TabsPort for AppTabs {
+    fn open_tab(&self, _kind: PanelKind, _key: String) -> bool {
+        false
+    }
+
+    fn open_object(&self, _obj: app_core::vocab::OpenObject) -> bool {
+        false
+    }
+
+    fn close_tab(&self, _key: &app_core::vocab::PanelKey) -> bool {
+        false
+    }
+
+    fn open_tab_in(&self, kind: PanelKind, key: String, call: &mut ViewCall<'_>) -> bool {
+        let Some(weak) = self.app.clone() else {
+            return false;
+        };
+        let (window, app) = unsafe { call.parts::<Window, App>() };
+        weak.update(app, |app, cx| app.open_tab(kind, key, window, cx))
+            .unwrap_or(false)
+    }
+
+    fn open_object_in(&self, obj: app_core::vocab::OpenObject, call: &mut ViewCall<'_>) -> bool {
+        let Some(weak) = self.app.clone() else {
+            return false;
+        };
+        let (window, app) = unsafe { call.parts::<Window, App>() };
+        let _ = weak.update(app, |app, cx| app.open_object(obj, window, cx));
+        true
+    }
+
+    fn close_tab_in(&self, key: &app_core::vocab::PanelKey, call: &mut ViewCall<'_>) -> bool {
+        let Some(weak) = self.app.clone() else {
+            return false;
+        };
+        let (_window, app) = unsafe { call.parts::<Window, App>() };
+        weak.update(app, |app, cx| app.close_tab(key.kind, &key.key, cx))
+            .unwrap_or(false)
+    }
+}
+
+struct HostPortsSubsystem {
+    weak: Option<WeakEntity<TerminalApp>>,
+}
+
+impl Subsystem for HostPortsSubsystem {
+    fn id(&self) -> &'static str {
+        "host.ports"
+    }
+
+    fn declare(&self, ctx: &InitCtx<'_>) -> Result<(), InitError> {
+        ctx.provide(
+            HOST_UI_KEY,
+            Arc::new(AppHostUi { app: self.weak.clone() }) as Arc<dyn HostUiPort>,
+        );
+        ctx.provide(
+            TABS_KEY,
+            Arc::new(AppTabs { app: self.weak.clone() }) as Arc<dyn TabsPort>,
+        );
+        Ok(())
+    }
+}
+
+/// 宿主自建五族面板（Console / LogViewer / SolutionForm / ConfigPanel /
+/// DebugSection）注册参与者。
+struct HostPanelsSubsystem {
+    weak: Option<WeakEntity<TerminalApp>>,
+}
+
+fn handles_from_ports(deps: &app_core::skeleton::Ports<'_>) -> Result<DomainHandles, InitError> {
+    use app_core::contract::agent::SESSIONS_VM_KEY;
+    use app_core::contract::asset::ASSET_VM_KEY;
+    use app_core::contract::cpp::CPP_VM_KEY;
+    use app_core::contract::detail::DETAIL_VM_KEY;
+    use app_core::contract::lua::LUA_VM_KEY;
+    use app_core::contract::missive::MISSIVE_VM_KEY;
+    use app_core::contract::workspace::WORKSPACE_VM_KEY;
+    Ok(DomainHandles {
+        sessions: deps.get(SESSIONS_VM_KEY)?,
+        asset: deps.get(ASSET_VM_KEY)?,
+        detail: deps.get(DETAIL_VM_KEY)?,
+        missive: deps.get(MISSIVE_VM_KEY)?,
+        lua: deps.get(LUA_VM_KEY)?,
+        cpp: deps.get(CPP_VM_KEY)?,
+        workspace: deps.get(WORKSPACE_VM_KEY)?,
+        ui: deps.get(HOST_UI_KEY)?,
+        tabs: deps.get(TABS_KEY)?,
+        settings: (*deps.get(SETTINGS_HANDLE_KEY)?).clone(),
+    })
+}
+
+impl Subsystem for HostPanelsSubsystem {
+    fn id(&self) -> &'static str {
+        "host.panels"
+    }
+
+    fn declare(&self, ctx: &InitCtx<'_>) -> Result<(), InitError> {
+        use app_core::contract::agent::SESSIONS_VM_KEY;
+        use app_core::contract::asset::ASSET_VM_KEY;
+        use app_core::contract::cpp::CPP_VM_KEY;
+        use app_core::contract::detail::DETAIL_VM_KEY;
+        use app_core::contract::lua::LUA_VM_KEY;
+        use app_core::contract::missive::MISSIVE_VM_KEY;
+        use app_core::contract::workspace::WORKSPACE_VM_KEY;
+        ctx.require(SESSIONS_VM_KEY);
+        ctx.require(ASSET_VM_KEY);
+        ctx.require(DETAIL_VM_KEY);
+        ctx.require(MISSIVE_VM_KEY);
+        ctx.require(LUA_VM_KEY);
+        ctx.require(CPP_VM_KEY);
+        ctx.require(WORKSPACE_VM_KEY);
+        ctx.require(SETTINGS_HANDLE_KEY);
+        ctx.require(HOST_UI_KEY);
+        ctx.require(TABS_KEY);
+
+        let weak_console = self.weak.clone();
+        ctx.declare_panel::<dyn gpui::panel::PanelFactory>(
+            PanelDecl::new(PanelKind::Console, Slot::Center, true),
+            move |_deps| {
+                let factory: Arc<dyn gpui::panel::PanelFactory> = Arc::new(
+                    crate::view::panels::ConsoleFactory { weak: weak_console },
+                );
+                Ok(factory)
+            },
+        );
+        ctx.declare_panel::<dyn gpui::panel::PanelFactory>(
+            PanelDecl::new(PanelKind::LogViewer, Slot::Center, false),
+            |_deps| {
+                let factory: Arc<dyn gpui::panel::PanelFactory> =
+                    Arc::new(crate::view::panels::LogViewerFactory);
+                Ok(factory)
+            },
+        );
+        let weak_cfg = self.weak.clone();
+        ctx.declare_panel::<dyn gpui::panel::PanelFactory>(
+            PanelDecl::new(PanelKind::SolutionForm, Slot::Center, false),
+            |deps| {
+                let handles = handles_from_ports(deps)?;
+                let factory: Arc<dyn gpui::panel::PanelFactory> = Arc::new(
+                    crate::view::panels::SolutionFormFactory { workspace: handles.workspace },
+                );
+                Ok(factory)
+            },
+        );
+        ctx.declare_panel::<dyn gpui::panel::PanelFactory>(
+            PanelDecl::new(PanelKind::ConfigPanel, Slot::Center, false),
+            move |deps| {
+                let handles = handles_from_ports(deps)?;
+                let factory: Arc<dyn gpui::panel::PanelFactory> = Arc::new(
+                    crate::view::panels::ConfigPanelFactory { handles, weak: weak_cfg },
+                );
+                Ok(factory)
+            },
+        );
+        #[cfg(debug_assertions)]
+        {
+            let weak_debug = self.weak.clone();
+            ctx.declare_panel::<dyn gpui::panel::PanelFactory>(
+                PanelDecl::new(PanelKind::DebugSection, Slot::Center, false),
+                move |deps| {
+                    let handles = handles_from_ports(deps)?;
+                    let factory: Arc<dyn gpui::panel::PanelFactory> = Arc::new(
+                        crate::view::panels::DebugSectionFactory { handles, weak: weak_debug },
+                    );
+                    Ok(factory)
+                },
+            );
+        }
+        Ok(())
+    }
+}
+
 /// 声明全部参与者并 wire 封表（validate 缺提供/重复/环点名失败）。
 pub(super) fn wire(
     runtime: &app_core::tokio::runtime::Handle,
     registry: Arc<ServiceRegistry>,
     settings: SettingsHandle,
     outbox: AnswerOutbox,
-    detail_opener: Arc<QueueOpener>,
+    weak: Option<WeakEntity<TerminalApp>>,
 ) -> Result<Arc<SealedSkeleton>, String> {
     let sk = Skeleton::new(runtime.clone());
     let mut declare = |sub: &dyn Subsystem| -> Result<(), String> {
@@ -199,6 +446,8 @@ pub(super) fn wire(
     declare(&HostAnswerDeliverySubsystem {
         runtime: runtime.clone(),
     })?;
+    declare(&HostPortsSubsystem { weak: weak.clone() })?;
+    declare(&HostPanelsSubsystem { weak })?;
 
     for sub in dialog_subsystem::assembly::subsystems() {
         declare(sub.as_ref())?;
@@ -227,7 +476,7 @@ pub(super) fn wire(
     for sub in missive_subsystem::assembly::subsystems() {
         declare(sub.as_ref())?;
     }
-    for sub in detail_content_subsystem::assembly::subsystems(detail_opener) {
+    for sub in detail_content_subsystem::assembly::subsystems() {
         declare(sub.as_ref())?;
     }
 
@@ -243,7 +492,10 @@ pub(super) const SERVICES: [&str; 7] = [
 ];
 
 /// 宿主启动入口（Skeleton 注册式装配；原 `Domains::bootstrap` 已删除）。
-pub(crate) fn bootstrap(cx: Option<&mut App>) -> Result<super::Domains, String> {
+pub(crate) fn bootstrap(
+    cx: Option<&mut App>,
+    weak: Option<WeakEntity<TerminalApp>>,
+) -> Result<super::Domains, String> {
     #[cfg(not(test))]
     let cx = cx.expect("生产 bootstrap 必须传 Some(cx)");
     #[cfg(test)]
@@ -254,14 +506,12 @@ pub(crate) fn bootstrap(cx: Option<&mut App>) -> Result<super::Domains, String> 
     let answer_outbox = agent_subsystem::inject::AnswerOutbox::new();
     let settings: settings::SettingsHandle =
         Arc::new(RwLock::new(settings::AppSettings::default()));
-    let detail_opener = Arc::new(detail_content_subsystem::QueueOpener::new());
-
     let sealed = wire(
         &handle,
         registry.clone(),
         settings.clone(),
         answer_outbox.clone(),
-        detail_opener.clone(),
+        weak,
     )?;
     // 直起成功 → 登记 available（wire 成功即七服务全部构造完成）。
     for name in SERVICES {
@@ -325,8 +575,22 @@ pub(crate) fn bootstrap(cx: Option<&mut App>) -> Result<super::Domains, String> 
         Some(adapter.0.clone())
     };
 
+    let handles = DomainHandles {
+        sessions: sealed.get(SESSIONS_VM_KEY),
+        asset: sealed.get(ASSET_VM_KEY),
+        detail: sealed.get(DETAIL_VM_KEY),
+        missive: sealed.get(MISSIVE_VM_KEY),
+        lua: sealed.get(LUA_VM_KEY),
+        cpp: sealed.get(CPP_VM_KEY),
+        workspace: sealed.get(WORKSPACE_VM_KEY),
+        ui: sealed.get(HOST_UI_KEY),
+        tabs: sealed.get(TABS_KEY),
+        settings: settings.clone(),
+    };
     Ok(super::Domains {
         runtime,
+        sealed: sealed.clone(),
+        handles,
         #[cfg(debug_assertions)]
         registry,
         watch: WatchLedger {
@@ -346,7 +610,6 @@ pub(crate) fn bootstrap(cx: Option<&mut App>) -> Result<super::Domains, String> 
         cpp: (*cpp_arc).clone(),
         missive: (*missive_arc).clone(),
         detail: (*detail_arc).clone(),
-        detail_opener,
         workspace: (*workspace_arc).clone(),
         #[cfg(not(test))]
         theme_pref: cx.new(|_| ThemePrefVM::default()),
@@ -360,5 +623,54 @@ pub(crate) fn bootstrap(cx: Option<&mut App>) -> Result<super::Domains, String> 
         last_sessions_version: 0,
     })
 }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use app_core::contract::host_ui::{HostUiPort, HOST_UI_KEY};
+    use app_core::contract::tabs::{TabsPort, TABS_KEY};
+    use app_core::vocab::{OpenObject, PanelKey};
 
+    #[test]
+    fn host_adapters_fail_closed_without_weak_entity() {
+        let ui = AppHostUi { app: None };
+        assert!(!ui.is_slot_open(Slot::Right));
+        ui.focus_active_center();
+        ui.close_dock(Slot::Right);
+        let tabs = AppTabs { app: None };
+        assert!(!tabs.open_tab(PanelKind::Console, "main".into()));
+        assert!(!tabs.open_object(OpenObject {
+            path: "/a.rs".into(),
+            kind: app_core::vocab::AssetKind::File,
+        }));
+        assert!(!tabs.close_tab(&PanelKey::new(PanelKind::Console, "main")));
+        // 弱引用缺失时带上下文版本同样 fail-closed（不触碰 raw 指针）。
+        let mut unit_w = ();
+        let mut unit_a = ();
+        let mut call = ViewCall::new(&mut unit_w, &mut unit_a);
+        assert!(!ui.is_slot_open_in(Slot::Right, &mut call));
+        ui.focus_active_center_in(&mut call);
+        ui.close_dock_in(Slot::Right, &mut call);
+        assert!(!tabs.open_tab_in(PanelKind::Console, "main".into(), &mut call));
+        assert!(!tabs.open_object_in(
+            OpenObject { path: "/a.rs".into(), kind: app_core::vocab::AssetKind::File },
+            &mut call,
+        ));
+        assert!(!tabs.close_tab_in(&PanelKey::new(PanelKind::Console, "main"), &mut call));
 
+        // wire 后宿主端口键可解析（装配完整性）。
+        let sk = Skeleton::new(
+            app_core::tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("rt")
+                .handle()
+                .clone(),
+        );
+        sk.declare_subsystem(&HostPortsSubsystem { weak: None }).unwrap();
+        let sealed = sk.wire().expect("wire host ports");
+        assert!(sealed.contains(HOST_UI_KEY));
+        assert!(sealed.contains(TABS_KEY));
+        let ui = sealed.get(HOST_UI_KEY);
+        assert!(!ui.is_slot_open(Slot::Right));
+    }
+}

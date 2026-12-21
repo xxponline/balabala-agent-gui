@@ -34,4 +34,4 @@ pub use service::LuaIndexService;
 pub use types::{DiagnosticSeverity, IndexPhase, IndexStatus, LuaDiagnostic, SymbolHit, SymbolKind};
 pub use vm::{LuaCounters, LuaDomain, LuaEffect, LuaVM, LuaVmSnapshot};
 #[cfg(debug_assertions)]
-pub use view::{LuaHost, LuaIndexView};
+pub use view::LuaIndexView;

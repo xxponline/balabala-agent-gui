@@ -7,9 +7,9 @@ pub mod panel;
 #[cfg(debug_assertions)]
 pub mod debug;
 
-pub use panel::{ClangdConfigHost, ClangdConfigView};
+pub use panel::ClangdConfigView;
 #[cfg(debug_assertions)]
-pub use debug::{CppHost, CppIndexView};
+pub use debug::CppIndexView;
 
 /// 门控胶水 (change `no-native-dialogs-in-tests`, spec `test-hermeticity`)：
 /// 本 crate 的 rfd 只住这里（panel 与 debug 两处 browse 共用）——生产 =

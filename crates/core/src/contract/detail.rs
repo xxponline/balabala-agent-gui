@@ -1,8 +1,7 @@
 //! `detail` 域契约（阶段 A 迁移）：详情内容域数据 + 端口 trait + `Effect`。
 //!
 //! 端口形态：[`DetailVm`]（VM 端口：tell 命令 + 快照读口）；`Effect` 含
-//! `OpenTab(PanelKey)` 形态（阶段 C 的 `QueueOpener` 退役落点；本阶段
-//! `QueueOpener` 行为暂留）。
+//! `OpenTab(PanelKey)` 形态（由宿主泵经 `TabsPort::open_tab` 执行）。
 
 use std::any::Any;
 use std::collections::HashMap;
@@ -142,7 +141,7 @@ pub struct DetailCounters {
 
 // ---------- 端口 trait ----------
 
-/// 详情域效果（VM → 宿主执行）：开签（阶段 C `QueueOpener` 退役后的统一形态）。
+/// 详情域效果（VM → 宿主执行）：开签。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Effect {
     /// 请求宿主开一签（文件 / 书信链；`PanelKey` 已含 kind+key）。
@@ -167,6 +166,8 @@ pub trait DetailVm: Send + Sync + Any + 'static {
     fn reload(&self, path: PathBuf);
     /// 关签联动：撤内容 + 停听/取消在途读。
     fn close(&self, path: PathBuf);
+    /// 取本域效果队列（宿主泵经 `TabsPort::open_tab` 执行开签）。
+    fn take_effects(&self) -> Vec<Effect>;
 }
 
 /// detail VM 端口键。

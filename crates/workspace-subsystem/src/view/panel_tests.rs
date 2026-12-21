@@ -1,7 +1,7 @@
 //! 两面板自足冒烟（change workspace-view-crate-move 5.1/5.2；cpp 先例
-//! "以面板为根开窗 — 无需 TerminalApp，视图自持窄缝"）。
+//! "以面板为根开窗 — 无需 宿主根实体，视图自持窄缝"）。
 //!
-//! 证明缝面完整：面板离开 `TerminalApp`/`DomainHandles` 可开窗可渲染，
+//! 证明缝面完整：面板离开 `宿主根实体`/`DomainHandles` 可开窗可渲染，
 //! 快照/事件/预检/提交全部经桩宿主进出。
 //!
 //! 显式导入, 不用 glob — 防 `gpui::gpui_kit::*` 把 `#[test]` 解析到
@@ -17,10 +17,8 @@ use gpui::gpui_kit::{
     WindowBounds, WindowOptions, px, size,
 };
 
-use super::solution_config::{SolutionConfigHost, SolutionConfigPanel};
-use super::{
-    SidebarSnapshot, WorkspaceOverviewEvent, WorkspaceOverviewHost, WorkspaceOverviewPanel,
-};
+use super::solution_config::SolutionConfigPanel;
+use super::{SidebarSnapshot, WorkspaceOverviewPanel};
 use crate::contract::{ACTION_AGENT_CREATE, SolutionItem, TreeSnapshot};
 use crate::vm::{AgentRow, ProjectRow, SolutionRow, WsView};
 use app_core::vocab::{SessionId, SessionLocation, SessionStatus};
@@ -46,27 +44,94 @@ impl StubOverviewHost {
     }
 }
 
-impl WorkspaceOverviewHost for StubOverviewHost {
-    fn sidebar_snapshot(&self, _cx: &App) -> Option<SidebarSnapshot> {
-        // Clone 而非 take: 菜单/行跨帧存活 (change solution-config-panel 3.1)
+impl app_core::contract::workspace::WorkspaceVm for StubOverviewHost {
+    fn snapshot(&self) -> Arc<app_core::contract::workspace::WorkspaceSnapshot> {
+        Arc::new(app_core::contract::workspace::WorkspaceSnapshot {
+            workspace: Some(app_core::contract::workspace::Workspace::new(
+                PathBuf::from("/ws"),
+            )),
+            ..Default::default()
+        })
+    }
+    fn sidebar_snapshot(&self) -> Option<SidebarSnapshot> {
         lock(&self.snapshot).clone()
     }
-
-    fn dispatch(&self, ev: WorkspaceOverviewEvent, _window: &mut Window, _cx: &mut App) {
-        lock(&self.dispatched).push(format!("{ev:?}"));
+    fn version(&self) -> u64 { 0 }
+    fn take_effects(&self) -> Vec<app_core::contract::workspace::Effect> { Vec::new() }
+    fn open(&self, _path: PathBuf) -> bool { false }
+    fn op(&self, invoke: crate::contract::ActionInvoke, _label: String) -> bool {
+        lock(&self.invoked).push((
+            invoke.node.unwrap_or_default(),
+            invoke.action_id,
+            None,
+        ));
+        true
     }
+    fn sessions(&self, _view: app_core::vocab::SessionView) -> bool { false }
+    fn collapse_solution(&self, _id: String, _on: bool) -> bool { true }
+    fn collapse_project(&self, _root: PathBuf, _on: bool) -> bool { true }
+    fn form_start(&self) -> bool { true }
+    fn form_fail(&self, _text: String) -> bool { true }
+    fn form_ok(&self) -> bool { true }
+    fn form_clear_error(&self) -> bool { true }
+    fn consume_successes(&self, _ids: &[String]) -> bool { true }
+}
 
-    fn invoke_solution_action(
+impl app_core::contract::agent::SessionsVm for StubOverviewHost {
+    fn version(&self) -> u64 { 0 }
+    fn sessions_view(&self) -> Option<Arc<app_core::vocab::SessionView>> { None }
+    fn templates_snapshot(&self) -> Option<app_core::contract::agent::TemplatesSnapshot> { None }
+    fn watch(&self, _subscriber: Arc<dyn app_core::contract::agent::AgentEvents>) -> bool { false }
+    fn take_effects(&self) -> Vec<app_core::contract::agent::Effect> { Vec::new() }
+    fn select(&self, id: SessionId) -> bool {
+        lock(&self.dispatched).push(format!("SelectAgent({id:?})"));
+        true
+    }
+    fn begin_create(&self, location: SessionLocation) -> bool {
+        lock(&self.dispatched).push(format!("NewAgent({location:?})"));
+        true
+    }
+    fn bind_workspace(&self, _dir: PathBuf) -> bool { false }
+    fn save_template(&self, _draft: app_core::contract::agent::TemplateDraft) -> bool { false }
+    fn delete_template(&self, _id: app_core::contract::agent::TemplateId) -> bool { false }
+    fn close(&self, _id: SessionId) -> bool { true }
+    fn close_silent(&self, _id: SessionId) -> bool { true }
+    fn quit(&self, _id: SessionId) -> bool { true }
+    fn rename_prompt(&self, id: SessionId) -> bool {
+        lock(&self.dispatched).push(format!("RenameAgent({id:?})"));
+        true
+    }
+    fn ask_idle(&self, _id: SessionId) -> bool { true }
+    fn finish_mount(&self, _id: SessionId) -> bool { false }
+    fn wants_submit(&self) -> Vec<SessionId> { Vec::new() }
+    fn take_successes(&self) -> Vec<app_core::contract::agent::CtrlOp> { Vec::new() }
+    fn take_idle_for_close(&self) -> Option<(SessionId, Option<bool>)> { None }
+    fn take_pending_select(&self) -> Option<SessionId> { None }
+}
+
+impl app_core::contract::tabs::TabsPort for StubOverviewHost {
+    fn open_tab(&self, _kind: app_core::vocab::PanelKind, _key: String) -> bool { true }
+    fn open_object(&self, _obj: app_core::vocab::OpenObject) -> bool { false }
+    fn close_tab(&self, _key: &app_core::vocab::PanelKey) -> bool { false }
+    fn open_tab_in(
         &self,
-        node: &str,
-        action_id: &str,
-        _label: &str,
-        checked: Option<bool>,
-        _cx: &mut App,
-    ) {
-        lock(&self.invoked)
-            .push((node.into(), action_id.into(), checked));
+        kind: app_core::vocab::PanelKind,
+        key: String,
+        _call: &mut app_core::contract::host_ui::ViewCall<'_>,
+    ) -> bool {
+        if kind == app_core::vocab::PanelKind::SolutionForm
+            && key != super::solution_config::SOLUTION_CONFIG_TAB_KEY
+        {
+            lock(&self.dispatched).push(format!("ConfigureSolution({key:?})"));
+        }
+        true
     }
+}
+
+impl app_core::contract::host_ui::HostUiPort for StubOverviewHost {
+    fn is_slot_open(&self, _slot: app_core::vocab::Slot) -> bool { true }
+    fn focus_active_center(&self) {}
+    fn close_dock(&self, _slot: app_core::vocab::Slot) {}
 }
 
 /// 空态快照（零 solution → add-solution 动作 + 空提示）。
@@ -80,13 +145,16 @@ fn empty_ws_snap() -> SidebarSnapshot {
     }
 }
 
-/// 以 overview 面板为根开窗（无需 TerminalApp — 视图自持窄缝）。
+/// 以 overview 面板为根开窗（无需 宿主根实体 — 视图自持窄缝）。
 fn open_overview(
     cx: &mut TestAppContext,
 ) -> (AnyWindowHandle, Entity<WorkspaceOverviewPanel>, Arc<StubOverviewHost>) {
     cx.update(gpui::gpui_kit::init);
     let host = Arc::new(StubOverviewHost::default());
-    let for_view: Arc<dyn WorkspaceOverviewHost> = host.clone();
+    let ws: Arc<dyn app_core::contract::workspace::WorkspaceVm> = host.clone();
+    let sessions: Arc<dyn app_core::contract::agent::SessionsVm> = host.clone();
+    let tabs: Arc<dyn app_core::contract::tabs::TabsPort> = host.clone();
+    let ui: Arc<dyn app_core::contract::host_ui::HostUiPort> = host.clone();
     let (handle, view) = cx.update(|cx| {
         gpui::gpui_kit::open_window(
             WindowOptions {
@@ -97,7 +165,7 @@ fn open_overview(
                 ..Default::default()
             },
             cx,
-            |_window, cx| cx.new(|cx| WorkspaceOverviewPanel::new(Arc::clone(&for_view), cx)),
+            |_window, cx| cx.new(|cx| WorkspaceOverviewPanel::new(Arc::clone(&ws), Arc::clone(&sessions), Arc::clone(&tabs), Arc::clone(&ui), cx)),
         )
         .expect("open overview window")
     });
@@ -176,8 +244,8 @@ fn render_texts(handle: AnyWindowHandle, cx: &mut TestAppContext) -> Vec<String>
         assert!(lock(&host.invoked).is_empty(), "视图执行项一条 invoke 也不发");
     }
 
-    /// 5.1：overview 面板离开 TerminalApp 可活 — 空帧语义、空态动作渲染、
-/// 右键动作经窄缝转发（面板零 TerminalApp 类型触碰）。
+    /// 5.1：overview 面板离开 宿主根实体 可活 — 空帧语义、空态动作渲染、
+/// 右键动作经窄缝转发（面板零 宿主根实体 类型触碰）。
 #[gpui::gpui_kit::test]
 fn overview_panel_opens_without_terminal_app(cx: &mut TestAppContext) {
     let (handle, view, host) = open_overview(cx);
@@ -198,13 +266,13 @@ fn overview_panel_opens_without_terminal_app(cx: &mut TestAppContext) {
         );
     }
 
-    // 右键动作转发经窄缝（design D2：面板不触 TerminalApp 类型）
+    // 右键动作转发经窄缝（design D2：面板不触 宿主根实体 类型）
     view.update(cx, |panel, cx| {
         panel.invoke_action(
             "solution://x".into(),
             "delete".into(),
             "Delete".into(),
-            Some(true),
+            None,
             cx,
         )
     });
@@ -213,7 +281,7 @@ fn overview_panel_opens_without_terminal_app(cx: &mut TestAppContext) {
         &[(
             "solution://x".to_string(),
             "delete".to_string(),
-            Some(true)
+            None
         )],
         "invoke_action → 窄缝原样转发"
     );
@@ -409,37 +477,59 @@ impl StubSolutionHost {
     }
 }
 
-impl SolutionConfigHost for StubSolutionHost {
-    fn tree_view(&self, _cx: &App) -> Option<TreeSnapshot> {
-        lock(&self.tree).clone()
+impl app_core::contract::workspace::WorkspaceVm for StubSolutionHost {
+    fn snapshot(&self) -> Arc<app_core::contract::workspace::WorkspaceSnapshot> {
+        let tree = lock(&self.tree).clone();
+        let error = lock(&self.error).clone();
+        Arc::new(app_core::contract::workspace::WorkspaceSnapshot {
+            workspace: Some(app_core::contract::workspace::Workspace::new(
+                PathBuf::from("/ws").into(),
+            )),
+            tree_view_override: tree,
+            sol_config_error: error,
+            ..Default::default()
+        })
     }
-
-    fn form_error(&self, _cx: &App) -> Option<String> {
-        lock(&self.error).clone()
+    fn version(&self) -> u64 { 0 }
+    fn take_effects(&self) -> Vec<app_core::contract::workspace::Effect> { Vec::new() }
+    fn open(&self, _path: PathBuf) -> bool { false }
+    fn op(&self, invoke: crate::contract::ActionInvoke, _label: String) -> bool {
+        use crate::contract::{ACTION_CONFIGURE, ACTION_CREATE, ConfigureReq, CreateReq};
+        if invoke.action_id == ACTION_CREATE {
+            if let Some(p) = invoke.args.as_ref().and_then(|a| a.downcast::<CreateReq>()) {
+                lock(&self.submitted).push((
+                    p.name.clone(),
+                    p.paths.clone(),
+                    p.register_to_asset_manager.unwrap_or(true),
+                    p.git_enabled.unwrap_or(true),
+                ));
+            }
+        } else if invoke.action_id == ACTION_CONFIGURE {
+            if let Some(p) = invoke.args.as_ref().and_then(|a| a.downcast::<ConfigureReq>()) {
+                lock(&self.configured).push((
+                    invoke.node.clone().unwrap_or_default(),
+                    p.register_to_asset_manager.unwrap_or(true),
+                    p.git_enabled.unwrap_or(true),
+                    p.paths.clone().unwrap_or_default(),
+                ));
+            }
+        }
+        true
     }
-
-    fn create_solution(
-        &self,
-        name: String,
-        paths: Vec<PathBuf>,
-        register: bool,
-        git: bool,
-        _cx: &mut App,
-    ) {
-        lock(&self.submitted).push((name, paths, register, git));
+    fn sessions(&self, _view: app_core::vocab::SessionView) -> bool { false }
+    fn collapse_solution(&self, _id: String, _on: bool) -> bool { false }
+    fn collapse_project(&self, _root: PathBuf, _on: bool) -> bool { false }
+    fn form_start(&self) -> bool { true }
+    fn form_fail(&self, text: String) -> bool {
+        *lock(&self.error) = Some(text);
+        true
     }
-
-    fn configure_solution(
-        &self,
-        node: &str,
-        register: bool,
-        git: bool,
-        paths: Vec<PathBuf>,
-        _cx: &mut App,
-    ) {
-        lock(&self.configured)
-            .push((node.to_string(), register, git, paths));
+    fn form_ok(&self) -> bool { true }
+    fn form_clear_error(&self) -> bool {
+        *lock(&self.error) = None;
+        true
     }
+    fn consume_successes(&self, _ids: &[String]) -> bool { false }
 }
 
 /// 临时目录（存在的目录 = 预检 `existing dir` 的通过面）。
@@ -459,13 +549,13 @@ fn node_of(p: &std::path::Path) -> String {
     )
 }
 
-/// 以表单面板为根开窗（无需 TerminalApp — 视图自持窄缝）。
+/// 以表单面板为根开窗（无需 宿主根实体 — 视图自持窄缝）。
 fn open_solution(
     cx: &mut TestAppContext,
 ) -> (AnyWindowHandle, Entity<SolutionConfigPanel>, Arc<StubSolutionHost>) {
     cx.update(gpui::gpui_kit::init);
     let host = Arc::new(StubSolutionHost::default());
-    let for_view: Arc<dyn SolutionConfigHost> = host.clone();
+    let for_view: Arc<dyn app_core::contract::workspace::WorkspaceVm> = host.clone();
     let (handle, view) = cx.update(|cx| {
         gpui::gpui_kit::open_window(
             WindowOptions {
@@ -537,7 +627,7 @@ fn remove_row(handle: AnyWindowHandle, view: &Entity<SolutionConfigPanel>, ix: u
     cx.run_until_parked();
 }
 
-/// 5.2：表单面板离开 TerminalApp 可活 — name 输入 + path 列表骨架渲染、
+/// 5.2：表单面板离开 宿主根实体 可活 — name 输入 + path 列表骨架渲染、
 /// 预检经桩树镜像驱动、门控零发出、过门提交经窄缝（name + 整表 paths）、
 /// 行内错误经窄缝可见。
 #[gpui::gpui_kit::test]
@@ -765,7 +855,7 @@ fn open_solution_edit(
 ) -> (AnyWindowHandle, Entity<SolutionConfigPanel>, Arc<StubSolutionHost>) {
     cx.update(gpui::gpui_kit::init);
     let host = Arc::new(StubSolutionHost::default());
-    let for_view: Arc<dyn SolutionConfigHost> = host.clone();
+    let for_view: Arc<dyn app_core::contract::workspace::WorkspaceVm> = host.clone();
     let node = node.to_string();
     let (handle, view) = cx.update(|cx| {
         gpui::gpui_kit::open_window(

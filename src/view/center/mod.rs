@@ -4,14 +4,13 @@
 //! —— `grep property…manager` 字面门清零。
 //!
 //! 命名取舍: 本目录名对齐 `DockPlacement::Center` 与 specs/center-tabs,
-//! 但也承载右槽签族的 KindMeta —— 定名 **签族注册表** 而非中槽专用,
+//! 并按面板工厂声明的 slot 落槽,
 //! `slot` 字段已把落点做成族属性, 目录名不锁死内容。
 
 use gpui::gpui_kit::base::dock::{DockArea, PanelId};
 use gpui::gpui_kit::component::dock::DockPlacement;
 
 
-pub mod registry;
 pub mod surface;
 
 // ── task 3.9 (D11): 旧打开系统目录退役, 住户并入 `center/` ──

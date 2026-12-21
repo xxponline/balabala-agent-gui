@@ -18,7 +18,8 @@ use gpui::gpui_kit::{
     ParentElement, Styled, TestSupportExt, WeakEntity, Window,
 };
 
-use crate::vm::DetailDomain;
+use app_core::contract::detail::DetailVm;
+use std::sync::Arc;
 
 /// 面板唤醒拍（内容落地 / Dirty chrome 的重绘延迟上界）。
 pub const VIEW_WAKE_INTERVAL_MS: u64 = 50;
@@ -108,7 +109,7 @@ pub fn error_page(reason: &str, cx: &App) -> AnyElement {
 ///
 /// 首版记构造时版本 —— 首帧由构造后的直接渲染兑现（open 先发布再开签，
 /// entry 必在），唤醒只管**后续**落地（内容替换 / Dirty / Failed 翻转）。
-pub fn spawn_wake<P: 'static>(cx: &mut Context<P>, detail: DetailDomain) -> gpui::gpui_kit::Task<()> {
+pub fn spawn_wake<P: 'static>(cx: &mut Context<P>, detail: Arc<dyn DetailVm>) -> gpui::gpui_kit::Task<()> {
     cx.spawn(async move |this: WeakEntity<P>, cx: &mut AsyncApp| {
         let mut painted = detail.version();
         loop {

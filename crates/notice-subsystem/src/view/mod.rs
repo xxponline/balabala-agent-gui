@@ -2,7 +2,7 @@
 //! task 4.1；design D5：**同窗口 overlay** —— 常驻节点、不开新窗口）。
 //!
 //! 构造期注入域句柄 [`NoticeDomain`]（`dialog_subsystem::view` 同形 —— 面板只表达
-//! 语义、不触 `TerminalApp`）；效果泵（`notice_wake`）留 bin。
+//! 语义、不触 `宿主根实体`）；效果泵（`notice_wake`）留 bin。
 //!
 //! - **右下角堆叠**：`anchored(BottomRight)` 贴窗口右下，同通道多条纵向
 //!   堆叠；与居中的 dialog overlay **分层不遮挡**（render 挂载在 dialog
@@ -54,10 +54,10 @@ pub fn accent_of(level: NoticeLevel, theme: &Theme) -> Hsla {
     }
 }
 
-/// dialog overlay 实体同形的常驻 overlay（`TerminalApp` 持有；无条时渲染
+/// dialog overlay 实体同形的常驻 overlay（`宿主根实体` 持有；无条时渲染
 /// 零尺寸占位）。
 pub struct NoticeView {
-    /// 提示条域句柄（点击回投；构造期注入，不回访 `TerminalApp`）。
+    /// 提示条域句柄（点击回投；构造期注入，不回访 `宿主根实体`）。
     notice: NoticeDomain,
     /// 屏上条目（泵按效果增删）。
     rows: Vec<NoticeRow>,
@@ -66,7 +66,7 @@ pub struct NoticeView {
 // 注: `rows` / `is_empty` 是 task 4.1/4.2 的测试缝 —— 生产路径只走
 // `show`/`close`/`click`。
 impl NoticeView {
-    /// 构造（`TerminalApp::new` 调用；只存句柄，不读 app）。
+    /// 构造（`宿主根实体::new` 调用；只存句柄，不读 app）。
     pub fn new(notice: NoticeDomain) -> Self {
         Self {
             notice,

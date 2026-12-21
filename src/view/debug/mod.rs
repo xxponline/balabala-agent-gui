@@ -92,43 +92,36 @@ pub fn register_builtin() {
         title: "threads/pipeline",
         factory: threads_pipeline::factory,
     });
-    // change lua-language-subsystem-bus (design D2): view 住 crate, 经窄缝
-    // `LuaHost` 读 domains 镜像 — 工厂持 weak app 建宿主实现
-    // (term_rate/threads_pipeline 同款 weak_entity 起手)。
     register(DebugSection {
         id: "lua-index",
         title: "lua-index",
-        factory: |_, cx, app, handles| {
+        factory: |_, cx, _app, handles| {
             cx.new(|cx| {
-                lua_language_subsystem::LuaIndexView::new(cx, crate::view::shell::AppLuaHost::new(app, handles.clone()))
+                lua_language_subsystem::LuaIndexView::new(cx, handles.lua.clone())
             })
             .into()
         },
     });
-    // change cpp-language-subsystem 4.2: cpp-index section — view 住 crate,
-    // 经窄缝 `CppHost` 读 domains 镜像 (lua 同款三行 adapter)。
     register(DebugSection {
         id: "cpp-index",
         title: "cpp-index",
-        factory: |_, cx, app, handles| {
+        factory: |_, cx, _app, handles| {
             cx.new(|cx| {
-                cpp_language_subsystem::CppIndexView::new(cx, crate::view::shell::AppCppHost::new(app, handles.clone()))
+                cpp_language_subsystem::CppIndexView::new(
+                    cx,
+                    handles.cpp.clone(),
+                    handles.workspace.clone(),
+                )
             })
             .into()
         },
     });
-    // change add-missive-subsystem 6.2: missives section — 结构化调用 (操作
-    // 选择 + 手写 JSON 经 op-schema 校验 → 总线 ask)。view 住 crate,
-    // 经窄缝 `MissivesDebugHost` 读镜像 / 分发 / 取回执 (lua 同款接线)。
     register(DebugSection {
         id: "missives",
         title: "missives",
-        factory: |_, cx, app, handles| {
+        factory: |_, cx, _app, handles| {
             cx.new(|cx| {
-                missive_subsystem::MissivesDebugView::new(
-                    cx,
-                    crate::view::shell::AppMissivesDebugHost::new(app, handles.clone()),
-                )
+                missive_subsystem::MissivesDebugView::new(cx, handles.missive.clone())
             })
             .into()
         },
@@ -152,50 +145,6 @@ pub struct OpenDebugSection {
 // 实现在 debug 模块内 (而非 app.rs): 方法体引用 `crate::view::debug`,
 // 跟着模块的 `#![cfg(debug_assertions)]` 一起在 release 消失。
 
-impl TerminalApp {
-    /// section 开签平行入口 (specs/center-tabs delta: Debug section tabs
-    /// open through the section entry point)。dedup key = section id
-    /// (独立于 `open_tabs` 的文件路径身份 — 同字符串互不干扰):
-    /// 命中 `select_panel` 聚焦既有签; 未命中查注册表建签尾插
-    /// (`add_panel_view(Center)` 尾插, console 恒 index 0);
-    /// 未登记 id → no-op (与 unclaimed object 同语义)。
-    pub fn open_debug_section(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        // task 3.5 (D8): dedup 表与 hand-add 链路退役 —— 开签唯一实现 =
-        // 账本记一笔; 未登记 id 由建面器落 None 兜住 (同今 no-op 语义)。
-        self.open_tab(
-            crate::vm::tabs::TabKind::DebugSection,
-            id.to_string(),
-            window,
-            cx,
-        );
-    }
-
-    /// section 可见性 (design D10 采样门控, task 7.1): dedup 有登记
-    /// **且** 中心槽当前激活签 = 该 section 的 panel。关签 (dedup 已摘)
-    /// 或切走 (激活别的签) → false → section 采样醒时跳过读取
-    /// (7.1/7.2: 不可见即不采样)。只读两处全局状态、不持 lease
-    /// (`&App` 调用面 — 与 kick 的 `weak.update(cx, …)` 同款, 采样
-    /// 任务里拿不到 `&mut Context<TerminalApp>`)。
-    pub fn is_section_visible(&self, cx: &App, id: &str) -> bool {
-        // task 3.5: dedup 读表 → 账本成员 + site 句柄 (判据逐字不变)
-        let Some(panel) = self.tab_panel_id(crate::vm::tabs::TabKind::DebugSection, id, cx) else {
-            return false; // 未开/已关 — 账本无成员即不可见
-        };
-        let area = self.dock_area.read(cx);
-        let Some(tree) = area.layout(DockPlacement::Center) else {
-            return false; // 中心槽缺席 (窗口拆除中) — 视同不可见
-        };
-        let mut visible = false;
-        tree.root().walk(&mut |node| {
-            if let gpui::gpui_kit::base::dock::layout::PaneRef::Tabs { panels, active_ix } = node.kind()
-                && panels.get(active_ix) == Some(&panel)
-            {
-                visible = true;
-            }
-        });
-        visible
-    }
-}
 
 #[cfg(test)]
 mod tests {

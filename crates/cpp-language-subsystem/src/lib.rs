@@ -32,7 +32,7 @@ pub use types::{
     ClangdSource, CppDiagnostic, DiagnosticSeverity, IndexPhase, IndexStatus, SymbolHit,
     SymbolKind,
 };
-pub use view::{ClangdConfigHost, ClangdConfigView};
+pub use view::ClangdConfigView;
 #[cfg(debug_assertions)]
-pub use view::{CppHost, CppIndexView};
+pub use view::CppIndexView;
 pub use vm::{CppCounters, CppDomain, CppEffect, CppVM, CppVmSnapshot};

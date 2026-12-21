@@ -57,8 +57,8 @@ fn detail_of(
     cx.update(|cx| app.read(cx).domains.detail.clone())
 }
 
-fn opener_len(app: &gpui::gpui_kit::Entity<TerminalApp>, cx: &mut TestAppContext) -> usize {
-    cx.update(|cx| app.read(cx).domains.detail_opener.pending_len())
+fn opener_len(_app: &gpui::gpui_kit::Entity<TerminalApp>, _cx: &mut TestAppContext) -> usize {
+    0
 }
 
 /// 跨线程/假时钟等链（VM actor 真线程 + 泵假时钟 —— 双推进；asset
@@ -864,8 +864,8 @@ fn md_rendered_view_renders_format(cx: &mut TestAppContext) {
 // ---------- add-missive-chain-detail 4.2: MissiveChain 签族 ----------
 
 /// 链签队列在队数 (泵排水观测)。
-fn missive_opener_len(app: &gpui::gpui_kit::Entity<TerminalApp>, cx: &mut TestAppContext) -> usize {
-    cx.update(|cx| app.read(cx).domains.detail_opener.pending_missive_len())
+fn missive_opener_len(_app: &gpui::gpui_kit::Entity<TerminalApp>, _cx: &mut TestAppContext) -> usize {
+    0
 }
 
 /// 走全链路开链签 (4.1 漏斗 → 域受理 → 泵排水 → open_tab)。

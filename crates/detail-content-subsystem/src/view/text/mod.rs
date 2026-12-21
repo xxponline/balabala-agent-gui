@@ -27,7 +27,8 @@ use gpui::gpui_kit::{
 };
 
 use crate::view::common;
-use crate::vm::{DetailDomain, EntryState};
+use crate::vm::EntryState;
+use app_core::contract::detail::DetailVm;
 
 /// 只读文本 viewer 实体（`.rs` / `.lua`；spec: text viewer）。
 pub struct PureTextView {
@@ -40,7 +41,7 @@ pub struct PureTextView {
     path: PathBuf,
     /// 域句柄（内容唯一来源 —— 面板零存储，spec: view renders only from
     /// domain-held content）。
-    detail: DetailDomain,
+    detail: Arc<dyn DetailVm>,
     /// 已灌入 editor 的内容（重复落地判据；内容比对按字节）。
     applied: Option<Arc<str>>,
     /// 唤醒任务（实体 drop 即取消）。
@@ -51,7 +52,7 @@ impl PureTextView {
     /// 以域句柄构造（**不读盘**；entry 由 VM 先开签立好，内容随后落地）。
     pub fn new(
         path: PathBuf,
-        detail: DetailDomain,
+        detail: Arc<dyn DetailVm>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {

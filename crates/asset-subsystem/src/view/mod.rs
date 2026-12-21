@@ -45,37 +45,13 @@ use crate::contract::{
 use app_core::vocab::ActionDesc;
 
 
-/// 面板 → GUI 宿主的**窄缝**（change asset-subsystem 5.1；形态对齐
-/// `agent_subsystem::TerminalBus`：*面板只表达语义，不触 `TerminalApp` 类型*）。
-///
-/// 面板因此可以住在库 crate 里 —— 宿主实现由 `src/shell` 提供，持
-/// `WeakEntity<TerminalApp>`。
-pub trait AssetHost: Send + Sync + 'static {
-    /// 右 dock 是否开着 —— 渲染闸门依据（spec: Tree panel skips work
-    /// while not rendered）。
-    fn right_dock_open(&self, cx: &App) -> bool;
-
-    /// 资产视图镜像（服务经 `asset.tree_changed` 推来的纯数据树）。
-    fn asset_view(&self, cx: &App) -> Option<TreeSnapshot>;
-
-    /// 默认打开分发（认领 → 中心签；spec: Left-click open hook）。
-    fn open_object(&self, path: PathBuf, kind: AssetKind, window: &mut Window, cx: &mut App);
-
-    /// 把键盘焦点交回当前中心面板（spec: Row clicks SHALL NOT capture
-    /// keyboard focus —— 点击后归宿是 active tab 的面板）。
-    fn focus_active_center_panel(&self, window: &mut Window, cx: &mut App);
-
-    /// ⟳ 重枚举（supersede 在途 + 重读 filter 源）。
-    fn refresh_assets(&self, cx: &mut App);
-
-    /// 关闭右 dock。
-    fn close_right_dock(&self, window: &mut Window, cx: &mut App);
-}
-
 pub struct AssetOverview {
-    /// 宿主窄缝（design D1 / task 5.1）：dock 闸门、镜像读取、打开分发、
-    /// 焦点归还、⟳ 与关坞全部经它 —— 面板不触 `TerminalApp` 类型。
-    host: Arc<dyn AssetHost>,
+    /// 域 view-model 端口（只读镜像 + ⟳ 命令）。
+    vm: Arc<dyn app_core::contract::asset::AssetVm>,
+    /// 签账本端口（左键开对象）。
+    tabs: Arc<dyn app_core::contract::tabs::TabsPort>,
+    /// 宿主界面端口（槽位可见性 / 交焦 / 关坞）。
+    ui: Arc<dyn app_core::contract::host_ui::HostUiPort>,
     /// `Focusable` 契约要求；dock 交互时会聚焦此 handle（spike E2 实测）。
     focus: FocusHandle,
     /// gpui 树状态（虚拟滚动 + 展开/选中由库管；数据由本面板推入）。
@@ -114,7 +90,12 @@ impl AssetOverview {
     ///
     /// 输入: `app` (宿主: 右 dock 可见性查询、打开分发、**镜像读取**)、
     /// `cx`。输出: 就绪待挂载的面板实体 (TreeState 订阅已建)。
-    pub fn new(host: Arc<dyn AssetHost>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        vm: Arc<dyn app_core::contract::asset::AssetVm>,
+        tabs: Arc<dyn app_core::contract::tabs::TabsPort>,
+        ui: Arc<dyn app_core::contract::host_ui::HostUiPort>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let tree_state = cx.new(|cx| TreeState::new(cx));
         let tree_events = cx.subscribe(&tree_state, |this, _state, event: &TreeEvent, cx| {
             match event {
@@ -131,7 +112,9 @@ impl AssetOverview {
             let _ = cx;
         });
         Self {
-            host,
+            vm,
+            tabs,
+            ui,
             focus: cx.focus_handle(),
             tree_state,
             expanded: HashSet::new(),
@@ -161,8 +144,12 @@ impl AssetOverview {
 
     /// 右 dock 是否开着（闸门依据）：dock 关闭 = 面板未渲染；
     /// app 实体已释放也按未渲染处理。
-    fn right_dock_open(&self, cx: &App) -> bool {
-        self.host.right_dock_open(cx)
+    fn right_dock_open(&self, cx: &mut Context<Self>) -> bool {
+        let mut unit = ();
+        let mut call =
+            app_core::contract::host_ui::ViewCall::new(&mut unit, &mut **cx);
+        self.ui
+            .is_slot_open_in(app_core::vocab::Slot::Right, &mut call)
     }
 
     /// 代数同步（`on_data_changed` 与 render 惰性检查共用）：
@@ -184,8 +171,8 @@ impl AssetOverview {
 
     /// 读服务推来的**纯数据视图镜像**（`asset.tree_changed`；design D2）。
     /// 无镜像按空态处理 — 面板只显示，不造数据。
-    fn mirror(&self, cx: &App) -> Option<TreeSnapshot> {
-        self.host.asset_view(cx)
+    fn mirror(&self, _cx: &App) -> Option<TreeSnapshot> {
+        self.vm.view()
     }
 
     /// 当前视图（无镜像 = 空态）。
@@ -230,7 +217,9 @@ impl AssetOverview {
     fn open_asset(&mut self, item_id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let view = self.view(cx);
         if let Some((path, kind)) = open_target(&view, item_id) {
-            self.host.open_object(path, kind, window, cx);
+            let obj = app_core::vocab::OpenObject { path, kind };
+            let mut call = app_core::contract::host_ui::ViewCall::new(window, &mut **cx);
+            self.tabs.open_object_in(obj, &mut call);
         }
     }
 
@@ -263,7 +252,7 @@ fn find_node<'a>(view: &'a AssetState, id: &str) -> Option<&'a AssetNode> {
 /// 打开目标：仅 File 行产出（目录/模块行由面板切展开）——
 /// 纯视图函数，无服务往返（`AssetManager::open_object_for` 的继任者）。
 /// 返回 `(path, kind)` 而非 `OpenObject`：该类型属 GUI 侧（中心签域），
-/// 面板不触它，由 [`AssetHost::open_object`] 的实现方组装。
+/// 面板不触它，由 `TabsPort::open_object` 组装。
 fn open_target(view: &AssetState, item_id: &str) -> Option<(PathBuf, AssetKind)> {
     match find_kind(view, item_id)? {
         AssetKind::File => Some((PathBuf::from(item_id), AssetKind::File)),
@@ -412,7 +401,7 @@ impl Render for AssetOverview {
         // current tree): 隐藏期间错过的失效在渲染路径补同步 — 重开 dock
         // 即显示最后失效时的内容, 不因曾隐藏而重枚举。
         self.sync_if_generation_changed(cx);
-        let host_refocus = self.host.clone();
+        let ui_refocus = self.ui.clone();
         let title = "文件树";
         // 语义 token 快照 (Hsla: Copy) — 闭包捕获值 (design D3)
         let theme_muted = cx.theme().muted_foreground;
@@ -549,8 +538,9 @@ impl Render for AssetOverview {
             // 面板** (design D6-3: console active 时即终端; viewer active
             // 时归 viewer; × 自身的 close_right_dock 也会聚焦, 幂等)
             .on_click(cx.listener(move |_, _event: &ClickEvent, window, cx| {
-                let host = host_refocus.clone();
-                host.focus_active_center_panel(window, cx);
+                let ui = ui_refocus.clone();
+                let mut call = app_core::contract::host_ui::ViewCall::new(window, &mut **cx);
+                ui.focus_active_center_in(&mut call);
             }))
             .child(
                 div()
@@ -583,7 +573,7 @@ impl Render for AssetOverview {
                                     .on_click(cx.listener(|this, _event: &ClickEvent, _window, cx| {
                                         // ⟳ → app → manager 重枚举 (入口代数已推进,
                                         // 同步立即生效; 异步落树经 app 转发通知)
-                                        this.host.refresh_assets(cx);
+                                        this.vm.refresh();
                                         this.on_data_changed(cx);
                                     })),
                             )
@@ -597,7 +587,9 @@ impl Render for AssetOverview {
                                     .hover(|style| style.text_color(theme_danger))
                                     .child("×")
                                     .on_click(cx.listener(|this, _event: &ClickEvent, window, cx| {
-                                        this.host.close_right_dock(window, cx);
+                                        let ui = this.ui.clone();
+                                        let mut call = app_core::contract::host_ui::ViewCall::new(window, &mut **cx);
+                                        ui.close_dock_in(app_core::vocab::Slot::Right, &mut call);
                                     })),
                             ),
                     ),

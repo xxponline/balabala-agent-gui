@@ -1617,4 +1617,8 @@ impl app_core::contract::workspace::WorkspaceVm for WorkspaceDomain {
     fn form_ok(&self) -> bool { WorkspaceDomain::form_ok(self) }
     fn form_clear_error(&self) -> bool { WorkspaceDomain::form_clear_error(self) }
     fn consume_successes(&self, ids: &[String]) -> bool { WorkspaceDomain::consume_successes(self, ids) }
+    fn reject(&self, text: String) -> bool {
+        self.shared.notice(None, text);
+        true
+    }
 }

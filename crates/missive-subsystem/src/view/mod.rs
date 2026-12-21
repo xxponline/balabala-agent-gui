@@ -13,6 +13,6 @@ pub mod panel;
 #[cfg(debug_assertions)]
 pub mod debug;
 
-pub use panel::{MissiveHost, MissivesPanel};
+pub use panel::MissivesPanel;
 #[cfg(debug_assertions)]
-pub use debug::{MissivesDebugHost, MissivesDebugView};
+pub use debug::MissivesDebugView;

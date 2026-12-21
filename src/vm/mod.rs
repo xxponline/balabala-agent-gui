@@ -235,6 +235,10 @@ fn agent_session_factory(
 /// （change `retire-router-vml` 3.2：本结构自持直起运行时/登记件/域句柄/
 /// watch 台账；状态读面 = 域快照与 `registry` 快照）。
 pub struct Domains {
+    /// 装配封表（面板注册表/端口只读表；阶段 C 面板工厂构建来源）。
+    pub sealed: Arc<app_core::skeleton::SealedSkeleton>,
+    /// 构造期端口袋（`Arc<dyn XxxVm>` + HostUiPort + TabsPort + SettingsHandle）。
+    pub handles: crate::vm::handles::DomainHandles,
     /// 直起运行时 (change retire-router-vml D3): 六服务 actor 的宿主 ——
     /// 本结构持有即进程生命周期持有 (Drop → `shutdown_background` 关窗
     /// 语义, 真机百万级残留钉随迁 `vm::runtime`)。**读点 = Drop**:
@@ -302,9 +306,6 @@ pub struct Domains {
     /// （版本化快照读 / open·reload·close 命令出口）—— kameo 句柄无 gpui，
     /// 两态同型。
     pub detail: detail_content_subsystem::DetailDomain,
-    /// 排队开签口（VM actor 线程入队；app 的 detail_wake 泵出队调
-    /// `open_tab` —— 开签唯一实现不旁路，D11）。
-    pub detail_opener: Arc<detail_content_subsystem::QueueOpener>,
     /// lua 域 handle（change clean-batch-actor-migration，asset 同款）：
     /// 状态住 worker 线程的 VM actor, 本字段是唯一出入口 —— 两态同型。
     pub lua: LuaDomain,
@@ -833,7 +834,7 @@ impl Domains {
 
     /// cpp root 注入命令出口（clean-batch：VM actor ask 服务，失败点名
     /// 经效果消息）。workspace 随命令携带（服务据此读配置）。
-    /// 消费方 = AppCppHost / TerminalApp::submit_cpp_* 包装（均 debug 门）+ 测试。
+    /// 消费方 = 注入端口 / TerminalApp::submit_cpp_* 包装（均 debug 门）+ 测试。
     #[cfg(debug_assertions)]
     pub fn submit_cpp_set_roots(
         &mut self,
@@ -846,7 +847,7 @@ impl Domains {
     }
 
     /// cpp 符号搜索命令出口（实时搜索；失败静默 — spec: no error is shown）。
-    /// 消费方 = AppCppHost / TerminalApp::submit_cpp_search 包装（均 debug 门）+ 测试。
+    /// 消费方 = 注入端口 / TerminalApp::submit_cpp_search 包装（均 debug 门）+ 测试。
     #[cfg(debug_assertions)]
     pub fn submit_cpp_search(&mut self, cx: Option<&mut App>, query: String) -> bool {
         let _ = cx;
@@ -1063,7 +1064,7 @@ mod tests {
     /// PushPort 双直订在场、watch 身份登记就位。
     #[test]
     fn bootstrap_direct_starts_all_services() {
-        let layer = crate::vm::assembly::bootstrap(None).expect("bootstrap");
+        let layer = crate::vm::assembly::bootstrap(None, None).expect("bootstrap");
         let snap = layer.registry.snapshot();
         for name in [
             "agent",
@@ -1096,7 +1097,7 @@ mod tests {
     /// （dialog 同口径）；读口可用：起点零积压、投递 `Show` 后效果落队可取。
     #[test]
     fn bootstrap_spawns_usable_notice_domain() {
-        let layer = crate::vm::assembly::bootstrap(None).expect("bootstrap");
+        let layer = crate::vm::assembly::bootstrap(None, None).expect("bootstrap");
         assert_eq!(
             layer.notice.pending_effects(),
             0,
@@ -1134,7 +1135,7 @@ mod tests {
         use missive_subsystem::ops::ParsedRequest;
 
         let dir = temp_scan("missives-mirror");
-        let mut layer = crate::vm::assembly::bootstrap(None).expect("bootstrap");
+        let mut layer = crate::vm::assembly::bootstrap(None, None).expect("bootstrap");
         // 绑定工作区（命令）→ 服务在阻塞池内开库；等开库落地帧
         // （清场 gen+1、开库完成 gen+1）再发写，避免 NoWorkspace 竞态。
         assert!(
@@ -1197,7 +1198,7 @@ mod tests {
     #[test]
     fn lua_injection_flow_fills_mirror_with_diagnostics() {
         let dir = temp_scan("lua-flow");
-        let mut layer = crate::vm::assembly::bootstrap(None).expect("bootstrap");
+        let mut layer = crate::vm::assembly::bootstrap(None, None).expect("bootstrap");
 
         let ws = std::env::temp_dir().join(format!("lua-svc-flow-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&ws);
@@ -1257,7 +1258,7 @@ mod tests {
         std::fs::create_dir_all(&proj).unwrap();
         std::fs::write(proj.join("main.rs"), "fn main() {}").unwrap();
 
-        let mut layer = crate::vm::assembly::bootstrap(None).expect("bootstrap");
+        let mut layer = crate::vm::assembly::bootstrap(None, None).expect("bootstrap");
 
         // (watch 握手已移入 VM actor 首条命令前自发, design D5 —— 无需手工)
 
@@ -1336,7 +1337,7 @@ mod tests {
         let dir = temp_scan("sol-mirror");
         // open 含 probe (marker 校验, D2 合一) —— 测试根须是合法工作区。
         crate::project_model::create_workspace_files(&dir).expect("写 marker");
-        let mut layer = crate::vm::assembly::bootstrap(None).expect("bootstrap");
+        let mut layer = crate::vm::assembly::bootstrap(None, None).expect("bootstrap");
 
         // open 命令: probe+load 合一 → 快照落镜像 (design D2)
         assert!(layer.workspace.open(dir.clone()), "open 命令受理");
@@ -1439,7 +1440,7 @@ mod tests {
     fn notify_notice_routes_form_failure_and_tells_notice() {
         use notice_subsystem::NoticeLevel;
 
-        let mut layer = crate::vm::assembly::bootstrap(None).expect("bootstrap");
+        let mut layer = crate::vm::assembly::bootstrap(None, None).expect("bootstrap");
         let _ = layer.notice.take_effects();
 
         // 分支 2: 未命中路由 (表单不在途) —— 只出提示条, 表单不动
@@ -1512,7 +1513,7 @@ mod tests {
         use agent_subsystem::contract::SessionId;
 
         let dir = temp_scan("ctrl-notice");
-        let mut layer = crate::vm::assembly::bootstrap(None).expect("bootstrap");
+        let mut layer = crate::vm::assembly::bootstrap(None, None).expect("bootstrap");
 
         // select 未知 id: 命令受理 (agent 句柄在手) → ask 回执失败 → 效果
         assert!(
@@ -1558,7 +1559,7 @@ mod tests {
     #[test]
     fn metrics_samples_agent_actor_counts() {
         let dir = temp_scan("agent-counts");
-        let mut layer = crate::vm::assembly::bootstrap(None).expect("bootstrap");
+        let mut layer = crate::vm::assembly::bootstrap(None, None).expect("bootstrap");
         let sc = layer.sessions.counters();
         layer.sample_actor(None, "agent", sc.failed_sends, sc.ask_timeouts);
         let entry = layer.metrics.actor_counts.get("agent").copied();
@@ -1582,7 +1583,7 @@ mod tests {
     /// **登记件快照**, 脏门同款; 登记翻转 (崩溃 → error) 再采即唤醒。
     #[test]
     fn metrics_states_sample_from_registry() {
-        let mut layer = crate::vm::assembly::bootstrap(None).expect("bootstrap");
+        let mut layer = crate::vm::assembly::bootstrap(None, None).expect("bootstrap");
         let snap = layer.registry.snapshot();
         assert!(layer.sample_states(None, &snap), "首拍必翻转");
         assert_eq!(layer.metrics.states, snap, "采样源 = 登记件快照 (D6)");
@@ -1607,7 +1608,7 @@ mod tests {
         use workspace_subsystem::contract::ACTION_PULL;
 
         let dir = temp_scan("git-finished");
-        let mut layer = crate::vm::assembly::bootstrap(None).expect("bootstrap");
+        let mut layer = crate::vm::assembly::bootstrap(None, None).expect("bootstrap");
         // 新通路: 操作失败 → VM 效果以 action_id 点名 (D7 路由按 id)
         assert!(
             layer.workspace.op(
@@ -1650,7 +1651,7 @@ mod tests {
         use workspace_subsystem::contract::ACTION_PULL;
 
         let dir = temp_scan("route-err");
-        let mut layer = crate::vm::assembly::bootstrap(None).expect("bootstrap");
+        let mut layer = crate::vm::assembly::bootstrap(None, None).expect("bootstrap");
         let _ = layer.dialog.take_effects();
 
         // 支 1: 操作失败 (目标不存在) → 效果点名 action_id + label (D7)
@@ -1725,7 +1726,7 @@ mod tests {
     fn cpp_watch_bind_and_failure_notice() {
         use cpp_language_subsystem::ClangdSource;
         let dir = temp_scan("cpp-notice");
-        let mut layer = crate::vm::assembly::bootstrap(None).expect("bootstrap");
+        let mut layer = crate::vm::assembly::bootstrap(None, None).expect("bootstrap");
 
         // 面板绑定路径: 先落配置文件, watch 带 ws → 服务重载即推。
         let ws = temp_scan("cpp-bind-ws");
@@ -1780,7 +1781,7 @@ mod tests {
         use cpp_language_subsystem::IndexPhase as CppPhase;
 
         let dir = temp_scan("cpp-mirror");
-        let mut layer = crate::vm::assembly::bootstrap(None).expect("bootstrap");
+        let mut layer = crate::vm::assembly::bootstrap(None, None).expect("bootstrap");
         let _ = layer.dialog.take_effects();
 
         let tag = format!("w41-{}", std::process::id());

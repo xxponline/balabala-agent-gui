@@ -25,7 +25,6 @@ use gpui::gpui_kit::{
 
 use logging::LogEntry;
 
-use crate::app::TerminalApp;
 
 type ClickListener = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
@@ -107,8 +106,6 @@ pub fn filtered(entries: &[LogEntry], f: &FilterState) -> Vec<LogEntry> {
 // TabSurface::note_layout 的 LayoutChanged 回边一条)。
 #[allow(dead_code)]
 pub struct LogViewerPanel {
-    /// 弱引用工作台（遗留位; D20 摘表通道退役后无读者）。
-    app: WeakEntity<TerminalApp>,
     /// 自身面板身份（= entity_id 派生），供身份比对（遗留位）。
     panel_id: PanelId,
     /// 签焦点 handle。
@@ -133,7 +130,7 @@ pub struct LogViewerPanel {
 }
 
 impl LogViewerPanel {
-    pub fn new(app: WeakEntity<TerminalApp>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let tag_input = cx.new(|cx| InputState::new(window, cx));
         let search_input = cx.new(|cx| InputState::new(window, cx));
         let watched = tag_input.clone();
@@ -154,7 +151,6 @@ impl LogViewerPanel {
             }
         });
         Self {
-            app,
             panel_id: PanelId::from(cx.entity_id()),
             focus: cx.focus_handle(),
             entries,
@@ -502,22 +498,6 @@ impl Render for LogViewerPanel {
     }
 }
 
-impl TerminalApp {
-    /// 日志查看器开签入口（specs/center-tabs delta: Log viewer tab opens
-    /// through its own entry point——固定 id、独立于文件后端与 debug 注册表、
-    /// release 常驻）。dedup 命中 → select 既有签 + 交焦（单实例）；
-    /// 未命中 → 建签尾插（console 恒 index 0）。
-    pub fn open_log_viewer_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // task 3.5 (D8): 账本单入口 (固定键 "log-viewer"); 句柄字段退役,
-        // site 表就是句柄位。
-        self.open_tab(
-            crate::vm::tabs::TabKind::LogViewer,
-            LOG_VIEWER_TAB_KEY.to_string(),
-            window,
-            cx,
-        );
-    }
-}
 
 #[cfg(test)]
 #[path = "panel_tests.rs"]

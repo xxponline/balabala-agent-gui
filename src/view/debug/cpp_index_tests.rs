@@ -3,7 +3,7 @@
 //! `domains`** → 推送落镜像 → 状态/命中/诊断行渲染。
 //!
 //! 与 crate 侧 view_tests 的分工: 那边测视图自身 (fake host), 本文件测
-//! **主 crate 集成链** (register_builtin → 开签 → AppCppHost →
+//! **主 crate 集成链** (register_builtin → 开签 → 注入端口 →
 //! domains → 真服务 → 推送 → 镜像 → 渲染)。等待 = 显式泵到镜像
 //! 满足条件 (lua_index_tests 同款纪律)。
 //!

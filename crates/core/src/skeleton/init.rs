@@ -5,6 +5,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use super::key::{downcast_erased, type_mismatch_message, PortKey};
+use super::panel::PanelDecl;
 use super::{DeclaredRequire, ResolvedSlot, Skeleton};
 
 /// 装配期错误（`Subsystem::declare` 返回 / `Ports::get` 失败 /
@@ -77,6 +78,19 @@ impl<'a> InitCtx<'a> {
     {
         self.skeleton
             .record_provide_with(self.subsystem, key, f);
+    }
+
+    /// 声明面板族：`decl` + 工厂构造闭包（wire 阶段注入已构造端口后
+    /// 返回 `Arc<dyn core_ui::panel::PanelFactory>`，存为擦除句柄）。
+    pub fn declare_panel<F>(
+        &self,
+        decl: PanelDecl,
+        builder: impl FnOnce(&Ports<'_>) -> Result<Arc<F>, InitError> + Send + 'static,
+    ) where
+        F: ?Sized + super::panel::PanelFactory,
+    {
+        self.skeleton
+            .record_declare_panel(self.subsystem, decl, builder);
     }
 
     /// 共享 bin 运行时句柄（spawn actor / 后台任务用）。

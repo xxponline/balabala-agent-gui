@@ -107,6 +107,12 @@ pub enum GapReason {
     UnusedProvider,
     /// `provide_with` 闭包执行失败（`InitError` 传播）。
     ProviderFailed(String),
+    /// 两个面板族注册了同一个 `PanelKind`。
+    DuplicatePanelKind { providers: Vec<&'static str> },
+    /// 两个面板族的认领谓词重叠（同一对象被双方认领）。
+    OverlappingPanelClaims { kinds: Vec<&'static str> },
+    /// `PanelKey` 的 kind 未注册。
+    UnknownPanelKind(&'static str),
 }
 
 impl GapReason {
@@ -124,6 +130,9 @@ impl GapReason {
             GapReason::DependencyCycle { .. } => "依赖环",
             GapReason::UnusedProvider => "告警: 提供无人需求",
             GapReason::ProviderFailed(_) => "提供方构造失败",
+            GapReason::DuplicatePanelKind { .. } => "面板 kind 重复注册",
+            GapReason::OverlappingPanelClaims { .. } => "面板 claims 重叠",
+            GapReason::UnknownPanelKind(_) => "面板 kind 未注册",
         }
     }
 }
@@ -143,6 +152,13 @@ impl fmt::Display for GapReason {
             }
             GapReason::UnusedProvider => write!(f, "提供但无人需求 (告警，不阻断)"),
             GapReason::ProviderFailed(msg) => write!(f, "提供方构造失败: {msg}"),
+            GapReason::DuplicatePanelKind { providers } => {
+                write!(f, "面板 kind 重复注册 (提供方: {})", providers.join(", "))
+            }
+            GapReason::OverlappingPanelClaims { kinds } => {
+                write!(f, "面板 claims 重叠 ({} )", kinds.join(" / "))
+            }
+            GapReason::UnknownPanelKind(kind) => write!(f, "面板 kind `{kind}` 未注册"),
         }
     }
 }

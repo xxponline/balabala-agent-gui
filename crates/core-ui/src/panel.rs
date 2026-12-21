@@ -10,7 +10,9 @@ use gpui_kit::base::dock::{DockArea, PanelView};
 use gpui_kit::{App, Entity, Window};
 
 use app_core::contract::host_ui::HostUiPort;
-use app_core::vocab::{OpenObject, PanelKey, PanelKind, Slot};
+use app_core::vocab::{PanelKey, PanelKind, Slot};
+
+pub use app_core::skeleton::PanelDecl;
 
 /// typed 摘除闭包（`remove_panel` 只吃具体 `Entity<P>`）。
 pub type RemoveFn = Rc<dyn Fn(&mut DockArea, &mut Window, &mut gpui_kit::Context<DockArea>)>;
@@ -56,16 +58,6 @@ impl BuiltPanel {
     }
 }
 
-/// 族→策略声明（kind / slot / pinned / claims）。
-#[derive(Clone, Copy)]
-pub struct PanelDecl {
-    pub kind: PanelKind,
-    pub slot: Slot,
-    pub pinned: bool,
-    /// 认领谓词（纯函数；现仅 File 族有真谓词）。
-    pub claims: fn(&OpenObject) -> bool,
-}
-
 /// 建面上下文（`key` + 窗口/应用 + 宿主界面端口）。
 pub struct PanelBuildCtx<'a> {
     pub key: &'a PanelKey,
@@ -75,11 +67,11 @@ pub struct PanelBuildCtx<'a> {
 }
 
 /// 面板工厂（半擦除）。
-pub trait PanelFactory: Send + Sync + 'static {
+pub trait PanelFactory: app_core::skeleton::PanelFactory {
     /// 声明（kind/slot/pinned/claims）。
     fn decl(&self) -> PanelDecl;
     /// 建面（返回 `None` = 认不出该 key，视为无事）。
-    fn build(&self, ctx: &PanelBuildCtx) -> Option<BuiltPanel>;
+    fn build(&self, ctx: &mut PanelBuildCtx) -> Option<BuiltPanel>;
 }
 
 #[cfg(test)]

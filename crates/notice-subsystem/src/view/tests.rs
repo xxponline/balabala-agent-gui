@@ -1,5 +1,5 @@
 //! view 块自足冒烟（change `add-notice-module` tasks 4.1/4.2；dialog view
-//! 同款）：**以 `NoticeView` 为根开窗，不需要 `TerminalApp`** —— 证明面板
+//! 同款）：**以 `NoticeView` 为根开窗，不需要 `宿主根实体`** —— 证明面板
 //! 离开 bin 可活（构造期注入 `NoticeDomain`，效果由测试直取直送，零泵）。
 //!
 //! 覆盖三级别可区分 / 单段文案无标题 / 右下角堆叠 / 点击出槽补位 + `Clicked`

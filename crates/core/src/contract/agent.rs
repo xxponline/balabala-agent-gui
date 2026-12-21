@@ -655,6 +655,8 @@ pub trait SessionsVm: Send + Sync + Any + 'static {
     fn version(&self) -> u64;
     /// 当前会话投影（`None` = 首推未达）；missive/宿主读口。
     fn sessions_view(&self) -> Option<std::sync::Arc<crate::vocab::SessionView>>;
+    /// 当前模板列表镜像（`None` = 首推未达）；Agent Templates 面板读口。
+    fn templates_snapshot(&self) -> Option<TemplatesSnapshot>;
     /// 订阅会话投影推送（注册即推当前快照；命名 trait 端口）。
     fn watch(&self, subscriber: std::sync::Arc<dyn AgentEvents>) -> bool;
     fn take_effects(&self) -> Vec<Effect>;

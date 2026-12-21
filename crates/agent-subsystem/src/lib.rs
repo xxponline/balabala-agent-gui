@@ -46,7 +46,7 @@ pub mod template;
 pub mod vm;
 // change add-agent-templates D6: Agent Templates 配置面板视图
 pub mod view;
-pub use view::{AgentTemplatesHost, AgentTemplatesView};
+pub use view::AgentTemplatesView;
 
 pub use service::AgentService;
 

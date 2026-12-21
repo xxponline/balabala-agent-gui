@@ -1,0 +1,11 @@
+[package]
+name = "testkit"
+version.workspace = true
+edition.workspace = true
+description = "测试支撑：各域 VM / 宿主端口 fake 实现（记录调用、可设快照/版本/效果队列）"
+
+[dependencies]
+app_core = { package = "core", path = "../core" }
+
+[lints]
+workspace = true

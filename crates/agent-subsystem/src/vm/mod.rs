@@ -1913,6 +1913,10 @@ impl app_core::contract::agent::SessionsVm for SessionsDomain {
     fn sessions_view(&self) -> Option<Arc<app_core::vocab::SessionView>> {
         self.snapshot().sessions_view.clone().map(Arc::new)
     }
+    fn templates_snapshot(&self) -> Option<crate::contract::TemplatesSnapshot> {
+        SessionsDomain::snapshot(self).templates.clone()
+    }
+
     fn watch(&self, subscriber: Arc<dyn app_core::contract::agent::AgentEvents>) -> bool {
         SessionsDomain::watch(self, subscriber)
     }

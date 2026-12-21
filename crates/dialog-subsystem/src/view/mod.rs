@@ -3,7 +3,7 @@
 //! `align-dialog-crate` 自主 crate `src/view/dialog` 迁入本 crate）。
 //!
 //! 构造期注入域句柄 [`DialogDomain`]（`detail-content` view 同形 —— 面板
-//! 只表达语义、不触 `TerminalApp`）；效果泵（`dialog_wake`）留 bin。
+//! 只表达语义、不触 `宿主根实体`）；效果泵（`dialog_wake`）留 bin。
 //!
 //! - 单槽渲染（[`DialogFrame`]）：与 `app.rs` 的 `dialog_op` 单槽纪律同形，
 //!   同时至多一框；
@@ -37,9 +37,9 @@ pub struct DialogFrame {
     pub spec: DialogSpec,
 }
 
-/// dialog overlay 实体（`TerminalApp` 常驻持有；无框时渲染零尺寸占位）。
+/// dialog overlay 实体（`宿主根实体` 常驻持有；无框时渲染零尺寸占位）。
 pub struct DialogView {
-    /// dialog 域句柄（答复回投；构造期注入，不回访 `TerminalApp`）。
+    /// dialog 域句柄（答复回投；构造期注入，不回访 `宿主根实体`）。
     dialog: DialogDomain,
     /// 单槽（同 `dialog_op` 纪律）。
     frame: Option<DialogFrame>,
@@ -53,7 +53,7 @@ pub struct DialogView {
 // 测试缝 —— 生产路径只走 `open`/`close`/三个按钮体。
 #[allow(dead_code)]
 impl DialogView {
-    /// 构造（`TerminalApp::new` 调用；只存句柄，不读 app）。
+    /// 构造（`宿主根实体::new` 调用；只存句柄，不读 app）。
     pub fn new(dialog: DialogDomain) -> Self {
         Self {
             dialog,

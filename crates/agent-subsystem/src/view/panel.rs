@@ -18,16 +18,6 @@ use crate::contract::{
 };
 use crate::template::default_template;
 
-/// 面向 GUI 宿主的窄缝：读镜像快照、提交保存/删除 ask。
-pub trait AgentTemplatesHost: Send + Sync + 'static {
-    /// 模板列表镜像（`None` = 未推过）。
-    fn snapshot(&self, cx: &App) -> Option<TemplatesSnapshot>;
-    /// 提交保存（创建 / 更新）ask。
-    fn save(&self, draft: TemplateDraft, cx: &mut App);
-    /// 提交删除 ask。
-    fn delete(&self, id: TemplateId, cx: &mut App);
-}
-
 /// 当前编辑表单状态。
 #[derive(Debug, Clone)]
 struct FormState {
@@ -40,7 +30,7 @@ struct FormState {
 
 /// Agent Templates 配置面板视图。
 pub struct AgentTemplatesView {
-    host: Arc<dyn AgentTemplatesHost>,
+    vm: Arc<dyn app_core::contract::agent::SessionsVm>,
     name_input: Option<Entity<InputState>>,
     prompt_input: Option<Entity<TextareaState>>,
     form: Option<FormState>,
@@ -50,7 +40,10 @@ pub struct AgentTemplatesView {
 }
 
 impl AgentTemplatesView {
-    pub fn new(cx: &mut Context<Self>, host: Arc<dyn AgentTemplatesHost>) -> Self {
+    pub fn new(
+        cx: &mut Context<Self>,
+        vm: Arc<dyn app_core::contract::agent::SessionsVm>,
+    ) -> Self {
         let task = cx.spawn(async move |this, cx: &mut gpui::gpui_kit::AsyncApp| {
             loop {
                 cx.background_executor()
@@ -63,7 +56,7 @@ impl AgentTemplatesView {
             }
         });
         Self {
-            host,
+            vm,
             name_input: None,
             prompt_input: None,
             form: None,
@@ -91,7 +84,7 @@ impl AgentTemplatesView {
 
     /// 当前快照（`None` 时回落 Default 单条，保证面板始终可见 Default）。
     fn current_snapshot(&self, cx: &App) -> TemplatesSnapshot {
-        self.host.snapshot(cx).unwrap_or_else(|| TemplatesSnapshot {
+        self.vm.templates_snapshot().unwrap_or_else(|| TemplatesSnapshot {
             templates: Arc::from(vec![TemplateView::from_template(
                 &default_template(),
                 true,
@@ -191,7 +184,7 @@ impl AgentTemplatesView {
             tools: form.tools,
             trusted: form.trusted,
         };
-        self.host.save(draft, cx);
+        self.vm.save_template(draft);
         cx.notify();
     }
 
@@ -200,7 +193,7 @@ impl AgentTemplatesView {
         if id.is_default() {
             return;
         }
-        self.host.delete(id, cx);
+        self.vm.delete_template(id);
         cx.notify();
     }
 

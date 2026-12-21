@@ -170,9 +170,6 @@ pub struct TerminalApp {
     /// 默认打开系统的 dedup 表 (center-slot-multi-tab, design D1):
     /// key = 对象绝对路径字符串 (与 AssetNode.id 同一身份体系),
     /// value = 已开面板的 PanelId; 签关闭时经 `open_tab_removed` 摘除。
-    /// 签族注册表 (task 3.1, D8): 实体字段非 static —— 测试可注入,
-    /// 八族的槽位/钉死/认领/建面单点 (Arc: surface 构造期共享)。
-    pub(crate) tab_registry: std::sync::Arc<crate::view::center::registry::TabRegistry>,
     /// 签账本实体 (task 3.2/3.4): **唯一成员真源**, 三个 TabSurface 共
     /// 订阅; root 上的 TabsVM 退役 (B′ 批次里 tabs 是唯一提前迁完的域,
     /// 因为它没有既有 transport 消费方)。
@@ -315,9 +312,9 @@ impl TerminalApp {
         };
         cx.bind_keys(key_bindings);
 
-        // 服务层启动接线 (task 6.1): 扫 plugins/ 建 Catalog + 装载核心假
-        // 服务 + GUI mailbox/订阅; 失败即启动失败 (扫描目录不存在 = 空, 不错)
-        let mut domains = crate::vm::assembly::bootstrap(Some(cx))?;
+        // 服务层启动接线（阶段 B/C）：Skeleton 注册式装配 + 宿主端口适配器。
+        let weak_for_ports = cx.weak_entity();
+        let mut domains = crate::vm::assembly::bootstrap(Some(cx), Some(weak_for_ports))?;
         // change add-global-settings (spec: Saved value survives restart):
         // **启动回灌** —— 宿主读盘, 结果作参数写入共享句柄 (D25 只回灌不
         // 发起; ThemePrefVM note_loaded 同款)。装配期最早可得句柄处, 先于
@@ -329,54 +326,22 @@ impl TerminalApp {
             .expect("settings handle poisoned")
             .note_loaded(loaded);
 
-        // 装配 DockArea 三槽 (shell::build; panel_handle 包装见其文档)
+        // 装配 DockArea 三槽（阶段 C：boot 3 族经已注册 PanelFactory 预建）。
         let weak_app = cx.weak_entity();
-        // task 5.1 (spec R2): 视图构造期获注域句柄 —— 生产 = 实体句柄,
-        // 测试构建 = None (该构建下面板经 shell 组合读纯值字段)。
-        #[cfg(not(test))]
-        let handles = crate::vm::handles::DomainHandles {
-            sessions: Some(domains.sessions.clone()),
-            asset: Some(domains.asset.clone()),
-            detail: Some(domains.detail.clone()),
-            missive: Some(domains.missive.clone()),
-            lua: Some(domains.lua.clone()),
-            cpp: Some(domains.cpp.clone()),
-            workspace: Some(domains.workspace.clone()),
-            theme_pref: Some(domains.theme_pref.clone()),
-            // add-global-settings: 必须显式传域里的句柄 (Default 会脱钩)
-            settings: domains.settings.clone(),
-        };
-        #[cfg(test)]
-        let handles = crate::vm::handles::DomainHandles {
-            // detail-content 两态同型: 测试装配同样注入（面板读快照要真域;
-            // 其余字段仍 None —— 各面板经 *_of 助手读纯值, 口径不变）。
-            detail: Some(domains.detail.clone()),
-            // add-global-settings: 同上, 显式注入 (Default 会脱钩)
-            settings: domains.settings.clone(),
-            ..Default::default()
-        };
-        // 面板 (asset-package-merge design D7: 构造注入, 无兄弟跳)
+        let handles = domains.handles.clone();
         let shell::ShellParts {
             dock_area,
             workspace_overview,
             console_surface,
             asset_overview,
             missives_panel,
-        } = shell::build(weak_app, window, cx, &handles);
+            boot,
+        } = shell::build(weak_app.clone(), window, cx, &handles, &domains.sealed);
         // 初始 console 面板 = 容器（embed group4：旧终端已删，容器即中槽）
         let console_panel = PanelId::from(console_surface.entity_id());
         // ---- task 3.4/3.5 (D8/D19/D20): 签账本 + 每槽对齐面 ----
-        // 账本实体是唯一成员真源; 三个 surface 共订阅它 (无关槽差集
-        // 为空 = 零界面动作)。boot 三签 (console/asset/missives) 已先于
-        // 本面入树 —— seed 登记 site 双表 + 补写成员, 对齐不见差。
-        let tab_registry = std::sync::Arc::new(crate::view::center::registry::TabRegistry::builtin());
         let tabs = cx.new(|_| crate::vm::tabs::TabsVM::default());
-        let boot = crate::view::center::surface::BootViews {
-            console: console_surface.clone(),
-            asset: asset_overview.clone(),
-            missives: missives_panel.clone(),
-        };
-        let weak_app = cx.weak_entity();
+        let sealed = domains.sealed.clone();
         let mut mk_surface = |slot: crate::vm::tabs::Slot, cx: &mut gpui::gpui_kit::Context<Self>| {
             cx.new(|cx| {
                 crate::view::center::surface::TabSurface::new(
@@ -384,8 +349,7 @@ impl TerminalApp {
                     dock_area.clone(),
                     tabs.clone(),
                     weak_app.clone(),
-                    tab_registry.clone(),
-                    boot.clone(),
+                    sealed.clone(),
                     handles.clone(),
                     window,
                     cx,
@@ -400,24 +364,10 @@ impl TerminalApp {
             let console_key = crate::vm::tabs::TabKey::new(TabKind::Console, "main");
             let asset_key = crate::vm::tabs::TabKey::new(TabKind::AssetTree, "asset");
             let missives_key = crate::vm::tabs::TabKey::new(TabKind::Missives, "inbox");
-            surface_center.update(cx, |s, cx| {
-                s.seed(
-                    console_key,
-                    crate::view::center::surface::BuiltPanel::of(console_surface.clone()),
-                    cx,
-                );
-            });
+            surface_center.update(cx, |s, cx| s.seed(console_key, boot.console, cx));
             surface_right.update(cx, |s, cx| {
-                s.seed(
-                    asset_key,
-                    crate::view::center::surface::BuiltPanel::of(asset_overview.clone()),
-                    cx,
-                );
-                s.seed(
-                    missives_key,
-                    crate::view::center::surface::BuiltPanel::of(missives_panel.clone()),
-                    cx,
-                );
+                s.seed(asset_key, boot.asset, cx);
+                s.seed(missives_key, boot.missives, cx);
             });
         }
         // 主题偏好 (add-theme-preference design D3/D4 门控 +
@@ -449,7 +399,7 @@ impl TerminalApp {
         // (log_viewer `_poll` 同款模板)。**无回调跨线程**——服务/VM 侧
         // 永不触碰面板实体, 唤醒只表达"有新版"。
         let asset_wake = {
-            let asset = domains.asset.clone();
+            let asset = domains.handles.asset.clone();
             let panel = asset_overview.clone();
             cx.spawn(async move |this, cx: &mut AsyncApp| {
                 // 已绘版本 (wake 第一道门; 面板内 generation 比对是第二道门)
@@ -462,7 +412,7 @@ impl TerminalApp {
                     // `migrate-notice-to-notice-subsystem` 3.3 改道)
                     for effect in asset.take_effects() {
                         match effect {
-                            asset_subsystem::vm::VmEffect::Notice(text) => {
+                            app_core::contract::asset::Effect::Notice(text) => {
                                 // 转发口 (kameo tell 线程安全) + 根重绘。
                                 let _ = this.update(cx, |app, cx| {
                                     app.domains.notify_notice(
@@ -474,7 +424,7 @@ impl TerminalApp {
                                 });
                             }
                             // 注册自愈重试中 (D4.1): 非终局 → Warning
-                            asset_subsystem::vm::VmEffect::Retrying(text) => {
+                            app_core::contract::asset::Effect::Retrying(text) => {
                                 let _ = this.update(cx, |app, cx| {
                                     app.domains.notify_notice(
                                         None,
@@ -488,33 +438,51 @@ impl TerminalApp {
                     }
                     let v = asset.version();
                     if v > painted {
-                        // wake→paint 之间再落版不丢: 面板同步读的是**当下
-                        // 最新**快照, 之后取回实际版本记为已绘 (第二读)。
-                        panel.update(cx, |p, cx| p.on_data_changed(cx));
+                        let _ = this.update(cx, |app, cx| {
+                            app.notify_kind(crate::vm::tabs::TabKind::AssetTree, cx);
+                        });
+                        let _ = panel.update(cx, |p, cx| p.on_data_changed(cx));
                         painted = asset.version();
                     }
                 }
             })
         };
         // ---- change detail-content-file-subsystem D11: 开签口排水泵 ----
-        // VM actor 线程无 window —— 只入队 (QueueOpener); 本泵每拍出队走
+        // VM actor 线程无 window —— 只入域 Effect 队列; 本泵每拍取件走
         // `open_tab`（开签唯一实现: 新签 align 建面 / 既有签 select+回焦,
         // 账本语义不旁路）。定时器走 gpui 前台执行器 (asset wake 同款)。
         let detail_wake = {
-            let opener = domains.detail_opener.clone();
+            let detail = domains.handles.detail.clone();
             cx.spawn(async move |this, cx: &mut AsyncApp| {
                 loop {
                     cx.background_executor()
                         .timer(Duration::from_millis(DETAIL_WAKE_INTERVAL_MS))
                         .await;
-                    let pending = opener.take_pending();
-                    let pending_missive = opener.take_pending_missives();
-                    if pending.is_empty() && pending_missive.is_empty() {
+                    let effects = detail.take_effects();
+                    if effects.is_empty() {
                         continue;
                     }
-                    let _ = this.update(cx, |app, cx| {
-                        app.enqueue_detail_opens(pending, cx);
-                        app.enqueue_missive_opens(pending_missive, cx);
+                    let _ = this.update(cx, |_app, cx| {
+                        for effect in effects {
+                            match effect {
+                                app_core::contract::detail::Effect::OpenTab(key) => {
+                                    let app_entity = cx.entity();
+                                    let entity_id = cx.entity().entity_id();
+                                    cx.defer(move |app| {
+                                        app.with_window(entity_id, move |window, cx| {
+                                            let _ = app_entity.update(cx, |app, cx| {
+                                                app.open_tab(
+                                                    key.kind,
+                                                    key.key.clone(),
+                                                    window,
+                                                    cx,
+                                                );
+                                            });
+                                        });
+                                    });
+                                }
+                            }
+                        }
                     });
                 }
             })
@@ -553,9 +521,9 @@ impl TerminalApp {
         // 翻转才 notify 书信面板 —— 取代 `notify_panels` 的 missive 广播臂。
         // 本域无效果消息队列 (失败落 debug 回执/计数, 旧域同形)。
         let missive_wake = {
-            let missive = domains.missive.clone();
+            let missive = domains.handles.missive.clone();
             let panel = missives_panel.clone();
-            cx.spawn(async move |_this, cx: &mut AsyncApp| {
+            cx.spawn(async move |this, cx: &mut AsyncApp| {
                 let mut painted = 0u64;
                 loop {
                     cx.background_executor()
@@ -563,9 +531,10 @@ impl TerminalApp {
                         .await;
                     let v = missive.version();
                     if v > painted {
-                        // wake→paint 之间再落版不丢: 面板同步读当下最新
-                        // 快照, 之后取回实际版本记为已绘 (第二读)。
-                        panel.update(cx, |p, cx| p.on_data_changed(cx));
+                        let _ = this.update(cx, |app, cx| {
+                            app.notify_kind(crate::vm::tabs::TabKind::Missives, cx);
+                        });
+                        let _ = panel.update(cx, |p, cx| p.on_data_changed(cx));
                         painted = missive.version();
                     }
                 }
@@ -576,7 +545,7 @@ impl TerminalApp {
         // debug 视图的重绘由其自身 1s tick + 输入 observe 驱动 (既有设计),
         // 本任务只负责效果消息 —— 无回调跨线程。
         let lua_wake = {
-            let lua = domains.lua.clone();
+            let lua = domains.handles.lua.clone();
             cx.spawn(async move |this, cx: &mut AsyncApp| {
                 loop {
                     cx.background_executor()
@@ -584,7 +553,7 @@ impl TerminalApp {
                         .await;
                     for effect in lua.take_effects() {
                         match effect {
-                            lua_language_subsystem::vm::LuaEffect::Notice(text) => {
+                            app_core::contract::lua::Effect::Notice(text) => {
                                 let _ = this.update(cx, |app, cx| {
                                     app.domains.notify_notice(
                                         None,
@@ -603,7 +572,7 @@ impl TerminalApp {
         // cpp 域效果取件: 注入/配置失败点名落 notice 红条。视图
         // 重绘由其自身 1s tick 驱动 (既有设计)。
         let cpp_wake = {
-            let cpp = domains.cpp.clone();
+            let cpp = domains.handles.cpp.clone();
             cx.spawn(async move |this, cx: &mut AsyncApp| {
                 loop {
                     cx.background_executor()
@@ -611,7 +580,7 @@ impl TerminalApp {
                         .await;
                     for effect in cpp.take_effects() {
                         match effect {
-                            cpp_language_subsystem::vm::CppEffect::Notice(text) => {
+                            app_core::contract::cpp::Effect::Notice(text) => {
                                 let _ = this.update(cx, |app, cx| {
                                     app.domains.notify_notice(
                                         None,
@@ -712,7 +681,6 @@ impl TerminalApp {
             // 循环体 update 返回后 lease 外 surface_fatal (D8)。
             open_fatal: None,
             _appearance_subscription: appearance_subscription,
-            tab_registry,
             tabs,
             surface_center,
             surface_right,
@@ -748,10 +716,12 @@ impl TerminalApp {
             id: "cpp.clangd",
             title: "C++ (clangd)",
             factory: |_, cx, app, handles| {
+                let _ = app;
                 cx.new(|cx| {
                     cpp_language_subsystem::ClangdConfigView::new(
                         cx,
-                        crate::view::shell::AppClangdHost::new(app, handles.clone()),
+                        handles.cpp.clone(),
+                        handles.workspace.clone(),
                     )
                 })
                 .into()
@@ -780,11 +750,9 @@ impl TerminalApp {
             id: "agent.templates",
             title: "Agent Templates",
             factory: |_, cx, app, handles| {
+                let _ = app;
                 cx.new(|cx| {
-                    agent_subsystem::AgentTemplatesView::new(
-                        cx,
-                        crate::view::shell::AppAgentTemplatesHost::new(app, handles.clone()),
-                    )
+                    agent_subsystem::AgentTemplatesView::new(cx, handles.sessions.clone())
                 })
                 .into()
             },
@@ -799,37 +767,39 @@ impl TerminalApp {
         Ok(app)
     }
 
+
     /// 点 project 行: 只切该行折叠状态 (spec: Project row collapse
     /// toggle — 不切 active/tab, 不抢焦点; 载荷 = root PathBuf 稳定身份)。
     pub fn toggle_project_collapse(&mut self, root: &Path, cx: &mut Context<Self>) {
-        // 读快照算翻转目标 (actor 单写者: shell 不直改状态, 只发命令)
+        let _ = cx;
         let Some(on) = self
-            .domains
-            .workspace_of(Some(cx))
+            .handles
+            .workspace
+            .snapshot()
             .workspace
             .as_ref()
             .map(|ws| !ws.collapsed_projects.contains(root))
         else {
-            return; // 未打开工作区 = 无行可折 (旧语义: workspace None no-op)
+            return;
         };
-        self.domains
-            .workspace
-            .collapse_project(root.to_path_buf(), on);
+        self.handles.workspace.collapse_project(root.to_path_buf(), on);
     }
 
     /// 用户点了 Solution 行: 只切该行折叠 (change solution-overview D2 —
     /// 分组头左键 = 纯折叠, 无打开语义; 易失不持久化)。
     pub fn toggle_solution_collapse(&mut self, solution_id: &str, cx: &mut Context<Self>) {
+        let _ = cx;
         let Some(on) = self
-            .domains
-            .workspace_of(Some(cx))
+            .handles
+            .workspace
+            .snapshot()
             .workspace
             .as_ref()
             .map(|ws| !ws.collapsed_solutions.contains(solution_id))
         else {
             return;
         };
-        self.domains
+        self.handles
             .workspace
             .collapse_solution(solution_id.to_string(), on);
     }
@@ -841,10 +811,10 @@ impl TerminalApp {
         location: agent_subsystem::contract::SessionLocation,
         cx: &mut Context<Self>,
     ) {
-        if self.domains.workspace_of(Some(cx)).workspace.is_none() {
+        if self.handles.workspace.snapshot().workspace.is_none() {
             return; // 无工作区 (入口本不该渲染)
         }
-        if self.domains.sessions.begin_create(location) {
+        if self.handles.sessions.begin_create(location) {
             self.kick_input_drain(cx);
         } else {
             self.domains
@@ -854,12 +824,12 @@ impl TerminalApp {
 
     /// 保存 agent 模板（面板经服务 ask；失败由 sessions 域 notice 点名）。
     pub fn submit_agent_template_save(&mut self, draft: TemplateDraft) -> bool {
-        self.domains.sessions.save_template(draft)
+        self.handles.sessions.save_template(draft)
     }
 
     /// 删除 agent 模板（面板经服务 ask；失败 notice 点名）。
     pub fn submit_agent_template_delete(&mut self, id: TemplateId) -> bool {
-        self.domains.sessions.delete_template(id)
+        self.handles.sessions.delete_template(id)
     }
 
     /// 关闭前是否需征求中断同意（change `graceful-session-close` design D5
@@ -886,7 +856,7 @@ impl TerminalApp {
     /// confirmation before closing a busy session）。投递即败与旧路径同位
     /// 红条点名（spec: Session control failure feedback）。
     pub fn close_agent(&mut self, id: SessionId, cx: &mut Context<Self>) {
-        if self.domains.sessions.ask_idle(id) {
+        if self.handles.sessions.ask_idle(id) {
             // design D6 配对：受理才落槽——投递即败不污染单槽（与回执
             // 单槽同序同覆盖）。
             self.pending_idle_op = Some((id, IdleOp::Close));
@@ -902,7 +872,7 @@ impl TerminalApp {
     /// `ask_idle` 三态判决（design D6：idle/Exited 直退零打扰、忙弹确认），
     /// 执行体换 [`IdleOp::Quit`]（退进程、留行转红）。
     pub fn quit_intent(&mut self, id: SessionId, cx: &mut Context<Self>) {
-        if self.domains.sessions.ask_idle(id) {
+        if self.handles.sessions.ask_idle(id) {
             self.pending_idle_op = Some((id, IdleOp::Quit));
         } else {
             self.domains
@@ -948,7 +918,7 @@ impl TerminalApp {
     /// 关闭执行体（`close_agent` 拆分后的原主体：经服务 ask 关闭；
     /// 失败 notice 点名 —— spec delta 场景 1）。
     fn finish_close(&mut self, id: SessionId, cx: &mut Context<Self>) {
-        if self.domains.sessions.close(id) {
+        if self.handles.sessions.close(id) {
             self.kick_input_drain(cx);
         } else {
             self.domains
@@ -960,7 +930,7 @@ impl TerminalApp {
     /// **留行**——退出经 liveness 链下一拍转 `exited`（红点 + 断开通知，
     /// 与 `/exit` 自退同下游）。投递即败红条点名（与关闭路径同款）。
     fn finish_quit(&mut self, id: SessionId, cx: &mut Context<Self>) {
-        if self.domains.sessions.quit(id) {
+        if self.handles.sessions.quit(id) {
             self.kick_input_drain(cx);
         } else {
             self.domains
@@ -1062,7 +1032,7 @@ impl TerminalApp {
         };
         crate::host::settings_file::save_at(&new, &self.settings_path)?;
         *self
-            .domains
+            .handles
             .settings
             .write()
             .expect("settings handle poisoned") = new;
@@ -1094,7 +1064,10 @@ impl TerminalApp {
     /// active 会话身份 — 一律读 sessions 投影 (change solution-overview:
     /// 真值在服务, GUI 不再存本地字段; 服务未起 → None, 与旧字段初值同义)。
     pub(crate) fn active_session(&self, _cx: &gpui::gpui_kit::App) -> Option<SessionId> {
-        self.domains.sessions_view().and_then(|v| v.active)
+        self.handles
+            .sessions
+            .sessions_view()
+            .and_then(|v| v.active)
     }
 
     /// 发起一次工作区打开 (Launcher 交棒 / picker 确认后): epoch++ 后台探测
@@ -1109,7 +1082,7 @@ impl TerminalApp {
         // VM actor 内, `LoadState`/后台 probe task/`advance_open` 轮询退役）。
         // 旧返回值 = epoch（调用方均不消费）; 保留签名, 恒 0。
         self.open_fatal = None; // 上一次的延后对话框作废
-        if !self.domains.workspace.open(path.clone()) {
+        if !self.handles.workspace.open(path.clone()) {
             // 投递即败 (信箱满/actor 停): 点名 (fail-fast 口) —— 转发口落日志
             let msg = "打开工作区失败: workspace vm 不可达".to_string();
             self.domains.notify_dialog(msg);
@@ -1150,15 +1123,15 @@ impl TerminalApp {
     /// D4.1）; `OpenLanded` → shell 半边; `Fatal` →
     /// 记 `open_fatal`（lease 外消费点弹框）; `FormSuccess` → 表单自关。
     fn on_workspace_effects(&mut self, cx: &mut Context<Self>) {
-        for effect in self.domains.workspace.take_effects() {
+        for effect in self.handles.workspace.take_effects() {
             match effect {
-                workspace_subsystem::vm::VmEffect::Notice(action, text) => {
+                app_core::contract::workspace::Effect::Notice(action, text) => {
                     // 转发 notice 提示条 —— 路由判归属 + `[notice]` 日志镜像
                     // 都收口在转发口 (change migrate-notice… D2)。
                     self.domains
                         .notify_notice(action.as_deref(), notice_subsystem::NoticeLevel::Error, text);
                 }
-                workspace_subsystem::vm::VmEffect::Completed(action, text) => {
+                app_core::contract::workspace::Effect::Completed(action, text) => {
                     // 成功完成 → Info (D4.1: 级别由变体携带, 不按文案前缀判)
                     self.domains.notify_notice(
                         action.as_deref(),
@@ -1166,10 +1139,10 @@ impl TerminalApp {
                         text,
                     );
                 }
-                workspace_subsystem::vm::VmEffect::OpenLanded(path) => {
+                app_core::contract::workspace::Effect::OpenLanded(path) => {
                     self.on_open_landed(path, cx);
                 }
-                workspace_subsystem::vm::VmEffect::Fatal(msg) => {
+                app_core::contract::workspace::Effect::Fatal(msg) => {
                     // 测试构建 surface_fatal = no-op, 观测面走 open_failure
                     // (VM 快照) 与本延后位。
                     self.open_fatal = Some(msg);
@@ -1205,7 +1178,7 @@ impl TerminalApp {
         if action_id == workspace_subsystem::ACTION_DELETE_WORKTREE {
             let wt_canon = crate::host::canonicalize_or_self(std::path::Path::new(node));
             let reason = {
-                let snap = self.domains.workspace_of(Some(cx));
+                let snap = self.handles.workspace.snapshot();
                 let tree = snap
                     .tree_view_override
                     .as_ref()
@@ -1234,7 +1207,7 @@ impl TerminalApp {
         let args = workspace_subsystem::action_args(action_id, node, checked);
         // change workspace-kameo-migration (D3): 动作经 VM 命令 (VM 内 ask
         // 服务, 嵌入式回执)。
-        let ok = self.domains.workspace.op(
+        let ok = self.handles.workspace.op(
             workspace_subsystem::ActionInvoke {
                 node: Some(node.to_string()),
                 action_id: action_id.to_string(),
@@ -1271,11 +1244,16 @@ impl TerminalApp {
         git_enabled: bool,
         cx: &mut Context<Self>,
     ) {
-        // 落盘目标由服务持有的绑定给出 (design D5) — 这里只需确认有工作区。
-        if self.domains.workspace_of(Some(cx)).workspace.is_none() {
+        let _ = cx;
+        let snap = self.handles.workspace.snapshot();
+        if snap.workspace.is_none() {
             return;
         }
-        let dup = self.domains.tree_view(Some(cx), ).is_some_and(|t| {
+        let tree = snap
+            .tree_view_override
+            .as_ref()
+            .or(snap.tree_view.as_ref());
+        let dup = tree.is_some_and(|t| {
             workspace_subsystem::create_is_noop(&t.solutions, &name)
                 || paths.iter().any(|p| {
                     workspace_subsystem::path_taken(&t.solutions, p)
@@ -1286,7 +1264,7 @@ impl TerminalApp {
             return; // spec: Re-adding an existing solution changes nothing
         }
         // 写入口单点 (design D6): create 也经 VM 命令 (D3 台账蒸发)。
-        let ok = self.domains.workspace.op(
+        let ok = self.handles.workspace.op(
             workspace_subsystem::ActionInvoke {
                 node: None,
                 action_id: SOL_ACTION_CREATE.to_string(),
@@ -1300,11 +1278,11 @@ impl TerminalApp {
             "添加 solution".to_string(),
         );
         if ok {
-            self.domains.workspace.form_start();
+            self.handles.workspace.form_start();
         } else {
             // 在途位本未置, 行内错误显式落 (转发口的路由只对在途表单生效)
             let msg = "添加 solution 失败: workspace vm 不可达".to_string();
-            self.domains.workspace.form_fail(msg.clone());
+            self.handles.workspace.form_fail(msg.clone());
             self.domains.notify_dialog(msg);
         }
     }
@@ -1330,12 +1308,13 @@ impl TerminalApp {
         paths: Vec<PathBuf>,
         cx: &mut Context<Self>,
     ) {
-        // 落盘目标由服务持有的绑定给出 (design D5) — 这里只需确认有工作区。
-        if self.domains.workspace_of(Some(cx)).workspace.is_none() {
+        let _ = cx;
+        let snap_all = self.handles.workspace.snapshot();
+        if snap_all.workspace.is_none() {
             return;
         }
         let reason = {
-            let snap = self.domains.workspace_of(Some(cx));
+            let snap = snap_all.clone();
             let tree = snap
                 .tree_view_override
                 .as_ref()
@@ -1374,7 +1353,7 @@ impl TerminalApp {
             self.notify_panels(cx);
             return; // 不发 invoke: 拒绝的提交什么也不改
         }
-        let ok = self.domains.workspace.op(
+        let ok = self.handles.workspace.op(
             workspace_subsystem::ActionInvoke {
                 node: Some(node),
                 action_id: SOL_ACTION_CONFIGURE.to_string(),
@@ -1452,16 +1431,15 @@ impl TerminalApp {
     /// 零动作 (O(1) 比对) — 层级里的描述符变化不进这个比对。
     fn sync_asset_registration(&mut self, cx: &mut Context<Self>) {
         // 投影现算后即脱离借用 — 后面要改 self.last_handoff
-        let Some(handoff) = self.domains.tree_view(Some(cx), ).map(|s| s.handoff()) else {
+        let snap = self.handles.workspace.snapshot();
+        let tree = snap
+            .tree_view_override
+            .as_ref()
+            .or(snap.tree_view.as_ref());
+        let Some(handoff) = tree.map(|s| s.handoff()) else {
             return;
         };
-        let Some(path) = self
-            .domains
-            .workspace_of(Some(cx))
-            .workspace
-            .as_ref()
-            .map(|w| w.path.clone())
-        else {
+        let Some(path) = snap.workspace.as_ref().map(|w| w.path.clone()) else {
             return;
         };
         if matches!(&self.last_handoff, Some((p, h)) if *p == path && *h == handoff) {
@@ -1480,7 +1458,7 @@ impl TerminalApp {
         };
         // 提交失败（服务尚未 Available）⇒ **不记 last_handoff**，本函数
         // 每个 pump 周期都会被调 ⇒ 下次自动重试（自愈，无需额外机制）。
-        if self.domains.submit_asset_register(reg).is_err() {
+        if !self.handles.asset.register(reg) {
             return; // 服务未 Available ⇒ 不记 last_handoff, 下次 pump 重试
         }
         self.last_handoff = Some((path.clone(), handoff));
@@ -1492,9 +1470,7 @@ impl TerminalApp {
     /// (规则重读 + supersede 在途; 保展开是面板侧的事 — spec: Refresh
     /// triggers and behavior)。落地通知由 manager 经 notify_panels 转发。
     pub fn refresh_assets(&mut self, cx: &mut Context<Self>) {
-        // ⟳ = 显式刷新 ask：服务 supersede 在途并**重读 filter 源**
-        // （design D3：过滤集是每次枚举现场供给的函数，非快照）。
-        let _ = self.domains.submit_asset_refresh();
+        self.handles.asset.refresh();
         cx.notify();
         self.notify_panels(cx);
     }
@@ -1528,24 +1504,24 @@ impl TerminalApp {
     #[cfg(debug_assertions)]
     pub fn submit_missive_op(
         &mut self,
-        cx: &mut Context<Self>,
+        _cx: &mut Context<Self>,
         op: missive_subsystem::ops::ParsedRequest,
     ) -> bool {
-        self.domains.submit_missive_op(Some(cx), op)
+        self.handles.missive.debug_op(op)
     }
 
     /// Lua root 注入命令出口（clean-batch：失败点名经 VM 效果消息）。
     /// 消费方 (`App*Host`) 是 debug-only section —— release 无调用点。
     #[cfg(debug_assertions)]
-    pub fn submit_lua_set_roots(&mut self, cx: &mut Context<Self>, roots: Vec<PathBuf>) -> bool {
-        self.domains.submit_lua_set_roots(Some(cx), roots)
+    pub fn submit_lua_set_roots(&mut self, _cx: &mut Context<Self>, roots: Vec<PathBuf>) -> bool {
+        self.handles.lua.set_roots(roots)
     }
 
     /// Lua 符号搜索命令出口（失败静默）。
     /// 消费方 (`App*Host`) 是 debug-only section —— release 无调用点。
     #[cfg(debug_assertions)]
-    pub fn submit_lua_search(&mut self, cx: &mut Context<Self>, query: String) -> bool {
-        self.domains.submit_lua_search(Some(cx), query)
+    pub fn submit_lua_search(&mut self, _cx: &mut Context<Self>, query: String) -> bool {
+        self.handles.lua.search(query)
     }
 
     /// C++ root 注入命令出口 (ws 随命令携带；失败点名经 VM 效果)。
@@ -1553,95 +1529,80 @@ impl TerminalApp {
     #[cfg(debug_assertions)]
     pub fn submit_cpp_set_roots(
         &mut self,
-        cx: &mut Context<Self>,
+        _cx: &mut Context<Self>,
         roots: Vec<PathBuf>,
         workspace_dir: Option<PathBuf>,
     ) -> bool {
-        self.domains
-            .submit_cpp_set_roots(Some(cx), roots, workspace_dir)
+        self.handles.cpp.set_roots(roots, workspace_dir)
     }
 
     /// C++ 符号搜索命令出口（失败静默）。
     /// 消费方 (`App*Host`) 是 debug-only section —— release 无调用点。
     #[cfg(debug_assertions)]
-    pub fn submit_cpp_search(&mut self, cx: &mut Context<Self>, query: String) -> bool {
-        self.domains.submit_cpp_search(Some(cx), query)
+    pub fn submit_cpp_search(&mut self, _cx: &mut Context<Self>, query: String) -> bool {
+        self.handles.cpp.search(query)
     }
 
     /// clangd 面板开面板绑定 watch (ws=None = 不绑不推)。
     pub fn submit_cpp_watch(&mut self, workspace_dir: Option<PathBuf>) -> bool {
-        self.domains.submit_cpp_watch(workspace_dir)
+        self.handles.cpp.watch(workspace_dir)
     }
 
     /// clangd 安装目录配置命令出口（失败点名经 VM 效果）。
     pub fn submit_cpp_set_clangd_path(
         &mut self,
-        cx: &mut Context<Self>,
+        _cx: &mut Context<Self>,
         workspace_dir: PathBuf,
         clangd_dir: PathBuf,
     ) -> bool {
-        self.domains
-            .submit_cpp_set_clangd_path(Some(cx), workspace_dir, clangd_dir)
+        self.handles.cpp.set_clangd_path(workspace_dir, clangd_dir)
     }
 
     fn sync_missive_workspace(&mut self, cx: &mut gpui::gpui_kit::App) {
-        let Some(path) = self
-            .domains
-            .workspace_of(Some(cx))
-            .workspace
-            .as_ref()
-            .map(|w| w.path.clone())
-        else {
+        let _ = cx;
+        let snap = self.handles.workspace.snapshot();
+        let Some(path) = snap.workspace.as_ref().map(|w| w.path.clone()) else {
             return;
         };
-        let _ = self.domains.submit_missive_set_workspace(Some(cx), path);
+        let _ = self.handles.missive.bind_workspace(path);
     }
 
     /// 模板存储随工作区绑定（change `add-agent-templates` D2/task 2.3；
     /// 镜像 `sync_missive_workspace` —— 域内同路径去重）。
     fn sync_agent_workspace(&mut self, cx: &mut gpui::gpui_kit::App) {
-        let Some(path) = self
-            .domains
-            .workspace_of(Some(cx))
-            .workspace
-            .as_ref()
-            .map(|w| w.path.clone())
-        else {
+        let _ = cx;
+        let snap = self.handles.workspace.snapshot();
+        let Some(path) = snap.workspace.as_ref().map(|w| w.path.clone()) else {
             return;
         };
-        let _ = self.domains.sessions.bind_workspace(path);
+        let _ = self.handles.sessions.bind_workspace(path);
     }
 
     /// View > Assets：重开右 dock（若关）并选资产签。
     pub fn show_assets_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let panel = PanelId::from(self.asset_overview.entity_id());
-        self.show_right_slot_panel(panel, window, cx);
+        self.show_right_slot_panel(crate::vm::tabs::TabKind::AssetTree, "asset", window, cx);
     }
 
     /// View > Missives：重开右 dock（若关）并选书信签。
     pub fn show_missives_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let panel = PanelId::from(self.missives_panel.entity_id());
-        self.show_right_slot_panel(panel, window, cx);
+        self.show_right_slot_panel(crate::vm::tabs::TabKind::Missives, "inbox", window, cx);
     }
 
     /// 右槽面板选择单点（spec: open-or-focus，不重复建签）。
     fn show_right_slot_panel(
         &mut self,
-        panel: PanelId,
+        kind: crate::vm::tabs::TabKind,
+        key: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let open = self.dock_area.read(cx).is_dock_open(DockPlacement::Right);
         if !open {
-            // toggle_dock 只切 open（面板状态保留）。
             self.dock_area.update(cx, |area, cx| {
                 area.toggle_dock(DockPlacement::Right, window, cx);
             });
         }
-        // 选签（不新增面板 ⇒ 不产生重复签/第二 tab group）。
-        self.dock_area
-            .update(cx, |area, cx| area.select_panel(panel, window, cx));
-        // 右键入口不抢键盘：焦点交回 active center tab（dock 交互纪律）。
+        self.open_tab(kind, key.to_string(), window, cx);
         self.focus_active_center_panel(window, cx);
         cx.notify();
         self.notify_panels(cx);
@@ -1663,11 +1624,10 @@ impl TerminalApp {
         cx: &mut Context<Self>,
     ) -> bool {
         use crate::vm::tabs::TabKey;
-        let meta = match self.tab_registry.meta(kind) {
-            Some(m) => m,
-            None => return false, // 未注册族 (release 无 DebugSection) = 不可见
+        let Some(decl) = self.domains.sealed.panels().decl(kind) else {
+            return false;
         };
-        let slot = meta.slot;
+        let slot = decl.slot;
         let spec = TabKey::new(kind, key.into());
         let surface = self.surface_for(slot);
         let fresh = self.tabs.update(cx, |vm, _| vm.open(slot, spec.clone()));
@@ -1701,8 +1661,8 @@ impl TerminalApp {
     ) -> bool {
         use crate::vm::tabs::TabKey;
         let spec = TabKey::new(kind, key.to_string());
-        let slot = match self.tab_registry.meta(kind) {
-            Some(m) => m.slot,
+        let slot = match self.domains.sealed.panels().decl(kind) {
+            Some(d) => d.slot,
             None => return false,
         };
         if !self.tabs.update(cx, |vm, _| vm.close(&spec)) {
@@ -1782,8 +1742,8 @@ impl TerminalApp {
         kind: crate::vm::tabs::TabKind,
         cx: &App,
     ) -> usize {
-        let slot = match self.tab_registry.meta(kind) {
-            Some(m) => m.slot,
+        let slot = match self.domains.sealed.panels().decl(kind) {
+            Some(d) => d.slot,
             None => return 0,
         };
         self.tabs
@@ -1805,7 +1765,7 @@ impl TerminalApp {
     ) -> Option<PanelId> {
         use crate::vm::tabs::TabKey;
         let spec = TabKey::new(kind, key);
-        self.surface_for(self.tab_registry.meta(kind)?.slot)
+        self.surface_for(self.domains.sealed.panels().decl(kind)?.slot)
             .read(cx)
             .panel_id(&spec)
     }
@@ -1814,16 +1774,13 @@ impl TerminalApp {
     /// 认领走注册表, 开签走账本)。无认领者 → no-op (spec: Unclaimed
     /// object opens nothing)。
     pub fn open_object(&mut self, obj: OpenObject, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(meta) = self.tab_registry.claim(&obj) else {
-            return; // 无认领者: 不可见 (认领已委托 detail-content, 决议 #4)
+        let Some(kind) = self.domains.sealed.panels().claim(&obj) else {
+            return; // 无认领者: 不可见
         };
-        if meta.kind == crate::vm::tabs::TabKind::File {
-            // 决议 #1: 只发起轻量 open（仅 path —— 数据直落 DetailContentVM,
-            // 不经本域转手）；先开签/分派/读路全链在域侧（决议 #2/#4/#8）。
+        if kind == crate::vm::tabs::TabKind::File {
             self.domains.detail.open(obj.path);
             return;
         }
-        let kind = meta.kind;
         let key = obj.path.to_string_lossy().into_owned();
         self.open_tab(kind, key, window, cx);
     }
@@ -1831,59 +1788,20 @@ impl TerminalApp {
     /// 打开书信链签（add-missive-chain-detail D4：面板点击缝的 app 漏斗 ——
     /// 只转达轻量锚 id；链读/开签/一链一签去重全在 detail 域内）。
     pub fn open_missive_detail(&self, id: i64) {
-        self.domains.detail.open_missive(id);
+        self.handles.detail.open_missive(id);
     }
 
     /// 触发一次转发（change `iterate-handoff-forward-dialog` D4/D5：面板
     /// `转发` 入口只向书信域发起转发请求 —— 查有效会话、弹 dialog、二次
     /// 校验与投递记录全在 MissiveVM；行状态随快照回来）。
     pub fn begin_forward(&self, id: i64) {
-        self.domains.missive.begin_forward(id);
+        self.handles.missive.begin_forward(id);
     }
 
     /// 直接完成一封 `new` 书信（change add-common-missive 2.3：面板 `完成`
     /// 入口只向书信域提交一次 complete 操作；状态随快照回来）。
     pub fn complete_missive(&self, id: i64) {
-        self.domains.missive.complete(id);
-    }
-
-    /// 开签口排水（detail_wake 泵调用）：队列项 → `open_tab`（唯一开签
-    /// 实现不旁路；defer + with_window 取窗 —— close_tab 同款租约纪律）。
-    fn enqueue_detail_opens(
-        &mut self,
-        pending: Vec<(std::path::PathBuf, detail_content_subsystem::FileViewKind)>,
-        cx: &mut Context<Self>,
-    ) {
-        for (path, _view) in pending {
-            let key = path.to_string_lossy().into_owned();
-            let app_entity = cx.entity();
-            let entity_id = cx.entity().entity_id();
-            cx.defer(move |app| {
-                app.with_window(entity_id, move |window, cx| {
-                    app_entity.update(cx, |app, cx| {
-                        app.open_tab(crate::vm::tabs::TabKind::File, key, window, cx);
-                    });
-                });
-            });
-        }
-    }
-
-    /// 链签开签口排水（同泵同拍；add-missive-chain-detail D6）：锚 id →
-    /// `open_tab(MissiveChain)`（唯一开签实现不旁路；defer + with_window
-    /// 取窗 —— 与文件臂同款租约纪律）。
-    fn enqueue_missive_opens(&mut self, pending: Vec<i64>, cx: &mut Context<Self>) {
-        for anchor in pending {
-            let key = anchor.to_string();
-            let app_entity = cx.entity();
-            let entity_id = cx.entity().entity_id();
-            cx.defer(move |app| {
-                app.with_window(entity_id, move |window, cx| {
-                    app_entity.update(cx, |app, cx| {
-                        app.open_tab(crate::vm::tabs::TabKind::MissiveChain, key, window, cx);
-                    });
-                });
-            });
-        }
+        self.handles.missive.complete(id);
     }
 
     /// 把键盘/IME 焦点交回中心 active tab 的面板 (design D6-3):
@@ -1936,7 +1854,7 @@ impl TerminalApp {
                 // typed 命令 (D3): 成功回执切 console + active 镜像由投影
                 // 驱动; 失败 notice 点名 (spec delta 场景 2)。D10 一步
                 // 焦点的目标由 VM 在命令受理时点钉住 (pending_select)。
-                if self.domains.sessions.select(id) {
+                if self.handles.sessions.select(id) {
                     self.kick_input_drain(cx);
                 } else {
                     self.domains.notify_dialog("切换会话失败: route: target not available".to_string(),
@@ -1947,7 +1865,7 @@ impl TerminalApp {
             WorkspaceOverviewEvent::RenameAgent(id) => {
                 // 重命名请求 → sessions 域转 agent-subsystem `BeginRename`
                 // （弹框与回执全在服务侧，app 只发一次 tell）。
-                if !self.domains.sessions.rename_prompt(id) {
+                if !self.handles.sessions.rename_prompt(id) {
                     app_core::log::warn!("重命名发起失败: sessions 域信箱不可达");
                 }
             }
@@ -1967,6 +1885,15 @@ impl TerminalApp {
     /// updated", entity_map lease)。`App::defer` 的 effect 只在**最外层**
     /// update 的 finish 时 flush (pending_updates 守卫), 此时面板 lease
     /// 已 end_lease → 安全。
+    /// 按族重绘在场签（阶段 C wake 统一走本口）。
+    pub(crate) fn notify_kind(&mut self, kind: crate::vm::tabs::TabKind, cx: &mut Context<Self>) {
+        let Some(decl) = self.domains.sealed.panels().decl(kind) else {
+            return;
+        };
+        let surface = self.surface_for(decl.slot);
+        surface.update(cx, |s, cx| s.notify_kind(kind, cx));
+    }
+
     pub(crate) fn notify_panels(&self, cx: &mut Context<Self>) {
         let panel = self.workspace_overview.clone();
         let console = self.console_surface.clone();

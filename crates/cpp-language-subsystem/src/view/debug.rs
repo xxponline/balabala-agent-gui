@@ -1,6 +1,6 @@
 //! `cpp-index` debug section 视图 (task 4.2; design D1: view 住 crate,
 //! 主 crate 只接线) — 数据经**窄缝 `CppHost`** (lua `LuaHost` 同构),
-//! view 不触 `TerminalApp` 类型。
+//! view 不触 `宿主根实体` 类型。
 //!
 //! **与 lua-index 的差别**: 状态行携带 **clangd 解析来源与回落提示**
 //! (debug-console spec: resolution hint 可见 — 回落不静默)。
@@ -25,31 +25,12 @@ use gpui::gpui_kit::{
 use crate::contract::IndexSnapshot;
 use crate::types::{CppDiagnostic, IndexPhase, IndexStatus, SymbolHit};
 
-/// 面向 GUI 宿主的**窄缝** (task 4.2; lua `LuaHost` 同构 — 宿主实现由
-/// binary 侧提供, 形态对齐 `AppLuaHost`)。
-pub trait CppHost: Send + Sync + 'static {
-    /// 索引快照镜像（服务经 `cpp.index_changed` 推来的带内快照;
-    /// `None` = 尚未推过 → 视图按空态显示）。
-    fn snapshot(&self, cx: &App) -> Option<IndexSnapshot>;
-
-    /// 搜索结果镜像:（回显 query, 命中）——视图按当前输入比对新鲜度,
-    /// 不符即显空（spec: 陈旧回执不覆盖当前查询）。
-    fn hits(&self, cx: &App) -> Option<(String, Vec<SymbolHit>)>;
-
-    /// 注入 root 集（ask；空 = 清空）——失败由宿主点名进 notice
-    /// （spec: failure ... naming the operation）。
-    fn set_roots(&self, roots: Vec<PathBuf>, cx: &mut App);
-
-    /// 发起符号搜索 ask（实时搜索 = 每次输入/状态变化一发）。
-    fn search(&self, query: String, cx: &mut App);
-}
-
 /// 命中/诊断行渲染上限 — 调试视图防巨量结果拖垮布局。
 const ROW_LIMIT: usize = 100;
 
 pub struct CppIndexView {
-    /// 宿主窄缝：镜像读取与 ask 发送全部经它。
-    host: Arc<dyn CppHost>,
+    vm: Arc<dyn app_core::contract::cpp::CppVm>,
+    workspace: Arc<dyn app_core::contract::workspace::WorkspaceVm>,
     /// 上次提交的搜索串（`None` = 尚未提交——首帧即发）。
     last_query: Option<String>,
     /// 上次提交时的快照新鲜度 (roots, file_count, phase)——状态变化即
@@ -68,7 +49,11 @@ pub struct CppIndexView {
 }
 
 impl CppIndexView {
-    pub fn new(cx: &mut Context<Self>, host: Arc<dyn CppHost>) -> Self {
+    pub fn new(
+        cx: &mut Context<Self>,
+        vm: Arc<dyn app_core::contract::cpp::CppVm>,
+        workspace: Arc<dyn app_core::contract::workspace::WorkspaceVm>,
+    ) -> Self {
         let task = cx.spawn(async move |this, cx: &mut AsyncApp| {
             loop {
                 cx.background_executor()
@@ -81,7 +66,8 @@ impl CppIndexView {
             }
         });
         Self {
-            host,
+            vm,
+            workspace,
             last_query: None,
             last_freshness: None,
             root_input: None,
@@ -114,7 +100,8 @@ impl CppIndexView {
                         input.update(cx, |state, cx| state.set_value(text, window, cx));
                     }
                 });
-                view.host.set_roots(vec![inject], cx);
+                let ws = view.workspace.snapshot().workspace.as_ref().map(|w| w.path.clone());
+                view.vm.set_roots(vec![inject], ws);
                 cx.notify();
             })
             .ok();
@@ -143,13 +130,19 @@ impl CppIndexView {
         };
         let text = input.read(cx).value().to_string();
         let trimmed = text.trim();
-        self.host.set_roots(
+        let ws = self
+            .workspace
+            .snapshot()
+            .workspace
+            .as_ref()
+            .map(|w| w.path.clone());
+        self.vm.set_roots(
             if trimmed.is_empty() {
                 Vec::new()
             } else {
                 vec![PathBuf::from(trimmed)]
             },
-            cx,
+            ws,
         );
         cx.notify();
     }
@@ -229,7 +222,7 @@ impl Render for CppIndexView {
         self.ensure_inputs(window, cx);
 
         // 经宿主窄缝读镜像 (1s tick 醒来重读, 快照带内)。
-        let snap = self.host.snapshot(cx);
+        let snap = self.vm.view();
         let status = snap.as_ref().map(|s| s.status.clone()).unwrap_or(IndexStatus {
             roots: Vec::new(),
             file_count: 0,
@@ -257,12 +250,12 @@ impl Render for CppIndexView {
         {
             self.last_query = Some(query.clone());
             self.last_freshness = freshness;
-            self.host.search(query.clone(), cx);
+            self.vm.search(query.clone());
         }
         // 回执新鲜度: 回显 query == 当前输入才显示 (陈旧回执显空)。
         let hits: Vec<SymbolHit> = self
-            .host
-            .hits(cx)
+            .vm
+            .hits()
             .filter(|(q, _)| q == &query)
             .map(|(_, h)| h)
             .unwrap_or_default();

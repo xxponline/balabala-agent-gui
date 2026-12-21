@@ -16,48 +16,66 @@ use crate::testkit::{TempWorkspace, chain_of, complete_missive, create_missive};
 use std::sync::Mutex;
 use std::time::Instant;
 
-/// 捕获型开签口（调用序 + 载荷断言面）。
-struct ProbeOpener(
-    Mutex<Vec<(PathBuf, FileViewKind)>>,
-    Mutex<Vec<i64>>,
-);
-
-impl ProbeOpener {
-    fn handle() -> Arc<Self> {
-        Arc::new(ProbeOpener(Mutex::new(Vec::new()), Mutex::new(Vec::new())))
-    }
-    fn calls(&self) -> Vec<(PathBuf, FileViewKind)> {
-        self.0.lock().expect("opener poisoned").clone()
-    }
-    /// 书信链签开签序（锚 id）。
-    fn missive_calls(&self) -> Vec<i64> {
-        self.1.lock().expect("opener poisoned").clone()
-    }
+/// 效果探针：从 Shared 效果队列排水并按历史累积（开签载荷断言面）。
+struct ProbeOpener {
+    shared: Arc<Shared>,
+    files: Mutex<Vec<(PathBuf, FileViewKind)>>,
+    missives: Mutex<Vec<i64>>,
 }
 
-impl TabOpener for ProbeOpener {
-    fn open_detail_tab(&self, path: &Path, view: FileViewKind) {
-        self.0.lock().expect("opener poisoned").push((path.to_path_buf(), view));
+impl ProbeOpener {
+    fn attach(shared: Arc<Shared>) -> Arc<Self> {
+        Arc::new(Self {
+            shared,
+            files: Mutex::new(Vec::new()),
+            missives: Mutex::new(Vec::new()),
+        })
     }
-    fn open_missive_tab(&self, anchor: i64) {
-        self.1.lock().expect("opener poisoned").push(anchor);
+
+    fn drain(&self) {
+        for effect in self.shared.take_effects() {
+            match effect {
+                app_core::contract::detail::Effect::OpenTab(key) => {
+                    if key.kind == app_core::vocab::PanelKind::File {
+                        let path = PathBuf::from(&key.key);
+                        let view = claim_file(&path).unwrap_or(FileViewKind::Text);
+                        self.files
+                            .lock()
+                            .expect("probe poisoned")
+                            .push((path, view));
+                    } else if key.kind == app_core::vocab::PanelKind::MissiveChain {
+                        if let Ok(anchor) = key.key.parse::<i64>() {
+                            self.missives.lock().expect("probe poisoned").push(anchor);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn calls(&self) -> Vec<(PathBuf, FileViewKind)> {
+        self.drain();
+        self.files.lock().expect("probe poisoned").clone()
+    }
+
+    fn missive_calls(&self) -> Vec<i64> {
+        self.drain();
+        self.missives.lock().expect("probe poisoned").clone()
     }
 }
 
 /// 纯核 VM（不起 actor；字段私有可及 —— 测试是 vm 的子模块）。
-fn core_vm() -> (DetailContentVM, Arc<Shared>, Arc<ProbeOpener>) {
+fn core_vm() -> (DetailContentVM, Arc<Shared>) {
     let shared = Arc::new(Shared::default());
-    let opener = ProbeOpener::handle();
     let vm = DetailContentVM {
         svc: None,
         missive_svc: None,
-        opener: opener.clone(),
         answer: inert_answer_port(),
         shared: shared.clone(),
         entries: HashMap::new(),
         version: 0,
     };
-    (vm, shared, opener)
+    (vm, shared)
 }
 
 /// 真服务 + 域 handle（须在 tokio 上下文内调用）。
@@ -65,8 +83,8 @@ fn wired_real() -> (DetailDomain, Arc<ProbeOpener>) {
     let svc: ActorRef<FileService> =
         file_subsystem::spawn_service(&app_core::tokio::runtime::Handle::current(), || {})
             .expect("spawn file-subsystem");
-    let opener = ProbeOpener::handle();
-    let domain = DetailDomain::spawn(Some(Arc::new(FileServiceAdapter(svc))), None, opener.clone(), inert_answer_port());
+    let domain = DetailDomain::spawn(Some(Arc::new(FileServiceAdapter(svc))), None, inert_answer_port());
+    let opener = ProbeOpener::attach(domain.shared.clone());
     (domain, opener)
 }
 
@@ -155,11 +173,8 @@ async fn snapshot_lands_entry_and_version_monotonic() {
 /// before content arrives —— 开签不等内容）。
 #[app_core::tokio::test(crate = "app_core::tokio")]
 async fn open_tab_before_service_result() {
-    let (domain, opener) = {
-        let opener = ProbeOpener::handle();
-        let d = DetailDomain::spawn(None, None, opener.clone(), inert_answer_port());
-        (d, opener)
-    };
+    let domain = DetailDomain::spawn(None, None, inert_answer_port());
+    let opener = ProbeOpener::attach(domain.shared.clone());
     domain.open(PathBuf::from("/a/proj/README.md"));
     let ok = wait_for(|| !opener.calls().is_empty(), Duration::from_secs(2)).await;
     assert!(ok, "opener must be called on accept");
@@ -184,7 +199,7 @@ async fn open_tab_before_service_result() {
 /// Failed → 撤内容点名。
 #[app_core::tokio::test(crate = "app_core::tokio")]
 async fn settle_drives_state_machine() {
-    let (mut vm, shared, _opener) = core_vm();
+    let (mut vm, shared) = core_vm();
     let path = PathBuf::from("/a/proj/main.rs");
     // 立 entry（先开签的 entry 面）
     vm.entries.insert(
@@ -268,7 +283,7 @@ async fn duplicate_open_starts_no_second_read() {
 /// 进度推送：仅 Loading 且句柄匹配才更新，pct 单调（纯核直驱）。
 #[app_core::tokio::test(crate = "app_core::tokio")]
 async fn progress_updates_pct_with_guards() {
-    let (mut vm, _shared, _opener) = core_vm();
+    let (mut vm, _shared) = core_vm();
     let path = PathBuf::from("/a/proj/big.rs");
     vm.entries.insert(
         ObjectKey::File(path.clone()),
@@ -521,7 +536,7 @@ async fn close_drops_content_and_stops_watch() {
 /// 关签后迟到的完成推送被丢弃（纯核直驱）。
 #[app_core::tokio::test(crate = "app_core::tokio")]
 async fn late_completion_after_close_is_ignored() {
-    let (mut vm, _shared, _opener) = core_vm();
+    let (mut vm, _shared) = core_vm();
     let path = PathBuf::from("/a/proj/slow.rs");
     vm.entries.insert(
         ObjectKey::File(path.clone()),
@@ -551,7 +566,7 @@ async fn late_completion_after_close_is_ignored() {
 /// 计数器读口形状（薄观测面）。
 #[test]
 fn counters_default_zero() {
-    let (_vm, shared, _opener) = core_vm();
+    let (_vm, shared) = core_vm();
     assert_eq!(
         shared.counters(),
         DetailCounters {
@@ -579,11 +594,8 @@ fn missive_entry(domain: &DetailDomain, anchor: i64) -> Option<EntryView> {
 /// The chain tab opens before the chain arrives —— 开签不等链）。
 #[app_core::tokio::test(crate = "app_core::tokio")]
 async fn missive_opens_tab_before_chain_arrives() {
-    let (domain, opener) = {
-        let opener = ProbeOpener::handle();
-        let d = DetailDomain::spawn(None, None, opener.clone(), inert_answer_port());
-        (d, opener)
-    };
+    let domain = DetailDomain::spawn(None, None, inert_answer_port());
+    let opener = ProbeOpener::attach(domain.shared.clone());
     domain.open_missive(42);
     let ok = wait_for(|| !opener.missive_calls().is_empty(), Duration::from_secs(2)).await;
     assert!(ok, "开签必须先于链到达");
@@ -635,8 +647,8 @@ async fn missive_chain_lands_ordered_with_selection() {
     complete_missive(&svc, b).await;
     let c = create_missive(&svc, Some(b), "tail").await;
 
-    let opener = ProbeOpener::handle();
-    let domain = DetailDomain::spawn(None, Some(Arc::new(MissiveServiceAdapter(svc))), opener.clone(), inert_answer_port());
+    let domain = DetailDomain::spawn(None, Some(Arc::new(MissiveServiceAdapter(svc))), inert_answer_port());
+    let opener = ProbeOpener::attach(domain.shared.clone());
     domain.open_missive(b); // 中间成员开签（链读不从链头起）
     let ok = wait_for(
         || {
@@ -717,8 +729,7 @@ async fn answer_submit_dispatches_through_port_without_touching_content() {
     let q = create_missive(&svc, None, "question").await; // `new` 待答
 
     let recording = RecordingPort::handle();
-    let opener = ProbeOpener::handle();
-    let domain = DetailDomain::spawn(None, Some(Arc::new(MissiveServiceAdapter(svc))), opener.clone(), recording.clone());
+    let domain = DetailDomain::spawn(None, Some(Arc::new(MissiveServiceAdapter(svc))), recording.clone());
     domain.open_missive(q);
     let ok = wait_for(
         || {
@@ -794,7 +805,8 @@ fn insert_landed(vm: &mut DetailContentVM, anchor: i64, chain: Vec<MissiveInfo>)
 /// = 激活既有签 + 光标翻转；不另开签、不重取链。
 #[app_core::tokio::test(crate = "app_core::tokio")]
 async fn chain_member_click_selects_existing_tab_without_refetch() {
-    let (mut vm, shared, opener) = core_vm();
+    let (mut vm, shared) = core_vm();
+    let opener = ProbeOpener::attach(shared.clone());
     insert_landed(&mut vm, 1, chain_of(&[1, 2, 3]));
 
     vm.on_open_missive(3).await; // 点已落地链内的另一成员
@@ -818,7 +830,8 @@ async fn chain_member_click_selects_existing_tab_without_refetch() {
 /// （已落地）= 选签、零二读、零新签。
 #[app_core::tokio::test(crate = "app_core::tokio")]
 async fn repeated_anchor_intent_selects_without_second_request() {
-    let (mut vm, shared, opener) = core_vm();
+    let (mut vm, shared) = core_vm();
+    let opener = ProbeOpener::attach(shared.clone());
     insert_landed(&mut vm, 1, chain_of(&[1, 2, 3]));
 
     vm.on_open_missive(1).await;
@@ -840,7 +853,8 @@ async fn repeated_anchor_intent_selects_without_second_request() {
 /// （成员关系未知）点另一 id = 各开各签，不合并、不干扰在途签。
 #[app_core::tokio::test(crate = "app_core::tokio")]
 async fn racing_intent_during_inflight_load_opens_separate_tab() {
-    let (mut vm, shared, opener) = core_vm();
+    let (mut vm, shared) = core_vm();
+    let opener = ProbeOpener::attach(shared.clone());
     // 签 1 的链在途：Loading、链位空（无从判 2 是否同链）
     vm.entries.insert(
         ObjectKey::Missive(1),
@@ -878,8 +892,7 @@ async fn racing_intent_during_inflight_load_opens_separate_tab() {
 #[app_core::tokio::test(crate = "app_core::tokio")]
 async fn unknown_missive_fails_with_named_reason() {
     let ws = TempWorkspace::new(&app_core::tokio::runtime::Handle::current()).await;
-    let opener = ProbeOpener::handle();
-    let domain = DetailDomain::spawn(None, Some(Arc::new(MissiveServiceAdapter(ws.svc.clone()))), opener, inert_answer_port());
+    let domain = DetailDomain::spawn(None, Some(Arc::new(MissiveServiceAdapter(ws.svc.clone()))), inert_answer_port());
 
     domain.open_missive(999_999);
 
@@ -902,8 +915,7 @@ async fn unknown_missive_fails_with_named_reason() {
 async fn unbound_workspace_fails_with_named_reason() {
     let svc = missive_subsystem::service::spawn_service(&app_core::tokio::runtime::Handle::current(), || {})
         .expect("spawn missive-subsystem"); // 不绑工作区
-    let opener = ProbeOpener::handle();
-    let domain = DetailDomain::spawn(None, Some(Arc::new(MissiveServiceAdapter(svc))), opener, inert_answer_port());
+    let domain = DetailDomain::spawn(None, Some(Arc::new(MissiveServiceAdapter(svc))), inert_answer_port());
 
     domain.open_missive(7);
 
@@ -958,8 +970,7 @@ async fn chain_read_timeout_fails_with_named_reason() {
         }
     }
 
-    let opener = ProbeOpener::handle();
-    let domain = DetailDomain::spawn(None, Some(Arc::new(MissiveServiceAdapter(ws.svc.clone()))), opener, inert_answer_port());
+    let domain = DetailDomain::spawn(None, Some(Arc::new(MissiveServiceAdapter(ws.svc.clone()))), inert_answer_port());
     *domain.shared.ask_timeout.lock().expect("seam") = Some(Duration::from_millis(2));
 
     domain.open_missive(2500);
@@ -981,7 +992,8 @@ async fn chain_read_timeout_fails_with_named_reason() {
 /// discarded —— 关签即丢、晚到回执静默弃、重开重新取。
 #[app_core::tokio::test(crate = "app_core::tokio")]
 async fn close_drops_chain_late_reply_discarded_and_reopen_refetches() {
-    let (mut vm, shared, opener) = core_vm();
+    let (mut vm, shared) = core_vm();
+    let opener = ProbeOpener::attach(shared.clone());
     insert_landed(&mut vm, 1, chain_of(&[1, 2]));
 
     // 关签即丢（账本回边 → close_missive）

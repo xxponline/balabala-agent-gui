@@ -17,7 +17,7 @@
 //! - **#4 认领门**：[`claim_file`] 一份知识一处收口 —— 未认领连开签口
 //!   都不调（无任何可见变化）；registry 反向委托本函数；
 //! - **#1 走线**：本 actor 只收轻量 `path`，不转手内容；开签经注入的
-//!   [`TabOpener`] 接口（实现在 `src/shell`）；
+//!   效果队列（宿主泵经 `TabsPort::open_tab` 执行）；
 //! - **#6/#7**：失败 = `Failed{reason}`；外部变更 = `Dirty`（chrome 由
 //!   view 渲染，无忽略、不自动重载）。
 
@@ -67,86 +67,6 @@ pub fn claim_file(path: &Path) -> Option<FileViewKind> {
 
 /// 「Tabs 开签口」—— detail-content 对 center-tabs 的**唯一依赖面**。
 ///
-/// trait 定义在本 crate（域只表达语义），实现在 `src/shell`（组 TabKey →
-/// `TabsVM::open_tab`）。同一路径重复调用 = 账本命中臂（select +
-/// refocus），去重语义由账本兑现。
-pub trait TabOpener: Send + Sync + 'static {
-    fn open_detail_tab(&self, path: &Path, view: FileViewKind);
-    /// 书信链签（design D6：锚 id 即签身份；一链一签，链内再点 = 选签）。
-    fn open_missive_tab(&self, anchor: i64);
-}
-
-/// 排队开签口（决议 #1 的实现半边）：VM actor 线程**无 window** ——
-/// 只入队；主线程排水泵（`TerminalApp` 的 detail_wake 拍）出队调
-/// `open_tab`（开签唯一实现不旁路）。
-///
-/// 依赖方向：本 crate 不认识 TabsVM/TabKey；队列只是轻量传送带，
-/// 「组键 → 账本」的翻译在壳侧泵里完成。
-#[derive(Default)]
-pub struct QueueOpener {
-    pending: std::sync::Mutex<Vec<(PathBuf, FileViewKind)>>,
-    /// 书信链签队（锚 id；task 4.2 泵排水 —— 与文件队同拍不同列）。
-    pending_missive: std::sync::Mutex<Vec<i64>>,
-}
-
-impl QueueOpener {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// 排水（泵每拍调用；空队零成本）。
-    pub fn take_pending(&self) -> Vec<(PathBuf, FileViewKind)> {
-        std::mem::take(
-            &mut *self
-                .pending
-                .lock()
-                .expect("detail queue opener poisoned"),
-        )
-    }
-
-    /// 队列在队数（测试等链用：VM 受理 → 入队 → 泵排水 → 归零即链走完）。
-    pub fn pending_len(&self) -> usize {
-        self.pending
-            .lock()
-            .expect("detail queue opener poisoned")
-            .len()
-    }
-
-    /// 书信链签排水（task 4.2 泵调用；空队零成本）。
-    pub fn take_pending_missives(&self) -> Vec<i64> {
-        std::mem::take(
-            &mut *self
-                .pending_missive
-                .lock()
-                .expect("detail queue opener poisoned"),
-        )
-    }
-
-    /// 书信链签在队数（测试等链用）。
-    pub fn pending_missive_len(&self) -> usize {
-        self.pending_missive
-            .lock()
-            .expect("detail queue opener poisoned")
-            .len()
-    }
-}
-
-impl TabOpener for QueueOpener {
-    fn open_detail_tab(&self, path: &Path, view: FileViewKind) {
-        self.pending
-            .lock()
-            .expect("detail queue opener poisoned")
-            .push((path.to_path_buf(), view));
-    }
-
-    fn open_missive_tab(&self, anchor: i64) {
-        self.pending_missive
-            .lock()
-            .expect("detail queue opener poisoned")
-            .push(anchor);
-    }
-}
-
 /// 回答出口（阶段 A 迁 `core::contract::answers::AnswerDeliveryPort`；
 /// 旧名 `AnswerPort` / `inert_answer_port` 保留别名，既有引用零改写）。
 pub use app_core::contract::answers::{AnswerDeliveryPort as AnswerPort, inert_answer_port};
@@ -176,12 +96,31 @@ pub struct Shared {
     c_closes: AtomicUsize,
     /// try_send 即败数（fail-fast 留痕）。
     c_failed_sends: AtomicUsize,
+    /// 域效果队列（开签请求；宿主泵取件经 `TabsPort::open_tab` 执行）。
+    effects: std::sync::Mutex<Vec<app_core::contract::detail::Effect>>,
     /// 测试缝：链读 ask 截止覆写（并行测试互不串扰；missive Shared 同款）。
     #[cfg(test)]
     ask_timeout: std::sync::Mutex<Option<Duration>>,
 }
 
 impl Shared {
+    fn push_effect(&self, effect: app_core::contract::detail::Effect) {
+        self.effects
+            .lock()
+            .expect("detail effects poisoned")
+            .push(effect);
+    }
+
+    fn take_effects(&self) -> Vec<app_core::contract::detail::Effect> {
+        std::mem::take(&mut *self.effects.lock().expect("detail effects poisoned"))
+    }
+
+    fn open_tab_effect(&self, kind: app_core::vocab::PanelKind, key: String) {
+        self.push_effect(app_core::contract::detail::Effect::OpenTab(
+            app_core::vocab::PanelKey::new(kind, key),
+        ));
+    }
+
     fn counters(&self) -> DetailCounters {
         DetailCounters {
             opens: self.c_opens.load(Ordering::Relaxed),
@@ -225,7 +164,6 @@ pub struct DetailContentVM {
     /// missive 服务端口（装配期注入；链读面，design D7）。
     missive_svc: Option<Arc<dyn MissiveServicePort>>,
     /// 开签口（接口注入；实现在 `src/shell`）。
-    opener: Arc<dyn TabOpener>,
     /// 回答口（接口注入；实现在主 crate —— 送达/记录编排，design D6）。
     answer: Arc<dyn AnswerPort>,
     /// 出口载体。
@@ -267,14 +205,13 @@ impl Actor for DetailContentVM {
     type Args = (
         Option<Arc<dyn FileServicePort>>,
         Option<Arc<dyn MissiveServicePort>>,
-        Arc<dyn TabOpener>,
         Arc<dyn AnswerPort>,
         Arc<Shared>,
     );
     type Error = Infallible;
 
     async fn on_start(
-        (svc, missive_svc, opener, answer, shared): Self::Args,
+        (svc, missive_svc, answer, shared): Self::Args,
         me: ActorRef<Self>,
     ) -> Result<Self, Self::Error> {
         // 订阅握手（幂等；fail-fast 留痕 —— 缺位时服务重建也无从补，
@@ -288,7 +225,6 @@ impl Actor for DetailContentVM {
         Ok(Self {
             svc,
             missive_svc,
-            opener,
             answer,
             shared,
             entries: HashMap::new(),
@@ -332,7 +268,8 @@ impl DetailContentVM {
         // （Failed 例外：重开即重试）
         if let Some(entry) = self.entries.get(&ObjectKey::File(path.clone())) {
             let loading_or_live = !matches!(entry.state, EntryState::Failed { .. });
-            self.opener.open_detail_tab(&path, view);
+            self.shared.open_tab_effect(app_core::vocab::PanelKind::File, path.to_string_lossy().into_owned());
+            let _ = view;
             if loading_or_live {
                 return;
             }
@@ -353,7 +290,8 @@ impl DetailContentVM {
                 },
             );
             self.publish();
-            self.opener.open_detail_tab(&path, view);
+            self.shared.open_tab_effect(app_core::vocab::PanelKind::File, path.to_string_lossy().into_owned());
+            let _ = view;
         }
         self.ask_open(path).await;
     }
@@ -416,7 +354,7 @@ impl DetailContentVM {
         // 臂0：同锚既有 entry（spec: Repeated intent … selects the tab）
         if let Some(entry) = self.entries.get(&ObjectKey::Missive(anchor)) {
             let loading_or_live = !matches!(entry.state, EntryState::Failed { .. });
-            self.opener.open_missive_tab(anchor);
+            self.shared.open_tab_effect(app_core::vocab::PanelKind::MissiveChain, anchor.to_string());
             if loading_or_live {
                 return; // Loading 在途 / Ready → 零二读
             }
@@ -439,7 +377,7 @@ impl DetailContentVM {
             _ => None,
         });
         if let Some(host) = host {
-            self.opener.open_missive_tab(host); // 激活既有签（键 = 首点锚）
+            self.shared.open_tab_effect(app_core::vocab::PanelKind::MissiveChain, host.to_string()); // 激活既有签（键 = 首点锚）
             let flipped = match self.entries.get_mut(&ObjectKey::Missive(host)) {
                 Some(entry) => match &mut entry.body {
                     EntryBody::Missive { selected, .. } if *selected != anchor => {
@@ -472,7 +410,7 @@ impl DetailContentVM {
             },
         );
         self.publish();
-        self.opener.open_missive_tab(anchor);
+        self.shared.open_tab_effect(app_core::vocab::PanelKind::MissiveChain, anchor.to_string());
         self.ask_chain(anchor).await;
     }
 
@@ -812,14 +750,13 @@ impl DetailDomain {
     pub fn spawn(
         service: Option<Arc<dyn FileServicePort>>,
         missive: Option<Arc<dyn MissiveServicePort>>,
-        opener: Arc<dyn TabOpener>,
-        answer: Arc<dyn AnswerPort>,
+            answer: Arc<dyn AnswerPort>,
     ) -> Self {
         let rt = vm_runtime();
         let _guard = rt.enter();
         let shared = Arc::new(Shared::default());
         let vm = DetailContentVM::spawn_with_mailbox(
-            (service, missive, opener, answer, shared.clone()),
+            (service, missive, answer, shared.clone()),
             mailbox::bounded::<DetailContentVM>(VM_MAILBOX_BOUND),
         );
         drop(_guard);
@@ -915,6 +852,9 @@ impl app_core::contract::detail::DetailVm for DetailDomain {
     }
     fn close(&self, path: PathBuf) {
         DetailDomain::close(self, path)
+    }
+    fn take_effects(&self) -> Vec<app_core::contract::detail::Effect> {
+        self.shared.take_effects()
     }
 }
 

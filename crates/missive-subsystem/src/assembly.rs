@@ -18,7 +18,10 @@ use app_core::contract::missive::{
 };
 use app_core::contract::notice::NOTICE_VM_KEY;
 use app_core::kameo::actor::ActorRef;
-use app_core::skeleton::{InitCtx, InitError, PortKey, Subsystem};
+use app_core::skeleton::{InitCtx, InitError, PanelDecl, PortKey, Subsystem};
+use app_core::contract::detail::{DetailVm, DETAIL_VM_KEY};
+use app_core::contract::tabs::TABS_KEY;
+use app_core::vocab::{PanelKind, Slot};
 
 use crate::service::{MissiveService, MissiveServiceAdapter};
 use crate::vm::{MissiveDomain, MissiveVmDeps};
@@ -106,5 +109,56 @@ pub fn subsystems() -> Vec<Box<dyn Subsystem>> {
         Box::new(MissiveActorSubsystem),
         Box::new(MissiveServiceSubsystem),
         Box::new(MissiveVmSubsystem),
+        Box::new(MissivePanelSubsystem),
     ]
+}
+
+/// Missives 面板工厂（启动期预建族）。
+struct MissivesFactory {
+    vm: Arc<dyn app_core::contract::missive::MissiveVm>,
+    detail: Arc<dyn DetailVm>,
+    tabs: Arc<dyn app_core::contract::tabs::TabsPort>,
+}
+
+impl gpui::panel::PanelFactory for MissivesFactory {
+    fn decl(&self) -> PanelDecl {
+        PanelDecl::new(PanelKind::Missives, Slot::Right, false)
+    }
+
+    fn build(&self, ctx: &mut gpui::panel::PanelBuildCtx) -> Option<gpui::panel::BuiltPanel> {
+        use gpui::gpui_kit::AppContext;
+        let vm = self.vm.clone();
+        let detail = self.detail.clone();
+        let tabs = self.tabs.clone();
+        let ui = ctx.ui.clone();
+        let entity = ctx.cx.new(|cx| crate::panel::MissivesPanel::new(vm, detail, tabs, ui, cx));
+        Some(gpui::panel::BuiltPanel::of(entity))
+    }
+}
+
+/// Missives 面板族参与者。
+pub struct MissivePanelSubsystem;
+
+impl Subsystem for MissivePanelSubsystem {
+    fn id(&self) -> &'static str {
+        "missive.panel"
+    }
+
+    fn declare(&self, ctx: &InitCtx<'_>) -> Result<(), InitError> {
+        ctx.require(MISSIVE_VM_KEY);
+        ctx.require(DETAIL_VM_KEY);
+        ctx.require(TABS_KEY);
+        ctx.declare_panel::<dyn gpui::panel::PanelFactory>(
+            PanelDecl::new(PanelKind::Missives, Slot::Right, false),
+            |deps| {
+                let vm = deps.get(MISSIVE_VM_KEY)?;
+                let detail = deps.get(DETAIL_VM_KEY)?;
+                let tabs = deps.get(TABS_KEY)?;
+                let factory: Arc<dyn gpui::panel::PanelFactory> =
+                    Arc::new(MissivesFactory { vm, detail, tabs });
+                Ok(factory)
+            },
+        );
+        Ok(())
+    }
 }

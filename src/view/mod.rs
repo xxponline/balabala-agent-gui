@@ -23,3 +23,4 @@ pub mod menu;
 pub mod console_surface;
 // 共享测试样板 (task 4.2, cfg(test))
 pub mod test_kit;
+pub mod panels;

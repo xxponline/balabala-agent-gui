@@ -1,7 +1,7 @@
 //! clangd 配置面板 (task 5.1; design D8) — **release 级** (经
 //! service-config 注册表从 View > Settings… 开签, 不随 debug_assertions
 //! 门控)。数据经窄缝 [`ClangdConfigHost`] (宿主实现由 binary 提供,
-//! 形态对齐 `CppHost`/`AppLuaHost`), 面板自身**无写路径** — 提交只发
+//! 注入 `CppVm` + `WorkspaceVm` 端口), 面板自身**无写路径** — 提交只发
 //! `cpp.set_clangd_path` ask, 校验/落盘全在服务 (service-config D5 纪律)。
 //!
 //! **它是状态镜像** (design D8): 渲染读 `cpp.index_changed` 快照 (开面板
@@ -26,25 +26,9 @@ use gpui::gpui_kit::{
 use crate::contract::IndexSnapshot;
 use crate::types::IndexStatus;
 
-/// 面向 GUI 宿主的窄缝 (design D8): 镜像读取、绑定、提交全经它 —
-/// 面板不触 `TerminalApp` 类型。
-pub trait ClangdConfigHost: Send + Sync + 'static {
-    /// 状态镜像 (`cpp.index_changed` 推送落点; `None` = 未推过)。
-    fn snapshot(&self, cx: &App) -> Option<IndexSnapshot>;
-
-    /// 开面板绑定 (design D10): 发 watch 带当前 workspace — 服务重载
-    /// `.balabala.clangd.json` 并即推快照 (预填源)。无 workspace 时
-    /// 宿主自行降级 (watch ws=None, 不绑不推配置)。
-    fn bind(&self, cx: &mut App);
-
-    /// 提交 `cpp.set_clangd_path` ask (宿主随 ask 携带 workspace;
-    /// 拒绝 → 服务回 Err → notice 点名, 面板零写路径)。
-    fn set_clangd_path(&self, clangd_dir: PathBuf, cx: &mut App);
-}
-
 pub struct ClangdConfigView {
-    /// 宿主窄缝。
-    host: Arc<dyn ClangdConfigHost>,
+    vm: Arc<dyn app_core::contract::cpp::CppVm>,
+    workspace: Arc<dyn app_core::contract::workspace::WorkspaceVm>,
     /// 目录输入 (首帧惰性建)。
     dir_input: Option<Entity<InputState>>,
     /// 上次预填的配置目录 (只在输入未被手改时跟随镜像, 见 [`Self::prefill`])。
@@ -58,15 +42,27 @@ pub struct ClangdConfigView {
 }
 
 impl ClangdConfigView {
-    pub fn new(cx: &mut Context<Self>, host: Arc<dyn ClangdConfigHost>) -> Self {
+    pub fn new(
+        cx: &mut Context<Self>,
+        vm: Arc<dyn app_core::contract::cpp::CppVm>,
+        workspace: Arc<dyn app_core::contract::workspace::WorkspaceVm>,
+    ) -> Self {
         // 开面板即绑定 (design D10: 服务此刻才知道 workspace → 重载配置
-        // 并即推 → 下面的 tick 拿到预填)。**defer**: 工厂在 TerminalApp
+        // 并即推 → 下面的 tick 拿到预填)。**defer**: 工厂在 宿主根实体
         // 的 update 内被调 (menu action → open_config_panel), 立即
-        // read TerminalApp 会重入 panic — 推迟到当前 update 之后
+        // read 宿主根实体 会重入 panic — 推迟到当前 update 之后
         // (menu 监听的 `cx.defer` 同款时序)。
         {
-            let bind_host = Arc::clone(&host);
-            cx.defer(move |cx| bind_host.bind(cx));
+            let bind_vm = Arc::clone(&vm);
+            let bind_ws = Arc::clone(&workspace);
+            cx.defer(move |_cx| {
+                let ws = bind_ws
+                    .snapshot()
+                    .workspace
+                    .as_ref()
+                    .map(|w| w.path.clone());
+                bind_vm.watch(ws);
+            });
         }
         let task = cx.spawn(async move |this, cx: &mut AsyncApp| {
             loop {
@@ -80,7 +76,8 @@ impl ClangdConfigView {
             }
         });
         Self {
-            host,
+            vm,
+            workspace,
             dir_input: None,
             last_prefill: None,
             _subs: Vec::new(),
@@ -164,8 +161,14 @@ impl ClangdConfigView {
         if trimmed.is_empty() {
             return; // 空输入 = 无操作 (不发无效 ask)
         }
-        self.host
-            .set_clangd_path(PathBuf::from(trimmed), cx);
+        let ws = self
+            .workspace
+            .snapshot()
+            .workspace
+            .as_ref()
+            .map(|w| w.path.clone())
+            .unwrap_or_default();
+        self.vm.set_clangd_path(ws, PathBuf::from(trimmed));
         cx.notify();
     }
 }
@@ -197,7 +200,7 @@ impl Render for ClangdConfigView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_input(window, cx);
 
-        let snap = self.host.snapshot(cx);
+        let snap = self.vm.view();
         let status = snap.as_ref().map(|s| s.status.clone());
         if let Some(s) = &status {
             self.prefill(s.configured_dir.as_ref(), window, cx);

@@ -16,9 +16,11 @@
 
 pub mod init;
 pub mod key;
+pub mod panel;
 
 pub use init::{InitCtx, InitError, Ports, Subsystem};
 pub use key::{GapReason, PortDescriptor, PortGap, PortKey};
+pub use panel::{PanelDecl, PanelFactory, PanelRegistry};
 
 use std::any::{Any, TypeId};
 use std::collections::{BTreeMap, BinaryHeap, HashMap};
@@ -58,6 +60,7 @@ struct ResolvedSlot {
 struct SkeletonState {
     requires: Vec<DeclaredRequire>,
     provides: Vec<DeclaredProvide>,
+    panels: Vec<panel::DeclaredPanel>,
 }
 
 /// 装配期登记表（declare 段可登记；wire 消费自身产出封表）。
@@ -74,6 +77,7 @@ impl Skeleton {
             inner: Mutex::new(SkeletonState {
                 requires: Vec::new(),
                 provides: Vec::new(),
+                panels: Vec::new(),
             }),
         }
     }
@@ -150,10 +154,38 @@ impl Skeleton {
         });
     }
 
-    /// 对账全量产出（阻断项 + 未用提供告警项）。
+    pub(crate) fn record_declare_panel<F>(
+        &self,
+        subsystem: &'static str,
+        decl: PanelDecl,
+        builder: impl FnOnce(&Ports<'_>) -> Result<Arc<F>, InitError> + Send + 'static,
+    ) where
+        F: ?Sized + panel::PanelFactory,
+    {
+        let mut state = self.inner.lock().expect("skeleton poisoned");
+        state
+            .panels
+            .push(panel::DeclaredPanel::new(subsystem, decl, builder));
+    }
+
+    /// 对账全量产出（阻断项 + 未用提供告警项 + 面板声明对账项）。
     pub fn audit(&self) -> Vec<PortGap> {
         let state = self.inner.lock().expect("skeleton poisoned");
         audit_state(&state)
+    }
+
+    /// 校验面板 key 的 kind 已注册（装配期校验口）。
+    pub fn validate_panel_key(&self, key: &crate::vocab::PanelKey) -> Result<(), PortGap> {
+        let state = self.inner.lock().expect("skeleton poisoned");
+        if state.panels.iter().any(|p| p.decl.kind == key.kind) {
+            Ok(())
+        } else {
+            Err(PortGap {
+                subsystem: "<panels>",
+                key_id: panel::panel_key_id(key.kind),
+                reason: GapReason::UnknownPanelKind(panel::panel_kind_name(key.kind)),
+            })
+        }
     }
 
     /// 对账：有阻断项（缺提供 / 重复提供 / 类型不匹配 / 依赖环）→
@@ -323,13 +355,49 @@ impl Skeleton {
             }
         }
 
-        Ok(Arc::new(SealedSkeleton { slots: resolved }))
+        let mut registered = Vec::with_capacity(state.panels.len());
+        for mut p in state.panels {
+            let builder = p
+                .builder
+                .take()
+                .expect("panel builder 已取出（重复 wire?）");
+            let subsystem = p.subsystem;
+            let kind_id = panel::panel_key_id(p.decl.kind);
+            let out = {
+                let ports = Ports {
+                    subsystem,
+                    requires: &state.requires,
+                    resolved: &resolved,
+                };
+                builder(&ports)
+            };
+            match out {
+                Ok(factory) => registered.push(panel::RegisteredPanel {
+                    subsystem,
+                    decl: p.decl,
+                    factory,
+                }),
+                Err(e) => {
+                    return Err(vec![PortGap {
+                        subsystem,
+                        key_id: kind_id,
+                        reason: GapReason::ProviderFailed(e.to_string()),
+                    }]);
+                }
+            }
+        }
+        let panels = PanelRegistry::new(registered);
+        Ok(Arc::new(SealedSkeleton {
+            slots: resolved,
+            panels,
+        }))
     }
 }
 
 /// 封表后的只读端口表：运行期只 `get`，无 lazy 解析、无再登记。
 pub struct SealedSkeleton {
     slots: HashMap<&'static str, ResolvedSlot>,
+    panels: PanelRegistry,
 }
 
 impl SealedSkeleton {
@@ -371,6 +439,11 @@ impl SealedSkeleton {
     /// 是否封存了某键（不校验类型）。
     pub fn contains<T: ?Sized + Send + Sync + 'static>(&self, key: PortKey<T>) -> bool {
         self.slots.contains_key(key.id())
+    }
+
+    /// 只读面板注册表（按 kind 查工厂 / claims 查询 / key 校验）。
+    pub fn panels(&self) -> &PanelRegistry {
+        &self.panels
     }
 }
 
@@ -505,6 +578,54 @@ fn audit_state(state: &SkeletonState) -> Vec<PortGap> {
         }
     }
 
+    // 6) 面板声明对账：kind 唯一 + claims 无重叠。
+    let mut panel_kinds: Vec<&'static str> = Vec::new();
+    for p in &state.panels {
+        let k = panel::panel_kind_name(p.decl.kind);
+        if !panel_kinds.contains(&k) {
+            panel_kinds.push(k);
+        }
+    }
+    for p in &state.panels {
+        let k = panel::panel_kind_name(p.decl.kind);
+        let provs: Vec<&panel::DeclaredPanel> = state
+            .panels
+            .iter()
+            .filter(|q| panel::panel_kind_name(q.decl.kind) == k)
+            .collect();
+        if provs.len() > 1 {
+            gaps.push(PortGap {
+                subsystem: provs[0].subsystem,
+                key_id: panel::panel_key_id(provs[0].decl.kind),
+                reason: GapReason::DuplicatePanelKind {
+                    providers: provs.iter().map(|q| q.subsystem).collect(),
+                },
+            });
+        }
+    }
+    let probes = panel::claim_probe_objects();
+    for (i, a) in state.panels.iter().enumerate() {
+        for b in state.panels.iter().skip(i + 1) {
+            if a.decl.kind == b.decl.kind {
+                continue;
+            }
+            let overlap = probes.iter().find(|o| (a.decl.claims)(o) && (b.decl.claims)(o));
+            if overlap.is_some() {
+                gaps.push(PortGap {
+                    subsystem: a.subsystem,
+                    key_id: panel::panel_key_id(a.decl.kind),
+                    reason: GapReason::OverlappingPanelClaims {
+                        kinds: vec![
+                            panel::panel_kind_name(a.decl.kind),
+                            panel::panel_kind_name(b.decl.kind),
+                        ],
+                    },
+                });
+            }
+        }
+    }
+
+    let _ = panel_kinds;
     gaps
 }
 
@@ -900,5 +1021,135 @@ mod tests {
             .filter(|g| g.reason == GapReason::MissingProvider)
             .collect();
         assert_eq!(missing.len(), 2, "同一子系统同键重复 require 只点名一次: {gaps:?}");
+    }
+
+    trait PanelLike: Send + Sync + 'static {
+        fn port_n(&self) -> u32;
+    }
+    struct PanelVal(Arc<dyn Api>);
+    struct NP;
+    impl PanelLike for NP {
+        fn port_n(&self) -> u32 { 0 }
+    }
+    impl PanelLike for PanelVal {
+        fn port_n(&self) -> u32 {
+            self.0.n()
+        }
+    }
+    fn mk_panel_decl(kind: crate::vocab::PanelKind, slot: crate::vocab::Slot, pinned: bool, claim: fn(&crate::vocab::OpenObject) -> bool) -> PanelDecl {
+        PanelDecl { kind, slot, pinned, claims: claim }
+    }
+
+    #[test]
+    fn panel_register_factory_gets_injected_port_and_claim_only_file() {
+        use crate::vocab::{AssetKind, OpenObject, PanelKey, PanelKind, Slot};
+        let sk = Skeleton::new(rt());
+        let prov = Sub::new("prov", |ctx| {
+            ctx.provide(K_A, Arc::new(Val(7)));
+            Ok(())
+        });
+        sk.declare_subsystem(&prov).unwrap();
+        let sub = Sub::new("panels", |ctx| {
+            ctx.require(K_A);
+            ctx.declare_panel::<dyn PanelLike>(
+                mk_panel_decl(PanelKind::File, Slot::Center, false, |o: &OpenObject| {
+                    o.kind == AssetKind::File && o.path.extension().is_some_and(|e| e == "rs")
+                }),
+                |ports| {
+                    let a = ports.get(K_A)?;
+                    Ok(Arc::new(PanelVal(a)) as Arc<dyn PanelLike>)
+                },
+            );
+            ctx.declare_panel::<dyn PanelLike>(
+                mk_panel_decl(PanelKind::Console, Slot::Center, true, |_| false),
+                |ports| {
+                    let a = ports.get(K_A)?;
+                    Ok(Arc::new(PanelVal(a)) as Arc<dyn PanelLike>)
+                },
+            );
+            Ok(())
+        });
+        sk.declare_subsystem(&sub).unwrap();
+        let v = sk.validate();
+        assert!(v.is_ok(), "validate err: {v:?}");
+        let sealed = sk.wire().expect("wire");
+        let panels = sealed.panels();
+        let file: Arc<dyn PanelLike> = panels.factory(PanelKind::File).expect("File factory");
+        assert_eq!(file.port_n(), 7, "wire 后工厂已获注入端口");
+        let declared = panels.decl(PanelKind::File).expect("File decl");
+        assert!(matches!(declared.slot, Slot::Center));
+        assert!(!declared.pinned);
+        let obj = OpenObject { path: "/a/b.rs".into(), kind: AssetKind::File };
+        assert_eq!(panels.claim(&obj), Some(PanelKind::File), "claim 命中 File");
+        let obj_md = OpenObject { path: "/a/b.md".into(), kind: AssetKind::File };
+        assert_eq!(panels.claim(&obj_md), None, "未认领返回 None");
+        let key = PanelKey::new(PanelKind::File, "/a/b.rs");
+        assert!(panels.validate_key(&key).is_ok());
+        assert!(panels.factory_for_key::<dyn PanelLike>(&key).is_ok());
+    }
+
+    #[test]
+    fn panel_validate_rejects_duplicate_kind_and_overlapping_claims_naming_kind() {
+        use crate::vocab::{AssetKind, OpenObject, PanelKey, PanelKind, Slot};
+        let sk = Skeleton::new(rt());
+        let dup = Sub::new("p1", |ctx| {
+            ctx.declare_panel::<dyn PanelLike>(
+                mk_panel_decl(PanelKind::File, Slot::Center, false, |_| false),
+                |_| Err(InitError::new("should not build")),
+            );
+            Ok(())
+        });
+        let dup2 = Sub::new("p2", |ctx| {
+            ctx.declare_panel::<dyn PanelLike>(
+                mk_panel_decl(PanelKind::File, Slot::Center, false, |_| false),
+                |_| Err(InitError::new("should not build")),
+            );
+            Ok(())
+        });
+        sk.declare_subsystem(&dup).unwrap();
+        sk.declare_subsystem(&dup2).unwrap();
+        let gaps = wire_err(sk);
+        let gap = gaps.iter().find(|g| matches!(g.reason, GapReason::DuplicatePanelKind { .. })).expect("dup kind gap");
+        assert!(gap.to_string().contains("File"), "{gap}");
+        assert!(gap.to_string().contains("p1") && gap.to_string().contains("p2"), "{gap}");
+
+        // claims 重叠
+        let sk = Skeleton::new(rt());
+        let o1 = Sub::new("a", |ctx| {
+            ctx.declare_panel::<dyn PanelLike>(
+                mk_panel_decl(PanelKind::File, Slot::Center, false, |o: &OpenObject| o.kind == AssetKind::File),
+                |_| Err(InitError::new("should not build")),
+            );
+            Ok(())
+        });
+        let o2 = Sub::new("b", |ctx| {
+            ctx.declare_panel::<dyn PanelLike>(
+                mk_panel_decl(PanelKind::MissiveChain, Slot::Center, false, |o: &OpenObject| o.kind == AssetKind::File),
+                |_| Err(InitError::new("should not build")),
+            );
+            Ok(())
+        });
+        sk.declare_subsystem(&o1).unwrap();
+        sk.declare_subsystem(&o2).unwrap();
+        let gaps = wire_err(sk);
+        let gap = gaps.iter().find(|g| matches!(g.reason, GapReason::OverlappingPanelClaims { .. })).expect("claims overlap gap");
+        assert!(gap.to_string().contains("File") && gap.to_string().contains("MissiveChain"), "{gap}");
+
+        // key 的 kind 未注册
+        let sk = Skeleton::new(rt());
+        let only = Sub::new("c", |ctx| {
+            ctx.declare_panel::<dyn PanelLike>(
+                mk_panel_decl(PanelKind::Console, Slot::Center, true, |_| false),
+                |_| Ok(Arc::new(NP) as Arc<dyn PanelLike>),
+            );
+            Ok(())
+        });
+        sk.declare_subsystem(&only).unwrap();
+        let missing = PanelKey::new(PanelKind::File, "x");
+        let err = sk.validate_panel_key(&missing).expect_err("kind 未注册应失败");
+        assert!(err.to_string().contains("File"), "{err}");
+        let sealed = sk.wire().expect("wire");
+        let err = sealed.panels().validate_key(&missing).expect_err("封表后 kind 未注册应失败");
+        assert!(err.to_string().contains("File"), "{err}");
     }
 }

@@ -9,7 +9,7 @@
 //! 服务拒绝（例如前驱状态不合法）作为可见错误行显示；成功则清空错误。
 //! 视图同时展示服务发布的当前视图（新建书信无需重启即出现在这里）。
 //!
-//! **构造无 window**（debug section 工厂签名 `fn(&str, &mut Context<TerminalApp>)`）
+//! **构造无 window**（debug section 工厂签名 `fn(&str, &mut Context<宿主根实体>)`）
 //! —— 文本框实体在首帧渲染时惰性创建（lua-index 同款）。
 
 use std::sync::Arc;
@@ -27,22 +27,9 @@ use app_core::schema::FieldError;
 use crate::contract::{MissiveSnapshot, OpResult};
 use crate::ops::{self, ParsedRequest};
 
-/// 面向 GUI 宿主的窄缝（形态对齐 `LuaHost` / `CppHost`）：视图只表达语义，
-/// 不触 `TerminalApp` 类型 —— 宿主实现由 binary 侧提供。
-pub trait MissivesDebugHost: Send + Sync + 'static {
-    /// 服务发布的当前视图镜像（展示用）。
-    fn snapshot(&self, cx: &App) -> Option<MissiveSnapshot>;
-
-    /// 分发已校验的强类型请求（宿主经总线 ask）；同步发送失败返回文案。
-    fn dispatch(&self, request: ParsedRequest, cx: &mut App) -> Result<(), String>;
-
-    /// 最近一次服务回执 `(序号, 结果)` —— 视图按序号只消费新回执。
-    fn result(&self, cx: &App) -> Option<(u64, OpResult)>;
-}
-
 /// 结构化调用视图。
 pub struct MissivesDebugView {
-    host: Arc<dyn MissivesDebugHost>,
+    vm: Arc<dyn app_core::contract::missive::MissiveVm>,
     /// 当前选中的操作下标（`ops::op_specs()` 顺序）。
     selected: usize,
     /// JSON 输入框（首帧惰性创建）。
@@ -67,7 +54,10 @@ pub struct MissivesDebugView {
 
 impl MissivesDebugView {
     /// 构造视图（无 window —— 输入框首帧再建）。
-    pub fn new(cx: &mut Context<Self>, host: Arc<dyn MissivesDebugHost>) -> Self {
+    pub fn new(
+        cx: &mut Context<Self>,
+        vm: Arc<dyn app_core::contract::missive::MissiveVm>,
+    ) -> Self {
         // 服务回执经宿主异步落地（bus pump）；视图自己按短周期拉取并
         // notify，否则「点 Call → 结果可见」之间缺一次重绘触发。
         let tick = cx.spawn(async move |this, cx: &mut gpui::gpui_kit::AsyncApp| {
@@ -87,7 +77,7 @@ impl MissivesDebugView {
         });
         // 默认选中第一个操作；首次渲染时按其模板填充。
         Self {
-            host,
+            vm,
             selected: 0,
             input: None,
             _sub: None,
@@ -153,8 +143,10 @@ impl MissivesDebugView {
             Ok(request) => {
                 self.errors.clear();
                 self.local_error = None;
-                if let Err(message) = self.host.dispatch(request, cx) {
-                    self.local_error = Some(message);
+                if !self.vm.debug_op(request) {
+                    self.local_error = Some(
+                        "missive command rejected (mailbox full/stopped)".to_string(),
+                    );
                 }
             }
             Err(errors) => {
@@ -177,7 +169,7 @@ impl MissivesDebugView {
     /// 重绘触发）。
     fn poll_changes(&mut self, cx: &App) -> bool {
         let result_changed = self.poll_result(cx);
-        let generation = self.host.snapshot(cx).map(|snapshot| snapshot.generation);
+        let generation = self.vm.view().map(|snapshot| snapshot.generation);
         let snapshot_changed = generation != self.last_snapshot_generation;
         if snapshot_changed {
             self.last_snapshot_generation = generation;
@@ -187,7 +179,7 @@ impl MissivesDebugView {
 
     /// 消费宿主转来的新回执（序号前进才落地）。
     fn poll_result(&mut self, cx: &App) -> bool {
-        let Some((seq, result)) = self.host.result(cx) else {
+        let Some((seq, result)) = self.vm.debug_result() else {
             return false;
         };
         if seq <= self.last_result_seq {
@@ -287,7 +279,7 @@ impl Render for MissivesDebugView {
         };
 
         // 服务发布的当前视图（新建书信无需重启即在此出现）。
-        let snapshot = self.host.snapshot(cx).unwrap_or_default();
+        let snapshot = self.vm.view().unwrap_or_default();
         self.last_snapshot_generation = Some(snapshot.generation);
         let mut view_rows = vec![row(
             "missives-debug-view-count".to_string(),

@@ -10,7 +10,7 @@ use gpui::gpui_kit::{
     WindowOptions, px, size,
 };
 
-use super::{MissiveHost, MissivesPanel};
+use super::MissivesPanel;
 use crate::contract::{Actor, ActorType, MissiveInfo, MissiveSnapshot, MissiveType, Status, missive_actions};
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -57,34 +57,49 @@ impl FakeHost {
     }
 }
 
-impl MissiveHost for FakeHost {
-    fn right_dock_open(&self, _cx: &App) -> bool {
-        self.open.load(Ordering::Relaxed)
+impl app_core::contract::host_ui::HostUiPort for FakeHost {
+    fn is_slot_open(&self, slot: app_core::vocab::Slot) -> bool {
+        matches!(slot, app_core::vocab::Slot::Right) && self.open.load(Ordering::Relaxed)
     }
-
-    fn missive_view(&self, _cx: &App) -> Option<MissiveSnapshot> {
-        lock(&self.snapshot).clone()
-    }
-
-    fn focus_active_center_panel(&self, _window: &mut gpui::gpui_kit::Window, _cx: &mut App) {}
-
-    fn close_right_dock(&self, _window: &mut gpui::gpui_kit::Window, _cx: &mut App) {
+    fn focus_active_center(&self) {}
+    fn close_dock(&self, _slot: app_core::vocab::Slot) {}
+    fn close_dock_in(&self, _slot: app_core::vocab::Slot, _call: &mut app_core::contract::host_ui::ViewCall<'_>) {
         *lock(&self.closed) += 1;
     }
+}
 
-    fn open_missive(&self, id: i64, _cx: &mut App) {
-        lock(&self.opens).push(id);
-    }
+impl app_core::contract::tabs::TabsPort for FakeHost {
+    fn open_tab(&self, _kind: app_core::vocab::PanelKind, _key: String) -> bool { false }
+    fn open_object(&self, _obj: app_core::vocab::OpenObject) -> bool { false }
+    fn close_tab(&self, _key: &app_core::vocab::PanelKey) -> bool { false }
+}
 
-    /// 转发请求：只记账（视图不查候选、不弹框、不自行送达/记录）。
-    fn request_forward(&self, missive_id: i64, _cx: &mut App) {
+impl app_core::contract::missive::MissiveVm for FakeHost {
+    fn version(&self) -> u64 { 0 }
+    fn view(&self) -> Option<MissiveSnapshot> { lock(&self.snapshot).clone() }
+    fn debug_result(&self) -> Option<(u64, crate::contract::OpResult)> { None }
+    fn bind_workspace(&self, _workspace_dir: std::path::PathBuf) -> bool { false }
+    fn debug_op(&self, _op: crate::ops::ParsedRequest) -> bool { false }
+    fn begin_forward(&self, missive_id: i64) -> bool {
         lock(&self.forwards).push(missive_id);
+        true
     }
-
-    /// 完成请求：只记账（视图不自行改状态，随快照回来）。
-    fn request_complete(&self, missive_id: i64, _cx: &mut App) {
+    fn complete(&self, missive_id: i64) -> bool {
         lock(&self.completes).push(missive_id);
+        true
     }
+}
+
+impl app_core::contract::detail::DetailVm for FakeHost {
+    fn snapshot(&self) -> Option<std::sync::Arc<app_core::contract::detail::DetailSnapshot>> { None }
+    fn version(&self) -> u64 { 0 }
+    fn open(&self, _path: std::path::PathBuf) {}
+    fn open_missive(&self, anchor: i64) { lock(&self.opens).push(anchor); }
+    fn close_missive(&self, _anchor: i64) {}
+    fn answer(&self, _id: i64, _text: String) {}
+    fn reload(&self, _path: std::path::PathBuf) {}
+    fn close(&self, _path: std::path::PathBuf) {}
+    fn take_effects(&self) -> Vec<app_core::contract::detail::Effect> { Vec::new() }
 }
 
 /// `handoff_to_implement` 行（带 project —— 候选查询的入参来源）。
@@ -140,7 +155,10 @@ fn open_panel(
 ) -> (AnyWindowHandle, Entity<MissivesPanel>, Arc<FakeHost>) {
     cx.update(gpui::gpui_kit::init);
     let host = Arc::new(FakeHost::new(open));
-    let for_panel: Arc<dyn MissiveHost> = host.clone();
+    let for_vm: Arc<dyn app_core::contract::missive::MissiveVm> = host.clone();
+    let for_detail: Arc<dyn app_core::contract::detail::DetailVm> = host.clone();
+    let for_tabs: Arc<dyn app_core::contract::tabs::TabsPort> = host.clone();
+    let for_ui: Arc<dyn app_core::contract::host_ui::HostUiPort> = host.clone();
     let (handle, panel) = cx.update(|cx| {
         gpui::gpui_kit::open_window(
             WindowOptions {
@@ -151,7 +169,7 @@ fn open_panel(
                 ..Default::default()
             },
             cx,
-            |_window, cx| cx.new(|cx| MissivesPanel::new(Arc::clone(&for_panel), cx)),
+            |_window, cx| cx.new(|cx| MissivesPanel::new(Arc::clone(&for_vm), Arc::clone(&for_detail), Arc::clone(&for_tabs), Arc::clone(&for_ui), cx)),
         )
         .expect("open panel window")
     });
