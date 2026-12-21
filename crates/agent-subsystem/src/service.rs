@@ -1866,11 +1866,6 @@ mod tests {
         assert!(text.contains("p/pi-1"), "Debug 面可读: {text}");
     }
 
-    /// change add-handoff-to-implement 3.2 (spec: Idle sessions of a
-    /// project are queryable)：只命中**同 project 的 idle** 会话（busy /
-    /// Starting / Exited / 他 project 全排除），载荷 = 复合 id + 展示名，
-    /// 且**读不扰动**（零投影推送、零控制操作）。
-    #[test]
     /// change `add-agent-rename` D5: `QueryAgents` 报有效展示名（自定义优先，
     /// 未设置回落自动名），复合身份逐字不变。
     #[test]
@@ -1901,6 +1896,11 @@ mod tests {
         );
     }
 
+    /// change add-handoff-to-implement 3.2 (spec: Idle sessions of a
+    /// project are queryable)：只命中**同 project 的 idle** 会话（busy /
+    /// Starting / Exited / 他 project 全排除），载荷 = 复合 id + 展示名，
+    /// 且**读不扰动**（零投影推送、零控制操作）。
+    #[test]
     fn query_agents_matches_only_idle_sessions_of_the_named_project() {
         let script = Arc::new(Mutex::new(StubScript::default()));
         let mut svc = rig(Arc::clone(&script));

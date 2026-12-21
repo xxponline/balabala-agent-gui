@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use gpui::gpui_kit::test::TestWindowExt;
 use gpui::gpui_kit::{
-    AnyWindowHandle, App, AppContext, Bounds, Entity, Point, TestAppContext, WindowBounds,
+    AnyWindowHandle, AppContext, Bounds, Entity, Point, TestAppContext, WindowBounds,
     WindowOptions, px, size,
 };
 

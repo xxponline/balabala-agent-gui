@@ -36,7 +36,7 @@ enum ProviderBuilder {
     With(ProviderFn),
 }
 
-struct DeclaredRequire {
+pub(crate) struct DeclaredRequire {
     subsystem: &'static str,
     key_id: &'static str,
     erased_type: TypeId,
@@ -51,7 +51,7 @@ struct DeclaredProvide {
     builder: Option<ProviderBuilder>,
 }
 
-struct ResolvedSlot {
+pub(crate) struct ResolvedSlot {
     erased_type: TypeId,
     type_name: &'static str,
     value: ErasedPort,
@@ -693,9 +693,7 @@ mod tests {
     trait Api: Send + Sync + 'static {
         fn n(&self) -> u32;
     }
-    trait Other: Send + Sync + 'static {
-        fn m(&self) -> u32;
-    }
+    trait Other: Send + Sync + 'static {}
     struct Val(u32);
     impl Api for Val {
         fn n(&self) -> u32 {
@@ -703,11 +701,7 @@ mod tests {
         }
     }
     struct OtherVal;
-    impl Other for OtherVal {
-        fn m(&self) -> u32 {
-            99
-        }
-    }
+    impl Other for OtherVal {}
 
     const K_A: PortKey<dyn Api> = PortKey::new("api.a");
     const K_B: PortKey<dyn Api> = PortKey::new("api.b");

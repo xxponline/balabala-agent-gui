@@ -21,7 +21,10 @@ pub mod panel;
 use std::sync::{Mutex, OnceLock};
 
 
-use gpui::gpui_kit::{AnyView, App, Context, Window};
+use gpui::gpui_kit::{AnyView, App};
+// 仅 cfg(test) 探针面板 Render 签名消费。
+#[cfg(test)]
+use gpui::gpui_kit::{Context, Window};
 
 use crate::app::TerminalApp;
 

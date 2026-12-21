@@ -7,6 +7,7 @@ use crate::app::TerminalApp;
 
 impl TerminalApp {
     /// 左槽 add-solution 入口 / solution 行「配置…」目标动作。
+    #[allow(dead_code)]
     pub fn open_solution_config_tab(
         &mut self,
         node: Option<String>,

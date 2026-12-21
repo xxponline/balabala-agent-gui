@@ -16,8 +16,7 @@
 
 use std::sync::{Mutex, OnceLock};
 
-use gpui::gpui_kit::component::dock::DockPlacement;
-use gpui::gpui_kit::{AnyView, App, AppContext, Context, Window};
+use gpui::gpui_kit::{AnyView, App, AppContext};
 
 use crate::app::TerminalApp;
 

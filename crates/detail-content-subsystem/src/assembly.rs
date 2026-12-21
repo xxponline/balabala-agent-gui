@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use app_core::contract::answers::{AnswerDeliveryPort, ANSWER_DELIVERY_KEY};
+use app_core::contract::answers::ANSWER_DELIVERY_KEY;
 use app_core::contract::detail::{DetailVm, DETAIL_VM_KEY};
 use app_core::contract::file::FILE_SERVICE_KEY;
 use app_core::contract::missive::MISSIVE_SERVICE_KEY;

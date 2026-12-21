@@ -30,7 +30,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::contract::{
-    CppEvents, CppServicePort, GetState, IndexChanged, IndexSnapshot, OpResult, SearchCall,
+    CppEvents, GetState, IndexChanged, IndexSnapshot, OpResult, SearchCall,
     SearchHits, SetClangdPathReq, SetRootsReq, WatchReq,
 };
 use crate::service::backend::{

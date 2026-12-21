@@ -34,7 +34,6 @@ use app_core::kameo::actor::{Actor, ActorRef, Spawn};
 use app_core::kameo::error::Infallible;
 use app_core::kameo::mailbox;
 use app_core::kameo::message::{Context, Message};
-use app_core::tokio::sync::oneshot;
 
 /// VM 信箱容量（design D4：容量即失败边界，对齐 asset `VM_MAILBOX_BOUND`）。
 pub const VM_MAILBOX_BOUND: usize = 64;

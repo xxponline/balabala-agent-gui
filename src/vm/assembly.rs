@@ -16,7 +16,7 @@ use app_core::contract::answers::{
 };
 use app_core::contract::lifecycle::{CrashReporter, CRASH_REPORTER_KEY};
 use app_core::contract::missive::MISSIVE_SERVICE_KEY;
-use app_core::contract::notice::{NoticeVm, NOTICE_VM_KEY};
+use app_core::contract::notice::NOTICE_VM_KEY;
 use app_core::contract::settings::SETTINGS_HANDLE_KEY;
 use app_core::skeleton::{InitCtx, InitError, PanelDecl, SealedSkeleton, Skeleton, Subsystem};
 use app_core::contract::host_ui::{HostUiPort, HOST_UI_KEY, ViewCall};
@@ -36,16 +36,14 @@ use crate::vm::theme_pref::ThemePrefVM;
 use crate::vm::metrics::MetricsVM;
 use gpui::gpui_kit::App;
 #[cfg(not(test))]
-use gpui::gpui_kit::{AppContext, Entity};
-use super::settings::{SettingsHandle, AppSettings};
-use agent_subsystem::service::AgentServiceAdapter;
+use gpui::gpui_kit::AppContext;
+use super::settings::SettingsHandle;
 use agent_subsystem::vm::SessionsDomain;
 use asset_subsystem::vm::AssetDomain;
 use cpp_language_subsystem::vm::CppDomain;
 use lua_language_subsystem::vm::LuaDomain;
 use missive_subsystem::vm::MissiveDomain;
 use workspace_subsystem::vm::WorkspaceDomain;
-use asset_subsystem::service::AssetServiceAdapter;
 use missive_subsystem::service::MissiveServiceAdapter;
 use notice_subsystem::NoticeDomain;
 
@@ -186,7 +184,7 @@ struct AppHostUi {
 }
 
 impl HostUiPort for AppHostUi {
-    fn is_slot_open(&self, slot: Slot) -> bool {
+    fn is_slot_open(&self, _slot: Slot) -> bool {
         let Some(app) = self.app.as_ref().and_then(|w| w.upgrade()) else {
             return false;
         };
@@ -431,7 +429,7 @@ pub(super) fn wire(
     weak: Option<WeakEntity<TerminalApp>>,
 ) -> Result<Arc<SealedSkeleton>, String> {
     let sk = Skeleton::new(runtime.clone());
-    let mut declare = |sub: &dyn Subsystem| -> Result<(), String> {
+    let declare = |sub: &dyn Subsystem| -> Result<(), String> {
         sk.declare_subsystem(sub)
             .map_err(|e| format!("装配声明失败 ({}): {e}", sub.id()))
     };
@@ -501,12 +499,14 @@ pub(crate) fn bootstrap(
         }};
     }
     use app_core::contract::agent::{AGENT_SERVICE_KEY, SESSIONS_VM_KEY};
-    use app_core::contract::asset::{ASSET_SERVICE_KEY, ASSET_VM_KEY};
+    use app_core::contract::asset::ASSET_VM_KEY;
+    #[cfg(test)]
+    use app_core::contract::asset::ASSET_SERVICE_KEY;
     use app_core::contract::cpp::CPP_VM_KEY;
     use app_core::contract::detail::DETAIL_VM_KEY;
     use app_core::contract::dialog::DIALOG_VM_KEY;
     use app_core::contract::lua::LUA_VM_KEY;
-    use app_core::contract::missive::{MISSIVE_SERVICE_KEY, MISSIVE_VM_KEY};
+    use app_core::contract::missive::MISSIVE_VM_KEY;
     use app_core::contract::notice::NOTICE_VM_KEY;
     use app_core::contract::workspace::WORKSPACE_VM_KEY;
 

@@ -18,11 +18,10 @@ use gpui::gpui_kit::base::TestTextExt;
 use gpui::gpui_kit::component::ActiveTheme;
 use gpui::gpui_kit::component::input::{Input, InputState};
 use gpui::gpui_kit::{
-    App, AppContext, AsyncApp, Context, Entity, InteractiveElement, IntoElement, ParentElement,
+    AppContext, AsyncApp, Context, Entity, InteractiveElement, IntoElement, ParentElement,
     Render, StatefulInteractiveElement, Styled, Subscription, Task, Window, div,
 };
 
-use crate::contract::IndexSnapshot;
 use crate::types::{CppDiagnostic, IndexPhase, IndexStatus, SymbolHit};
 
 /// 命中/诊断行渲染上限 — 调试视图防巨量结果拖垮布局。

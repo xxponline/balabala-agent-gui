@@ -18,11 +18,10 @@ use gpui::gpui_kit::component::ActiveTheme;
 use gpui::gpui_kit::component::dock::{BasePanel, Panel, PanelEvent};
 use gpui::gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui::gpui_kit::{
-    AnyElement, AnyView, App, AppContext, Bounds, ClickEvent, Context, Div, Element, Entity,
+    AnyElement, App, ClickEvent, Context,
     EventEmitter, FocusHandle,
-    Focusable, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels,
-    Render, SharedString, StatefulInteractiveElement, Styled, Window, anchored, deferred, div,
-    point, px, size,
+    Focusable, InteractiveElement, IntoElement, ParentElement,
+    Render, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
 use crate::contract::{

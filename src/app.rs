@@ -10,10 +10,9 @@ use std::time::Duration;
 use gpui::gpui_kit::base::dock::PanelId;
 use gpui::gpui_kit::component::dock::{DockArea, DockPlacement};
 use gpui::gpui_kit::{
-    AnyElement, AnyView, App, AppContext, Bounds, ClickEvent, Context, Div, Element, Entity,
-    EventEmitter, FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement, IntoElement,
-    ParentElement, Pixels, Render, SharedString, Stateful, StatefulInteractiveElement, Styled,
-    Subscription, Window, anchored, deferred, div, point, px, size,
+    App, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement,
+    ParentElement, Render, Styled,
+    Subscription, Window, div, px,
     AsyncApp, KeyBinding, Task, TestSupportExt,
 };
 
@@ -106,9 +105,11 @@ pub struct TerminalApp {
     pub workspace_overview: Entity<WorkspaceOverviewPanel>,
     /// 资产树面板实体 `asset-overview` (原右槽文件树, right-dock-file-tree;
     /// notify 转发名单成员) —— change asset-subsystem 5.1/5.3 改名
+    #[allow(dead_code)] // 句柄常驻（notify 转发名单成员），暂无读方。
     pub asset_overview: Entity<AssetOverview>,
     /// 书信面板实体（change add-missive-subsystem 4.4/5.2；右槽第二签，
     /// notify 转发名单成员）。
+    #[allow(dead_code)] // 句柄常驻（notify 转发名单成员），暂无读方。
     pub missives_panel: Entity<MissivesPanel>,
     /// 服务总线接入 (service-management-framework 6.1): GUI = 拉模式参与
     /// 者 (自己的 Route + mailbox), 50ms 泵 poll; 无回调 (D9)
@@ -770,6 +771,7 @@ impl TerminalApp {
 
     /// 点 project 行: 只切该行折叠状态 (spec: Project row collapse
     /// toggle — 不切 active/tab, 不抢焦点; 载荷 = root PathBuf 稳定身份)。
+    #[allow(dead_code)]
     pub fn toggle_project_collapse(&mut self, root: &Path, cx: &mut Context<Self>) {
         let _ = cx;
         let Some(on) = self
@@ -787,6 +789,7 @@ impl TerminalApp {
 
     /// 用户点了 Solution 行: 只切该行折叠 (change solution-overview D2 —
     /// 分组头左键 = 纯折叠, 无打开语义; 易失不持久化)。
+    #[allow(dead_code)]
     pub fn toggle_solution_collapse(&mut self, solution_id: &str, cx: &mut Context<Self>) {
         let _ = cx;
         let Some(on) = self
@@ -806,6 +809,7 @@ impl TerminalApp {
 
     /// 会话创建单缝 (change `add-agent-templates` D4: 单入口 `agent.create`
     /// 打开模板选择器; 确认后服务直接建会话，失败 notice 点名)。
+    #[allow(dead_code)]
     pub fn create_agent(
         &mut self,
         location: agent_subsystem::contract::SessionLocation,
@@ -823,11 +827,13 @@ impl TerminalApp {
     }
 
     /// 保存 agent 模板（面板经服务 ask；失败由 sessions 域 notice 点名）。
+    #[allow(dead_code)]
     pub fn submit_agent_template_save(&mut self, draft: TemplateDraft) -> bool {
         self.handles.sessions.save_template(draft)
     }
 
     /// 删除 agent 模板（面板经服务 ask；失败 notice 点名）。
+    #[allow(dead_code)]
     pub fn submit_agent_template_delete(&mut self, id: TemplateId) -> bool {
         self.handles.sessions.delete_template(id)
     }
@@ -855,6 +861,7 @@ impl TerminalApp {
     /// 三态分派，非 idle / 不可答才弹框征求中断同意（spec: Interrupt
     /// confirmation before closing a busy session）。投递即败与旧路径同位
     /// 红条点名（spec: Session control failure feedback）。
+    #[allow(dead_code)]
     pub fn close_agent(&mut self, id: SessionId, cx: &mut Context<Self>) {
         if self.handles.sessions.ask_idle(id) {
             // design D6 配对：受理才落槽——投递即败不污染单槽（与回执
@@ -1157,6 +1164,7 @@ impl TerminalApp {
     /// - **args 现场构造** (design D4 修订 — 甲): 视图由 `checked` 取反,
     ///   不预构建 `Payload`(D3: 预构建会冻结快照期的值)。
     /// - 无参动作 `args = None`, 服务从自己持有的状态现算。
+    #[allow(dead_code)]
     pub(crate) fn invoke_solution_action(
         &mut self,
         node: &str,
@@ -1236,6 +1244,7 @@ impl TerminalApp {
     /// 两个 flag = 创建时指定的配置（change solution-create-flags D1）:
     /// 表单勾选原样透传, `None` 语义在服务端（未指定 → enabled）。
     /// `paths` 按行序（change solution-multi-project D7）。
+    #[allow(dead_code)]
     pub(crate) fn request_create_solution(
         &mut self,
         name: String,
@@ -1300,6 +1309,7 @@ impl TerminalApp {
     /// 下（或其已注册 worktree 根下）有任意状态的会话（含 `Exited`）→
     /// notice 点名占住它的会话, **不发 invoke**（服务端不持会话镜像,
     /// 门只能在视图侧 invoke 边界跑）。
+    #[allow(dead_code)]
     pub(crate) fn request_configure_solution(
         &mut self,
         node: String,
@@ -1469,6 +1479,7 @@ impl TerminalApp {
     /// 右槽 ⟳ 入口 (asset-manager-right-dock 4.1): 请求 manager 重枚举
     /// (规则重读 + supersede 在途; 保展开是面板侧的事 — spec: Refresh
     /// triggers and behavior)。落地通知由 manager 经 notify_panels 转发。
+    #[allow(dead_code)]
     pub fn refresh_assets(&mut self, cx: &mut Context<Self>) {
         self.handles.asset.refresh();
         cx.notify();
@@ -1502,6 +1513,7 @@ impl TerminalApp {
     /// 命令信箱，回执经嵌入式通道落 debug_result)。
     /// 消费方 (`App*Host`) 是 debug-only section —— release 无调用点。
     #[cfg(debug_assertions)]
+    #[allow(dead_code)]
     pub fn submit_missive_op(
         &mut self,
         _cx: &mut Context<Self>,
@@ -1513,6 +1525,7 @@ impl TerminalApp {
     /// Lua root 注入命令出口（clean-batch：失败点名经 VM 效果消息）。
     /// 消费方 (`App*Host`) 是 debug-only section —— release 无调用点。
     #[cfg(debug_assertions)]
+    #[allow(dead_code)]
     pub fn submit_lua_set_roots(&mut self, _cx: &mut Context<Self>, roots: Vec<PathBuf>) -> bool {
         self.handles.lua.set_roots(roots)
     }
@@ -1520,6 +1533,7 @@ impl TerminalApp {
     /// Lua 符号搜索命令出口（失败静默）。
     /// 消费方 (`App*Host`) 是 debug-only section —— release 无调用点。
     #[cfg(debug_assertions)]
+    #[allow(dead_code)]
     pub fn submit_lua_search(&mut self, _cx: &mut Context<Self>, query: String) -> bool {
         self.handles.lua.search(query)
     }
@@ -1527,6 +1541,7 @@ impl TerminalApp {
     /// C++ root 注入命令出口 (ws 随命令携带；失败点名经 VM 效果)。
     /// 消费方 (`App*Host`) 是 debug-only section —— release 无调用点。
     #[cfg(debug_assertions)]
+    #[allow(dead_code)]
     pub fn submit_cpp_set_roots(
         &mut self,
         _cx: &mut Context<Self>,
@@ -1539,16 +1554,19 @@ impl TerminalApp {
     /// C++ 符号搜索命令出口（失败静默）。
     /// 消费方 (`App*Host`) 是 debug-only section —— release 无调用点。
     #[cfg(debug_assertions)]
+    #[allow(dead_code)]
     pub fn submit_cpp_search(&mut self, _cx: &mut Context<Self>, query: String) -> bool {
         self.handles.cpp.search(query)
     }
 
     /// clangd 面板开面板绑定 watch (ws=None = 不绑不推)。
+    #[allow(dead_code)]
     pub fn submit_cpp_watch(&mut self, workspace_dir: Option<PathBuf>) -> bool {
         self.handles.cpp.watch(workspace_dir)
     }
 
     /// clangd 安装目录配置命令出口（失败点名经 VM 效果）。
+    #[allow(dead_code)]
     pub fn submit_cpp_set_clangd_path(
         &mut self,
         _cx: &mut Context<Self>,
@@ -1709,6 +1727,7 @@ impl TerminalApp {
     }
 
     /// 账本成员查询 (测试与消费方的统一读口, 取代五张表直读)。
+    #[allow(dead_code)]
     pub(crate) fn tab_open(&self, kind: crate::vm::tabs::TabKind, key: &str, cx: &App) -> bool {
         use crate::vm::tabs::TabKey;
         self.tabs.read(cx).contains(&TabKey::new(kind, key))
@@ -1787,6 +1806,7 @@ impl TerminalApp {
 
     /// 打开书信链签（add-missive-chain-detail D4：面板点击缝的 app 漏斗 ——
     /// 只转达轻量锚 id；链读/开签/一链一签去重全在 detail 域内）。
+    #[allow(dead_code)]
     pub fn open_missive_detail(&self, id: i64) {
         self.handles.detail.open_missive(id);
     }
@@ -1794,12 +1814,14 @@ impl TerminalApp {
     /// 触发一次转发（change `iterate-handoff-forward-dialog` D4/D5：面板
     /// `转发` 入口只向书信域发起转发请求 —— 查有效会话、弹 dialog、二次
     /// 校验与投递记录全在 MissiveVM；行状态随快照回来）。
+    #[allow(dead_code)]
     pub fn begin_forward(&self, id: i64) {
         self.handles.missive.begin_forward(id);
     }
 
     /// 直接完成一封 `new` 书信（change add-common-missive 2.3：面板 `完成`
     /// 入口只向书信域提交一次 complete 操作；状态随快照回来）。
+    #[allow(dead_code)]
     pub fn complete_missive(&self, id: i64) {
         self.handles.missive.complete(id);
     }
@@ -1821,6 +1843,7 @@ impl TerminalApp {
     /// workspace-overview 事件漏斗单一入口 (design D3): 面板的所有交互
     /// 经此进入 model；SelectAgent 的一步切焦点也收拢在此 (3.2, spec:
     /// one-step focus — 选中即把键盘/IME 焦点交给 pane)。
+    #[allow(dead_code)]
     pub fn on_workspace_overview_event(
         &mut self,
         ev: WorkspaceOverviewEvent,

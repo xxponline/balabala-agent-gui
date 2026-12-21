@@ -22,7 +22,6 @@
 //! 的 remove 臂绕开类型系统。
 
 use std::collections::HashMap;
-use std::rc::Rc;
 use std::sync::Arc;
 
 /// 面板工厂产物与闭包别名（阶段 C 1.1 自本文件迁 `core-ui`，此处 re-export
@@ -30,7 +29,7 @@ use std::sync::Arc;
 pub use gpui::panel::{BuiltPanel, FocusFn, NotifyFn, RemoveFn};
 
 use gpui::gpui_kit::base::dock::layout::PaneRef;
-use gpui::gpui_kit::base::dock::{DockArea, DockEvent, PanelId, PanelView};
+use gpui::gpui_kit::base::dock::{DockArea, DockEvent, PanelId};
 use gpui::gpui_kit::component::dock::DockPlacement;
 use gpui::gpui_kit::{App, Context, Entity, Subscription, WeakEntity, Window};
 
@@ -72,6 +71,7 @@ pub struct TabSurface {
     pub(crate) slot: Slot,
     pub(crate) dock: Entity<DockArea>,
     pub(crate) tabs: Entity<TabsVM>,
+    #[allow(dead_code)] // 预留回连口（面板 → TerminalApp），接线随签面落地。
     pub(crate) app: WeakEntity<TerminalApp>,
     pub(crate) sealed: Arc<SealedSkeleton>,
     pub(crate) ui: Arc<dyn app_core::contract::host_ui::HostUiPort>,

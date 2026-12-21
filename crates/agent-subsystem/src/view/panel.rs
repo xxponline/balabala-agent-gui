@@ -83,7 +83,7 @@ impl AgentTemplatesView {
     }
 
     /// 当前快照（`None` 时回落 Default 单条，保证面板始终可见 Default）。
-    fn current_snapshot(&self, cx: &App) -> TemplatesSnapshot {
+    fn current_snapshot(&self, _cx: &App) -> TemplatesSnapshot {
         self.vm.templates_snapshot().unwrap_or_else(|| TemplatesSnapshot {
             templates: Arc::from(vec![TemplateView::from_template(
                 &default_template(),

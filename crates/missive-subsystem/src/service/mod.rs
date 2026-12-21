@@ -52,7 +52,7 @@ use crate::content;
 use crate::contract::{
     ChainResult, ClaimReq, CompleteReq, CreateReq, DeleteReq, FinalizeReq, GetChain, GetState,
     MissiveInfo, MissiveSnapshot, MissivesChanged, OpCall, OpError, OpResult, SetWorkspaceReq,
-    MissiveEvents, MissiveServicePort, ParsedRequest, Status, UpdateReq, WatchReq, missive_actions,
+    MissiveEvents, ParsedRequest, Status, UpdateReq, WatchReq, missive_actions,
 };
 use crate::store::{
     Missive, MissivePatch, MissiveStore, NewMissive, sqlite::SqliteStore, store_path,

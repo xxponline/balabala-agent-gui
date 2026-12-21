@@ -41,7 +41,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::contract::{
-    GetState, IndexChanged, IndexSnapshot, LuaEvents, LuaServicePort, OpResult, SearchHits,
+    GetState, IndexChanged, IndexSnapshot, LuaEvents, OpResult, SearchHits,
     SearchReq, SetRootsReq, WatchReq,
 };
 use crate::service::backend::{Backend, SourceFile, create_backend};

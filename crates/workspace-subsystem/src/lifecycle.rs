@@ -17,7 +17,6 @@
 //! 本模块只出判决数据。自 `src/project_model/files.rs` 与
 //! `src/launcher/model.rs` 平移，主 crate 经 re-export 缝零改调用。
 
-use app_core::serde;
 use std::path::{Path, PathBuf};
 
 // solutions 文件契约归 `loader`（解析内核同住）—— 此处转口导出，保持

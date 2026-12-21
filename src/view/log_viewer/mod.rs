@@ -20,7 +20,7 @@ use gpui::gpui_kit::component::input::{Input, InputState};
 use gpui::gpui_kit::{
     App, AppContext, AsyncApp, ClickEvent, Context, Entity, EventEmitter, Focusable, FocusHandle,
     InteractiveElement, IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled,
-    Subscription, Task, TestSupportExt, WeakEntity, Window, div, px,
+    Subscription, Task, TestSupportExt, Window, div, px,
 };
 
 use logging::LogEntry;

@@ -216,9 +216,7 @@ mod tests {
     trait Alpha: Send + Sync + 'static {
         fn n(&self) -> u32;
     }
-    trait Beta: Send + Sync + 'static {
-        fn m(&self) -> u32;
-    }
+    trait Beta: Send + Sync + 'static {}
 
     struct A(u32);
     impl Alpha for A {
@@ -226,15 +224,7 @@ mod tests {
             self.0
         }
     }
-    struct B(u32);
-    impl Beta for B {
-        fn m(&self) -> u32 {
-            self.0
-        }
-    }
-
     const K_ALPHA: PortKey<dyn Alpha> = PortKey::new("alpha");
-    const K_BETA: PortKey<dyn Beta> = PortKey::new("beta");
     const K_ALPHA_SAME_ID: PortKey<dyn Alpha> = PortKey::new("alpha");
 
     #[test]

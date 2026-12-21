@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use gpui::gpui_kit::test::TestWindowExt;
 use gpui::gpui_kit::component::ActiveTheme;
 use gpui::gpui_kit::{
-    AnyWindowHandle, App, AppContext, Bounds, Entity, Point, TestAppContext, Window,
+    AnyWindowHandle, AppContext, Bounds, Entity, Point, TestAppContext,
     WindowBounds, WindowOptions, px, size,
 };
 

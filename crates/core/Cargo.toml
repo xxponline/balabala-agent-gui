@@ -2,13 +2,13 @@
 name = "core"
 version.workspace = true
 edition.workspace = true
+description = "跨域共享词汇、结构化操作层、配置约定、端口契约与装配骨架 — 子系统/宿主只依赖 core(+core-ui)；core 作为第三方依赖的唯一入口（facade：折叠并 re-export tokio/kameo/log/serde/serde_json）"
 
 # lib 目标名 = app_core：依赖键与代码路径统一用它，避免 extern 名 `core`
 # 遮蔽 sysroot core（proc-macro 展开 / doctest 会炸）。
 [lib]
 name = "app_core"
 crate-type = ["dylib", "rlib"]
-description = "跨域共享词汇、结构化操作层、配置约定、端口契约与装配骨架 — 子系统/宿主只依赖 core(+core-ui)；core 作为第三方依赖的唯一入口（facade：折叠并 re-export tokio/kameo/log/serde/serde_json）"
 
 [dependencies]
 # facade 折叠（T1 spike 定案 §1.2）：第三方依赖只由 core/core-ui 引入并 re-export，

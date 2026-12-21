@@ -19,7 +19,6 @@
 //! 测试必须注入自己的 temp 路径，默认路径只服务"无文件 → 默认值"前提
 //! （同进程共享，不用于断言写入）。
 
-use app_core::serde;
 use std::path::{Path, PathBuf};
 
 use app_core::config::settings::AppSettings;

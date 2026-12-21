@@ -29,11 +29,10 @@ use gpui::gpui_kit::component::list::ListItem;
 use gpui::gpui_kit::component::menu::PopupMenuItem;
 use gpui::gpui_kit::component::tree::{TreeEvent, TreeItem, TreeState, tree};
 use gpui::gpui_kit::{
-    AnyElement, AnyView, App, AppContext, Bounds, ClickEvent, Context, Div, Element, Entity,
-    EventEmitter, FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement, IntoElement,
-    ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    Window,
-    anchored, deferred, div, point, px, size,
+    App, AppContext, ClickEvent, Context, Entity,
+    EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
+    ParentElement, Render, StatefulInteractiveElement, Styled, Subscription,
+    Window, div, px,
 };
 
 use std::path::PathBuf;

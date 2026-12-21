@@ -24,8 +24,8 @@ use gpui::gpui_kit::{
 };
 use app_core::schema::FieldError;
 
-use crate::contract::{MissiveSnapshot, OpResult};
-use crate::ops::{self, ParsedRequest};
+use crate::contract::OpResult;
+use crate::ops::{self};
 
 /// 结构化调用视图。
 pub struct MissivesDebugView {
@@ -178,7 +178,7 @@ impl MissivesDebugView {
     }
 
     /// 消费宿主转来的新回执（序号前进才落地）。
-    fn poll_result(&mut self, cx: &App) -> bool {
+    fn poll_result(&mut self, _cx: &App) -> bool {
         let Some((seq, result)) = self.vm.debug_result() else {
             return false;
         };

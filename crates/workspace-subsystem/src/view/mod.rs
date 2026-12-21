@@ -44,11 +44,10 @@ pub(crate) async fn native_pick_folder() -> Option<PathBuf> {
 pub mod solution_config;
 
 use gpui::gpui_kit::{
-    AnyElement, AnyView, App, AppContext, Bounds, ClickEvent, Context, Div, Element, Entity,
-    EventEmitter, FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement, IntoElement,
-    ParentElement, Pixels, Render, SharedString, Stateful, StatefulInteractiveElement, Styled,
-    Subscription,
-    Window, anchored, deferred, div, point, px, size,
+    AnyElement, App, AppContext, ClickEvent, Context, Div,
+    EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, Render, Stateful, StatefulInteractiveElement, Styled,
+    Window, div, px,
 };
 use gpui::gpui_kit::base::{TestSupportExt, TestTextExt};
 use gpui::gpui_kit::component::ActiveTheme;
@@ -61,7 +60,7 @@ use crate::contract::{
     ACTION_AGENT_CREATE, ACTION_AGENT_RENAME, ExecutedBy, RepoState, agent_actions, badge_key,
     project_node_id,
 };
-use crate::vm::{AgentRow, ProjectRow, SolutionRow, WsView, WorktreeRow};
+use crate::vm::{AgentRow, ProjectRow, SolutionRow, WorktreeRow};
 use app_core::vocab::{PanelKind, SessionId, SessionLocation, SessionStatus};
 
 pub use app_core::contract::workspace::SidebarSnapshot;

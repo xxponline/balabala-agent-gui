@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use app_core::contract::agent::{
-    AgentEvents, SessionsVm, SessionView, TemplatesSnapshot, SESSIONS_VM_KEY,
+    AgentEvents, SessionView, TemplatesSnapshot, SESSIONS_VM_KEY,
     SESSION_LIFECYCLE_KEY,
 };
 use app_core::contract::lifecycle::CRASH_REPORTER_KEY;
@@ -15,8 +15,7 @@ use app_core::contract::workspace::{
     WorkspaceServicePort, WorkspaceVm, WORKSPACE_SERVICE_KEY, WORKSPACE_VM_KEY,
 };
 use app_core::kameo::actor::ActorRef;
-use app_core::skeleton::{InitCtx, InitError, PanelDecl, PortKey, Subsystem};
-use app_core::vocab::{PanelKind, Slot};
+use app_core::skeleton::{InitCtx, InitError, PortKey, Subsystem};
 
 use crate::service::{WorkspaceService, WorkspaceServiceAdapter};
 use crate::vm::WorkspaceDomain;

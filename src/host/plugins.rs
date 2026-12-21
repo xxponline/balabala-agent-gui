@@ -100,6 +100,8 @@ pub const PLUGINS: &[PluginEntry] = &[
 ];
 
 /// 动态加载的插件句柄：`Library` 用 `ManuallyDrop` 常驻（永不 dlclose）。
+/// 字段不读亦须持有 —— `library` 钉住 dlopen 存活, 其余留作对账名面。
+#[allow(dead_code)]
 struct LoadedPlugin {
     domain: &'static str,
     path: PathBuf,
@@ -407,12 +409,6 @@ pub fn verify_marker(report: &PluginReport) -> String {
         report.plugins.len(),
         report.plugins.join(",")
     )
-}
-
-/// 宿主侧测试辅助：构造一个带空 Skeleton 的最小 HostApi（仅测试用）。
-#[cfg(test)]
-pub(crate) fn register_embedded_for_test(skeleton: &Skeleton) -> Result<PluginReport, String> {
-    register_embedded(skeleton)
 }
 
 #[cfg(test)]

@@ -8,7 +8,6 @@
 //! 标志落盘后不再读它做播种 (legacy 文件永不被改写 —
 //! workspace-management: Legacy migration)。
 
-use app_core::serde;
 use std::path::{Path, PathBuf};
 
 /// 历史文件格式版本。

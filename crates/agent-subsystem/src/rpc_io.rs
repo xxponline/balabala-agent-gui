@@ -10,7 +10,7 @@
 //! 徽章换源。`spawn` 阻塞探活 ≤15s —— spike **S6**：与 `EmbeddedApp::
 //! spawn` 同款阻塞，非回归，记录即可。
 
-use crate::contract::{AttachOk, LaunchRecipe};
+use crate::contract::LaunchRecipe;
 use pi_shell_rs::rpc::{ToolInjection, ToolSpec};
 use crate::session::{IDLE_TIMEOUT, Liveness, QuitOutcome, SessionIo};
 use pi_shell_rs::gpui_agent::actor::RpcSession;

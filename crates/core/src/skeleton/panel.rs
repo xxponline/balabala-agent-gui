@@ -184,6 +184,7 @@ impl PanelRegistry {
             .map(|e| e.subsystem)
     }
 
+    #[allow(dead_code)]
     pub(crate) fn entries(&self) -> impl Iterator<Item = (&'static str, PanelDecl)> + '_ {
         self.entries.iter().map(|e| (e.subsystem, e.decl))
     }

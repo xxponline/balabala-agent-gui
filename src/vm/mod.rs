@@ -55,7 +55,6 @@ use cpp_language_subsystem::contract::IndexSnapshot as CppIndexSnapshot;
 // MissiveDomain 快照口, 返回 owned)。
 #[cfg(test)]
 use missive_subsystem::contract::{MissiveSnapshot, OpResult as MissiveOpResult};
-use asset_subsystem::vm::AssetDomain;
 use cpp_language_subsystem::vm::CppDomain;
 use lua_language_subsystem::vm::LuaDomain;
 use missive_subsystem::vm::MissiveDomain;
@@ -65,7 +64,7 @@ use workspace_subsystem::vm::{WorkspaceDomain, WorkspaceSnapshot};
 use crate::vm::theme_pref::ThemePrefVM;
 // change retire-router-vml 3.2 (design D3/D4): 直起运行时 + 登记件。
 use crate::vm::runtime::ActorRuntime;
-use crate::vm::registry::{ServiceRegistry, on_crash_hook};
+use crate::vm::registry::ServiceRegistry;
 // 消费方全在 debug 门内 (状态拍 / metrics 域整体) —— release 无用点。
 #[cfg(debug_assertions)]
 use crate::vm::registry::RegistryState;
@@ -73,7 +72,7 @@ use crate::vm::registry::RegistryState;
 use metrics::MetricsVM;
 use gpui::gpui_kit::App;
 #[cfg(not(test))]
-use gpui::gpui_kit::{AppContext, Entity};
+use gpui::gpui_kit::Entity;
 // 旧 API 面保留: `crate::vm::CtrlOp` 路径不变 (app.rs 等现读点)
 // —— change retire-router-vml 3.2: re-export 改直取。
 pub use agent_subsystem::contract::CtrlOp;
@@ -165,7 +164,7 @@ fn spawn_pi_session(
     Ok(Box::new(io))
 }
 
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 use std::path::PathBuf;
 
 // metrics 域 (原 bus_health 换名, change retire-router-vml D6): 采样源 =
@@ -391,6 +390,7 @@ impl Domains {
     // （`project-name-{root}`），改 canon 会让锚点失配、破断言零改写。
 
     /// 树快照 → 门比较键：`(project 名, [canon worktree 路径], canon root)`。
+    #[allow(dead_code)]
     pub(crate) fn gate_projects_of(snap: &TreeSnapshot) -> Vec<(String, Vec<PathBuf>, PathBuf)> {
         let canon = crate::host::canonicalize_or_self;
         snap.hierarchy
@@ -407,6 +407,7 @@ impl Domains {
     }
 
     /// 会话投影 → 门比较键：`(会话名, canon project_root)`。
+    #[allow(dead_code)]
     pub(crate) fn gate_sessions_of(view: &SessionView) -> Vec<(String, PathBuf)> {
         let canon = crate::host::canonicalize_or_self;
         view.sessions
@@ -708,6 +709,7 @@ impl Domains {
 
     /// 当前项目树镜像（视图/交树渲染源；快照克隆 —— actor 化后无驻留
     /// 引用可借）。注入覆盖优先（抗踩语义与旧 `tree_view_override` 逐字）。
+    #[allow(dead_code)]
     pub fn tree_view(&self, cx: Option<&App>) -> Option<TreeSnapshot> {
         let snap = self.workspace_of(cx);
         snap.tree_view_override
@@ -728,6 +730,7 @@ impl Domains {
     /// VM actor 命令口入信箱, **GUI 不再直接 submit 服务**。返回 `false`
     /// = 投递即败（fail-fast, VM 信箱满/已停）—— 调用方不记 last_handoff,
     /// 下一拍自愈重试（旧提交失败纪律逐字）。
+    #[allow(dead_code)]
     pub fn submit_asset_register(&mut self, reg: AssetRegistration) -> Result<(), ()> {
         if self.asset.register(reg) {
             Ok(())
@@ -738,6 +741,7 @@ impl Domains {
 
     /// ⟳ 显式刷新命令（supersede 在途、重读 filter 源归服务; 失败点名
     /// 回显走效果消息队列, 由 watcher 应用 —— task 4.1/4.2）。
+    #[allow(dead_code)]
     pub fn submit_asset_refresh(&mut self) -> Result<(), ()> {
         if self.asset.refresh() {
             Ok(())
@@ -766,6 +770,7 @@ impl Domains {
     /// 后走 VM actor 命令信箱，失败静默 — spec: no error is shown）。
     /// 消费方在 `#![cfg(debug_assertions)]` 的 debug 模块 —— release 无调用点。
     #[cfg(debug_assertions)]
+    #[allow(dead_code)]
     pub fn submit_lua_search(&mut self, cx: Option<&mut App>, query: String) -> bool {
         let _ = cx;
         self.lua.search(query)
@@ -775,6 +780,7 @@ impl Domains {
     /// 服务）——失败点名经 VM 效果消息落红条（spec: naming the operation）；
     /// 受理后索引经推送推进。消费方 debug-only —— release 无调用点。
     #[cfg(debug_assertions)]
+    #[allow(dead_code)]
     pub fn submit_lua_set_roots(&mut self, cx: Option<&mut App>, roots: Vec<PathBuf>) -> bool {
         let _ = cx;
         self.lua.set_roots(roots)
@@ -792,6 +798,7 @@ impl Domains {
     ///
     /// 返回 `false` = 投递即败（VM 信箱满 / actor 已停）—— 域内自愈
     /// 重试（旧 submit 失败纪律逐字）。
+    #[allow(dead_code)]
     pub fn submit_missive_set_workspace(
         &mut self,
         cx: Option<&mut App>,
@@ -807,6 +814,7 @@ impl Domains {
     /// （spec: 服务拒绝可见）。消费方在 `#![cfg(debug_assertions)]` 的
     /// debug 模块 —— release 无调用点。
     #[cfg(debug_assertions)]
+    #[allow(dead_code)]
     pub fn submit_missive_op(
         &mut self,
         cx: Option<&mut App>,
@@ -819,6 +827,7 @@ impl Domains {
     /// debug 视图消费的最近回执 `(序号, 结果)`。
     /// task 5.3 起**仅测试构建**: 生产读口已改走 `DomainHandles`。
     #[cfg(test)]
+    #[allow(dead_code)]
     pub fn missive_debug_result(&self, cx: Option<&App>) -> Option<(u64, MissiveOpResult)> {
         let _ = cx;
         self.missive.debug_result()
@@ -836,6 +845,7 @@ impl Domains {
     /// 经效果消息）。workspace 随命令携带（服务据此读配置）。
     /// 消费方 = 注入端口 / TerminalApp::submit_cpp_* 包装（均 debug 门）+ 测试。
     #[cfg(debug_assertions)]
+    #[allow(dead_code)]
     pub fn submit_cpp_set_roots(
         &mut self,
         cx: Option<&mut App>,
@@ -849,6 +859,7 @@ impl Domains {
     /// cpp 符号搜索命令出口（实时搜索；失败静默 — spec: no error is shown）。
     /// 消费方 = 注入端口 / TerminalApp::submit_cpp_search 包装（均 debug 门）+ 测试。
     #[cfg(debug_assertions)]
+    #[allow(dead_code)]
     pub fn submit_cpp_search(&mut self, cx: Option<&mut App>, query: String) -> bool {
         let _ = cx;
         self.cpp.search(query)
@@ -856,6 +867,7 @@ impl Domains {
 
     /// clangd 安装目录配置命令出口（design D6/D10：面板无写路径 —
     /// 校验/落盘全在服务，失败经效果消息点名）。
+    #[allow(dead_code)]
     pub fn submit_cpp_set_clangd_path(
         &mut self,
         cx: Option<&mut App>,
@@ -868,6 +880,7 @@ impl Domains {
 
     /// cpp watch 绑定命令（配置面板开面板时带 ws 补发 — 服务重载配置
     /// 并即推快照，面板预填源；clean-batch 后走 VM actor）。
+    #[allow(dead_code)]
     pub fn submit_cpp_watch(&mut self, workspace_dir: Option<PathBuf>) -> bool {
         self.cpp.watch(workspace_dir)
     }

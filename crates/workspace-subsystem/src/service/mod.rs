@@ -27,7 +27,7 @@ use crate::contract::{
     ACTION_SYNC_WORKTREE_FROM_PROJECT, ActionInvoke, ConfigureReq, CreateReq, CreateWorktreeReq,
     GetTree, GitOpDone, GitOpFinished, Open, OpenDone, OpCall, OpError, OpResult, ProjectDesc,
     ProjectNode, RepoState, RepoStatus, SolutionItem, SolutionNode, TreeChanged, TreeSnapshot,
-    WatchReq, WORKTREES_DIR, WorktreeNode, WorkspaceEvents, WorkspaceServicePort, parse_project_node, parse_solution_node,
+    WatchReq, WORKTREES_DIR, WorktreeNode, WorkspaceEvents, parse_project_node, parse_solution_node,
     project_actions, solution_actions, worktree_actions,
 };
 use crate::loader;

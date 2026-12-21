@@ -38,7 +38,7 @@ use std::time::Duration;
 
 use crate::contract::{
     ActionInvoke, AssetRegistration, AssetState, AskReply, EnumerationDone, GetState, OpError,
-    AssetEvents, AssetServicePort, OpResult, RefreshReq, TreeChanged, TreeSnapshot, WatchReq,
+    AssetEvents, OpResult, RefreshReq, TreeChanged, TreeSnapshot, WatchReq,
 };
 #[cfg(any(test, feature = "crash-probe"))]
 use crate::contract::CrashProbe;

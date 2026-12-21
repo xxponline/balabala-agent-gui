@@ -18,29 +18,27 @@
 //! 只存 raw —— 门判决在 invoke 边界调纯函数 `worktree_gate`）；清场
 //! `clear_all_sessions` 经 `ClosePort` 直调 agent-subsystem。
 
-use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwapOption;
-use app_core::vocab::{SessionId, SessionStatus, SessionView};
+use app_core::vocab::SessionView;
 use app_core::kameo::actor::{Actor, ActorId, ActorRef, Spawn};
 use app_core::kameo::error::Infallible;
 use app_core::kameo::mailbox;
 use app_core::kameo::message::{Context, Message};
 
 use crate::contract::{
-    ActionDesc, ActionInvoke, GitOpFinished, ProjectNode, RepoState, TreeChanged,
-    TreeSnapshot, WorkspaceEvents, badge_key, solution_node_id,
+    ActionInvoke, GitOpFinished, TreeChanged,
+    TreeSnapshot, WorkspaceEvents, badge_key,
 };
 pub use app_core::contract::workspace::{
     AgentRow, ProjectRow, SolutionRow, WorktreeRow, Workspace, WorkspaceCounters,
     WorkspaceSnapshot, WsView,
 };
 use crate::service::WorkspaceService;
-use app_core::contract::workspace::project_row;
 
 // ---- 左槽行数据（change merge-workspace-domain 3.3：树 × 会话 × 折叠态 ×
 // 徽标的 join 归 VM，view 只读快照）----
@@ -1013,7 +1011,11 @@ mod tests {
     //! 代际/死线/信箱钉（断言期望值零改写）。
 
     use super::*;
-    use crate::contract::{ActionInvoke, GitOpFinished, ProjectDesc, RepoState, RepoStatus};
+    use crate::contract::{
+        ActionInvoke, GitOpFinished, ProjectDesc, ProjectNode, RepoState, RepoStatus,
+        solution_node_id,
+    };
+    use app_core::contract::workspace::project_row;
     use app_core::vocab::{SessionId, SessionInfo, SessionLocation, SessionStatus, SessionView};
 
     fn temp_ws(name: &str) -> PathBuf {

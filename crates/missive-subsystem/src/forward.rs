@@ -229,7 +229,7 @@ mod tests {
         Create, CreateOk, TemplateId, SessionId, SessionView,
     };
     use agent_subsystem::inject::FeedbackSink;
-    use agent_subsystem::service::{AgentService, AgentServiceAdapter};
+    use agent_subsystem::service::AgentServiceAdapter;
     use agent_subsystem::session::{LaunchOpts, Liveness, SessionFactory, SessionIo};
     use agent_subsystem::vm::SessionsDomain;
     use crate::contract::{

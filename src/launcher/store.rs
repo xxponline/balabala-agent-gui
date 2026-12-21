@@ -9,7 +9,6 @@
 //! **本模块永不写 legacy 文件**; 原 `save`/`save_at` 写路径已随
 //! workspace 列表持久化一并移除 (task 6.2)。
 
-use app_core::serde;
 use std::path::{Path, PathBuf};
 
 use crate::launcher::history::History;

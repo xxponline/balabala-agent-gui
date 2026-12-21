@@ -5,7 +5,6 @@
 //! 缺失文件 = 合法空工作区；解析失败 / 未知 SolutionType / 死 path →
 //! 结构化 [`LoadError`]（spec: Solution load failures）。
 
-use app_core::serde;
 use crate::contract::{LoadError, ProjectDesc, SolutionItem, enabled_by_default};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};

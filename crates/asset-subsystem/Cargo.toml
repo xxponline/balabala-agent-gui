@@ -17,5 +17,9 @@ arc-swap = "1"
 [lints]
 workspace = true
 
+[features]
+# 崩溃注入钉（crash-probe）：仅诊断/测试构建点亮，生产编译面为零。
+crash-probe = []
+
 [dev-dependencies]
 gpui = { package = "core-ui", path = "../core-ui", features = ["test-support"] }

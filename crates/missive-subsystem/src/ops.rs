@@ -8,7 +8,6 @@
 //! 业务不变量（前驱状态、链条线性、删除前置）由服务在存储侧拒绝。
 
 use app_core::schema::{FieldError, OpSpec, validate};
-use app_core::schemars;
 use app_core::schemars::JsonSchema;
 use app_core::serde::Serialize;
 use app_core::serde_json::Value;

@@ -10,7 +10,7 @@ use gpui_kit::base::dock::{DockArea, PanelView};
 use gpui_kit::{App, Entity, Window};
 
 use app_core::contract::host_ui::HostUiPort;
-use app_core::vocab::{PanelKey, PanelKind, Slot};
+use app_core::vocab::PanelKey;
 
 pub use app_core::skeleton::PanelDecl;
 

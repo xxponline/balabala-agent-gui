@@ -7,7 +7,6 @@
 
 use std::sync::Arc;
 
-use app_core::contract::host_ui::HostUiPort as _;
 use app_core::skeleton::SealedSkeleton;
 use app_core::vocab::{PanelKey, PanelKind};
 use gpui::gpui_kit::base::dock::PanelId;
@@ -137,7 +136,7 @@ pub fn build(
         );
     });
 
-    let ui_ref = handles.ui.clone();
+    let _ui_ref = handles.ui.clone();
     ShellParts {
         dock_area,
         workspace_overview,
