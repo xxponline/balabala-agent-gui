@@ -36,10 +36,10 @@ view-model 转达。一个 view-model SHALL 可与多个服务交往（跨域双
 #### Scenario: Every host seam is accounted for
 
 - **WHEN** the change is complete
-- **THEN** all panel-side host seams (asset, missive, missives debug, lua,
-  cpp, clangd, solution-config, workspace-overview) reach services only
-  through view-model command methods, and no seam holds a service actor
-  handle
+- **THEN** every panel receives only injected ports — its domain
+  view-model ports, the host UI port, and the tabs port — the former
+  panel-side host seams are retired, and no view-layer code holds a service
+  actor handle
 
 #### Scenario: Closing stale sessions goes through a command, not a direct address
 
@@ -55,12 +55,16 @@ view-model 转达。一个 view-model SHALL 可与多个服务交往（跨域双
   against a service
 - **THEN** the reply is still paired and consumed by the view-model, and
   no orphaned or leaked in-flight work remains in the view layer
+
 ### Requirement: Views reach data and actions only through their injected view-models
 
 每个 View SHALL 在构造期获注其域的 view-model 句柄，且 SHALL NOT 在运行期
 从外壳或全局抓取其它状态源。View 对域状态 SHALL 只读；一切意图 SHALL 以
 view-model 暴露的命令方法进入。视图渲染所需的事实（镜像、错误条、徽标）
-SHALL 来自 view-model 状态，而非服务句柄或宿主跳板。
+SHALL 来自 view-model 状态，而非服务句柄或宿主跳板。除域 view-model 端口
+外，视图 SHALL 只可获注两个非服务宿主端口：宿主界面端口（读槽位可见性、
+交付焦点、关闭坞）与签账本端口（开签/关签命令）；二者 SHALL NOT 暴露服务
+句柄或允许直接触达服务。子系统视图 SHALL NOT 持有应用外壳实体句柄。
 
 #### Scenario: No view-side bus façade access
 
@@ -83,6 +87,14 @@ SHALL 来自 view-model 状态，而非服务句柄或宿主跳板。
 - **THEN** no handle path exists from that panel to the other view-model;
   such data must arrive via the panel's own view-model or a shell-level
   composition
+
+#### Scenario: Window and tab actions use the two injected host ports only
+
+- **WHEN** a panel asks whether its slot is visible, hands focus back to the
+  active center panel, closes a dock, or opens a tab for an object
+- **THEN** it calls the injected host UI port or tabs port, and holds no
+  shell entity handle and no service actor handle
+
 ### Requirement: View-model state lives in a gpui-free single writer
 
 域 view-model SHALL 是不含任何 gpui 类型的状态机,可不开窗口驱动与断言。
