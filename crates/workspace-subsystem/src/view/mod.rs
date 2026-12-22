@@ -60,6 +60,7 @@ use crate::contract::{
     ACTION_AGENT_CREATE, ACTION_AGENT_RENAME, ExecutedBy, RepoState, agent_actions, badge_key,
     project_node_id,
 };
+use app_core::contract::asset::{ACTION_COPY_PATH, ACTION_REVEAL};
 use crate::vm::{AgentRow, ProjectRow, SolutionRow, WorktreeRow};
 use app_core::vocab::{PanelKind, SessionId, SessionLocation, SessionStatus};
 
@@ -215,26 +216,38 @@ impl WorkspaceOverviewPanel {
         self.workspace.op(invoke, label);
     }
 
-    /// view-executed 菜单项：折成事件本地落地。
+    /// view-executed 菜单项：折成事件本地落地，或就地执行视图能力。
+    ///
+    /// change `add-node-path-actions` D2/D4: 路径动作收**行路径**（不借
+    /// `SessionLocation.working_dir`），剪贴板 / reveal 就地落地，零 invoke。
     pub(crate) fn activate_view_action(
         &mut self,
         action_id: &str,
+        row_path: &Path,
         location: &SessionLocation,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match action_id {
-            ACTION_AGENT_CREATE => {}
+            ACTION_AGENT_CREATE => {
+                self.dispatch_event(
+                    WorkspaceOverviewEvent::NewAgent(location.clone()),
+                    window,
+                    cx,
+                );
+            }
+            ACTION_COPY_PATH => {
+                cx.write_to_clipboard(gpui::gpui_kit::ClipboardItem::new_string(
+                    row_path.to_string_lossy().into_owned(),
+                ));
+            }
+            ACTION_REVEAL => {
+                gpui::os::reveal_in_finder(row_path);
+            }
             other => {
                 app_core::log::debug!("视图执行动作未实现: {other}");
-                return;
             }
         }
-        self.dispatch_event(
-            WorkspaceOverviewEvent::NewAgent(location.clone()),
-            window,
-            cx,
-        );
     }
 }
 
@@ -596,13 +609,20 @@ fn build_project_row(
                         let node = node.clone();
                         // 视图执行项的载荷 = 会话归属位置（solution +
                         // project + worktree/working_dir；change
-                        // `iterate-handoff-forward-dialog` D1）。
+                        // `iterate-handoff-forward-dialog` D1）；路径动作的
+                        // 载荷 = 行本身目录（D2）。
                         let launch_location = launch_location.clone();
+                        let row_path = root.clone();
                         item = item.on_click(move |_, window, cx| {
                             weak.update(cx, |panel, cx| {
                                 match act_exec {
-                                    ExecutedBy::View => panel
-                                        .activate_view_action(&act_id, &launch_location, window, cx),
+                                    ExecutedBy::View => panel.activate_view_action(
+                                        &act_id,
+                                        &row_path,
+                                        &launch_location,
+                                        window,
+                                        cx,
+                                    ),
                                     ExecutedBy::Service => panel.invoke_action(
                                         node.clone(),
                                         act_id.clone(),
@@ -730,12 +750,19 @@ fn build_worktree_row(
                     let weak = weak.clone();
                     let node = node.clone();
                     let launch_location = launch_location.clone();
+                    // 路径动作的载荷 = 行本身路径（worktree 行 node 即裸路径, D2）
+                    let row_path = node.clone();
                     item = item.on_click(move |_, window, cx| {
                         weak
                             .update(cx, |panel, cx| {
                                 match act_exec {
-                                    ExecutedBy::View => panel
-                                        .activate_view_action(&act_id, &launch_location, window, cx),
+                                    ExecutedBy::View => panel.activate_view_action(
+                                        &act_id,
+                                        Path::new(&row_path),
+                                        &launch_location,
+                                        window,
+                                        cx,
+                                    ),
                                     ExecutedBy::Service => panel.invoke_action(
                                         node.clone(),
                                         act_id.clone(),

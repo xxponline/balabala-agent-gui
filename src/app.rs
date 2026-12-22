@@ -6045,11 +6045,12 @@ pub(crate) mod tests {
                 .map(|a| a.label.clone())
                 .collect::<Vec<_>>()
         });
-        // change `add-agent-templates` D4: 三个 git 动作 + 会话单入口。
+        // change `add-agent-templates` D4: 三个 git 动作 + 会话单入口；
+        // change `add-node-path-actions`: 尾部再带两个路径动作。
         assert_eq!(
             proj_expected.len(),
-            4,
-            "project 节点恒声明三项 git + 单个会话入口"
+            6,
+            "project 节点恒声明三项 git + 单个会话入口 + 两个路径动作"
         );
         let proj_row = format!("project-name-{}", proj.display());
         cx.update_window(handle, |_, window, cx| {

@@ -296,21 +296,9 @@ fn apply_effects(effects: Vec<AssetEffect>, _window: &mut Window, cx: &mut App) 
             AssetEffect::CopyText(text) => {
                 cx.write_to_clipboard(gpui::gpui_kit::ClipboardItem::new_string(text));
             }
-            AssetEffect::RevealPath(path) => reveal_in_finder(&path),
+            AssetEffect::RevealPath(path) => gpui::os::reveal_in_finder(&path),
         }
     }
-}
-
-/// 在系统文件管理器中定位该项（spec v1: Finder, macOS）。
-/// Windows 的 reveal 记 pending-decisions（本轮不做）。
-#[cfg(target_os = "macos")]
-fn reveal_in_finder(path: &std::path::Path) {
-    let _ = std::process::Command::new("open").arg("-R").arg(path).spawn();
-}
-
-#[cfg(not(target_os = "macos"))]
-fn reveal_in_finder(_path: &std::path::Path) {
-    // 非 macOS: v1 无 reveal 目标 (spec 场景即 Finder)
 }
 
 /// 行的展开判定: 模型行 (Project/Module) 默认展开、按折叠集反转;

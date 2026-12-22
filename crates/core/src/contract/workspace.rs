@@ -297,6 +297,9 @@ pub fn agent_actions() -> Arc<[ActionDesc]> {
 /// change solution-git-sync (design D3): worktree 层**非空**时追加
 /// "从 worktree 同步" 父描述符, children = 每 worktree 一条 —— 与
 /// 下方 worktree 行同源同涨落（层空 = 无目标, 不声明）。
+///
+/// change `add-node-path-actions` D1: 尾部再追加资产树那一对视图执行路径
+/// 动作（「复制路径」/「在 Finder 显示」）。
 pub fn project_actions(worktrees: &[WorktreeNode]) -> Arc<[ActionDesc]> {
     const OPS: [(&str, &str); 3] = [
         (ACTION_PULL, "拉取"),
@@ -331,6 +334,9 @@ pub fn project_actions(worktrees: &[WorktreeNode]) -> Arc<[ActionDesc]> {
     }
     // 会话启动两入口尾随 git 动作之后（change `agent-launch-trust-menu` 2.1）。
     acts.extend(agent_launch_actions());
+    // 路径动作尾随其后（change `add-node-path-actions` D1）：直接复用资产树
+    // 那一对描述符（id / 文案 / View 执行同源，零往返）。
+    acts.extend(crate::contract::asset::view_row_actions().iter().cloned());
     acts.into()
 }
 
@@ -346,7 +352,8 @@ pub fn worktree_display_name(w: &WorktreeNode) -> String {
 }
 
 /// worktree 节点声明的可用操作（恒声明, 同 `project_actions` 立场）。
-/// 尾部同样携带会话启动两入口（change `agent-launch-trust-menu` 2.1）。
+/// 尾部同样携带会话启动两入口（change `agent-launch-trust-menu` 2.1）与
+/// 路径动作两项（change `add-node-path-actions` D1）。
 pub fn worktree_actions() -> Arc<[ActionDesc]> {
     let mut acts = vec![
         ActionDesc {
@@ -365,6 +372,8 @@ pub fn worktree_actions() -> Arc<[ActionDesc]> {
         },
     ];
     acts.extend(agent_launch_actions());
+    // 路径动作尾随其后（change `add-node-path-actions` D1，同 project 行）。
+    acts.extend(crate::contract::asset::view_row_actions().iter().cloned());
     acts.into()
 }
 
@@ -1271,6 +1280,7 @@ mod tests {
         assert_eq!(labels, vec!["配置…"], "描述符携带 label");
         // change solution-git-worktree 2.1: project 节点从空 → 恒声明三个 git 动作
         // change agent-launch-trust-menu 2.1: 尾部再带会话启动两入口
+        // change add-node-path-actions: 尾部再带两个路径动作
         let pids: Vec<&str> = root.projects[0]
             .actions
             .iter()
@@ -1282,9 +1292,11 @@ mod tests {
                 ACTION_PULL,
                 ACTION_PUSH,
                 ACTION_CREATE_WORKTREE,
-                ACTION_AGENT_CREATE
+                ACTION_AGENT_CREATE,
+                crate::contract::asset::ACTION_COPY_PATH,
+                crate::contract::asset::ACTION_REVEAL
             ],
-            "project 节点恒声明 pull/push/create-worktree + 会话单入口"
+            "project 节点恒声明 pull/push/create-worktree + 会话单入口 + 路径动作"
         );
         assert_eq!(
             root.item.name(),
@@ -1324,6 +1336,9 @@ mod tests {
             .iter()
             .chain(worktree_actions().iter())
         {
+            if is_path_action(&desc.id) {
+                continue; // 路径动作复用资产树描述符对, 不进本域静态表 (D4)
+            }
             assert_eq!(
                 action_label(&desc.id),
                 Some(desc.label.as_str()),
@@ -1357,8 +1372,16 @@ mod tests {
         )
     }
 
+    /// change `add-node-path-actions` D1/D4: 路径动作（复用资产树描述符对）
+    /// 判定。
+    fn is_path_action(id: &str) -> bool {
+        id == crate::contract::asset::ACTION_COPY_PATH
+            || id == crate::contract::asset::ACTION_REVEAL
+    }
+
     /// change `add-agent-templates` 4.1 验证: project 与 worktree 节点**尾部**
-    /// 各带单会话入口 —— 视图执行、非开关、无 children。
+    /// 各带单会话入口 —— 视图执行、非开关、无 children；
+    /// change `add-node-path-actions` 2.1: 路径动作两项紧随其后（仍为尾部）。
     #[test]
     fn project_and_worktree_nodes_declare_session_entries() {
         for (what, acts) in [
@@ -1371,12 +1394,16 @@ mod tests {
                 .collect();
             assert_eq!(
                 pair.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(),
-                vec![ACTION_AGENT_CREATE],
-                "{what} 节点恒带单个会话入口"
+                vec![
+                    ACTION_AGENT_CREATE,
+                    crate::contract::asset::ACTION_COPY_PATH,
+                    crate::contract::asset::ACTION_REVEAL
+                ],
+                "{what} 节点: 恒带单个会话入口 + 两个路径动作"
             );
             assert_eq!(
                 pair.iter().map(|a| a.label.as_str()).collect::<Vec<_>>(),
-                vec!["+ agent"],
+                vec!["+ agent", "复制路径", "在 Finder 显示"],
                 "{what}: label 归服务所有"
             );
             for a in pair.iter() {
@@ -1386,8 +1413,14 @@ mod tests {
             }
             assert_eq!(
                 acts.last().map(|a| a.id.as_str()),
-                Some(ACTION_AGENT_CREATE),
-                "{what}: 会话入口居尾"
+                Some(crate::contract::asset::ACTION_REVEAL),
+                "{what}: 路径动作居尾"
+            );
+            let n = acts.len();
+            assert_eq!(
+                acts[n - 3].id,
+                ACTION_AGENT_CREATE,
+                "{what}: 会话入口紧随路径动作之前"
             );
         }
     }
@@ -1406,7 +1439,9 @@ mod tests {
                 ACTION_PULL,
                 ACTION_PUSH,
                 ACTION_CREATE_WORKTREE,
-                ACTION_AGENT_CREATE
+                ACTION_AGENT_CREATE,
+                crate::contract::asset::ACTION_COPY_PATH,
+                crate::contract::asset::ACTION_REVEAL
             ]
         );
 
@@ -1425,9 +1460,11 @@ mod tests {
                 ACTION_PUSH,
                 ACTION_CREATE_WORKTREE,
                 ACTION_SYNC_PROJECT_FROM_WORKTREE,
-                ACTION_AGENT_CREATE
+                ACTION_AGENT_CREATE,
+                crate::contract::asset::ACTION_COPY_PATH,
+                crate::contract::asset::ACTION_REVEAL
             ],
-            "层非空 → 追加 sync 父描述符（会话单入口恒在尾部）"
+            "层非空 → 追加 sync 父描述符（路径动作恒在尾部）"
         );
         let plabels: Vec<&str> = p.iter().map(|a| a.label.as_str()).collect();
         assert_eq!(
@@ -1438,6 +1475,8 @@ mod tests {
                 "创建 worktree",
                 "从 worktree 同步",
                 "+ agent",
+                "复制路径",
+                "在 Finder 显示",
             ],
             "label 归服务所有"
         );
@@ -1470,9 +1509,9 @@ mod tests {
             "detached → 目录末段"
         );
 
-        // worktree 节点: delete + sync 两动作 + 会话单入口
+        // worktree 节点: delete + sync 两动作 + 会话入口 + 两个路径动作
         let w = worktree_actions();
-        assert_eq!(w.len(), 3);
+        assert_eq!(w.len(), 5);
         assert_eq!(w[0].id, ACTION_DELETE_WORKTREE);
         assert_eq!(w[0].label, "删除 worktree");
         assert_eq!(w[1].id, ACTION_SYNC_WORKTREE_FROM_PROJECT);
@@ -1480,6 +1519,58 @@ mod tests {
         for a in w.iter().filter(|a| is_git_action(&a.id)) {
             assert_eq!(a.execution, ExecutedBy::Service);
             assert_eq!(a.checked, None);
+        }
+    }
+
+    /// change `add-node-path-actions` 2.1 验证: project / worktree 尾部两项
+    /// = 资产树描述符对（同 id / 同 label / View 执行）；solution 与 agent
+    /// 行不带这两项。
+    #[test]
+    fn project_and_worktree_tail_carries_asset_path_actions() {
+        let expected_ids = [
+            crate::contract::asset::ACTION_COPY_PATH,
+            crate::contract::asset::ACTION_REVEAL,
+        ];
+        let expected_labels = ["复制路径", "在 Finder 显示"];
+        for (what, acts) in [
+            ("project", project_actions(&[])),
+            ("worktree", worktree_actions()),
+        ] {
+            let tail = &acts[acts.len() - 2..];
+            assert_eq!(
+                tail.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(),
+                expected_ids,
+                "{what}: 尾部两项 = 资产树路径动作 id"
+            );
+            assert_eq!(
+                tail.iter().map(|a| a.label.as_str()).collect::<Vec<_>>(),
+                expected_labels,
+                "{what}: 文案与资产树同源"
+            );
+            for a in tail {
+                assert_eq!(a.execution, ExecutedBy::View, "{} 视图执行", a.id);
+                assert_eq!(a.checked, None, "非开关");
+                assert!(a.children.is_empty(), "无子菜单");
+            }
+        }
+        // solution / agent 行不带路径动作
+        let item = SolutionItem::Simple {
+            name: "sol".into(),
+            paths: vec![std::path::PathBuf::from("/ws/sol")],
+            register_to_asset_manager: true,
+            git_enabled: true,
+        };
+        for (what, acts) in [
+            ("solution", solution_actions(&item)),
+            ("agent", agent_actions()),
+        ] {
+            for a in acts.iter() {
+                assert!(
+                    !is_path_action(&a.id),
+                    "{what} 行不得带路径动作: {}",
+                    a.id
+                );
+            }
         }
     }
 

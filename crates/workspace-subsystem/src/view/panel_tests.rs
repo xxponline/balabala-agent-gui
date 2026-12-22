@@ -20,7 +20,7 @@ use gpui::gpui_kit::{
 use super::solution_config::SolutionConfigPanel;
 use super::{SidebarSnapshot, WorkspaceOverviewPanel};
 use crate::contract::{ACTION_AGENT_CREATE, SolutionItem, TreeSnapshot};
-use crate::vm::{AgentRow, ProjectRow, SolutionRow, WsView};
+use crate::vm::{AgentRow, ProjectRow, SolutionRow, WorktreeRow, WsView};
 use app_core::vocab::{SessionId, SessionLocation, SessionStatus};
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -199,7 +199,7 @@ fn render_texts(handle: AnyWindowHandle, cx: &mut TestAppContext) -> Vec<String>
             let loc = SessionLocation::from_working_dir(PathBuf::from(node));
             cx.update_window(handle, |_, window, cx| {
                 view.update(cx, |panel, cx| {
-                    panel.activate_view_action(id, &loc, window, cx);
+                    panel.activate_view_action(id, std::path::Path::new(node), &loc, window, cx);
                 })
             })
             .expect("activate view action");
@@ -1271,4 +1271,130 @@ fn solution_row_config_entry_dispatches_event_without_invoke(cx: &mut TestAppCon
         "view-executed 项零 invoke: {:?}",
         lock(&host.invoked)
     );
+}
+
+/// change `add-node-path-actions` 3.2 (spec: Project and worktree row path
+/// actions): project 行与 worktree 行右键尾部列出两个路径动作（服务声明 →
+/// 视图执行）；点「复制路径」→ 该行绝对路径进剪贴板，零 invoke、零事件；
+/// 「在 Finder 显示」只断言列出，**不点击**（不拉 Finder，design D5）。
+#[gpui::gpui_kit::test]
+fn project_and_worktree_rows_offer_path_actions(cx: &mut TestAppContext) {
+    use gpui::gpui_kit::Role;
+    use gpui::gpui_kit::test::{TestQueryExt, TestWindowExt};
+
+    let (handle, _view, host) = open_overview(cx);
+    let project_root = "/ws/foo".to_string();
+    let wt_path = "/ws/foo/.balabala.worktrees/feat".to_string();
+    host.set_snapshot(SidebarSnapshot {
+        save_error: None,
+        ws: Some(WsView {
+            solutions: vec![SolutionRow {
+                id: "solution://ws".into(),
+                label: "ws · simple".into(),
+                tooltip: "/ws".into(),
+                collapsed: false,
+                actions: vec![],
+                projects: vec![ProjectRow {
+                    root: project_root.clone(),
+                    name: "foo".into(),
+                    collapsed: false,
+                    agents: vec![],
+                    worktrees: vec![WorktreeRow {
+                        path: wt_path.clone(),
+                        name: "feat".into(),
+                        actions: crate::contract::worktree_actions().to_vec(),
+                        agents: vec![],
+                        badge: None,
+                    }],
+                    actions: crate::contract::project_actions(&[]).to_vec(),
+                    badge: None,
+                }],
+            }],
+            show_add_solution: false,
+        }),
+    });
+    let _ = render_texts(handle, cx);
+
+    // 右键行 → 断言菜单 label 列表并点击「复制路径」
+    let open_menu_and_copy = |cx: &mut TestAppContext, row_id: String| -> Vec<String> {
+        cx.update_window(handle, |_, window, cx| window.right_click(row_id, cx))
+            .expect("right click row");
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let labels: Vec<String> = window
+                .find_all_by_role(Role::MenuItem)
+                .iter()
+                .map(|i| i.label().unwrap_or_default().to_string())
+                .collect();
+            let copy_id = {
+                let items = window.find_all_by_role(Role::MenuItem);
+                let copy = items
+                    .iter()
+                    .find(|i| i.label() == Some("复制路径"))
+                    .expect("复制路径在场");
+                copy.path().last().expect("菜单项路径").clone()
+            };
+            let mut menu = window.within("popup-menu");
+            menu.click(copy_id, cx);
+            labels
+        })
+        .expect("menu items")
+    };
+
+    for (what, row_id, expected_labels) in [
+        (
+            "project",
+            format!("project-name-{project_root}"),
+            vec![
+                "拉取",
+                "推送",
+                "创建 worktree",
+                "+ agent",
+                "复制路径",
+                "在 Finder 显示",
+            ],
+        ),
+        (
+            "worktree",
+            format!("worktree-name-{wt_path}"),
+            vec![
+                "删除 worktree",
+                "同步 Project 代码",
+                "+ agent",
+                "复制路径",
+                "在 Finder 显示",
+            ],
+        ),
+    ] {
+        let labels = open_menu_and_copy(cx, row_id);
+        assert_eq!(
+            labels, expected_labels,
+            "{what}: 路径动作尾随既有项（label 归服务/资产树同源）"
+        );
+
+        let path = if what == "project" {
+            project_root.clone()
+        } else {
+            wt_path.clone()
+        };
+        let text = cx
+            .update(|cx| cx.read_from_clipboard())
+            .and_then(|item| item.text());
+        assert_eq!(
+            text.as_deref(),
+            Some(path.as_str()),
+            "{what}: 复制路径应把行绝对路径写进剪贴板"
+        );
+        assert!(
+            lock(&host.invoked).is_empty(),
+            "{what}: 路径动作零 invoke: {:?}",
+            lock(&host.invoked)
+        );
+        assert!(
+            lock(&host.dispatched).is_empty(),
+            "{what}: 路径动作不产生事件: {:?}",
+            lock(&host.dispatched)
+        );
+    }
 }
