@@ -6,6 +6,7 @@
 //! facade（T1 spike 定案 §1.2）：`gpui-kit` 只在本 crate 引入并 re-export；
 //! 宿主与各子系统经 `core_ui::gpui_kit::…` 使用，不得直接依赖 gpui-kit。
 
+pub mod os;
 pub mod panel;
 
 // 第三方 facade re-export。

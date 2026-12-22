@@ -408,8 +408,10 @@
                 ACTION_PUSH,
                 ACTION_CREATE_WORKTREE,
                 ACTION_AGENT_CREATE,
+                app_core::contract::asset::ACTION_COPY_PATH,
+                app_core::contract::asset::ACTION_REVEAL,
             ],
-            "project 节点恒声明三个 git 动作 + 会话单入口"
+            "project 节点恒声明三个 git 动作 + 会话单入口 + 路径动作"
         );
     }
 
