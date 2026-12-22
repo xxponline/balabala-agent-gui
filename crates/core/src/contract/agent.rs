@@ -74,7 +74,7 @@ impl TemplateKind {
     }
 }
 
-/// 模板工具开关（pi 内置 8 个 + 外部注入 3 个）。
+/// 模板工具开关（三类：pi 内置 8 个 + pi 扩展 `codemode` + 外部注入 3 个）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolSwitches {
     pub read: bool,
@@ -91,6 +91,11 @@ pub struct ToolSwitches {
     /// serde default 让旧配置文件（无此字段）加载为关闭。
     #[serde(default)]
     pub common_missive: bool,
+    /// change add-codemode-tool-switch 1.1：pi 内置扩展工具 `codemode`
+    /// 开关（第三类 "pi 扩展工具" 首个成员）；serde default 让旧配置
+    /// 文件（无此字段）加载为关闭。
+    #[serde(default)]
+    pub codemode: bool,
 }
 
 impl Default for ToolSwitches {
@@ -107,6 +112,7 @@ impl Default for ToolSwitches {
             ask_user: false,
             handoff_to_implement: false,
             common_missive: false,
+            codemode: false,
         }
     }
 }
@@ -147,9 +153,21 @@ impl ToolSwitches {
         out
     }
 
-    /// `--tools` 允许列表：内置工具在前，注入工具在后。
+    /// pi 扩展工具（按稳定顺序；change add-codemode-tool-switch D1 第三类，
+    /// `tool_search` 等后续扩展工具在此留位）。
+    pub fn extension_tool_names(&self) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        if self.codemode {
+            out.push("codemode");
+        }
+        out
+    }
+
+    /// `--tools` 允许列表：内置工具在前，扩展工具居中，注入工具在后
+    /// （change add-codemode-tool-switch D3 排序）。
     pub fn allowlist(&self) -> Vec<&'static str> {
         let mut out = self.builtin_tool_names();
+        out.extend(self.extension_tool_names());
         out.extend(self.injected_tool_names());
         out
     }
@@ -216,6 +234,7 @@ pub fn default_template() -> AgentTemplate {
             ask_user: true,
             handoff_to_implement: true,
             common_missive: true,
+            codemode: false,
         },
         trusted: true,
     }
@@ -263,6 +282,8 @@ mod tests {
         );
         assert!(!t.tools.powershell);
         assert!(!t.tools.grep);
+        // change add-codemode-tool-switch 1.3：Default 的扩展工具关闭
+        assert!(!t.tools.codemode, "Default 模板 codemode 关闭");
         assert!(!t.tools.find);
         assert!(!t.tools.ls);
     }
@@ -281,14 +302,65 @@ mod tests {
             ask_user: true,
             handoff_to_implement: false,
             common_missive: true,
+            codemode: true,
         };
         let text = serde_json::to_string(&tools).expect("serialize");
         let back: ToolSwitches = serde_json::from_str(&text).expect("deserialize");
-        assert_eq!(back, tools, "每个开关单独往返（11 个）");
+        assert_eq!(back, tools, "每个开关单独往返（12 个）");
         assert_eq!(
             tools.allowlist(),
-            vec!["read", "powershell", "write", "find", "ask_user", "common_missive"]
+            vec![
+                "read",
+                "powershell",
+                "write",
+                "find",
+                "codemode",
+                "ask_user",
+                "common_missive"
+            ]
         );
+    }
+
+    /// change add-codemode-tool-switch 1.1：旧配置（无 `codemode` 字段）
+    /// 加载为关闭，不报错（与 `common_missive` 同构的 serde default）。
+    #[test]
+    fn legacy_tool_switches_load_codemode_off() {
+        let legacy = r#"{
+            "read": true, "bash": true, "powershell": false, "edit": false,
+            "write": false, "grep": false, "find": false, "ls": false,
+            "ask_user": true, "handoff_to_implement": true,
+            "common_missive": true
+        }"#;
+        let tools: ToolSwitches = serde_json::from_str(legacy).expect("legacy config loads");
+        assert!(!tools.codemode, "缺字段 = 关闭");
+        assert!(tools.read && tools.bash && tools.common_missive);
+        assert!(
+            tools.extension_tool_names().is_empty(),
+            "旧配置不带 codemode，扩展工具列表为空"
+        );
+    }
+
+    /// change add-codemode-tool-switch 1.2（D3 排序）：内置 → 扩展 → 注入。
+    #[test]
+    fn allowlist_orders_builtin_then_extension_then_injected() {
+        let tools = ToolSwitches {
+            read: true,
+            bash: true,
+            codemode: true,
+            ask_user: true,
+            ..ToolSwitches::default()
+        };
+        assert_eq!(
+            tools.allowlist(),
+            vec!["read", "bash", "codemode", "ask_user"]
+        );
+        assert_eq!(
+            tools.builtin_tool_names(),
+            vec!["read", "bash"],
+            "builtin 分组不含 codemode"
+        );
+        assert_eq!(tools.extension_tool_names(), vec!["codemode"]);
+        assert_eq!(tools.injected_tool_names(), vec!["ask_user"]);
     }
 
     /// change add-common-missive 3.1：旧配置（无 `common_missive` 字段）

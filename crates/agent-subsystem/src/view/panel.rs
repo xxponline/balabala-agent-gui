@@ -153,6 +153,7 @@ impl AgentTemplatesView {
             "grep" => t.grep = !t.grep,
             "find" => t.find = !t.find,
             "ls" => t.ls = !t.ls,
+            "codemode" => t.codemode = !t.codemode,
             "ask_user" => t.ask_user = !t.ask_user,
             "handoff_to_implement" => t.handoff_to_implement = !t.handoff_to_implement,
             "common_missive" => t.common_missive = !t.common_missive,
@@ -209,7 +210,7 @@ impl AgentTemplatesView {
     }
 }
 
-const TOOL_LABELS: [(&str, &str); 11] = [
+const TOOL_LABELS: [(&str, &str); 12] = [
     ("read", "read"),
     ("bash", "bash"),
     ("powershell", "powershell"),
@@ -218,6 +219,7 @@ const TOOL_LABELS: [(&str, &str); 11] = [
     ("grep", "grep"),
     ("find", "find"),
     ("ls", "ls"),
+    ("codemode", "codemode"),
     ("ask_user", "ask_user"),
     ("handoff_to_implement", "handoff_to_implement"),
     ("common_missive", "common_missive"),
@@ -233,6 +235,7 @@ fn tool_on(tools: &ToolSwitches, name: &str) -> bool {
         "grep" => tools.grep,
         "find" => tools.find,
         "ls" => tools.ls,
+        "codemode" => tools.codemode,
         "ask_user" => tools.ask_user,
         "handoff_to_implement" => tools.handoff_to_implement,
         "common_missive" => tools.common_missive,

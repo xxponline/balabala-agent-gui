@@ -82,8 +82,9 @@ pub fn filter_injected_tools(recipe: &LaunchRecipe, tools: Vec<ToolSpec>) -> Vec
 ///       信任旗标（`--approve` / `--no-approve`）；恒在**桥 args 之后**
 ///       （`bridge_injection.rs` 取第一个 `-e` 验工具桥）。
 ///
-/// 工具: 启用工具非空 → `--tools <逗号列表>`（内置 + 已启用注入名，稳定
-///       顺序）；全关 → `--no-builtin-tools`（不加入任何 `mcp__` 条目）。
+/// 工具: 启用工具非空 → `--tools <逗号列表>`（内置 + 扩展 `codemode` +
+///       已启用注入名，稳定顺序，change add-codemode-tool-switch D3）；
+///       全关 → `--no-builtin-tools`（不加入任何 `mcp__` 条目）。
 /// 技能: `recipe.skill_dirs` 每项展开为 `--skill <dir>`（pi 可重复）；
 ///       空列表不加任何旗标。
 /// 提示词: 非空 → 暂存临时文件并 `--system-prompt <path>`，守卫随会话

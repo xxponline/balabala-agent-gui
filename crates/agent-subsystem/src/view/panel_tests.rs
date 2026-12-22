@@ -183,7 +183,7 @@ fn create_edit_delete_dispatch_through_host(cx: &mut TestAppContext) {
 }
 
 #[gpui::gpui_kit::test]
-fn form_exposes_eleven_tool_switches_and_trust(cx: &mut TestAppContext) {
+fn form_exposes_twelve_tool_switches_and_trust(cx: &mut TestAppContext) {
     let (handle, view, host) = open_panel(cx);
     *lock(&host.snapshot) = Some(snapshot_with(vec![]));
     cx.update_window(handle, |_, _w, cx| {
@@ -192,8 +192,8 @@ fn form_exposes_eleven_tool_switches_and_trust(cx: &mut TestAppContext) {
     .expect("start create");
     let texts = render_texts(handle, cx);
     for name in [
-        "read", "bash", "powershell", "edit", "write", "grep", "find", "ls", "ask_user",
-        "handoff_to_implement", "common_missive",
+        "read", "bash", "powershell", "edit", "write", "grep", "find", "ls", "codemode",
+        "ask_user", "handoff_to_implement", "common_missive",
     ] {
         assert!(
             texts.iter().any(|t| *t == format!("{name}=off")),
@@ -202,5 +202,45 @@ fn form_exposes_eleven_tool_switches_and_trust(cx: &mut TestAppContext) {
     }
     assert!(texts.iter().any(|t| t == "trust=off"), "信任开关: {texts:?}");
     assert!(texts.iter().any(|t| t == "type:customization*"), "类型选择: {texts:?}");
+    let _ = view;
+}
+
+/// change add-codemode-tool-switch 3.2：表单切换 `codemode` 后提交的
+/// `TemplateDraft.tools.codemode` 为 true。
+#[gpui::gpui_kit::test]
+fn codemode_switch_toggles_into_submitted_draft(cx: &mut TestAppContext) {
+    let (handle, view, host) = open_panel(cx);
+    *lock(&host.snapshot) = Some(snapshot_with(vec![]));
+    cx.update_window(handle, |_, _w, cx| {
+        view.update(cx, |v, cx| v.start_create(cx));
+    })
+    .expect("start create");
+    // 初始 off
+    let texts = render_texts(handle, cx);
+    assert!(
+        texts.iter().any(|t| t == "codemode=off"),
+        "初始应为 off: {texts:?}"
+    );
+    // 切一次 → on，提交
+    cx.update_window(handle, |_, window, cx| {
+        view.update(cx, |v, cx| {
+            v.toggle_tool("codemode", cx);
+            v.set_inputs("With Codemode", "", window, cx);
+            v.submit(cx);
+        });
+    })
+    .expect("toggle and submit");
+    let texts = render_texts(handle, cx);
+    assert!(
+        texts.iter().any(|t| t == "codemode=on"),
+        "切换后应为 on: {texts:?}"
+    );
+    let saved = lock(&host.saved).clone();
+    assert_eq!(saved.len(), 1, "一次保存 dispatch");
+    assert!(saved[0].tools.codemode, "draft 携带 codemode 开关");
+    assert!(
+        !saved[0].tools.powershell && !saved[0].tools.grep,
+        "未触碰的开关保持默认关闭"
+    );
     let _ = view;
 }

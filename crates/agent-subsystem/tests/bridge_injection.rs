@@ -415,3 +415,104 @@ fn no_skill_dirs_emits_no_skill_flag() {
     drop(io);
     let _ = fs::remove_dir_all(&cwd);
 }
+
+/// change add-codemode-tool-switch 2.1：启用 read + bash + codemode →
+/// `--tools` 恰为 `read,bash,codemode`（D3 排序：内置在前、扩展居中）。
+#[test]
+fn codemode_reaches_tools_allowlist() {
+    let bin = ensure_fake_rpc_pi();
+    let cwd = temp_cwd("codemode-mixed");
+    fs::write(cwd.join("rpc-bridge-dump"), "").expect("取证标记应写出");
+    let mut recipe = default_template().recipe();
+    recipe.tools = ToolSwitches {
+        read: true,
+        bash: true,
+        codemode: true,
+        ..ToolSwitches::default()
+    };
+    let io = RpcSessionIo::spawn_with_bin(bin.to_str().unwrap(), &cwd, recipe).expect("spawn");
+    let argv = fs::read_to_string(cwd.join("argv.txt")).expect("argv");
+    let lines: Vec<&str> = argv.lines().collect();
+    assert_eq!(
+        arg_value(&lines, "--tools"),
+        Some("read,bash,codemode"),
+        "{argv}"
+    );
+    assert!(!lines.contains(&"--no-builtin-tools"), "{argv}");
+    drop(io);
+    let _ = fs::remove_dir_all(&cwd);
+}
+
+/// change add-codemode-tool-switch 2.2（design D4）：仅 codemode 开、其余
+/// 全关 → `--tools codemode`（纯列表整体替换已隐式关闭内置），
+/// **不**走 `--no-builtin-tools`。
+#[test]
+fn codemode_only_selection_replaces_whole_list() {
+    let bin = ensure_fake_rpc_pi();
+    let cwd = temp_cwd("codemode-only");
+    fs::write(cwd.join("rpc-bridge-dump"), "").expect("取证标记应写出");
+    let mut recipe = default_template().recipe();
+    recipe.tools = ToolSwitches {
+        codemode: true,
+        ..ToolSwitches::default()
+    };
+    let io = RpcSessionIo::spawn_with_bin(bin.to_str().unwrap(), &cwd, recipe).expect("spawn");
+    let argv = fs::read_to_string(cwd.join("argv.txt")).expect("argv");
+    let lines: Vec<&str> = argv.lines().collect();
+    assert_eq!(arg_value(&lines, "--tools"), Some("codemode"), "{argv}");
+    assert!(
+        !lines.contains(&"--no-builtin-tools"),
+        "codemode 单开时列表非空，不得传 --no-builtin-tools: {argv}"
+    );
+    drop(io);
+    let _ = fs::remove_dir_all(&cwd);
+}
+
+/// change add-codemode-tool-switch 2.3：codemode 关时 `--tools` 无
+/// `codemode` 条目；`filter_injected_tools` 不受 codemode 影响
+/// （codemode 是 pi 扩展工具，不进注入 manifest）。
+#[test]
+fn codemode_off_keeps_allowlist_and_manifest_unchanged() {
+    let bin = ensure_fake_rpc_pi();
+    let cwd = temp_cwd("codemode-off");
+    fs::write(cwd.join("rpc-bridge-dump"), "").expect("取证标记应写出");
+    let mut recipe = default_template().recipe();
+    recipe.tools = ToolSwitches {
+        read: true,
+        bash: true,
+        ask_user: true,
+        codemode: false,
+        ..ToolSwitches::default()
+    };
+    let io = RpcSessionIo::spawn_with_bin(bin.to_str().unwrap(), &cwd, recipe).expect("spawn");
+    let argv = fs::read_to_string(cwd.join("argv.txt")).expect("argv");
+    let lines: Vec<&str> = argv.lines().collect();
+    assert_eq!(
+        arg_value(&lines, "--tools"),
+        Some("read,bash,ask_user"),
+        "codemode 关时不得出现在允许列表: {argv}"
+    );
+    drop(io);
+    let _ = fs::remove_dir_all(&cwd);
+
+    // 注入 manifest：codemode 开也不新增条目（它不经桥注入）
+    let spec = |name: &str| ToolSpec {
+        name: name.to_string(),
+        label: None,
+        description: "d".to_string(),
+        parameters: app_core::serde_json::json!({}),
+        prompt_snippet: None,
+        prompt_guidelines: None,
+    };
+    let mut r = default_template().recipe();
+    r.tools.codemode = true;
+    let names: Vec<String> = filter_injected_tools(&r, vec![spec("ask_user"), spec("codemode")])
+        .into_iter()
+        .map(|t| t.name)
+        .collect();
+    assert_eq!(
+        names,
+        vec!["ask_user".to_string(), "codemode".to_string()],
+        "filter 只按注入开关过滤，不因 codemode 增删条目"
+    );
+}
