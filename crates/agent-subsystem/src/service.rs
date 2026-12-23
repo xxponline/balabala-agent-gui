@@ -667,7 +667,7 @@ impl AgentService {
     ///   `None` = 不按 project 过滤；
     /// - `idle`：`status == Running && !busy`；`None` = 不过滤；
     /// - 载荷 = 复合 id（与书信 `from.id` 同串，仍用 `location.working_dir`）
-    ///   + 展示名。
+    ///   + 展示名 + 归属 project 节点 id（`location.project`）。
     fn core_query(&self, filter: &AgentFilter) -> Vec<AgentInfo> {
         self.sessions
             .iter()
@@ -685,6 +685,7 @@ impl AgentService {
                 id: composite_id(&h.location.working_dir, &h.name),
                 // change `add-agent-rename` D5: 有效展示名（自定义优先，否则自动名）
                 name: display_label(h.display_name.as_deref(), &h.name).to_string(),
+                project: Some(h.location.project.clone()),
             })
             .collect()
     }
@@ -1892,10 +1893,15 @@ mod tests {
         let info = AgentInfo {
             id: "/p\u{1f}p/pi-1".to_string(),
             name: "p/pi-1".to_string(),
+            project: Some("project:///p".to_string()),
         };
         let value = app_core::serde_json::to_value(&info).expect("serialize");
         assert_eq!(value["name"], app_core::serde_json::json!("p/pi-1"));
         assert_eq!(value["id"], app_core::serde_json::json!("/p\u{1f}p/pi-1"));
+        assert_eq!(
+            value["project"],
+            app_core::serde_json::json!("project:///p")
+        );
         let text = format!("{info:?}");
         assert!(text.contains("p/pi-1"), "Debug 面可读: {text}");
     }
@@ -1980,6 +1986,11 @@ mod tests {
         });
         assert_eq!(hits.len(), 1, "只命中同 project 的 idle 会话: {hits:?}");
         assert_eq!(hits[0].name, "p/pi-1", "展示名");
+        assert_eq!(
+            hits[0].project,
+            Some(project_node_id(std::path::Path::new("/p"))),
+            "载荷携带归属 project 节点 id"
+        );
         // 复合 id = 书信 from.id 同串（重建比较命中该会话 —— spec: A
         // forwarded-to identity routes like a sender identity）。
         let expected = composite_id(std::path::Path::new("/p"), "p/pi-1");
@@ -2016,6 +2027,11 @@ mod tests {
         });
         assert_eq!(idle_all.len(), 2, "{idle_all:?}");
         assert!(idle_all.iter().any(|a| a.name == "q/pi-1"), "{idle_all:?}");
+        let p = idle_all.iter().find(|a| a.name == "p/pi-1").expect("p 在");
+        let q = idle_all.iter().find(|a| a.name == "q/pi-1").expect("q 在");
+        assert_eq!(p.project, Some(project_node_id(std::path::Path::new("/p"))));
+        assert_eq!(q.project, Some(project_node_id(std::path::Path::new("/q"))));
+        assert_ne!(p.project, q.project, "不同 project 各自携带归属");
         // 他 project 不混入。
         assert!(
             !hits.iter().any(|a| a.name.starts_with("q/")),
@@ -2112,6 +2128,11 @@ mod tests {
             composite_id(&wt_path, "feat/pi-1"),
             "wt 会话的复合 id 用它自己的 root"
         );
+        assert_eq!(
+            info.project,
+            Some(project_node_id(std::path::Path::new("/ws/proj"))),
+            "wt 会话携带属主 project（非 worktree 路径）"
+        );
 
         // 不过滤 project → 全部 idle。
         let unfiltered = names(AgentFilter {
@@ -2119,6 +2140,19 @@ mod tests {
             idle: Some(true),
         });
         assert_eq!(unfiltered.len(), 3, "{unfiltered:?}");
+        let other_info = svc
+            .core_query(&AgentFilter {
+                project: None,
+                idle: Some(true),
+            })
+            .into_iter()
+            .find(|a| a.name == "other/pi-1")
+            .expect("他 project 会话在");
+        assert_eq!(
+            other_info.project,
+            Some(project_node_id(std::path::Path::new("/ws/other"))),
+            "他 project 会话携带自己的归属"
+        );
 
         // 读不扰动。
         assert_eq!(svc.session_view().sessions.len(), 4, "查询零状态变化");

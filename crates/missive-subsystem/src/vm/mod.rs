@@ -41,8 +41,8 @@ use app_core::contract::notice::{
 };
 
 use crate::contract::{
-    CompleteReq, MissiveSnapshot, MissivesChanged, OpCall, OpError, OpResult, SetWorkspaceReq,
-    MissiveEvents, WatchReq,
+    CompleteReq, MissiveSnapshot, MissiveType, MissivesChanged, OpCall, OpError, OpResult,
+    SetWorkspaceReq, MissiveEvents, WatchReq,
 };
 use crate::forward;
 use crate::ops::ParsedRequest;
@@ -216,6 +216,9 @@ struct VmComplete(i64);
 #[derive(Clone)]
 struct VmForwardAgents {
     missive_id: i64,
+    missive_type: MissiveType,
+    /// 触发时的来源 project（缺失 = 未记录）。
+    source_project: Option<String>,
     result: Result<Vec<AgentInfo>, String>,
 }
 
@@ -272,6 +275,46 @@ impl Actor for MissiveVM {
             notice: deps.notice,
         })
     }
+}
+
+/// common 转发候选选项（change `relax-common-missive-forward` design D3）：
+///
+/// - 未记录来源 project → 全部原名 + 原序；
+/// - 记录了来源 project → 同 project 候选项稳定排前（原名），他 project
+///   候选项排后且标签追加项目路径（去掉 `project://` 前缀）；缺失 project
+///   的候选项按他 project 处理（无路径可追加则保持原名）。
+fn common_forward_options(
+    list: Vec<AgentInfo>,
+    source_project: Option<&str>,
+) -> Vec<DialogOption> {
+    let Some(source) = source_project else {
+        return list
+            .into_iter()
+            .map(|a| DialogOption {
+                id: a.id,
+                label: a.name,
+            })
+            .collect();
+    };
+    let (same, other): (Vec<_>, Vec<_>) = list
+        .into_iter()
+        .partition(|a| a.project.as_deref() == Some(source));
+    same.into_iter()
+        .map(|a| DialogOption {
+            id: a.id,
+            label: a.name,
+        })
+        .chain(other.into_iter().map(|a| {
+            let label = match a.project.as_deref() {
+                Some(p) if !p.is_empty() => {
+                    let path = p.strip_prefix("project://").unwrap_or(p);
+                    format!("{} — {}", a.name, path)
+                }
+                _ => a.name.clone(),
+            };
+            DialogOption { id: a.id, label }
+        }))
+        .collect()
 }
 
 impl MissiveVM {
@@ -374,28 +417,54 @@ impl MissiveVM {
         let _ = client.show(DlgKey::Forward(missive_id), spec, FORWARD_DIALOG_TIMEOUT);
     }
 
-    /// 触发转发：按 missive.project 异步查有效会话，结果自投信箱。
+    /// 触发转发：按体裁异步查有效会话，结果自投信箱。
+    ///
+    /// - `handoff_to_implement`：按 missive.project 限定同 project 的 idle
+    ///   会话；未记录 project → Info 提示条（旧行为逐字保留）；
+    /// - `common`：不限 project，查全部 idle 会话；未记录 project 照常列出。
     fn begin_forward(&mut self, missive_id: i64) {
         if self.dialog.is_none() {
             app_core::log::warn!("missive forward: dialog 未装配，转发起点被忽略");
             return;
         }
-        // 取该 missive 的 project（当前镜像；缺失 → 视为无有效会话）
-        let project = self.view.as_ref().and_then(|view| {
+        // 取该 missive 的体裁与 project（当前镜像）
+        let found = self.view.as_ref().and_then(|view| {
             view.missives
                 .iter()
                 .chain(view.finished.iter())
                 .find(|m| m.id == missive_id)
-                .and_then(|m| m.project.clone())
+                .map(|m| (m.missive_type, m.project.clone()))
         });
-        let Some(project) = project else {
-            app_core::log::info!("missive forward: 书信 #{missive_id} 未记录 project，按无可用会话处理");
-            // notice 无标题（spec「无标题单段文案」）—— 单段 = 原 message
-            self.show_notice(
-                NoticeLevel::Info,
-                "该书信未记录所属 project，无法找到可转发的空闲会话。".to_string(),
-            );
-            return;
+        let (missive_type, project) = match found {
+            Some(pair) => pair,
+            None => {
+                app_core::log::info!("missive forward: 书信 #{missive_id} 不在视图，按无可用会话处理");
+                // notice 无标题（spec「无标题单段文案」）—— 单段 = 原 message
+                self.show_notice(
+                    NoticeLevel::Info,
+                    "该书信未记录所属 project，无法找到可转发的空闲会话。".to_string(),
+                );
+                return;
+            }
+        };
+        // common 不限 project；handoff 仍要求记录 project
+        let query_project = if missive_type == MissiveType::Common {
+            None
+        } else {
+            match project.clone() {
+                Some(p) => Some(p),
+                None => {
+                    app_core::log::info!(
+                        "missive forward: 书信 #{missive_id} 未记录 project，按无可用会话处理"
+                    );
+                    // notice 无标题（spec「无标题单段文案」）—— 单段 = 原 message
+                    self.show_notice(
+                        NoticeLevel::Info,
+                        "该书信未记录所属 project，无法找到可转发的空闲会话。".to_string(),
+                    );
+                    return;
+                }
+            }
         };
         let Some(agent) = self.agent.clone() else {
             self.show_notice(
@@ -409,7 +478,7 @@ impl MissiveVM {
             let result = app_core::tokio::time::timeout(
                 FORWARD_QUERY_TIMEOUT,
                 agent.query_agents(AgentFilter {
-                    project: Some(project),
+                    project: query_project,
                     idle: Some(true),
                 }),
             )
@@ -421,6 +490,8 @@ impl MissiveVM {
             let _ = me
                 .tell(VmForwardAgents {
                     missive_id,
+                    missive_type,
+                    source_project: project,
                     result: outcome,
                 })
                 .try_send();
@@ -430,7 +501,13 @@ impl MissiveVM {
     }
 
     /// 查询结果落地：空 → Info 提示条；失败 → Error 提示条；有 → 单选 dialog。
-    fn land_forward_agents(&mut self, missive_id: i64, result: Result<Vec<AgentInfo>, String>) {
+    fn land_forward_agents(&mut self, msg: VmForwardAgents) {
+        let VmForwardAgents {
+            missive_id,
+            missive_type,
+            source_project,
+            result,
+        } = msg;
         match result {
             Err(reason) => {
                 app_core::log::warn!("missive forward: 书信 #{missive_id} 查询有效会话失败: {reason}");
@@ -440,19 +517,24 @@ impl MissiveVM {
                 );
             }
             Ok(list) if list.is_empty() => {
-                self.show_notice(
-                    NoticeLevel::Info,
-                    "该项目下没有空闲会话，无法转发。".to_string(),
-                );
+                let text = if missive_type == MissiveType::Common {
+                    "当前没有空闲会话，无法转发。".to_string()
+                } else {
+                    "该项目下没有空闲会话，无法转发。".to_string()
+                };
+                self.show_notice(NoticeLevel::Info, text);
             }
             Ok(list) => {
-                let options = list
-                    .into_iter()
-                    .map(|a| DialogOption {
-                        id: a.id,
-                        label: a.name,
-                    })
-                    .collect();
+                let options = if missive_type == MissiveType::Common {
+                    common_forward_options(list, source_project.as_deref())
+                } else {
+                    list.into_iter()
+                        .map(|a| DialogOption {
+                            id: a.id,
+                            label: a.name,
+                        })
+                        .collect()
+                };
                 self.show_forward_select(
                     missive_id,
                     DialogSpec::Select {
@@ -692,7 +774,7 @@ impl Message<VmForwardAgents> for MissiveVM {
         msg: VmForwardAgents,
         _ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
-        self.land_forward_agents(msg.missive_id, msg.result);
+        self.land_forward_agents(msg);
     }
 }
 

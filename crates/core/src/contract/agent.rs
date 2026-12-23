@@ -638,11 +638,13 @@ pub struct AgentFilter {
     pub idle: Option<bool>,
 }
 
-/// 查询载荷：复合标识 + 展示名。
+/// 查询载荷：复合标识 + 展示名 + 归属 project 节点 id。
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AgentInfo {
     pub id: String,
     pub name: String,
+    /// 会话记录的归属 project 节点 id（`project://<root>`）。
+    pub project: Option<String>,
 }
 
 /// agent 侧统一消息臂（dialog 回执 + 发起入口）。

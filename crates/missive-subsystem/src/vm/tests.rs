@@ -313,11 +313,15 @@ mod forward_orchestration {
             .expect("回执通道在")
     }
 
-    async fn create_handoff(svc: &ActorRef<MissiveService>, project: &str) -> i64 {
+    async fn create_typed(
+        svc: &ActorRef<MissiveService>,
+        missive_type: MissiveType,
+        project: Option<&str>,
+    ) -> i64 {
         let req = CreateReq {
             title: "交接：转发".into(),
             content: "# 任务\n正文".into(),
-            missive_type: MissiveType::HandoffToImplement,
+            missive_type,
             from_session: Some(app_core::vocab::composite_id(
                 std::path::Path::new("/proj"),
                 "proj/pi-1",
@@ -335,7 +339,7 @@ mod forward_orchestration {
                 id: "operator".into(),
             },
             solution: None,
-            project: Some(project.to_string()),
+            project: project.map(str::to_string),
             prev: None,
         };
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -353,6 +357,19 @@ mod forward_orchestration {
                 Err(e) => panic!("create rejected: {e}"),
             }
         }
+    }
+
+    async fn create_handoff(svc: &ActorRef<MissiveService>, project: &str) -> i64 {
+        create_typed(
+            svc,
+            MissiveType::HandoffToImplement,
+            Some(project),
+        )
+        .await
+    }
+
+    async fn create_common(svc: &ActorRef<MissiveService>, project: Option<&str>) -> i64 {
+        create_typed(svc, MissiveType::Common, project).await
     }
 
     async fn all_missives(svc: &ActorRef<MissiveService>) -> Vec<crate::contract::MissiveInfo> {
@@ -568,6 +585,158 @@ mod forward_orchestration {
         assert!(
             spec.message.contains("空闲会话"),
             "文案点明无会话: {}",
+            spec.message
+        );
+        assert_eq!(handoff_of(&rig.svc, id).await.status, Status::New);
+        let _ = std::fs::remove_dir_all(&rig.dir);
+    }
+
+    /// common 未记录 project → 仍列出全部 project 的 idle 会话（dialog），
+    /// 不弹 project 缺失提示；handoff 未记录 project → 依旧 Info 拒绝。
+    #[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
+    async fn common_forward_without_project_lists_all_idle_agents() {
+        let agent = spawn_agent();
+        let _a = create_session(&agent, "/proj").await;
+        let _b = create_session(&agent, "/other").await;
+        let sessions = SessionsDomain::spawn(None);
+        let rig = rig("common-noproj", Some(agent), Some(sessions), None).await;
+        let id = create_common(&rig.svc, None).await;
+        wait_view_has(&rig.dom, id).await;
+
+        assert!(rig.dom.begin_forward(id), "触发受理");
+        let (_dlg, spec) = wait_dialog_open(&rig.dialog).await;
+        match spec {
+            DialogSpec::Select { options, .. } => {
+                let labels: Vec<&str> = options.iter().map(|o| o.label.as_str()).collect();
+                assert_eq!(labels.len(), 2, "全部 idle 跨 project 列出: {labels:?}");
+                assert!(
+                    labels.iter().all(|l| !l.contains(" — ")),
+                    "无 project 不扩展标签: {labels:?}"
+                );
+                assert!(
+                    options.iter().any(|o| o.id.contains("/proj")),
+                    "列出 /proj 会话: {labels:?}"
+                );
+                assert!(
+                    options.iter().any(|o| o.id.contains("/other")),
+                    "列出 /other 会话: {labels:?}"
+                );
+            }
+            other => panic!("应弹单选 dialog: {other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(&rig.dir);
+    }
+
+    /// common 记录了 project A → idle 候选跨 project 列出，同 project 稳定
+    /// 排前且保持原名，他 project 排后且标签追加项目路径；确认他 project
+    /// 目标 → 注入并记录（收件人改写、PhaseDone）。
+    #[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
+    async fn common_forward_extends_and_orders_other_project_agents() {
+        let agent = spawn_agent();
+        // 创建先后：other1, proj1, other2, proj2 → 组内原序断言可区分
+        let _o1 = create_session(&agent, "/other").await;
+        let _p1 = create_session(&agent, "/proj").await;
+        let _o2 = create_session(&agent, "/other").await;
+        let _p2 = create_session(&agent, "/proj").await;
+        let sessions = SessionsDomain::spawn(None);
+        // 他 project 目标可投递：投影 + 注入通道
+        push_target_projection(&sessions, "/other", "other/pi-1").await;
+        let outbox = AnswerOutbox::new();
+        let sink = RecordingSink::handle();
+        outbox.register(
+            app_core::vocab::composite_id(std::path::Path::new("/other"), "other/pi-1"),
+            sink.clone(),
+        );
+        let rig = rig("common-order", Some(agent), Some(sessions), Some(outbox)).await;
+        let id = create_common(&rig.svc, Some("project:///proj")).await;
+        wait_view_has(&rig.dom, id).await;
+
+        assert!(rig.dom.begin_forward(id), "触发受理");
+        let (dlg, spec) = wait_dialog_open(&rig.dialog).await;
+        match spec {
+            DialogSpec::Select { options, .. } => {
+                let labels: Vec<&str> = options.iter().map(|o| o.label.as_str()).collect();
+                assert_eq!(
+                    labels,
+                    vec![
+                        "proj/pi-1".to_string(),
+                        "proj/pi-2".to_string(),
+                        "other/pi-1 — /other".to_string(),
+                        "other/pi-2 — /other".to_string(),
+                    ],
+                    "同 project 稳定排前且保持原名，他 project 排后且追加项目路径"
+                );
+            }
+            other => panic!("应弹单选 dialog: {other:?}"),
+        }
+
+        // 确认他 project 目标：注入 + 记录到该目标
+        let target = app_core::vocab::composite_id(std::path::Path::new("/other"), "other/pi-1");
+        assert!(rig.dialog.answer(
+            dlg,
+            Answer::Select {
+                decision: InputDecision::Confirm,
+                id: Some(target.clone()),
+            }
+        ));
+        assert!(
+            wait_until(|| sink.payloads().len() == 1, 5).await,
+            "跨 project 注入应发生"
+        );
+        assert_eq!(
+            sink.payloads()[0],
+            crate::forward::handoff_payload(id, "# 任务\n正文"),
+            "载荷逐字"
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let h = handoff_of(&rig.svc, id).await;
+            if h.status == Status::PhaseDone && h.to.id == target {
+                break;
+            }
+            assert!(Instant::now() < deadline, "记录应收敛: {h:?}");
+            app_core::tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let _ = std::fs::remove_dir_all(&rig.dir);
+    }
+
+    /// common 空列表 → project 中性 Info 提示条（不提「该项目下」）。
+    #[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
+    async fn common_forward_without_idle_sessions_opens_neutral_info_notice() {
+        let agent = spawn_agent();
+        let sessions = SessionsDomain::spawn(None);
+        let rig = rig("common-empty", Some(agent), Some(sessions), None).await;
+        let id = create_common(&rig.svc, Some("project:///proj")).await;
+        wait_view_has(&rig.dom, id).await;
+
+        assert!(rig.dom.begin_forward(id), "触发受理");
+        let (_nid, spec) = wait_notice_show(&rig.notice).await;
+        assert_eq!(spec.level, NoticeLevel::Info, "无会话 → Info 提示条");
+        assert!(
+            spec.message.contains("空闲会话") && !spec.message.contains("该项目"),
+            "文案 project 中性: {}",
+            spec.message
+        );
+        assert_eq!(handoff_of(&rig.svc, id).await.status, Status::New);
+        let _ = std::fs::remove_dir_all(&rig.dir);
+    }
+
+    /// handoff 未记录 project → 仍弹 Info 拒绝提示条（行为不变）。
+    #[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
+    async fn handoff_forward_without_project_still_opens_info_notice() {
+        let agent = spawn_agent();
+        let _s = create_session(&agent, "/proj").await;
+        let sessions = SessionsDomain::spawn(None);
+        let rig = rig("handoff-noproj", Some(agent), Some(sessions), None).await;
+        let id = create_typed(&rig.svc, MissiveType::HandoffToImplement, None).await;
+        wait_view_has(&rig.dom, id).await;
+
+        assert!(rig.dom.begin_forward(id), "触发受理");
+        let (_nid, spec) = wait_notice_show(&rig.notice).await;
+        assert_eq!(spec.level, NoticeLevel::Info, "handoff 缺 project → Info 提示条");
+        assert!(
+            spec.message.contains("project"),
+            "文案仍指未记录 project: {}",
             spec.message
         );
         assert_eq!(handoff_of(&rig.svc, id).await.status, Status::New);
