@@ -36,6 +36,7 @@ pub enum PanelKind {
     AssetTree,
     Missives,
     MissiveChain,
+    Mcp,
     Console,
 }
 
@@ -75,7 +76,10 @@ pub enum AssetKind {
 impl AssetKind {
     /// 可展开行（folder 图标 + 折叠集合兜底）：Project/Module/Dir。
     pub fn is_folder(self) -> bool {
-        matches!(self, AssetKind::Project | AssetKind::Module | AssetKind::Dir)
+        matches!(
+            self,
+            AssetKind::Project | AssetKind::Module | AssetKind::Dir
+        )
     }
 }
 

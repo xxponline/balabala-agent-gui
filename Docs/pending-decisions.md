@@ -618,37 +618,20 @@ JSONL 漏斗也只收 log 宏、不收 panic 文本。用户侧观感就是"应�
   改不了 abort 语义
 - 只在 release 开 console: 无控制台进程没有 stderr 去处, 等于没开
 
-## Agent 模板的按会话 MCP 注入（future spike）
+## Agent 模板的按会话 MCP 注入（已关闭，由 change `add-mcp-subsystem` 取代）
 
-**状态**: 待评估（2026-12-18，change `add-agent-templates` D7 探索结论；
-本轮无行为变化：模板模型不设 MCP 字段，MCP 工具留在 `--tools` 允许列表
-之外）。
+**状态**: 已关闭（2026-12-23）。原探索的三条候选路线由 change
+`add-mcp-subsystem` 定案并实现：采用路线 3 的变体 —— 宿主做 MCP client，
+把 server 工具经既有 tool-bridge 注入会话；模板**不**加 MCP 字段，由 MCP
+server 反向勾选模板（`server.templates`）决定可见性；独占/共享租约在调用
+时由闸门裁决；每次启动恒传 `--no-mcp` 关闭 pi 原生 MCP（不再触碰
+`~/.pi/agent/mcp.json` 或 `.pi/mcp.json`）。详见 `Docs/mcp-subsystem.md`、
+`openspec/changes/add-mcp-subsystem/`。
 
-**当前事实**:
-- pi 从 `~/.pi/agent/mcp.json`（用户）与 `<cwd>/.pi/mcp.json`（项目，且
-  **仅当项目被信任**）读取 MCP server 定义；没有命令行旗标可内联 server
-  配置，`pi mcp add` 只编辑文件。
-- `--tools` 的普通名称允许列表保留 MCP 工具（仅以 `mcp__` 开头的条目才会
-  剔除）；`--no-builtin-tools` 同样不改 MCP 行为。
-- `trusted = false` 会传 `--no-approve`，pi 因此忽略项目 `.pi/mcp.json`；
-  信任与项目级 MCP 的耦合是 pi 自身规则。
-
-**候选路线（均未实施）**:
-1. 生成临时 `mcp.json` + `--agent-dir <temp>`：`--agent-dir` 同时控制
-   settings/auth/resources，指到空目录会丢用户凭据与设置，除非复制/软链
-   —— 成本高。
-2. 写项目 `.pi/mcp.json`：污染工作区、受信任门控，且无法在多个模板间
-   隔离。
-3. 由工具桥扩展连接 MCP 并把工具注册为 custom tools：可按会话控制，但
-   绕过 pi 内置的 MCP 暴露 / codemode / tool_search / resource 工具，且需
-   先评估上游接口 —— **future spike 候选**。
-
-**未来立项信号**:
-- 出现"一个模板带 MCP server、另一个不带"的实际操作需求
-- pi 上游提供按会话传入 MCP 定义或按工具过滤 MCP 的官方接口
-- 需要把模板的 trust 开关显式联动到项目级 MCP 权限
-
-**要做的事（若立项）**:
-- 先做上游接口 spike（路线 3 或 pi 新旗标），再决定模板是否加 MCP 字段
-- 明确 `trusted=false` 与项目级 MCP 的交互口径并补 spec / 测试（含
+**原备选方案（未采用的理由）**:
+1. 生成临时 `mcp.json` + `--agent-dir <temp>`：丢用户凭据/设置，且无租约
+   与闸门。
+2. 写项目 `.pi/mcp.json`：污染工作区、受信任门控、无法按会话隔离。
+3. 工具桥扩展（最终采用）：绕过 pi 原生 MCP 暴露/codemode/tool_search/
+   resources，代价已接受（注入工具恒为直接声明）。
   `--exclude-tools 'mcp__*'` / `--no-mcp` 是否需要暴露）

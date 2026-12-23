@@ -11,11 +11,11 @@
 //! spawn` 同款阻塞，非回归，记录即可。
 
 use crate::contract::LaunchRecipe;
-use pi_shell_rs::rpc::{ToolInjection, ToolSpec};
 use crate::session::{IDLE_TIMEOUT, Liveness, QuitOutcome, SessionIo};
-use pi_shell_rs::gpui_agent::actor::RpcSession;
 use app_core::contract::agent::SessionAttach;
+use pi_shell_rs::gpui_agent::actor::RpcSession;
 use pi_shell_rs::rpc::{ClientError, QuitOutcome as PiQuitOutcome, ResponsePolicy};
+use pi_shell_rs::rpc::{ToolInjection, ToolSpec};
 use std::any::Any;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -66,11 +66,19 @@ fn stage_prompt_file(prompt: &str) -> Result<StagedPromptFile, String> {
 pub fn filter_injected_tools(recipe: &LaunchRecipe, tools: Vec<ToolSpec>) -> Vec<ToolSpec> {
     tools
         .into_iter()
-        .filter(|t| match t.name.as_str() {
-            "ask_user" => recipe.tools.ask_user,
-            "handoff_to_implement" => recipe.tools.handoff_to_implement,
-            "common_missive" => recipe.tools.common_missive,
-            _ => true,
+        .filter(|t| {
+            if t.name.starts_with("mcp__") {
+                // change add-mcp-subsystem 2.2: `mcp__` 前缀保留给 MCP 子系统
+                // —— 只有 MCP 端口登记进 recipe.mcp_tools 的名字放行；其他
+                // 注入工具冒用该前缀一律拒绝。
+                return recipe.mcp_tools.iter().any(|n| n == &t.name);
+            }
+            match t.name.as_str() {
+                "ask_user" => recipe.tools.ask_user,
+                "handoff_to_implement" => recipe.tools.handoff_to_implement,
+                "common_missive" => recipe.tools.common_missive,
+                _ => true,
+            }
         })
         .collect()
 }
@@ -92,11 +100,21 @@ pub fn filter_injected_tools(recipe: &LaunchRecipe, tools: Vec<ToolSpec>) -> Vec
 fn launch_tail(recipe: &LaunchRecipe) -> Result<(Vec<String>, Option<StagedPromptFile>), String> {
     let mut tail = Vec::new();
     let mut staged = None;
+    // change add-mcp-subsystem 2.3: 恒关 pi 原生 MCP（宿主 MCP 子系统是唯一
+    // MCP 通路；不触碰用户/项目 `.pi/mcp.json`）。
+    tail.push("--no-mcp".to_string());
     match pi_shell_rs::rpc::trust::launch_args() {
         Ok(args) => tail.extend(args),
         Err(e) => app_core::log::warn!("信任报告扩展注入失败（本次信任状态为未知）: {e}"),
     }
-    let names = recipe.tools.allowlist();
+    let mut names: Vec<String> = recipe
+        .tools
+        .allowlist()
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    // change add-mcp-subsystem D8: MCP 工具名并入允许列表（独立于模板开关）。
+    names.extend(recipe.mcp_tools.iter().cloned());
     if names.is_empty() {
         tail.push("--no-builtin-tools".to_string());
     } else {
@@ -288,7 +306,11 @@ impl SessionIo for RpcSessionIo {
     /// design D2：纯原子读——不发 `get_state`、不订阅数据面、任意线程
     /// 短临界区，与 `liveness()` 同款纪律）。
     fn busy(&self) -> bool {
-        self.session.lock().expect("rpc session lock").activity().busy()
+        self.session
+            .lock()
+            .expect("rpc session lock")
+            .activity()
+            .busy()
     }
 
     /// attach 三件（design D4 回执；`Some` = 可 attach）。
@@ -356,8 +378,16 @@ mod tests {
     /// 字段缺失 / 类型不对 → `None`（缺一不可猜，猜错就会静默中断）。
     #[test]
     fn idle_from_reply_requires_both_fields_as_bools() {
-        assert_eq!(idle_from_reply(Ok(json!({"isStreaming": false}))), None, "缺 compacting");
-        assert_eq!(idle_from_reply(Ok(json!({"isCompacting": false}))), None, "缺 streaming");
+        assert_eq!(
+            idle_from_reply(Ok(json!({"isStreaming": false}))),
+            None,
+            "缺 compacting"
+        );
+        assert_eq!(
+            idle_from_reply(Ok(json!({"isCompacting": false}))),
+            None,
+            "缺 streaming"
+        );
         assert_eq!(idle_from_reply(Ok(json!({}))), None, "空对象");
         assert_eq!(
             idle_from_reply(Ok(json!({"isStreaming": "no", "isCompacting": false}))),

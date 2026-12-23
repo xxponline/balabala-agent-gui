@@ -140,7 +140,9 @@ async fn op_timeout_lands_named_error() {
     let (svc, _gate) = MissiveService::spawn_bridged_gated();
     let dom = MissiveDomain::spawn(Some(svc.clone()));
     drop(_guard);
-    svc.tell(crate::service::Gate).try_send().expect("空信箱必达");
+    svc.tell(crate::service::Gate)
+        .try_send()
+        .expect("空信箱必达");
     // 逐实例 0 时长截止覆写缝 ⇒ 必超时（确定性, 与调度无关）。
     *dom.shared.ask_timeout.lock().unwrap() = Some(Duration::ZERO);
     assert!(dom.debug_op(create_op("timeout")));
@@ -187,11 +189,7 @@ async fn op_without_service_lands_visible_error() {
     drop(_guard);
     assert!(dom.debug_op(create_op("orphan")));
     assert!(
-        wait_until(
-            || dom.debug_result().is_some_and(|(_, r)| r.is_err()),
-            3
-        )
-        .await,
+        wait_until(|| dom.debug_result().is_some_and(|(_, r)| r.is_err()), 3).await,
         "缺位必须落可见回执"
     );
 }
@@ -211,7 +209,10 @@ async fn version_gates_coalesce_without_loss() {
     });
     MissiveEvents::push_missives(&crate::vm::VmEvents(dom.vm.clone()), snap1);
     MissiveEvents::push_missives(&crate::vm::VmEvents(dom.vm.clone()), snap2);
-    assert!(wait_until(|| dom.version() >= 2, 5).await, "burst 两版皆发布");
+    assert!(
+        wait_until(|| dom.version() >= 2, 5).await,
+        "burst 两版皆发布"
+    );
 
     let decided = dom.version();
     MissiveEvents::push_missives(
@@ -224,7 +225,11 @@ async fn version_gates_coalesce_without_loss() {
     assert!(wait_until(|| dom.version() > decided, 5).await);
     let painted = dom.snapshot().unwrap();
     assert!(painted.version >= decided, "读到的是所绘时刻的最新版本");
-    assert_eq!(dom.version(), painted.version, "同间隔内多版本合并为一次重绘");
+    assert_eq!(
+        dom.version(),
+        painted.version,
+        "同间隔内多版本合并为一次重绘"
+    );
 }
 
 /// fail-fast 受理面：VM 信箱满 → 命令立即失败（不等待）, 计数留痕。
@@ -234,7 +239,9 @@ async fn command_send_fails_fast_when_vm_mailbox_full() {
     let (svc, _gate) = MissiveService::spawn_bridged_gated();
     let dom = MissiveDomain::spawn(Some(svc.clone()));
     drop(_guard);
-    svc.tell(crate::service::Gate).try_send().expect("空信箱必达");
+    svc.tell(crate::service::Gate)
+        .try_send()
+        .expect("空信箱必达");
     // 大截止 ⇒ 首条 debug_op 的 handler 挂在回执 await 上, 信箱积压。
     *dom.shared.ask_timeout.lock().unwrap() = Some(Duration::from_secs(60));
 
@@ -248,8 +255,14 @@ async fn command_send_fails_fast_when_vm_mailbox_full() {
         }
     }
     let waited = start.elapsed();
-    assert!(accepted >= VM_MAILBOX_BOUND / 2, "容量内照常受理, 实收 {accepted}");
-    assert!(waited < Duration::from_millis(200), "满即失败, 不背压等待: {waited:?}");
+    assert!(
+        accepted >= VM_MAILBOX_BOUND / 2,
+        "容量内照常受理, 实收 {accepted}"
+    );
+    assert!(
+        waited < Duration::from_millis(200),
+        "满即失败, 不背压等待: {waited:?}"
+    );
     assert!(dom.counters().failed_sends >= 1, "投递失败计入观测口");
 }
 // ---------------- change iterate-handoff-forward-dialog 4.3: 转发编排 ----------------
@@ -260,8 +273,8 @@ mod forward_orchestration {
         Actor, ActorType, CompleteReq, CreateReq, MissiveType, OpCall, OpError, Status,
     };
     use agent_subsystem::contract::{
-        Create, CreateOk, TemplateId, SessionId, SessionInfo, SessionLocation, SessionStatus,
-        SessionView,
+        Create, CreateOk, SessionId, SessionInfo, SessionLocation, SessionStatus, SessionView,
+        TemplateId,
     };
     use agent_subsystem::inject::{AnswerOutbox, FeedbackSink};
     use agent_subsystem::service::{AgentService, AgentServiceAdapter};
@@ -270,10 +283,10 @@ mod forward_orchestration {
     use app_core::contract::agent::{AgentServicePort, SessionsVm};
     use app_core::contract::dialog::DialogVm;
     use app_core::contract::notice::NoticeVm;
+    use app_core::serde_json::Value;
     use dialog_subsystem::contract::{Answer, DialogSpec, InputDecision};
     use dialog_subsystem::{DialogDomain, Effect};
     use notice_subsystem::{NoticeDomain, NoticeId, NoticeLevel, NoticeSpec};
-    use app_core::serde_json::Value;
     use std::sync::{Arc, Mutex};
     use std::time::Instant;
 
@@ -329,10 +342,7 @@ mod forward_orchestration {
             to_session: None,
             from: Actor {
                 kind: ActorType::Agent,
-                id: app_core::vocab::composite_id(
-                    std::path::Path::new("/proj"),
-                    "proj/pi-1",
-                ),
+                id: app_core::vocab::composite_id(std::path::Path::new("/proj"), "proj/pi-1"),
             },
             to: Actor {
                 kind: ActorType::User,
@@ -360,12 +370,7 @@ mod forward_orchestration {
     }
 
     async fn create_handoff(svc: &ActorRef<MissiveService>, project: &str) -> i64 {
-        create_typed(
-            svc,
-            MissiveType::HandoffToImplement,
-            Some(project),
-        )
-        .await
+        create_typed(svc, MissiveType::HandoffToImplement, Some(project)).await
     }
 
     async fn create_common(svc: &ActorRef<MissiveService>, project: Option<&str>) -> i64 {
@@ -379,10 +384,7 @@ mod forward_orchestration {
         all
     }
 
-    async fn handoff_of(
-        svc: &ActorRef<MissiveService>,
-        id: i64,
-    ) -> crate::contract::MissiveInfo {
+    async fn handoff_of(svc: &ActorRef<MissiveService>, id: i64) -> crate::contract::MissiveInfo {
         all_missives(svc)
             .await
             .into_iter()
@@ -432,13 +434,13 @@ mod forward_orchestration {
 
     /// 起带桩会话工厂的 agent 服务（可在指定 root 建会话）。
     fn spawn_agent() -> ActorRef<AgentService> {
-        let factory: SessionFactory = Arc::new(|_name, _opts: LaunchOpts| {
-            Ok(Box::new(StubSession) as Box<dyn SessionIo>)
-        });
+        let factory: SessionFactory =
+            Arc::new(|_name, _opts: LaunchOpts| Ok(Box::new(StubSession) as Box<dyn SessionIo>));
         agent_subsystem::service::spawn_service_with(
             &app_core::tokio::runtime::Handle::current(),
             || {},
             factory,
+            None,
             None,
             None,
         )
@@ -528,9 +530,7 @@ mod forward_orchestration {
         let dom = MissiveDomain::spawn_with_deps(
             Some(svc.clone()),
             MissiveVmDeps {
-                agent: agent.map(|a| {
-                    Arc::new(AgentServiceAdapter(a)) as Arc<dyn AgentServicePort>
-                }),
+                agent: agent.map(|a| Arc::new(AgentServiceAdapter(a)) as Arc<dyn AgentServicePort>),
                 sessions: sessions.map(|s| Arc::new(s) as Arc<dyn SessionsVm>),
                 outbox: Some(outbox.clone()),
                 dialog: Some(Arc::new(dialog.clone()) as Arc<dyn DialogVm>),
@@ -733,7 +733,11 @@ mod forward_orchestration {
 
         assert!(rig.dom.begin_forward(id), "触发受理");
         let (_nid, spec) = wait_notice_show(&rig.notice).await;
-        assert_eq!(spec.level, NoticeLevel::Info, "handoff 缺 project → Info 提示条");
+        assert_eq!(
+            spec.level,
+            NoticeLevel::Info,
+            "handoff 缺 project → Info 提示条"
+        );
         assert!(
             spec.message.contains("project"),
             "文案仍指未记录 project: {}",
@@ -919,12 +923,9 @@ mod forward_orchestration {
         rig.dom.begin_forward(id);
         let (dlg, _spec) = wait_dialog_open(&rig.dialog).await;
         // 确认前把书信完成（离开 new）
-        op_call(
-            &rig.svc,
-            ParsedRequest::Complete(CompleteReq { id }),
-        )
-        .await
-        .expect("complete");
+        op_call(&rig.svc, ParsedRequest::Complete(CompleteReq { id }))
+            .await
+            .expect("complete");
         let before = handoff_of(&rig.svc, id).await;
         assert_eq!(before.status, Status::PhaseDone);
 
@@ -989,11 +990,7 @@ async fn complete_command_moves_new_common_missive_to_phase_done() {
 
     assert!(dom.debug_op(create_op("待完成")), "创建操作受理");
     assert!(
-        wait_until(
-            || dom.view().is_some_and(|v| v.missives.len() == 1),
-            5
-        )
-        .await,
+        wait_until(|| dom.view().is_some_and(|v| v.missives.len() == 1), 5).await,
         "新 common 书信落镜像"
     );
     let id = dom.view().expect("view").missives[0].id;

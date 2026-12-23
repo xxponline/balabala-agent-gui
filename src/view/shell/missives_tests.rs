@@ -20,7 +20,6 @@ use gpui::gpui_kit::{AnyWindowHandle, AppContext, Entity, TestAppContext};
 use crate::app::TerminalApp;
 use crate::vm::workspace::Workspace;
 
-
 fn render_texts(handle: AnyWindowHandle, cx: &mut TestAppContext) -> Vec<String> {
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -63,7 +62,7 @@ fn temp_ws(tag: &str) -> std::path::PathBuf {
 fn right_dock_hosts_asset_and_missive_tabs_with_asset_active(cx: &mut TestAppContext) {
     let (handle, app) = open_app(cx);
     render_texts(handle, cx);
-    let (panels, active, asset_id, missive_id, open) = cx.update(|cx| {
+    let (panels, active, asset_id, missive_id, mcp_id, open) = cx.update(|cx| {
         let app = app.read(cx);
         let area = app.dock_area.read(cx);
         let tree = area.layout(DockPlacement::Right).expect("right dock tree");
@@ -81,6 +80,7 @@ fn right_dock_hosts_asset_and_missive_tabs_with_asset_active(cx: &mut TestAppCon
             active,
             PanelId::from(app.asset_overview.entity_id()),
             PanelId::from(app.missives_panel.entity_id()),
+            PanelId::from(app.mcp_panel.entity_id()),
             area.is_dock_open(DockPlacement::Right),
         )
     });
@@ -90,14 +90,16 @@ fn right_dock_hosts_asset_and_missive_tabs_with_asset_active(cx: &mut TestAppCon
         "资产签有名字: {texts:?}"
     );
     assert!(texts.iter().any(|t| t == "书信"), "书信签有名字: {texts:?}");
+    assert!(texts.iter().any(|t| t == "MCP"), "MCP 签有名字: {texts:?}");
     assert!(
         !texts.iter().any(|t| t.contains("Unnamed")),
-        "两张签都不得回落到默认的 Unnamed: {texts:?}"
+        "三张签都不得回落到默认的 Unnamed: {texts:?}"
     );
     assert!(open, "右槽启动即可见");
-    assert_eq!(panels.len(), 2, "右槽恰好两张签: {panels:?}");
+    assert_eq!(panels.len(), 3, "右槽恰好三张签: {panels:?}");
     assert!(panels.contains(&asset_id), "资产签在场");
     assert!(panels.contains(&missive_id), "书信签在场");
+    assert!(panels.contains(&mcp_id), "MCP 签在场");
     assert_eq!(active, Some(asset_id), "启动时资产签 active");
 }
 
@@ -115,7 +117,9 @@ fn missive_panel_renders_a_missive_from_the_service_mirror(cx: &mut TestAppConte
     // 走 app 的工作区同步单点（poll_sessions → sync_missive_workspace）。
     cx.update(|cx| {
         app.update(cx, |app, _| {
-            app.domains.workspace.set_workspace_for_test(Some(Workspace::new(dir.clone())));
+            app.domains
+                .workspace
+                .set_workspace_for_test(Some(Workspace::new(dir.clone())));
         })
     });
     // 等绑定落地帧（清场 gen+1、开库完成 gen+1）再发写 —— 避免
@@ -170,7 +174,7 @@ fn missive_panel_renders_a_missive_from_the_service_mirror(cx: &mut TestAppConte
                 app.update(cx, |app, cx| {
                     app.poll_sessions(cx);
                     app.domains
-                        .missive_view(None, )
+                        .missive_view(None)
                         .is_some_and(|v| v.missives.iter().any(|t| t.title == "mirror visible"))
                 })
             })
@@ -232,7 +236,7 @@ fn view_menu_entry_reopens_and_focuses_without_duplicating(cx: &mut TestAppConte
         (area.is_dock_open(DockPlacement::Right), panels, active)
     });
     assert!(open, "View > Missives 重开右槽");
-    assert_eq!(panels.len(), 2, "不产生重复签/第二 tab group");
+    assert_eq!(panels.len(), 3, "不产生重复签/第二 tab group");
     assert_eq!(active, Some(missive_id), "书信签被选中");
 
     // 已开状态下再选一次 → 仍然两签、仍然书信 active。
@@ -249,7 +253,7 @@ fn view_menu_entry_reopens_and_focuses_without_duplicating(cx: &mut TestAppConte
             .panels()
             .count()
     });
-    assert_eq!(panels, 2, "选签不复制");
+    assert_eq!(panels, 3, "选签不复制");
 }
 
 /// 5.3: View > Assets 相应对称（重开 + 资产签）。
@@ -376,34 +380,61 @@ fn row_click_full_flow_opens_selects_and_refetches_chain(cx: &mut TestAppContext
         kind,
         id: id.into(),
     };
-    let create = |title: &str, prev: Option<i64>| ParsedRequest::Create(CreateReq {
-        title: title.into(),
-        content: format!("{title} 正文"),
-        missive_type: Default::default(),
-        from_session: None,
-        to_session: None,
-        from: actor(ActorType::Agent, "agent-1"),
-        to: actor(ActorType::User, "operator"),
-        solution: None,
-        project: None,
-        prev,
-    });
+    let create = |title: &str, prev: Option<i64>| {
+        ParsedRequest::Create(CreateReq {
+            title: title.into(),
+            content: format!("{title} 正文"),
+            missive_type: Default::default(),
+            from_session: None,
+            to_session: None,
+            from: actor(ActorType::Agent, "agent-1"),
+            to: actor(ActorType::User, "operator"),
+            solution: None,
+            project: None,
+            prev,
+        })
+    };
 
     // ---- 造三链: 链头A(PhaseDone) → 中段B(PhaseDone) → 尾段C(new) ----
     submit(cx, &app, create("链头A", None));
-    wait_view(cx, &app, |v| v.missives.iter().any(|m| m.title == "链头A"), "A 落地");
+    wait_view(
+        cx,
+        &app,
+        |v| v.missives.iter().any(|m| m.title == "链头A"),
+        "A 落地",
+    );
     let a_id = view_id(cx, &app, "链头A");
     submit(cx, &app, ParsedRequest::Complete(CompleteReq { id: a_id }));
-    wait_view(cx, &app, |v| v.finished.iter().any(|m| m.title == "链头A"), "A 完成");
+    wait_view(
+        cx,
+        &app,
+        |v| v.finished.iter().any(|m| m.title == "链头A"),
+        "A 完成",
+    );
 
     submit(cx, &app, create("中段B", Some(a_id)));
-    wait_view(cx, &app, |v| v.missives.iter().any(|m| m.title == "中段B"), "B 落地");
+    wait_view(
+        cx,
+        &app,
+        |v| v.missives.iter().any(|m| m.title == "中段B"),
+        "B 落地",
+    );
     let b_id = view_id(cx, &app, "中段B");
     submit(cx, &app, ParsedRequest::Complete(CompleteReq { id: b_id }));
-    wait_view(cx, &app, |v| v.finished.iter().any(|m| m.title == "中段B"), "B 完成");
+    wait_view(
+        cx,
+        &app,
+        |v| v.finished.iter().any(|m| m.title == "中段B"),
+        "B 完成",
+    );
 
     submit(cx, &app, create("尾段C", Some(b_id)));
-    wait_view(cx, &app, |v| v.missives.iter().any(|m| m.title == "尾段C"), "C 落地");
+    wait_view(
+        cx,
+        &app,
+        |v| v.missives.iter().any(|m| m.title == "尾段C"),
+        "C 落地",
+    );
     let c_id = view_id(cx, &app, "尾段C");
 
     // ---- 选书信签并渲染（行可点）----
@@ -443,18 +474,15 @@ fn row_click_full_flow_opens_selects_and_refetches_chain(cx: &mut TestAppContext
 
     // ---- ② 链渲染（viewer 体内全链节点在场）----
     let _ = render_texts(handle, cx);
-    let (body, node_a, node_c) = cx.update_window(handle, |_, window, _| {
-        (
-            window.try_find("missive-chain-body").is_some(),
-            window
-                .try_find(format!("missive-node-{a_id}"))
-                .is_some(),
-            window
-                .try_find(format!("missive-node-{c_id}"))
-                .is_some(),
-        )
-    })
-    .expect("find chain body");
+    let (body, node_a, node_c) = cx
+        .update_window(handle, |_, window, _| {
+            (
+                window.try_find("missive-chain-body").is_some(),
+                window.try_find(format!("missive-node-{a_id}")).is_some(),
+                window.try_find(format!("missive-node-{c_id}")).is_some(),
+            )
+        })
+        .expect("find chain body");
     assert!(body, "链体在场");
     assert!(node_a && node_c, "全链节点渲染 (head 与 tail 都在)");
 
@@ -534,7 +562,10 @@ fn row_click_full_flow_opens_selects_and_refetches_chain(cx: &mut TestAppContext
     .expect("click row again");
     wait_tabs(cx, &app, 2, "重开链签");
     let asks1 = cx.update(|cx| app.read(cx).domains.detail.counters().open_asks);
-    assert!(asks1 > asks0, "重开 = 全新取链 (open_asks {asks0} → {asks1})");
+    assert!(
+        asks1 > asks0,
+        "重开 = 全新取链 (open_asks {asks0} → {asks1})"
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -717,10 +748,7 @@ fn wait_missive_view(
                 cx.update(|cx| {
                     app.update(cx, |app, cx| {
                         app.poll_sessions(cx);
-                        app.domains
-                            .missive_view(None)
-                            .as_ref()
-                            .is_some_and(&pred)
+                        app.domains.missive_view(None).as_ref().is_some_and(&pred)
                     })
                 })
             },
@@ -746,17 +774,17 @@ fn handoff_forward_without_idle_sessions_opens_info_notice(cx: &mut TestAppConte
     let (missive_ref, runtime) = cx.update(|cx| {
         app.read_with(cx, |app, _| {
             (
-                app.domains.missive_ref.clone().expect("测试缝: missive 句柄"),
+                app.domains
+                    .missive_ref
+                    .clone()
+                    .expect("测试缝: missive 句柄"),
                 app.domains.runtime.handle().clone(),
             )
         })
     });
     let exec = session_tool_executor(AskContext {
         root: dir.clone(),
-        name: format!(
-            "{}/pi-1",
-            dir.file_name().unwrap().to_string_lossy()
-        ),
+        name: format!("{}/pi-1", dir.file_name().unwrap().to_string_lossy()),
         missive: missive_ref,
         ask_timeout: missive_subsystem::vm::VM_ASK_TIMEOUT,
         runtime,
@@ -802,20 +830,17 @@ fn handoff_forward_without_idle_sessions_opens_info_notice(cx: &mut TestAppConte
         notice_subsystem::NoticeLevel::Info,
         "无会话 → Info 提示条未落",
     );
-    assert!(
-        info.contains("空闲会话"),
-        "文案点明无会话: {info}"
-    );
+    assert!(info.contains("空闲会话"), "文案点明无会话: {info}");
     assert!(
         wait_until(
             || {
                 cx.update(|cx| {
                     app.read_with(cx, |app, _| {
                         app.domains.missive_view(None).is_some_and(|v| {
-                            v.missives
-                                .iter()
-                                .any(|m| m.id == missive_id
-                                    && m.status == missive_subsystem::contract::Status::New)
+                            v.missives.iter().any(|m| {
+                                m.id == missive_id
+                                    && m.status == missive_subsystem::contract::Status::New
+                            })
                         })
                     })
                 })
@@ -925,7 +950,8 @@ fn handoff_forward_end_to_end(cx: &mut TestAppContext) {
         |v| {
             v.missives.iter().any(|m| {
                 m.title == title
-                    && m.missive_type == missive_subsystem::contract::MissiveType::HandoffToImplement
+                    && m.missive_type
+                        == missive_subsystem::contract::MissiveType::HandoffToImplement
             })
         },
         "handoff 行应落地",
@@ -977,8 +1003,7 @@ fn handoff_forward_end_to_end(cx: &mut TestAppContext) {
         |v| {
             v.missives
                 .iter()
-                .any(|m| m.id == missive_id
-                    && m.status == missive_subsystem::contract::Status::New)
+                .any(|m| m.id == missive_id && m.status == missive_subsystem::contract::Status::New)
         },
         "取消后书信仍 new",
     );
@@ -1181,7 +1206,10 @@ fn handoff_forward_across_worktrees_end_to_end(cx: &mut TestAppContext) {
     let (missive_ref, runtime) = cx.update(|cx| {
         app.read_with(cx, |app, _| {
             (
-                app.domains.missive_ref.clone().expect("测试缝: missive 句柄"),
+                app.domains
+                    .missive_ref
+                    .clone()
+                    .expect("测试缝: missive 句柄"),
                 app.domains.runtime.handle().clone(),
             )
         })
@@ -1249,7 +1277,9 @@ fn handoff_forward_across_worktrees_end_to_end(cx: &mut TestAppContext) {
                 "project 根会话也在候选里: {labels:?}"
             );
             assert!(
-                !labels.iter().any(|l| l.starts_with(&format!("{other_name}/"))),
+                !labels
+                    .iter()
+                    .any(|l| l.starts_with(&format!("{other_name}/"))),
                 "他 project 不在候选里: {labels:?}"
             );
             assert!(
@@ -1283,7 +1313,10 @@ fn handoff_forward_across_worktrees_end_to_end(cx: &mut TestAppContext) {
         if done {
             break;
         }
-        assert!(Instant::now() < deadline, "书信应 PhaseDone 且 to = wt 会话");
+        assert!(
+            Instant::now() < deadline,
+            "书信应 PhaseDone 且 to = wt 会话"
+        );
         cx.run_until_parked();
         app.update(cx, |app, cx| app.poll_sessions(cx));
         std::thread::sleep(Duration::from_millis(10));
@@ -1309,4 +1342,33 @@ fn handoff_forward_across_worktrees_end_to_end(cx: &mut TestAppContext) {
 
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&other);
+}
+
+/// change add-mcp-subsystem 6.3: View > MCP 选择第三张签（不产生新签）。
+#[gpui::gpui_kit::test]
+fn show_mcp_panel_selects_third_tab(cx: &mut TestAppContext) {
+    let (handle, app) = open_app(cx);
+    render_texts(handle, cx);
+    cx.update_window(handle, |_, window, cx| {
+        app.update(cx, |app, cx| app.show_mcp_panel(window, cx));
+    })
+    .expect("show mcp");
+    let (panels, active, mcp_id) = cx.update(|cx| {
+        let app = app.read(cx);
+        let area = app.dock_area.read(cx);
+        let tree = area.layout(DockPlacement::Right).expect("right dock tree");
+        let panels: Vec<PanelId> = tree.panels().collect();
+        let mut active = None;
+        tree.root().walk(&mut |node| {
+            if active.is_none()
+                && let PaneRef::Tabs { panels, active_ix } = node.kind()
+            {
+                active = panels.get(active_ix).copied();
+            }
+        });
+        (panels, active, PanelId::from(app.mcp_panel.entity_id()))
+    });
+    assert_eq!(panels.len(), 3, "三张签: {panels:?}");
+    assert!(panels.contains(&mcp_id), "MCP 签在场");
+    assert_eq!(active, Some(mcp_id), "MCP 签被选中");
 }

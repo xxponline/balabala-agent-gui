@@ -11,11 +11,12 @@
 use std::sync::Arc;
 
 use app_core::contract::agent::{
-    AgentEvents, AgentServicePort, FnAgentEvents, SessionFactoryPort, SessionLifecyclePort,
-    SessionsVm, AGENT_SERVICE_KEY, SESSIONS_VM_KEY, SESSION_FACTORY_KEY, SESSION_LIFECYCLE_KEY,
+    AGENT_SERVICE_KEY, AgentEvents, AgentServicePort, FnAgentEvents, SESSION_FACTORY_KEY,
+    SESSION_LIFECYCLE_KEY, SESSIONS_VM_KEY, SessionFactoryPort, SessionLifecyclePort, SessionsVm,
 };
 use app_core::contract::dialog::DIALOG_VM_KEY;
 use app_core::contract::lifecycle::CRASH_REPORTER_KEY;
+use app_core::contract::mcp::MCP_SERVICE_KEY;
 use app_core::contract::workspace::WORKSPACE_SKILLS_KEY;
 use app_core::kameo::actor::ActorRef;
 use app_core::skeleton::{InitCtx, InitError, PortKey, Subsystem};
@@ -25,8 +26,7 @@ use crate::service::{AgentService, AgentServiceAdapter};
 use crate::vm::SessionsDomain;
 
 /// 内部端口键：`AgentService` actor 句柄（仅本 crate 装配参与者使用）。
-pub const AGENT_ACTOR_KEY: PortKey<ActorRef<AgentService>> =
-    PortKey::new("agent.service.actor");
+pub const AGENT_ACTOR_KEY: PortKey<ActorRef<AgentService>> = PortKey::new("agent.service.actor");
 
 /// agent 服务 actor 参与者。
 pub struct AgentActorSubsystem;
@@ -44,21 +44,28 @@ impl Subsystem for AgentActorSubsystem {
         // change add-workspace-skills-injection D3：建会话时向 workspace 域
         // 请求工作区级 skill 目录（边 agent → workspace.skills）。
         ctx.require(WORKSPACE_SKILLS_KEY);
-        ctx.provide_with(AGENT_ACTOR_KEY, move |deps| -> Result<Arc<ActorRef<AgentService>>, InitError> {
-            let factory: SessionFactoryPort = (*deps.get(SESSION_FACTORY_KEY)?).clone();
-            let dialog = deps.get(DIALOG_VM_KEY)?;
-            let crash = deps.get(CRASH_REPORTER_KEY)?;
-            let skills = deps.get(WORKSPACE_SKILLS_KEY)?;
-            let actor = crate::service::spawn_service_with(
-                &rt,
-                move || crash.service_crashed("agent"),
-                factory,
-                Some(dialog),
-                Some(skills),
-            )
-            .map_err(|e| InitError::new(format!("直起 agent: {e}")))?;
-            Ok(Arc::new(actor))
-        });
+        // change add-mcp-subsystem D8：建/关会话接 MCP 端口（租约 + 工具名）。
+        ctx.require(MCP_SERVICE_KEY);
+        ctx.provide_with(
+            AGENT_ACTOR_KEY,
+            move |deps| -> Result<Arc<ActorRef<AgentService>>, InitError> {
+                let factory: SessionFactoryPort = (*deps.get(SESSION_FACTORY_KEY)?).clone();
+                let dialog = deps.get(DIALOG_VM_KEY)?;
+                let crash = deps.get(CRASH_REPORTER_KEY)?;
+                let skills = deps.get(WORKSPACE_SKILLS_KEY)?;
+                let mcp = deps.get(MCP_SERVICE_KEY)?;
+                let actor = crate::service::spawn_service_with(
+                    &rt,
+                    move || crash.service_crashed("agent"),
+                    factory,
+                    Some(dialog),
+                    Some(skills),
+                    Some(mcp),
+                )
+                .map_err(|e| InitError::new(format!("直起 agent: {e}")))?;
+                Ok(Arc::new(actor))
+            },
+        );
         Ok(())
     }
 }
@@ -73,10 +80,13 @@ impl Subsystem for AgentServiceSubsystem {
 
     fn declare(&self, ctx: &InitCtx<'_>) -> Result<(), InitError> {
         ctx.require(AGENT_ACTOR_KEY);
-        ctx.provide_with(AGENT_SERVICE_KEY, |deps| -> Result<Arc<dyn AgentServicePort>, InitError> {
-            let actor = (*deps.get(AGENT_ACTOR_KEY)?).clone();
-            Ok(Arc::new(AgentServiceAdapter(actor)) as Arc<dyn AgentServicePort>)
-        });
+        ctx.provide_with(
+            AGENT_SERVICE_KEY,
+            |deps| -> Result<Arc<dyn AgentServicePort>, InitError> {
+                let actor = (*deps.get(AGENT_ACTOR_KEY)?).clone();
+                Ok(Arc::new(AgentServiceAdapter(actor)) as Arc<dyn AgentServicePort>)
+            },
+        );
         Ok(())
     }
 }
@@ -91,37 +101,34 @@ impl Subsystem for AgentSessionsSubsystem {
 
     fn declare(&self, ctx: &InitCtx<'_>) -> Result<(), InitError> {
         ctx.require(AGENT_ACTOR_KEY);
-        ctx.provide_with(SESSIONS_VM_KEY, |deps| -> Result<Arc<dyn SessionsVm>, InitError> {
-            let actor = (*deps.get(AGENT_ACTOR_KEY)?).clone();
-            let dom = SessionsDomain::spawn(Some(actor.clone()));
-            // 模板列表推口直订 sessions 域镜像（注册即推当前快照）。
-            {
-                let s = dom.clone();
-                let deliver: Arc<dyn AgentEvents> =
-                    FnAgentEvents::templates(move |snap| {
+        ctx.provide_with(
+            SESSIONS_VM_KEY,
+            |deps| -> Result<Arc<dyn SessionsVm>, InitError> {
+                let actor = (*deps.get(AGENT_ACTOR_KEY)?).clone();
+                let dom = SessionsDomain::spawn(Some(actor.clone()));
+                // 模板列表推口直订 sessions 域镜像（注册即推当前快照）。
+                {
+                    let s = dom.clone();
+                    let deliver: Arc<dyn AgentEvents> = FnAgentEvents::templates(move |snap| {
                         let _ = s.push_templates(snap);
                     });
-                if actor
-                    .tell(WatchTemplates { deliver })
-                    .try_send()
-                    .is_err()
-                {
-                    app_core::log::warn!("agent templates: WatchTemplates 注册失败");
+                    if actor.tell(WatchTemplates { deliver }).try_send().is_err() {
+                        app_core::log::warn!("agent templates: WatchTemplates 注册失败");
+                    }
                 }
-            }
-            // 会话投影推口直订 sessions 域自身镜像。
-            {
-                let s = dom.clone();
-                let deliver: Arc<dyn AgentEvents> =
-                    FnAgentEvents::sessions(move |view| {
+                // 会话投影推口直订 sessions 域自身镜像。
+                {
+                    let s = dom.clone();
+                    let deliver: Arc<dyn AgentEvents> = FnAgentEvents::sessions(move |view| {
                         let _ = s.push_projection(view);
                     });
-                if actor.tell(Watch { deliver }).try_send().is_err() {
-                    app_core::log::warn!("agent sessions: Watch 注册失败");
+                    if actor.tell(Watch { deliver }).try_send().is_err() {
+                        app_core::log::warn!("agent sessions: Watch 注册失败");
+                    }
                 }
-            }
-            Ok(Arc::new(dom) as Arc<dyn SessionsVm>)
-        });
+                Ok(Arc::new(dom) as Arc<dyn SessionsVm>)
+            },
+        );
         Ok(())
     }
 }

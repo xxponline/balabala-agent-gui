@@ -17,9 +17,9 @@
 // 总线遗孤出清）。
 pub mod assembly; // 阶段 B：Skeleton 装配（取代 bootstrap 硬编码直起）
 pub mod handles; // 构造期域句柄 (spec R2 注入口)
-pub mod tabs; // 签账本域 (change retire-router-vml 3.4 归位)
 pub mod registry; // 服务登记件 (change retire-router-vml 3.1, design D4)
-pub mod runtime; // 直起运行时 (change retire-router-vml 3.1, design D3)
+pub mod runtime;
+pub mod tabs; // 签账本域 (change retire-router-vml 3.4 归位) // 直起运行时 (change retire-router-vml 3.1, design D3)
 // `Workspace` 类型再导出缝 (merge-workspace-domain 2.1): 模型区类型路径兼容
 pub mod workspace;
 // VM 生命周期 spec 无头钉 (retire-router-vml 3.4)
@@ -30,9 +30,7 @@ mod vm_lifecycle_tests;
 #[cfg(test)]
 mod isolation_tests;
 
-use agent_subsystem::contract::{
-    AttachOk, SessionId, SessionView,
-};
+use agent_subsystem::contract::{AttachOk, SessionId, SessionView};
 // change solution-service task 2.2: Solution/Project 域服务接入（design D1）。
 use workspace_subsystem::contract::TreeSnapshot;
 // test-only: repo_badge 门面已随 3.3 join 迁 VM 退役 (渲染断言走
@@ -53,15 +51,15 @@ use cpp_language_subsystem::SymbolHit as CppSymbolHit;
 use cpp_language_subsystem::contract::IndexSnapshot as CppIndexSnapshot;
 // test-only: missive_view / missive_debug_result 读口 (clean-batch 后读
 // MissiveDomain 快照口, 返回 owned)。
-#[cfg(test)]
-use missive_subsystem::contract::{MissiveSnapshot, OpResult as MissiveOpResult};
+use crate::vm::theme_pref::ThemePrefVM;
+use agent_subsystem::pairing::SinkRef;
+use agent_subsystem::vm::SessionsDomain;
 use cpp_language_subsystem::vm::CppDomain;
 use lua_language_subsystem::vm::LuaDomain;
+#[cfg(test)]
+use missive_subsystem::contract::{MissiveSnapshot, OpResult as MissiveOpResult};
 use missive_subsystem::vm::MissiveDomain;
-use agent_subsystem::vm::SessionsDomain;
-use agent_subsystem::pairing::SinkRef;
 use workspace_subsystem::vm::{WorkspaceDomain, WorkspaceSnapshot};
-use crate::vm::theme_pref::ThemePrefVM;
 // change retire-router-vml 3.2 (design D3/D4): 直起运行时 + 登记件。
 use crate::vm::runtime::ActorRuntime;
 // 消费点 = `Domains::registry` 字段 (debug 门) —— release 无用点。
@@ -70,11 +68,11 @@ use crate::vm::registry::ServiceRegistry;
 // 消费方全在 debug 门内 (状态拍 / metrics 域整体) —— release 无用点。
 #[cfg(debug_assertions)]
 use crate::vm::registry::RegistryState;
-#[cfg(debug_assertions)]
-use metrics::MetricsVM;
 use gpui::gpui_kit::App;
 #[cfg(not(test))]
 use gpui::gpui_kit::Entity;
+#[cfg(debug_assertions)]
+use metrics::MetricsVM;
 // 旧 API 面保留: `crate::vm::CtrlOp` 路径不变 (app.rs 等现读点)
 // —— change retire-router-vml 3.2: re-export 改直取。
 pub use agent_subsystem::contract::CtrlOp;
@@ -106,19 +104,18 @@ fn spawn_pi_session(
     runtime: app_core::tokio::runtime::Handle,
     outbox: agent_subsystem::inject::AnswerOutbox,
     settings: settings::SettingsHandle,
+    mcp: Arc<dyn app_core::contract::mcp::McpServicePort>,
     name: String,
     opts: agent_subsystem::session::LaunchOpts,
 ) -> Result<Box<dyn agent_subsystem::session::SessionIo>, String> {
     let root = opts.root;
     let recipe = opts.recipe;
     let project = opts.location.project;
+    let session_id = opts.session_id;
     // 每 spawn 重读共享句柄 (D4 晚绑定) → 解析 (D3 优先序 + 硬失败)。
     let bin = {
         let s = settings.read().expect("settings handle poisoned");
-        settings::resolve_agent_bin(
-            &s.pi_agent_path,
-            std::env::var("PI_BIN").ok().as_deref(),
-        )?
+        settings::resolve_agent_bin(&s.pi_agent_path, std::env::var("PI_BIN").ok().as_deref())?
     };
     let composite = ask_tool::composite_id(&root, &name);
     let ctx = ask_tool::AskContext {
@@ -126,28 +123,55 @@ fn spawn_pi_session(
         name,
         missive,
         ask_timeout: missive_subsystem::vm::VM_ASK_TIMEOUT,
-        runtime,
+        runtime: runtime.clone(),
         project,
     };
     // change `add-agent-templates` task 3.3: 注入工具清单按模板开关过滤；
     // change add-common-missive 4.2 加 common_missive 候选。
-    let candidates = vec![
+    let mut candidates = vec![
         ask_tool::ask_user_spec(),
         ask_tool::handoff_spec(),
         ask_tool::common_spec(),
     ];
+    // change add-mcp-subsystem 5.3：MCP 工具声明并入桥候选清单（名字已在
+    // recipe.mcp_tools 中登记，过滤放行）；调用按 `mcp__` 前缀路由到 MCP 端口。
+    candidates.extend(
+        recipe
+            .mcp_tool_defs
+            .iter()
+            .map(|d| pi_shell_rs::rpc::bridge::ToolSpec {
+                name: d.name.clone(),
+                label: d.label.clone(),
+                description: d.description.clone(),
+                parameters: d.parameters.clone(),
+                prompt_snippet: None,
+                prompt_guidelines: None,
+            }),
+    );
     let tools = agent_subsystem::rpc_io::filter_injected_tools(&recipe, candidates);
-    let injection = pi_shell_rs::rpc::ToolInjection {
-        tools,
-        executor: ask_tool::session_tool_executor(ctx),
-    };
+    let base_executor = ask_tool::session_tool_executor(ctx);
+    let mcp_call = mcp.clone();
+    let mcp_runtime = runtime.clone();
+    let executor: pi_shell_rs::rpc::ToolExecutor =
+        Arc::new(move |tool: &str, args: app_core::serde_json::Value| {
+            if tool.starts_with("mcp__") {
+                let result =
+                    mcp_runtime.block_on(mcp_call.call_tool(session_id, tool.to_string(), args));
+                pi_shell_rs::rpc::ToolExecResult {
+                    text: result.text,
+                    is_error: result.is_error,
+                    wait: None,
+                    terminate: false,
+                }
+            } else {
+                base_executor(tool, args)
+            }
+        });
+    let injection = pi_shell_rs::rpc::ToolInjection { tools, executor };
     // 解析结果直接进显式二进制入口；模板配方随 LaunchOpts 下行
     // (change add-agent-templates D5)。
     let io = agent_subsystem::rpc_io::RpcSessionIo::spawn_with_bridge_and_bin(
-        &bin,
-        &root,
-        recipe,
-        injection,
+        &bin, &root, recipe, injection,
     )?;
     // 纯读三件套拿 commander（SessionIo trait 方法；不动配对表）。
     use agent_subsystem::session::SessionIo as _;
@@ -166,8 +190,8 @@ fn spawn_pi_session(
     Ok(Box::new(io))
 }
 
-use std::sync::Arc;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 // metrics 域 (原 bus_health 换名, change retire-router-vml D6): 采样源 =
 // 登记件快照, 其类型 (RegistryState) 住主 crate, 跨 crate 无路可走 —— 故域住本 crate。
@@ -197,6 +221,7 @@ fn agent_session_factory(
     runtime: app_core::tokio::runtime::Handle,
     outbox: agent_subsystem::inject::AnswerOutbox,
     settings: settings::SettingsHandle,
+    mcp: Arc<dyn app_core::contract::mcp::McpServicePort>,
 ) -> agent_subsystem::session::SessionFactory {
     std::sync::Arc::new(move |name, opts| {
         spawn_pi_session(
@@ -204,6 +229,7 @@ fn agent_session_factory(
             runtime.clone(),
             outbox.clone(),
             settings.clone(),
+            mcp.clone(),
             name,
             opts,
         )
@@ -226,6 +252,7 @@ fn agent_session_factory(
     _runtime: app_core::tokio::runtime::Handle,
     outbox: agent_subsystem::inject::AnswerOutbox,
     settings: settings::SettingsHandle,
+    _mcp: Arc<dyn app_core::contract::mcp::McpServicePort>,
 ) -> agent_subsystem::session::SessionFactory {
     // change add-handoff-to-implement 7.1: 测试会话同样登记注入通道
     // (生产 = CommanderSink 同位) —— 转发送达面在测试构建成立。
@@ -264,7 +291,8 @@ pub struct Domains {
     /// 7.1: 端到端要走**真工具执行器**造书信 —— `AskContext` 需要服务句柄,
     /// 与 `asset_ref` 同款直起等价; pub = bin 侧集成测试读)。
     #[cfg(test)]
-    pub missive_ref: Option<app_core::kameo::actor::ActorRef<missive_subsystem::service::MissiveService>>,
+    pub missive_ref:
+        Option<app_core::kameo::actor::ActorRef<missive_subsystem::service::MissiveService>>,
     /// (change asset-kameo-actor-pilot: asset 受理计数移
     /// `asset_subsystem::vm::AssetCounters` —— 见 `asset_register_sends()` 等
     /// 方法; 旧 cfg(test) 字段随实体壳退役。)
@@ -464,7 +492,8 @@ impl Domains {
     pub fn theme_pref_of<'a>(&'a self, cx: Option<&'a App>) -> &'a ThemePrefVM {
         #[cfg(not(test))]
         {
-            self.theme_pref.read(cx.expect("生产侧读 theme_pref 域必须带 cx"))
+            self.theme_pref
+                .read(cx.expect("生产侧读 theme_pref 域必须带 cx"))
         }
         #[cfg(test)]
         {
@@ -482,12 +511,14 @@ impl Domains {
         #[cfg(not(test))]
         {
             // R4: 翻转才 notify 本域订阅者。
-            self.theme_pref
-                .update(cx.expect("生产侧写 theme_pref 域必须带 cx"), |vm, cx| {
+            self.theme_pref.update(
+                cx.expect("生产侧写 theme_pref 域必须带 cx"),
+                |vm, cx| {
                     let out = f(vm);
                     cx.notify();
                     out
-                })
+                },
+            )
         }
         #[cfg(test)]
         {
@@ -944,10 +975,7 @@ impl Domains {
     /// 故障注入的直起等价 (VM 持旧句柄 ⇒ ask 即时失败; 5.1 例外清单)。
     #[cfg(test)]
     pub fn kill_asset_for_test(&self) {
-        self.asset_ref
-            .as_ref()
-            .expect("asset 直起句柄在场")
-            .kill();
+        self.asset_ref.as_ref().expect("asset 直起句柄在场").kill();
     }
 
     /// 取走控制成功回执（app 据此切 console tab；失败已入 notice）。
@@ -965,7 +993,6 @@ impl Domains {
     pub fn take_idle_for_close(&self) -> Option<(SessionId, Option<bool>)> {
         self.sessions.take_idle_for_close()
     }
-
 
     /// 读取 + 消费 solution 操作成功回执（表单签自关 —— design D7: 按 id
     /// 配对, 不按 label 文案）。读走快照克隆, 再发消费命令只删读到的那批
@@ -1040,7 +1067,10 @@ mod tests {
             solutions: std::sync::Arc::from(vec![]),
             hierarchy: std::sync::Arc::from(vec![SolutionNode {
                 item: SolutionItem::Simple {
-                    name: (raw_root.clone()).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
+                    name: (raw_root.clone())
+                        .file_name()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
                     paths: vec![raw_root.clone()],
                     register_to_asset_manager: false,
                     git_enabled: false,
@@ -1085,13 +1115,7 @@ mod tests {
         let layer = crate::vm::assembly::bootstrap(None, None).expect("bootstrap");
         let snap = layer.registry.snapshot();
         for name in [
-            "agent",
-            "solution",
-            "asset",
-            "lua",
-            "cpp",
-            "missive",
-            "file",
+            "agent", "solution", "asset", "lua", "cpp", "missive", "file",
         ] {
             assert_eq!(
                 snap.get(name),
@@ -1128,13 +1152,19 @@ mod tests {
             .vm()
             .tell(notice_subsystem::Show {
                 id,
-                spec: notice_subsystem::NoticeSpec::new(notice_subsystem::NoticeLevel::Info, "装配冒烟"),
+                spec: notice_subsystem::NoticeSpec::new(
+                    notice_subsystem::NoticeLevel::Info,
+                    "装配冒烟",
+                ),
                 reply: Arc::new(notice_subsystem::FnNoticeSink(|_| {})),
             })
             .try_send()
             .expect("Show 受理");
         assert!(
-            wait_until(|| layer.notice.pending_effects() == 1, Duration::from_secs(3)),
+            wait_until(
+                || layer.notice.pending_effects() == 1,
+                Duration::from_secs(3)
+            ),
             "Show 效果落队 (域可用)"
         );
         let effs = layer.notice.take_effects();
@@ -1162,9 +1192,7 @@ mod tests {
         );
         assert!(
             wait_until(
-                || layer
-                    .missive_view(None)
-                    .is_some_and(|v| v.generation >= 2),
+                || layer.missive_view(None).is_some_and(|v| v.generation >= 2),
                 Duration::from_secs(5)
             ),
             "工作区绑定应落地"
@@ -1249,14 +1277,20 @@ mod tests {
         );
         assert_eq!(layer.dialog.pending_effects(), 0, "成功路径零噪音");
 
-        assert!(layer.submit_lua_search(None, "mirror_hit".into()), "search 命令受理");
+        assert!(
+            layer.submit_lua_search(None, "mirror_hit".into()),
+            "search 命令受理"
+        );
         assert!(
             wait_until(|| layer.lua_hits(None).is_some(), Duration::from_secs(5)),
             "搜索命中落镜像"
         );
         let (q, hits) = layer.lua_hits(None).expect("镜像在场");
         assert_eq!(q, "mirror_hit", "query 回显");
-        assert!(hits.iter().any(|h| h.name == "mirror_hit_fn"), "命中真实符号: {hits:?}");
+        assert!(
+            hits.iter().any(|h| h.name == "mirror_hit_fn"),
+            "命中真实符号: {hits:?}"
+        );
 
         std::fs::remove_dir_all(&ws).ok();
         std::fs::remove_dir_all(&dir).ok();
@@ -1295,7 +1329,9 @@ mod tests {
                 }],
             }],
         };
-        layer.submit_asset_register(reg).expect("命令受理 (fail-fast 口)");
+        layer
+            .submit_asset_register(reg)
+            .expect("命令受理 (fail-fast 口)");
 
         // 枚举落地 → typed 推送直达 VM → 快照可读 (零泵拍)
         assert!(
@@ -1312,7 +1348,7 @@ mod tests {
             layer.asset_view(None).map(|v| v.state)
         );
 
-        let snap = layer.asset_view(None, ).expect("镜像存在");
+        let snap = layer.asset_view(None).expect("镜像存在");
         match &snap.state {
             AssetState::Forest { nodes } => {
                 assert_eq!(nodes.len(), 1, "根节点数 = 注册的项目数");
@@ -1405,7 +1441,14 @@ mod tests {
             "create 后树变更通知到达且镜像更新"
         );
         assert_eq!(
-            layer.workspace_of(None).tree_view.as_ref().unwrap().handoff().projects.len(),
+            layer
+                .workspace_of(None)
+                .tree_view
+                .as_ref()
+                .unwrap()
+                .handoff()
+                .projects
+                .len(),
             1,
             "默认双 true: 交树含新 project"
         );
@@ -1468,7 +1511,10 @@ mod tests {
             "拉取失败: 目标不存在".to_string(),
         );
         assert!(
-            wait_until(|| layer.notice.pending_effects() == 1, Duration::from_secs(3)),
+            wait_until(
+                || layer.notice.pending_effects() == 1,
+                Duration::from_secs(3)
+            ),
             "未命中 → 恰一条提示条"
         );
         let effs = layer.notice.take_effects();
@@ -1499,7 +1545,10 @@ mod tests {
             "添加 solution失败: boom".to_string(),
         );
         assert!(
-            wait_until(|| layer.notice.pending_effects() == 1, Duration::from_secs(3)),
+            wait_until(
+                || layer.notice.pending_effects() == 1,
+                Duration::from_secs(3)
+            ),
             "路由命中仍出提示条"
         );
         assert!(
@@ -1641,10 +1690,11 @@ mod tests {
         );
         let deadline = std::time::Instant::now() + Duration::from_secs(3);
         let notice = loop {
-            if let Some(workspace_subsystem::vm::VmEffect::Notice(action, text)) =
-                layer.workspace.take_effects().into_iter().find(|e| {
-                    matches!(e, workspace_subsystem::vm::VmEffect::Notice(_, _))
-                })
+            if let Some(workspace_subsystem::vm::VmEffect::Notice(action, text)) = layer
+                .workspace
+                .take_effects()
+                .into_iter()
+                .find(|e| matches!(e, workspace_subsystem::vm::VmEffect::Notice(_, _)))
             {
                 break (action, text);
             }
@@ -1687,10 +1737,9 @@ mod tests {
         let deadline = std::time::Instant::now() + Duration::from_secs(3);
         let notice = loop {
             let effects = layer.workspace.take_effects();
-            if let Some(workspace_subsystem::vm::VmEffect::Notice(action, text)) =
-                effects.into_iter().find(|e| {
-                    matches!(e, workspace_subsystem::vm::VmEffect::Notice(_, _))
-                })
+            if let Some(workspace_subsystem::vm::VmEffect::Notice(action, text)) = effects
+                .into_iter()
+                .find(|e| matches!(e, workspace_subsystem::vm::VmEffect::Notice(_, _)))
             {
                 break (action, text);
             }
@@ -1766,8 +1815,16 @@ mod tests {
             layer.cpp_view(None)
         );
         let snap = layer.cpp_view(None).expect("镜像在场");
-        assert_eq!(snap.status.configured_dir, Some(cfg_dir.clone()), "配置目录可见");
-        assert_eq!(snap.status.clangd_source, ClangdSource::Unresolved, "未注入前 = 未解析");
+        assert_eq!(
+            snap.status.configured_dir,
+            Some(cfg_dir.clone()),
+            "配置目录可见"
+        );
+        assert_eq!(
+            snap.status.clangd_source,
+            ClangdSource::Unresolved,
+            "未注入前 = 未解析"
+        );
 
         // 配置命令被服务拒绝 (无 workspace) → VM 效果点名操作 + 原因。
         assert!(
@@ -1820,19 +1877,27 @@ mod tests {
         );
         assert!(
             wait_until(
-                || layer.cpp_view(None).is_some_and(|s| s.status.phase == CppPhase::Idle),
+                || layer
+                    .cpp_view(None)
+                    .is_some_and(|s| s.status.phase == CppPhase::Idle),
                 Duration::from_secs(30)
             ),
             "镜像推进 Idle: {:?}",
             layer.cpp_view(None)
         );
         let snap = layer.cpp_view(None).expect("镜像在场");
-        assert_eq!(snap.status.clangd_source, ClangdSource::Configured, "配置命中落镜像");
+        assert_eq!(
+            snap.status.clangd_source,
+            ClangdSource::Configured,
+            "配置命中落镜像"
+        );
         assert!(snap.status.file_count >= 1, "文件数落镜像");
         assert!(snap.status.elapsed_ms.is_some(), "耗时落镜像");
         assert!(
             wait_until(
-                || layer.cpp_view(None).is_some_and(|s| !s.diagnostics.is_empty()),
+                || layer
+                    .cpp_view(None)
+                    .is_some_and(|s| !s.diagnostics.is_empty()),
                 Duration::from_secs(5)
             ),
             "诊断落镜像: {:?}",
@@ -1840,19 +1905,24 @@ mod tests {
         );
         assert_eq!(layer.dialog.pending_effects(), 0, "成功路径零噪音");
 
-        assert!(layer.submit_cpp_search(None, "stub".into()), "search 命令受理");
+        assert!(
+            layer.submit_cpp_search(None, "stub".into()),
+            "search 命令受理"
+        );
         assert!(
             wait_until(|| layer.cpp_hits(None).is_some(), Duration::from_secs(5)),
             "搜索命中落镜像"
         );
         let (q, hits) = layer.cpp_hits(None).expect("镜像在场");
         assert_eq!(q, "stub", "query 回显");
-        assert!(hits.iter().any(|h| h.name == "stub_connect"), "命中真实符号: {hits:?}");
+        assert!(
+            hits.iter().any(|h| h.name == "stub_connect"),
+            "命中真实符号: {hits:?}"
+        );
 
         std::fs::remove_dir_all(&ws).ok();
         std::fs::remove_dir_all(&fx).ok();
         std::fs::remove_dir_all(&stub).ok();
         std::fs::remove_dir_all(&dir).ok();
     }
-
 }

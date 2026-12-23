@@ -12,6 +12,7 @@ use app_core::contract::cpp::CppVm;
 use app_core::contract::detail::DetailVm;
 use app_core::contract::host_ui::HostUiPort;
 use app_core::contract::lua::LuaVm;
+use app_core::contract::mcp::McpVm;
 use app_core::contract::missive::MissiveVm;
 use app_core::contract::tabs::TabsPort;
 use app_core::contract::workspace::WorkspaceVm;
@@ -25,6 +26,7 @@ pub struct DomainHandles {
     pub asset: Arc<dyn AssetVm>,
     pub detail: Arc<dyn DetailVm>,
     pub missive: Arc<dyn MissiveVm>,
+    pub mcp: Arc<dyn McpVm>,
     pub lua: Arc<dyn LuaVm>,
     pub cpp: Arc<dyn CppVm>,
     pub workspace: Arc<dyn WorkspaceVm>,

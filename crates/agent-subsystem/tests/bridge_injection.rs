@@ -1,8 +1,8 @@
 //! 模板驱动启动配方取证（change `add-agent-templates` D5 / task 3.1-3.3）：
 //! argv 信任旗标、暂存提示词、工具允许列表、注入清单过滤与桥装配顺序。
 
-use agent_subsystem::rpc_io::{filter_injected_tools, RpcSessionIo};
-use agent_subsystem::template::{default_template, LaunchRecipe, ToolSwitches};
+use agent_subsystem::rpc_io::{RpcSessionIo, filter_injected_tools};
+use agent_subsystem::template::{LaunchRecipe, ToolSwitches, default_template};
 use pi_shell_rs::rpc::{ToolExecResult, ToolInjection, ToolSpec};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -117,16 +117,23 @@ fn bridge_reaches_child_argv_and_env_and_drop_stops_listener() {
         .unwrap_or_else(|| panic!("argv 必含 -e: {argv}"));
     let ext = lines.get(pos + 1).expect("-e 后必跟路径");
     assert!(ext.ends_with(".ts") && Path::new(ext).is_file());
-    assert!(ext.contains("pi-shell-bridge-"), "第一个 -e 必须是工具桥: {ext}");
+    assert!(
+        ext.contains("pi-shell-bridge-"),
+        "第一个 -e 必须是工具桥: {ext}"
+    );
     let trust = trust_extension(&lines).expect("应另含信任报告扩展 -e");
     assert!(trust.contains("pi-shell-trust-") && trust.ends_with(".ts"));
     assert!(Path::new(trust).is_file());
     assert!(
-        lines.iter().position(|l| *l == "-e").unwrap() < lines.iter().rposition(|l| *l == "-e").unwrap(),
+        lines.iter().position(|l| *l == "-e").unwrap()
+            < lines.iter().rposition(|l| *l == "-e").unwrap(),
         "桥扩展必须先于信任报告扩展"
     );
     // 默认模板 trusted = true；工具允许列表为内置 + 注入启用项。
-    assert!(lines.contains(&"--approve"), "Default 模板 trusted=true: {argv}");
+    assert!(
+        lines.contains(&"--approve"),
+        "Default 模板 trusted=true: {argv}"
+    );
     assert!(!lines.contains(&"--no-approve"));
     assert_eq!(
         arg_value(&lines, "--tools"),
@@ -170,8 +177,16 @@ fn launch_tail_emits_explicit_trust_flag() {
             trust_extension(&lines).unwrap_or_else(|| panic!("[{tag}] 应注入信任报告扩展: {argv}"));
         assert!(Path::new(trust_ext).is_file());
         assert!(!lines.iter().any(|l| l.contains("pi-shell-bridge-")));
-        assert_eq!(lines.contains(&"--approve"), trusted, "[{tag}] approve: {argv}");
-        assert_eq!(lines.contains(&"--no-approve"), !trusted, "[{tag}] no-approve: {argv}");
+        assert_eq!(
+            lines.contains(&"--approve"),
+            trusted,
+            "[{tag}] approve: {argv}"
+        );
+        assert_eq!(
+            lines.contains(&"--no-approve"),
+            !trusted,
+            "[{tag}] no-approve: {argv}"
+        );
         drop(io);
         let _ = fs::remove_dir_all(&cwd);
     }
@@ -193,7 +208,10 @@ fn system_prompt_is_staged_verbatim_and_cleaned_up() {
     )
     .expect("spawn");
     let argv = fs::read_to_string(cwd_empty.join("argv.txt")).expect("argv");
-    assert!(!argv.contains("--system-prompt"), "空提示词不得加旗标: {argv}");
+    assert!(
+        !argv.contains("--system-prompt"),
+        "空提示词不得加旗标: {argv}"
+    );
     assert!(!argv.contains("--append-system-prompt"));
     drop(io);
     let _ = fs::remove_dir_all(&cwd_empty);
@@ -217,7 +235,10 @@ fn system_prompt_is_staged_verbatim_and_cleaned_up() {
     );
     // 暂存文件在会话存活期间存在；关闭/Drop 后清理。
     drop(io);
-    assert!(!Path::new(staged).exists(), "会话关闭后暂存提示词必须删除: {staged}");
+    assert!(
+        !Path::new(staged).exists(),
+        "会话关闭后暂存提示词必须删除: {staged}"
+    );
     let _ = fs::remove_dir_all(&cwd);
 }
 
@@ -240,7 +261,11 @@ fn tool_switches_build_allowlist_or_no_builtin_tools() {
     let io = RpcSessionIo::spawn_with_bin(bin.to_str().unwrap(), &cwd, recipe).expect("spawn");
     let argv = fs::read_to_string(cwd.join("argv.txt")).expect("argv");
     let lines: Vec<&str> = argv.lines().collect();
-    assert_eq!(arg_value(&lines, "--tools"), Some("read,grep,ask_user"), "{argv}");
+    assert_eq!(
+        arg_value(&lines, "--tools"),
+        Some("read,grep,ask_user"),
+        "{argv}"
+    );
     assert!(!lines.contains(&"--no-builtin-tools"));
     drop(io);
     let _ = fs::remove_dir_all(&cwd);
@@ -338,7 +363,10 @@ fn skill_dirs_are_injected_in_launch_tail() {
     fs::write(cwd.join("rpc-bridge-dump"), "").expect("取证标记应写出");
     let mut recipe = default_template().recipe();
     recipe.system_prompt = "提示词".to_string();
-    recipe.skill_dirs = vec![PathBuf::from("/ws/Skills"), PathBuf::from("/ws/more-skills")];
+    recipe.skill_dirs = vec![
+        PathBuf::from("/ws/Skills"),
+        PathBuf::from("/ws/more-skills"),
+    ];
     let io = RpcSessionIo::spawn_with_bridge_and_bin(
         bin.to_str().unwrap(),
         &cwd,
@@ -370,7 +398,10 @@ fn skill_dirs_are_injected_in_launch_tail() {
         .find_map(|w| (w[0] == "--tools").then_some(0usize))
         .map(|_| lines.iter().position(|l| *l == "--tools").unwrap())
         .expect("argv 含 --tools");
-    let skill_idx = lines.iter().position(|l| *l == "--skill").expect("argv 含 --skill");
+    let skill_idx = lines
+        .iter()
+        .position(|l| *l == "--skill")
+        .expect("argv 含 --skill");
     let prompt_idx = lines
         .iter()
         .position(|l| *l == "--system-prompt")
@@ -515,4 +546,143 @@ fn codemode_off_keeps_allowlist_and_manifest_unchanged() {
         vec!["ask_user".to_string(), "codemode".to_string()],
         "filter 只按注入开关过滤，不因 codemode 增删条目"
     );
+}
+
+/// change add-mcp-subsystem 2.3: 每次启动恒带 `--no-mcp`（绝对/非绝对模板、
+/// 全关与正常列表皆同），且原生 MCP 文件不被触碰。
+#[test]
+fn launch_always_passes_no_mcp() {
+    let bin = ensure_fake_rpc_pi();
+    for (tag, trusted, all_off) in [
+        ("mcp-off-trusted", true, false),
+        ("mcp-off-untrusted", false, false),
+        ("mcp-off-all-off", true, true),
+    ] {
+        let cwd = temp_cwd(tag);
+        fs::write(cwd.join("rpc-bridge-dump"), "").expect("标记");
+        // 工作区自带原生 .pi/mcp.json：不得被改动、也不得生效。
+        let native = cwd.join(".pi");
+        fs::create_dir_all(&native).expect("native dir");
+        fs::write(
+            native.join("mcp.json"),
+            r#"{"mcpServers":{"x":{"command":"false"}}}"#,
+        )
+        .expect("native mcp");
+        let mut recipe = default_template().recipe();
+        recipe.trusted = trusted;
+        if all_off {
+            recipe.tools = ToolSwitches::default();
+        }
+        let io = RpcSessionIo::spawn_with_bin(bin.to_str().unwrap(), &cwd, recipe).expect("spawn");
+        let argv = fs::read_to_string(cwd.join("argv.txt")).expect("argv");
+        let lines: Vec<&str> = argv.lines().collect();
+        assert!(lines.contains(&"--no-mcp"), "{tag}: {argv}");
+        let untouched = fs::read_to_string(native.join("mcp.json")).expect("native intact");
+        assert!(
+            untouched.contains("mcpServers"),
+            "{tag}: 原生文件必须原样保留"
+        );
+        drop(io);
+        let _ = fs::remove_dir_all(&cwd);
+    }
+}
+
+/// change add-mcp-subsystem 2.2: `mcp__` 前缀只放行 MCP 端口登记的名字；
+/// 其他注入工具冒用该前缀一律被过滤。
+#[test]
+fn mcp_prefix_only_accepted_for_mcp_contributed_names() {
+    let spec = |name: &str| ToolSpec {
+        name: name.to_string(),
+        label: None,
+        description: "d".to_string(),
+        parameters: app_core::serde_json::json!({}),
+        prompt_snippet: None,
+        prompt_guidelines: None,
+    };
+    let mut recipe = default_template().recipe();
+    let names = |r: &LaunchRecipe, tools: Vec<ToolSpec>| -> Vec<String> {
+        filter_injected_tools(r, tools)
+            .into_iter()
+            .map(|t| t.name)
+            .collect()
+    };
+    // 非 MCP 来源冒用前缀 → 拒绝
+    let got = names(&recipe, vec![spec("mcp__blender__execute_code")]);
+    assert!(got.is_empty(), "未登记的 mcp__ 名字被拒: {got:?}");
+
+    // MCP 端口登记进 recipe.mcp_tools → 放行
+    recipe.mcp_tools = vec!["mcp__blender__execute_code".to_string()];
+    let got = names(
+        &recipe,
+        vec![
+            spec("ask_user"),
+            spec("mcp__blender__execute_code"),
+            spec("mcp__blender__unlisted"),
+        ],
+    );
+    assert_eq!(
+        got,
+        vec![
+            "ask_user".to_string(),
+            "mcp__blender__execute_code".to_string()
+        ],
+        "只有登记过的 MCP 名字与开关启用的常规工具通过"
+    );
+
+    // 冒用 mcp__ 的 ask_user 变体也不放行
+    let got = names(&recipe, vec![spec("mcp__fake__ask_user")]);
+    assert!(got.is_empty(), "{got:?}");
+}
+
+/// change add-mcp-subsystem 5.1: MCP 工具名并入 `--tools` 允许列表（位于
+/// 模板开关条目之后）；全关模板仅剩 MCP 名时不传 `--no-builtin-tools`。
+#[test]
+fn mcp_tools_merge_into_allowlist_independent_of_switches() {
+    let bin = ensure_fake_rpc_pi();
+
+    // 正常开关 + MCP 名
+    let cwd = temp_cwd("mcp-allow-mixed");
+    fs::write(cwd.join("rpc-bridge-dump"), "").expect("标记");
+    let mut recipe = default_template().recipe();
+    recipe.tools = ToolSwitches {
+        read: true,
+        ask_user: true,
+        ..ToolSwitches::default()
+    };
+    recipe.mcp_tools = vec![
+        "mcp__blender__execute_code".to_string(),
+        "mcp__blender__get_scene_info".to_string(),
+    ];
+    let io = RpcSessionIo::spawn_with_bin(bin.to_str().unwrap(), &cwd, recipe).expect("spawn");
+    let argv = fs::read_to_string(cwd.join("argv.txt")).expect("argv");
+    let lines: Vec<&str> = argv.lines().collect();
+    assert_eq!(
+        arg_value(&lines, "--tools"),
+        Some("read,ask_user,mcp__blender__execute_code,mcp__blender__get_scene_info"),
+        "{argv}"
+    );
+    assert!(lines.contains(&"--no-mcp"), "{argv}");
+    drop(io);
+    let _ = fs::remove_dir_all(&cwd);
+
+    // 全关模板 + MCP 名：--tools 恰为 MCP 名，无 --no-builtin-tools
+    let cwd = temp_cwd("mcp-allow-alloff");
+    fs::write(cwd.join("rpc-bridge-dump"), "").expect("标记");
+    let mut recipe = default_template().recipe();
+    recipe.tools = ToolSwitches::default();
+    recipe.mcp_tools = vec!["mcp__weather__forecast".to_string()];
+    let io = RpcSessionIo::spawn_with_bin(bin.to_str().unwrap(), &cwd, recipe).expect("spawn");
+    let argv = fs::read_to_string(cwd.join("argv.txt")).expect("argv");
+    let lines: Vec<&str> = argv.lines().collect();
+    assert_eq!(
+        arg_value(&lines, "--tools"),
+        Some("mcp__weather__forecast"),
+        "{argv}"
+    );
+    assert!(
+        !lines.contains(&"--no-builtin-tools"),
+        "MCP 名单独构成允许列表时不得再传 --no-builtin-tools: {argv}"
+    );
+    drop(io);
+    let _ = fs::remove_dir_all(&cwd);
 }

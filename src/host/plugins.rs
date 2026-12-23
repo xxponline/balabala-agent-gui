@@ -97,6 +97,12 @@ pub const PLUGINS: &[PluginEntry] = &[
         symbol: b"detail_register\0",
         builtin: detail_content_subsystem::detail_register,
     },
+    PluginEntry {
+        domain: "mcp",
+        lib_file: "libmcp_subsystem.dylib",
+        symbol: b"mcp_register\0",
+        builtin: mcp_subsystem::mcp_register,
+    },
 ];
 
 /// 动态加载的插件句柄：`Library` 用 `ManuallyDrop` 常驻（永不 dlclose）。
@@ -430,10 +436,8 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "balabala-t1-{tag}-{}-{nanos}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("balabala-t1-{tag}-{}-{nanos}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -449,7 +453,10 @@ mod tests {
         let ptr = &BAD_ABI_API as *const PluginApi;
         let err = validate_returned_api("bad-abi", ptr, ABI_VERSION).unwrap_err();
         assert!(err.contains("ABI"), "必须点名 ABI: {err}");
-        assert!(err.contains(&format!("plugin={}", ABI_VERSION + 7)), "{err}");
+        assert!(
+            err.contains(&format!("plugin={}", ABI_VERSION + 7)),
+            "{err}"
+        );
         assert!(err.contains(&format!("host={ABI_VERSION}")), "{err}");
     }
 
@@ -500,7 +507,10 @@ mod tests {
         std::fs::write(format!("{}.toolchain", lib.display()), &fp).unwrap();
         let sk = Skeleton::new(rt());
         let err = register_dynamic(&sk, &dir).unwrap_err();
-        assert!(err.contains("插件加载失败") && err.contains("dialog"), "{err}");
+        assert!(
+            err.contains("插件加载失败") && err.contains("dialog"),
+            "{err}"
+        );
         assert!(err.contains("libdialog_subsystem.dylib"), "{err}");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -537,8 +547,17 @@ mod tests {
         assert_eq!(api.name, "dialog");
         assert!(called.load(Ordering::SeqCst));
         assert!(PLUGINS.iter().map(|p| p.domain).eq([
-            "dialog", "notice", "file", "asset", "lua", "cpp", "workspace", "agent", "missive",
-            "detail"
+            "dialog",
+            "notice",
+            "file",
+            "asset",
+            "lua",
+            "cpp",
+            "workspace",
+            "agent",
+            "missive",
+            "detail",
+            "mcp"
         ]));
     }
 
@@ -569,6 +588,9 @@ mod tests {
                 )
             })
             .collect();
-        assert_eq!(manifest, entries, "src/host/plugins.rs 与 scripts/plugins.list 必须一致");
+        assert_eq!(
+            manifest, entries,
+            "src/host/plugins.rs 与 scripts/plugins.list 必须一致"
+        );
     }
 }

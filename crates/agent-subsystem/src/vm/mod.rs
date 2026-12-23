@@ -1393,6 +1393,7 @@ mod tests {
             crate::testkit::stub_factory(script),
             Some(Arc::new(dialog.clone())),
             None,
+            None,
         )
         .expect("直起 agent");
         let dom = SessionsDomain::spawn(Some(agent.clone()));

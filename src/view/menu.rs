@@ -98,6 +98,7 @@ pub fn build(copy_enabled: bool, theme_preference: ThemePreference) -> Vec<Menu>
             // （dock-layout: in-session reopen）。**release 常驻**。
             MenuItem::action("Assets", crate::app::ShowAssetsPanel),
             MenuItem::action("Missives", crate::app::ShowMissivesPanel),
+            MenuItem::action("MCP", crate::app::ShowMcpPanel),
             settings_submenu(&crate::view::settings::sections()),
             // View > Logs (add-core-logging specs/app-menu-bar delta): 项常驻
             // release (机制非 debug 专属); 选中 → 开签/聚焦单实例 (dedup 在
@@ -155,7 +156,11 @@ fn settings_submenu(panels: &[crate::view::settings::ConfigPanel]) -> MenuItem {
 ///
 /// `copy_enabled` 透传给 [`build`] (design D3 的灰显来源, task 3.2);
 /// `theme_preference` 透传给 [`build`] (add-theme-preference 3.1 的勾选来源)。
-pub fn feed_global(cx: &mut gpui::gpui_kit::App, copy_enabled: bool, theme_preference: ThemePreference) {
+pub fn feed_global(
+    cx: &mut gpui::gpui_kit::App,
+    copy_enabled: bool,
+    theme_preference: ThemePreference,
+) {
     gpui::gpui_kit::base::GlobalState::global_mut(cx).set_app_menus(
         build(copy_enabled, theme_preference)
             .into_iter()
@@ -259,6 +264,23 @@ pub fn install(
                 let _ = handle.update(cx, |_, window, cx| {
                     let _ = weak.update(cx, |app, cx| {
                         app.show_assets_panel(window, cx);
+                    });
+                });
+            });
+        });
+    }
+    {
+        let weak = cx.weak_entity();
+        let app: &mut gpui::gpui_kit::App = cx;
+        app.on_action::<crate::app::ShowMcpPanel>(move |_action, cx| {
+            let Some(handle) = cx.active_window() else {
+                return;
+            };
+            let weak = weak.clone();
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |_, window, cx| {
+                    let _ = weak.update(cx, |app, cx| {
+                        app.show_mcp_panel(window, cx);
                     });
                 });
             });

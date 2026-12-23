@@ -1,0 +1,24 @@
+[package]
+name = "mcp-subsystem"
+version.workspace = true
+edition.workspace = true
+description = "MCP 子系统：工作区 MCP server 配置/传输适配/租约闸门服务 + McpVM + 右槽面板"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# facade（T1 定案 §1.2）：第三方依赖只经 app_core / gpui(core-ui)。
+app_core = { package = "core", path = "../core" }
+gpui = { package = "core-ui", path = "../core-ui" }
+# 快照无锁读面（第三方静态编译无跨界状态）。
+arc-swap = "1"
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+gpui = { package = "core-ui", path = "../core-ui", features = ["test-support"] }
+app_core = { package = "core", path = "../core", features = ["test-support"] }
+agent-subsystem = { path = "../agent-subsystem" }
+pi-shell-rs = { git = "https://github.com/xxponline/pi-shell-rs.git", rev = "e7655b300e070c2fe2afedfac57609f7fc1be2bf", features = ["gpui-support"] }

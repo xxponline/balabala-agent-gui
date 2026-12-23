@@ -16,6 +16,7 @@ SUBSYSTEMS=(
   agent-subsystem
   missive-subsystem
   detail-content-subsystem
+  mcp-subsystem
 )
 INTERNAL=(
   dialog-subsystem
@@ -28,6 +29,7 @@ INTERNAL=(
   agent-subsystem
   missive-subsystem
   detail-content-subsystem
+  mcp-subsystem
   shared-vocab
   op-schema
   service-config

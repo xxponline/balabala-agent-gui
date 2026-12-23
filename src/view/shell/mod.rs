@@ -10,16 +10,15 @@ use std::sync::Arc;
 use app_core::skeleton::SealedSkeleton;
 use app_core::vocab::{PanelKey, PanelKind};
 use gpui::gpui_kit::base::dock::PanelId;
-use gpui::gpui_kit::component::dock::{
-    DockArea, DockLayout, DockPlacement, DockSkin, PanelHandle,
-};
-use gpui::gpui_kit::{App, AppContext, Context, Entity, Window, WeakEntity, px};
+use gpui::gpui_kit::component::dock::{DockArea, DockLayout, DockPlacement, DockSkin, PanelHandle};
+use gpui::gpui_kit::{App, AppContext, Context, Entity, WeakEntity, Window, px};
 use gpui::panel::{BuiltPanel, PanelBuildCtx, PanelFactory};
 
 use crate::app::TerminalApp;
-use crate::vm::handles::DomainHandles;
 use crate::view::center::surface::BootViews;
+use crate::vm::handles::DomainHandles;
 use asset_subsystem::view::AssetOverview;
+use mcp_subsystem::view::McpPanel;
 use missive_subsystem::panel::MissivesPanel;
 use workspace_subsystem::view::WorkspaceOverviewPanel;
 
@@ -31,6 +30,7 @@ pub struct ShellParts {
     pub console_surface: Entity<crate::view::console_surface::ConsoleSurface>,
     pub asset_overview: Entity<AssetOverview>,
     pub missives_panel: Entity<MissivesPanel>,
+    pub mcp_panel: Entity<McpPanel>,
     pub boot: BootViews,
 }
 
@@ -58,8 +58,7 @@ fn build_registered_panel(
 }
 
 fn panel_entity<P: 'static>(built: &BuiltPanel, _cx: &App) -> Entity<P> {
-    let handle = PanelHandle::of(&built.view)
-        .expect("BuiltPanel.view 必须是 panel_handle 包装");
+    let handle = PanelHandle::of(&built.view).expect("BuiltPanel.view 必须是 panel_handle 包装");
     handle
         .panel()
         .as_any()
@@ -92,17 +91,18 @@ pub fn build(
     let console_key = PanelKey::new(PanelKind::Console, "main");
     let asset_key = PanelKey::new(PanelKind::AssetTree, "asset");
     let missives_key = PanelKey::new(PanelKind::Missives, "inbox");
+    let mcp_key = PanelKey::new(PanelKind::Mcp, "mcp");
     let _ = &weak_app;
 
     let console_built = build_registered_panel(sealed, &console_key, &handles.ui, window, cx);
     let asset_built = build_registered_panel(sealed, &asset_key, &handles.ui, window, cx);
     let missives_built = build_registered_panel(sealed, &missives_key, &handles.ui, window, cx);
-    let console_surface = panel_entity::<crate::view::console_surface::ConsoleSurface>(
-        &console_built,
-        cx,
-    );
+    let mcp_built = build_registered_panel(sealed, &mcp_key, &handles.ui, window, cx);
+    let console_surface =
+        panel_entity::<crate::view::console_surface::ConsoleSurface>(&console_built, cx);
     let asset_overview = panel_entity::<AssetOverview>(&asset_built, cx);
     let missives_panel = panel_entity::<MissivesPanel>(&missives_built, cx);
+    let mcp_panel = panel_entity::<McpPanel>(&mcp_built, cx);
 
     dock_area.update(cx, |area, cx| {
         area.add_panel_view(
@@ -127,6 +127,13 @@ pub fn build(
             window,
             cx,
         );
+        area.add_panel_view(
+            mcp_built.view.clone(),
+            DockPlacement::Right,
+            Some(px(240.)),
+            window,
+            cx,
+        );
         area.select_panel(asset_panel_id, window, cx);
         area.set_dock_collapsible(DockPlacement::Left, false, window, cx);
         area.set_center(
@@ -143,10 +150,12 @@ pub fn build(
         console_surface,
         asset_overview,
         missives_panel,
+        mcp_panel,
         boot: BootViews {
             console: console_built,
             asset: asset_built,
             missives: missives_built,
+            mcp: mcp_built,
         },
     }
 }

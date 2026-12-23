@@ -191,7 +191,7 @@ pub struct AgentTemplate {
 }
 
 /// 服务解析模板后交给会话工厂的启动配方（consumed at spawn）。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct LaunchRecipe {
     pub trusted: bool,
     pub system_prompt: String,
@@ -200,6 +200,13 @@ pub struct LaunchRecipe {
     /// 非模板字段 —— `AgentTemplate::recipe()` 留空，由服务在 `create` 时
     /// 向 workspace 端口取回后填入；每项在启动尾部展开为 `--skill <dir>`。
     pub skill_dirs: Vec<PathBuf>,
+    /// MCP 工具名（change add-mcp-subsystem D8）：非模板字段 —— 由服务在
+    /// `create` 时向 MCP 端口 attach 会话取回（反向勾选模板的服务器工具），
+    /// 在启动尾部并入 `--tools` 允许列表（独立于模板开关）。
+    pub mcp_tools: Vec<String>,
+    /// MCP 工具声明（名称/描述/参数 schema；宿主据此转成 pi `ToolSpec`
+    /// 注入工具桥）。与 `mcp_tools` 同名同序。
+    pub mcp_tool_defs: Vec<crate::contract::mcp::McpToolDef>,
 }
 
 impl AgentTemplate {
@@ -209,6 +216,8 @@ impl AgentTemplate {
             system_prompt: self.system_prompt.clone(),
             tools: self.tools,
             skill_dirs: Vec::new(),
+            mcp_tools: Vec::new(),
+            mcp_tool_defs: Vec::new(),
         }
     }
 }
@@ -239,7 +248,6 @@ pub fn default_template() -> AgentTemplate {
         trusted: true,
     }
 }
-
 
 /// agent 服务端口键。
 pub const AGENT_SERVICE_KEY: crate::skeleton::PortKey<dyn AgentServicePort> =
@@ -395,7 +403,6 @@ mod tests {
     }
 }
 
-
 // ---------- 会话 IO 端口（三方类型收窄后的 core 词汇） ----------
 
 /// 三原子位活性观察快照（徽章换源）：服务据此推导三态，不从字节观测。
@@ -456,7 +463,7 @@ impl std::fmt::Debug for SessionAttach {
 }
 
 /// 一次会话的启动参数（工厂入参）。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct LaunchOpts {
     /// 会话工作目录（project root 或 worktree 路径）。
     pub root: PathBuf,
@@ -465,6 +472,8 @@ pub struct LaunchOpts {
     /// 会话归属位置（创建时确定，随会话生命周期保存；`working_dir` 与
     /// `root` 同值）。
     pub location: SessionLocation,
+    /// 会话身份（change add-mcp-subsystem D8：MCP 调用闸门凭据）。
+    pub session_id: SessionId,
 }
 
 /// 服务持有的会话 IO 面（端口 trait；`Send + Sync`）。

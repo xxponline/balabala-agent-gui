@@ -55,6 +55,7 @@ pub fn panel_kind_name(kind: PanelKind) -> &'static str {
         PanelKind::AssetTree => "AssetTree",
         PanelKind::Missives => "Missives",
         PanelKind::MissiveChain => "MissiveChain",
+        PanelKind::Mcp => "Mcp",
         PanelKind::Console => "Console",
     }
 }
@@ -70,6 +71,7 @@ pub fn panel_key_id(kind: PanelKind) -> &'static str {
         PanelKind::AssetTree => "panel.AssetTree",
         PanelKind::Missives => "panel.Missives",
         PanelKind::MissiveChain => "panel.MissiveChain",
+        PanelKind::Mcp => "panel.Mcp",
         PanelKind::Console => "panel.Console",
     }
 }
@@ -192,7 +194,12 @@ impl PanelRegistry {
 
 pub(crate) fn claim_probe_objects() -> Vec<OpenObject> {
     let mut out = Vec::new();
-    for kind in [AssetKind::File, AssetKind::Dir, AssetKind::Project, AssetKind::Module] {
+    for kind in [
+        AssetKind::File,
+        AssetKind::Dir,
+        AssetKind::Project,
+        AssetKind::Module,
+    ] {
         for p in [
             "/a/b.rs",
             "/a/b.lua",

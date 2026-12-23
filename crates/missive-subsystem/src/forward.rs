@@ -11,11 +11,6 @@
 //! 不成立都返回 `Err(reason)` 且零注入、零记录、无用户可见通知，调用方
 //! 只记日志；书信留在 `new` 可重试。不建后继书信、不 finalize。
 
-use app_core::contract::agent::{AgentServicePort, SessionsVm, IDLE_TIMEOUT};
-use app_core::contract::answers::AnswerOutbox;
-use app_core::vocab::{SessionInfo, SessionStatus};
-use app_core::vocab::ID_SEPARATOR;
-use app_core::kameo::actor::ActorRef;
 use crate::contract::{
     Actor, ActorType, CompleteReq, GetState, MissiveInfo, MissiveType, OpCall, OpError, Status,
     UpdateReq,
@@ -23,7 +18,12 @@ use crate::contract::{
 use crate::ops::ParsedRequest;
 use crate::service::MissiveService;
 use crate::vm::VM_ASK_TIMEOUT;
+use app_core::contract::agent::{AgentServicePort, IDLE_TIMEOUT, SessionsVm};
+use app_core::contract::answers::AnswerOutbox;
+use app_core::kameo::actor::ActorRef;
 use app_core::serde_json::{Value, json};
+use app_core::vocab::ID_SEPARATOR;
+use app_core::vocab::{SessionInfo, SessionStatus};
 
 /// 注入载荷（spec: The delivered prompt carries the correlated handoff）：
 /// `[交付 <书信id>]` + `\n` + 正文原文 —— **无引导语**；`followUp`：闲开新轮。
@@ -111,10 +111,16 @@ pub async fn deliver_first(
 
     // 2) 路由 + 存活闸：找不到 / Exited = 无效目标（零变更）
     let Some(view) = sessions.sessions_view() else {
-        return Err(format!("会话 {} 不在会话投影中，未转发", display_name(target_id)));
+        return Err(format!(
+            "会话 {} 不在会话投影中，未转发",
+            display_name(target_id)
+        ));
     };
     let Some(target) = find_session(&view.sessions, target_id) else {
-        return Err(format!("会话 {} 不在会话投影中，未转发", display_name(target_id)));
+        return Err(format!(
+            "会话 {} 不在会话投影中，未转发",
+            display_name(target_id)
+        ));
     };
     if target.status == SessionStatus::Exited {
         return Err(format!("会话 {} 已退出，未转发", target.label()));
@@ -225,16 +231,12 @@ pub async fn forward_confirmed(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use agent_subsystem::contract::{
-        Create, CreateOk, TemplateId, SessionId, SessionView,
-    };
+    use crate::contract::{CreateReq, OpCall, SetWorkspaceReq};
+    use agent_subsystem::contract::{Create, CreateOk, SessionId, SessionView, TemplateId};
     use agent_subsystem::inject::FeedbackSink;
     use agent_subsystem::service::AgentServiceAdapter;
     use agent_subsystem::session::{LaunchOpts, Liveness, SessionFactory, SessionIo};
     use agent_subsystem::vm::SessionsDomain;
-    use crate::contract::{
-        CreateReq, OpCall, SetWorkspaceReq,
-    };
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
@@ -255,11 +257,9 @@ mod tests {
     }
 
     async fn bound_missive() -> (ActorRef<MissiveService>, PathBuf) {
-        let svc = crate::service::spawn_service(
-            &app_core::tokio::runtime::Handle::current(),
-            || {},
-        )
-        .expect("spawn missive");
+        let svc =
+            crate::service::spawn_service(&app_core::tokio::runtime::Handle::current(), || {})
+                .expect("spawn missive");
         let dir = bound_missive_dir();
         svc.tell(SetWorkspaceReq {
             workspace_dir: dir.clone(),
@@ -294,7 +294,13 @@ mod tests {
     }
 
     async fn create_handoff(svc: &ActorRef<MissiveService>, content: &str) -> i64 {
-        create_typed(svc, MissiveType::HandoffToImplement, "交接：转发闭环", content).await
+        create_typed(
+            svc,
+            MissiveType::HandoffToImplement,
+            "交接：转发闭环",
+            content,
+        )
+        .await
     }
 
     async fn create_common(svc: &ActorRef<MissiveService>, content: &str) -> i64 {
@@ -431,6 +437,7 @@ mod tests {
             factory,
             None,
             None,
+            None,
         )
         .expect("spawn agent");
         let created = agent
@@ -530,7 +537,9 @@ mod tests {
             "送达先行：记录前仍 new"
         );
 
-        record_forward(&svc, id, &composite()).await.expect("记录成功");
+        record_forward(&svc, id, &composite())
+            .await
+            .expect("记录成功");
         let all = all_missives(&svc).await;
         assert_eq!(all.len(), 1, "恰好一封（不建后继）");
         assert_eq!(all[0].status, Status::PhaseDone);
@@ -649,7 +658,9 @@ mod tests {
         let (svc, dir) = bound_missive().await;
         let id = create_handoff(&svc, "# 任务").await;
         // 先把它完成（模拟确认期间已离开 new）
-        record_forward(&svc, id, &composite()).await.expect("先记录");
+        record_forward(&svc, id, &composite())
+            .await
+            .expect("先记录");
         let before = handoff_of(&svc, id).await;
         assert_eq!(before.status, Status::PhaseDone);
 
@@ -676,8 +687,12 @@ mod tests {
         let (svc, dir) = bound_missive().await;
         let id = create_handoff(&svc, "# 任务").await;
 
-        record_forward(&svc, id, &composite()).await.expect("第一笔");
-        record_forward(&svc, id, &composite()).await.expect("第二笔容忍为已记");
+        record_forward(&svc, id, &composite())
+            .await
+            .expect("第一笔");
+        record_forward(&svc, id, &composite())
+            .await
+            .expect("第二笔容忍为已记");
 
         let all = all_missives(&svc).await;
         assert_eq!(all.len(), 1, "双投只留一条记录");
@@ -713,21 +728,23 @@ mod tests {
         )
         .await;
         assert!(
-            fresh_new_forwardable(&svc, ask_id).await.expect("读").is_none(),
+            fresh_new_forwardable(&svc, ask_id)
+                .await
+                .expect("读")
+                .is_none(),
             "ask_questions 不可转发"
         );
-        let ack_id = create_typed(
-            &svc,
-            MissiveType::AckQuestions,
-            "对账",
-            "[1] t\n答",
-        )
-        .await;
+        let ack_id = create_typed(&svc, MissiveType::AckQuestions, "对账", "[1] t\n答").await;
         assert!(
-            fresh_new_forwardable(&svc, ack_id).await.expect("读").is_none(),
+            fresh_new_forwardable(&svc, ack_id)
+                .await
+                .expect("读")
+                .is_none(),
             "ack_questions 不可转发"
         );
-        record_forward(&svc, common_id, &composite()).await.expect("记录");
+        record_forward(&svc, common_id, &composite())
+            .await
+            .expect("记录");
         assert!(
             fresh_new_forwardable(&svc, common_id)
                 .await
@@ -754,15 +771,16 @@ mod tests {
         let outbox = AnswerOutbox::new();
         outbox.register(composite(), recording.clone());
 
-        let outcome =
-            deliver_first(&outbox, &sessions, &agent, &svc, id, &composite()).await;
+        let outcome = deliver_first(&outbox, &sessions, &agent, &svc, id, &composite()).await;
         assert_eq!(outcome, Ok(()), "送达成功");
         let payloads = recording.payloads();
         assert_eq!(payloads.len(), 1);
         assert_eq!(payloads[0], handoff_payload(id, text), "前缀 + 正文原样");
         assert_eq!(handoff_of(&svc, id).await.status, Status::New, "送达先行");
 
-        record_forward(&svc, id, &composite()).await.expect("记录成功");
+        record_forward(&svc, id, &composite())
+            .await
+            .expect("记录成功");
         let all = all_missives(&svc).await;
         assert_eq!(all.len(), 1, "恰好一封（不建后继）");
         assert_eq!(all[0].status, Status::PhaseDone);
@@ -797,5 +815,4 @@ mod tests {
         assert_eq!(after.to, before.to, "收件人不变");
         let _ = std::fs::remove_dir_all(&dir);
     }
-
 }

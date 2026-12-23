@@ -20,29 +20,30 @@ use crate::contract::{
     AgentFilter, AgentInfo, AgentMsg, Attach, AttachOk, BindWorkspace, Close, CloseOk, ControlErr,
     ControlResult, Create, CreateOk, DeleteTemplate, IsIdle, QueryAgents, QueryTemplates, Quit,
     QuitOk, SaveTemplate, Select, SelectOk, SessionId, SessionInfo, SessionLocation, SessionStatus,
-    SessionView, StatusTick, TemplateDraft, TemplateId, TemplateView, 
-    TemplatesSnapshot, Watch, WatchTemplates,
+    SessionView, StatusTick, TemplateDraft, TemplateId, TemplateView, TemplatesSnapshot, Watch,
+    WatchTemplates,
 };
 use crate::template::{AgentTemplate, default_template};
 // change add-dialog-module task 4.2: dialog 模块首个使用方 —— 内嵌
 // `DialogClient<DlgKey>` (design D2 形态 1: 回执 tell 回本 actor mailbox)。
+use crate::session::{LaunchOpts, QUIT_TIMEOUT, SessionFactory, SessionHandle, SessionIo};
 use app_core::contract::dialog::{
-    Answer, DialogClient, DialogId, DialogOption, DialogReplySink, DialogSpec, DialogVm,
-    Feedback, FnReplySink, InputDecision, NOTICE_TIMEOUT,
+    Answer, DialogClient, DialogId, DialogOption, DialogReplySink, DialogSpec, DialogVm, Feedback,
+    FnReplySink, InputDecision, NOTICE_TIMEOUT,
 };
-use crate::session::{LaunchOpts, SessionFactory, QUIT_TIMEOUT, SessionHandle, SessionIo};
+use app_core::contract::mcp::McpServicePort;
 use app_core::contract::workspace::WorkspaceSkillsPort;
-use arc_swap::ArcSwap;
-use app_core::vocab::{composite_id, display_label};
 use app_core::kameo::actor::{Actor, ActorRef, PreparedActor};
 use app_core::kameo::error::{ActorStopReason, Infallible, SendError};
 use app_core::kameo::mailbox;
 use app_core::kameo::message::{Context, Message};
+use app_core::vocab::{composite_id, display_label};
+use arc_swap::ArcSwap;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 /// 状态轮询拍距。**25ms** (三次回改, 长文滚动验收驱动): 补采窗 (48ms)
@@ -167,7 +168,11 @@ impl TemplatePushCore {
         }
     }
 
-    pub fn attach(&self, deliver: Arc<dyn crate::contract::AgentEvents>, current: TemplatesSnapshot) {
+    pub fn attach(
+        &self,
+        deliver: Arc<dyn crate::contract::AgentEvents>,
+        current: TemplatesSnapshot,
+    ) {
         let mut sinks = self.sinks.lock().expect("template push sinks poisoned");
         sinks.push(Arc::clone(&deliver));
         self.snapshot.store(Arc::new(current.clone()));
@@ -215,6 +220,8 @@ pub struct AgentService {
     /// 工作区级 skill 目录来源（change add-workspace-skills-injection D3）：
     /// `None` = 直构测试面（按"无 skill"处理）。
     skills: Option<Arc<dyn WorkspaceSkillsPort>>,
+    /// MCP 服务端口（change add-mcp-subsystem D8）：`None` = 直构测试面。
+    mcp: Option<Arc<dyn McpServicePort>>,
 }
 
 impl AgentService {
@@ -235,6 +242,7 @@ impl AgentService {
             template_push: Arc::new(TemplatePushCore::new(TemplatesSnapshot::default())),
             pending_create_location: None,
             skills: None,
+            mcp: None,
         }
     }
 
@@ -436,7 +444,9 @@ impl AgentService {
             return Err(ControlErr("template name must not be empty".to_string()));
         }
         if name == "Default" {
-            return Err(ControlErr("template name 'Default' is reserved".to_string()));
+            return Err(ControlErr(
+                "template name 'Default' is reserved".to_string(),
+            ));
         }
         let updating_idx = match draft.id {
             Some(id) if id.is_default() => {
@@ -500,7 +510,9 @@ impl AgentService {
             Ok(()) => Ok(view),
             Err(e) => {
                 app_core::log::warn!("agent templates: 写入 .balabala.agent.json 失败: {e}");
-                Err(ControlErr(format!("write .balabala.agent.json failed: {e}")))
+                Err(ControlErr(format!(
+                    "write .balabala.agent.json failed: {e}"
+                )))
             }
         }
     }
@@ -522,7 +534,9 @@ impl AgentService {
             Ok(()) => Ok(()),
             Err(e) => {
                 app_core::log::warn!("agent templates: 写入 .balabala.agent.json 失败: {e}");
-                Err(ControlErr(format!("write .balabala.agent.json failed: {e}")))
+                Err(ControlErr(format!(
+                    "write .balabala.agent.json failed: {e}"
+                )))
             }
         }
     }
@@ -559,6 +573,46 @@ impl AgentService {
     /// 2.3：经 workspace 端口取工作区级 skill 目录
     /// （change add-workspace-skills-injection D3）：结果写进配方，
     /// `launch_tail` 展开为 `--skill <dir>`。
+    /// 向 MCP 端口 attach 会话（change add-mcp-subsystem D8）：登记模板 +
+    /// 默认租约 + 返回反向勾选服务器的工具名（端口缺位/失败 → 空）。
+    async fn resolve_mcp_tools(
+        &self,
+        id: SessionId,
+        template_id: TemplateId,
+    ) -> Vec<app_core::contract::mcp::McpToolDef> {
+        let Some(port) = self.mcp.clone() else {
+            return Vec::new();
+        };
+        port.attach_session(id, template_id.0).await
+    }
+
+    fn alloc_id(&mut self) -> SessionId {
+        self.next_id += 1;
+        SessionId(self.next_id)
+    }
+
+    fn insert_session_with_id(
+        &mut self,
+        id: SessionId,
+        name: String,
+        location: SessionLocation,
+        io: Box<dyn SessionIo>,
+    ) {
+        let status = io.liveness().derive();
+        let busy = io.busy();
+        self.sessions.push(SessionHandle {
+            id,
+            name,
+            display_name: None,
+            location,
+            status,
+            busy,
+            io,
+        });
+    }
+
+    /// 同步建会话（直构测试面；不查 MCP 端口 —— `mcp_tools` 为空）。
+    #[cfg_attr(not(test), allow(dead_code))]
     fn core_create(
         &mut self,
         root: PathBuf,
@@ -566,15 +620,47 @@ impl AgentService {
         location: SessionLocation,
         skill_dirs: Vec<PathBuf>,
     ) -> ControlResult<CreateOk> {
-        debug_assert_eq!(
-            location.working_dir, root,
-            "Create.location.working_dir 必须与 root 同值"
-        );
         let Some(template) = self.resolve_template(template_id) else {
             return Err(ControlErr(format!(
                 "template not found (maybe deleted): {template_id}"
             )));
         };
+        let id = self.alloc_id();
+        self.core_create_with_id(id, root, template, location, skill_dirs, Vec::new())
+    }
+
+    /// 异步建会话（生产路径）：先分配 id → attach MCP（默认租约 + 工具名）
+    /// → 以同一 id 起会话。
+    async fn core_create_async(
+        &mut self,
+        root: PathBuf,
+        template_id: TemplateId,
+        location: SessionLocation,
+        skill_dirs: Vec<PathBuf>,
+    ) -> ControlResult<CreateOk> {
+        let Some(template) = self.resolve_template(template_id) else {
+            return Err(ControlErr(format!(
+                "template not found (maybe deleted): {template_id}"
+            )));
+        };
+        let id = self.alloc_id();
+        let mcp_defs = self.resolve_mcp_tools(id, template_id).await;
+        self.core_create_with_id(id, root, template, location, skill_dirs, mcp_defs)
+    }
+
+    fn core_create_with_id(
+        &mut self,
+        id: SessionId,
+        root: PathBuf,
+        template: crate::contract::AgentTemplate,
+        location: SessionLocation,
+        skill_dirs: Vec<PathBuf>,
+        mcp_defs: Vec<app_core::contract::mcp::McpToolDef>,
+    ) -> ControlResult<CreateOk> {
+        debug_assert_eq!(
+            location.working_dir, root,
+            "Create.location.working_dir 必须与 root 同值"
+        );
         let n = self.counters.entry(root.clone()).or_insert(0);
         *n += 1;
         // 显示名 = `<project>/pi-N` (project name = root 末段 — spec:
@@ -587,16 +673,19 @@ impl AgentService {
         let name = format!("{proj}/pi-{n}");
         let mut recipe = template.recipe();
         recipe.skill_dirs = skill_dirs;
+        recipe.mcp_tools = mcp_defs.iter().map(|t| t.name.clone()).collect();
+        recipe.mcp_tool_defs = mcp_defs;
         match (self.factory)(
             name.clone(),
             LaunchOpts {
                 root: root.clone(),
                 recipe,
                 location: location.clone(),
+                session_id: id,
             },
         ) {
             Ok(io) => {
-                let id = self.insert_session_at(name, location, io);
+                self.insert_session_with_id(id, name, location, io);
                 self.active = Some(id); // spec: 新建即 active
                 self.publish(); // 注册表 + active 变化 (task 2.5)
                 Ok(CreateOk(id))
@@ -625,6 +714,10 @@ impl AgentService {
         // 配对表清理 (task 2.7 链第 2 环): 会话 id 消失即摘 sink 身份条目 —
         // 防陈旧条目积压 (GUI 侧强引用随快照差量脱落 = actor 自停, S2)。
         self.attachments.remove(id);
+        // change add-mcp-subsystem D7: 关闭会话自动释放其全部 MCP 租约。
+        if let Some(mcp) = &self.mcp {
+            mcp.detach_session(id);
+        }
         if self.active == Some(id) {
             self.active = self.sessions.last().map(|h| h.id);
         }
@@ -676,9 +769,9 @@ impl AgentService {
                     .project
                     .as_deref()
                     .is_none_or(|node| h.location.project == node);
-                let idle_ok = filter.idle.is_none_or(|want| {
-                    (h.status == SessionStatus::Running && !h.busy) == want
-                });
+                let idle_ok = filter
+                    .idle
+                    .is_none_or(|want| (h.status == SessionStatus::Running && !h.busy) == want);
                 project_ok && idle_ok
             })
             .map(|h| AgentInfo {
@@ -783,7 +876,9 @@ impl AgentService {
             message: format!("为 {prefill} 输入新的显示名（留空清除自定义名）"),
             prefill,
         };
-        client.show(DlgKey::Rename(id), spec, RENAME_TIMEOUT).is_some()
+        client
+            .show(DlgKey::Rename(id), spec, RENAME_TIMEOUT)
+            .is_some()
     }
 
     /// 发起模板选择框（change `add-agent-templates` D4）：Default 居首，
@@ -879,7 +974,13 @@ impl AgentService {
             // 取消 / 超时兜底 (default = false) → 不关, 零动作
             (DlgKey::Close(_), _) => {}
             // 重命名：只有确认才改显示名；空文本=清回默认名
-            (DlgKey::Rename(id), Answer::Input { decision: InputDecision::Confirm, value }) => {
+            (
+                DlgKey::Rename(id),
+                Answer::Input {
+                    decision: InputDecision::Confirm,
+                    value,
+                },
+            ) => {
                 if let Err(err) = self.core_rename(id, value) {
                     app_core::log::warn!("dialog: 重命名执行失败: {}", err.0);
                 }
@@ -909,12 +1010,15 @@ impl AgentService {
                 // 与 Message<Create> 同源现查 skill 目录（change
                 // add-workspace-skills-injection D3 补口）。
                 let skill_dirs = self.resolve_skill_dirs().await;
-                if let Err(err) = self.core_create(
-                    location.working_dir.clone(),
-                    template_id,
-                    location,
-                    skill_dirs,
-                ) {
+                if let Err(err) = self
+                    .core_create_async(
+                        location.working_dir.clone(),
+                        template_id,
+                        location,
+                        skill_dirs,
+                    )
+                    .await
+                {
                     let msg = format!("创建会话失败: {}", err.0);
                     app_core::log::warn!("{msg}");
                     self.notify_failure(msg);
@@ -979,15 +1083,17 @@ impl Actor for AgentService {
         SessionFactory,
         Option<Arc<dyn DialogVm>>,
         Option<Arc<dyn WorkspaceSkillsPort>>,
+        Option<Arc<dyn McpServicePort>>,
     );
     type Error = Infallible;
 
     async fn on_start(
-        (factory, dialog, skills): Self::Args,
+        (factory, dialog, skills, mcp): Self::Args,
         me: ActorRef<Self>,
     ) -> Result<Self, Self::Error> {
         let mut svc = Self::with_session_factory(factory);
         svc.skills = skills;
+        svc.mcp = mcp;
         // change add-dialog-module task 4.2: 回执口 = "包一个 tell" ——
         // 回执口以命名 trait `DialogReplySink` 包 `AgentMsg::DialogFb` tell。
         svc.dialog_vm = dialog.clone();
@@ -1024,24 +1130,17 @@ impl Actor for AgentService {
 
 impl Message<Select> for AgentService {
     type Reply = ControlResult<SelectOk>;
-    async fn handle(
-        &mut self,
-        msg: Select,
-        _ctx: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
+    async fn handle(&mut self, msg: Select, _ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
         self.core_select(msg.0)
     }
 }
 
 impl Message<Create> for AgentService {
     type Reply = ControlResult<CreateOk>;
-    async fn handle(
-        &mut self,
-        msg: Create,
-        _ctx: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
+    async fn handle(&mut self, msg: Create, _ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
         let skill_dirs = self.resolve_skill_dirs().await;
-        self.core_create(msg.root, msg.template_id, msg.location, skill_dirs)
+        self.core_create_async(msg.root, msg.template_id, msg.location, skill_dirs)
+            .await
     }
 }
 
@@ -1103,33 +1202,21 @@ impl Message<WatchTemplates> for AgentService {
 
 impl Message<Close> for AgentService {
     type Reply = ControlResult<CloseOk>;
-    async fn handle(
-        &mut self,
-        msg: Close,
-        _ctx: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
+    async fn handle(&mut self, msg: Close, _ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
         self.core_close(msg.0)
     }
 }
 
 impl Message<Quit> for AgentService {
     type Reply = ControlResult<QuitOk>;
-    async fn handle(
-        &mut self,
-        msg: Quit,
-        _ctx: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
+    async fn handle(&mut self, msg: Quit, _ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
         self.core_quit(msg.0)
     }
 }
 
 impl Message<IsIdle> for AgentService {
     type Reply = Option<bool>;
-    async fn handle(
-        &mut self,
-        msg: IsIdle,
-        _ctx: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
+    async fn handle(&mut self, msg: IsIdle, _ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
         self.core_idle(msg.0)
     }
 }
@@ -1147,11 +1234,7 @@ impl Message<QueryAgents> for AgentService {
 
 impl Message<Attach> for AgentService {
     type Reply = ControlResult<AttachOk>;
-    async fn handle(
-        &mut self,
-        msg: Attach,
-        _ctx: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
+    async fn handle(&mut self, msg: Attach, _ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
         self.core_attach(msg.0)
     }
 }
@@ -1179,7 +1262,11 @@ impl Message<StatusTick> for AgentService {
 /// dialog 统一消息臂（change add-dialog-module task 4.2）：回执 + 发起入口。
 impl Message<AgentMsg> for AgentService {
     type Reply = ();
-    async fn handle(&mut self, msg: AgentMsg, _ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+    async fn handle(
+        &mut self,
+        msg: AgentMsg,
+        _ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
         match msg {
             AgentMsg::DialogFb(fb) => self.on_dialog_fb(fb).await,
             AgentMsg::BeginCloseConfirm(id) => {
@@ -1195,16 +1282,13 @@ impl Message<AgentMsg> for AgentService {
     }
 }
 
-
-
-
 /// 直起（change `retire-router-vml` design D2）—— 默认会话工厂
 /// （原 `agent_subsystem_factory` 同位，工厂面随 5.1 退役）。
 pub fn spawn_service(
     handle: &app_core::tokio::runtime::Handle,
     on_crash: impl FnOnce() + Send + 'static,
 ) -> Result<ActorRef<AgentService>, String> {
-    spawn_service_with(handle, on_crash, default_factory(), None, None)
+    spawn_service_with(handle, on_crash, default_factory(), None, None, None)
 }
 
 /// 直起（带会话工厂）：原 `agent_subsystem_factory_with` 的直起等价位 ——
@@ -1224,12 +1308,13 @@ pub fn spawn_service_with(
     factory: SessionFactory,
     dialog: Option<Arc<dyn DialogVm>>,
     skills: Option<Arc<dyn WorkspaceSkillsPort>>,
+    mcp: Option<Arc<dyn McpServicePort>>,
 ) -> Result<ActorRef<AgentService>, String> {
     let pair = mailbox::bounded::<AgentService>(SERVICE_MAILBOX_BOUND);
     let prepared = PreparedActor::new(pair);
     let actor_ref = prepared.actor_ref().clone();
     handle.spawn(async move {
-        let outcome = match prepared.run((factory, dialog, skills)).await {
+        let outcome = match prepared.run((factory, dialog, skills, mcp)).await {
             Ok((_, ActorStopReason::Panicked(err))) => Some(err),
             Err(err) if err.is_panic() => Some(err),
             _ => None, // 正常停 (kill/stop) / 运行时取消 (关窗) —— 零动作
@@ -1245,9 +1330,6 @@ pub fn spawn_service_with(
     Ok(actor_ref)
 }
 
-
-
-
 /// 裸起已接线会话工厂的服务 actor（`vm` 侧集成用例专用 —— asset
 /// `spawn_bridged` 同款；须在 tokio 上下文内调用）。
 #[cfg(test)]
@@ -1255,17 +1337,17 @@ pub(crate) fn spawn_bridged(factory: SessionFactory) -> ActorRef<AgentService> {
     let pair = mailbox::bounded::<AgentService>(SERVICE_MAILBOX_BOUND);
     let prepared = PreparedActor::new(pair);
     let me = prepared.actor_ref().clone();
-    let _join = prepared.spawn((factory, None, None));
+    let _join = prepared.spawn((factory, None, None, None));
     me
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use app_core::vocab::project_node_id;
     use crate::contract::AttachReq;
     use crate::contract::TemplateKind;
-    use crate::testkit::{stub_factory, StubScript, StubSession};
+    use crate::testkit::{StubScript, StubSession, stub_factory};
+    use app_core::vocab::project_node_id;
     use std::sync::Mutex;
 
     /// 构造推口记录器（旧"watch → 收投影信封"的等价驱动缝：注册即收
@@ -1278,13 +1360,12 @@ mod tests {
     fn watch(svc: &AgentService, got: &Arc<Mutex<Vec<SessionView>>>) {
         let g = Arc::clone(got);
         let current = svc.session_view();
-        svc.push()
-            .attach(
-                app_core::contract::agent::FnAgentEvents::sessions(move |v: SessionView| {
-                    g.lock().expect("push recorder").push(v);
-                }),
-                current,
-            );
+        svc.push().attach(
+            app_core::contract::agent::FnAgentEvents::sessions(move |v: SessionView| {
+                g.lock().expect("push recorder").push(v);
+            }),
+            current,
+        );
     }
 
     fn views(got: &Arc<Mutex<Vec<SessionView>>>) -> Vec<SessionView> {
@@ -1316,9 +1397,12 @@ mod tests {
         let got = recorder();
         let g = Arc::clone(&got);
         actor
-            .tell(Watch { deliver: app_core::contract::agent::FnAgentEvents::sessions(move |v: SessionView| {
-                    g.lock().expect("recorder").push(v);
-                }),
+            .tell(Watch {
+                deliver: app_core::contract::agent::FnAgentEvents::sessions(
+                    move |v: SessionView| {
+                        g.lock().expect("recorder").push(v);
+                    },
+                ),
             })
             .try_send()
             .expect("watch 投递");
@@ -1409,13 +1493,19 @@ mod tests {
 
         // create 成功 → 新 id + 置 active + 入清单
         let created = svc
-            .core_create(PathBuf::from("/p3"), TemplateId::DEFAULT, SessionLocation::from_working_dir(PathBuf::from("/p3")), Vec::new())
+            .core_create(
+                PathBuf::from("/p3"),
+                TemplateId::DEFAULT,
+                SessionLocation::from_working_dir(PathBuf::from("/p3")),
+                Vec::new(),
+            )
             .expect("create ok")
             .0;
         assert_eq!(svc.active(), Some(created), "新建即 active");
         assert_eq!(svc.session_view().sessions.len(), 3, "新行入清单");
         assert_eq!(
-            svc.session_view().sessions[2].name, "p3/pi-1",
+            svc.session_view().sessions[2].name,
+            "p3/pi-1",
             "/p3 首个名额 `<project>/pi-1` (spec)"
         );
 
@@ -1442,7 +1532,13 @@ mod tests {
 
         // 全部关完再建同 root → p3/pi-2: 名额计数不随关闭回退
         // (N 每项目起 1, 同项目内不复用 — spec)
-        svc.core_create(PathBuf::from("/p3"), TemplateId::DEFAULT, SessionLocation::from_working_dir(PathBuf::from("/p3")), Vec::new()).expect("second create ok");
+        svc.core_create(
+            PathBuf::from("/p3"),
+            TemplateId::DEFAULT,
+            SessionLocation::from_working_dir(PathBuf::from("/p3")),
+            Vec::new(),
+        )
+        .expect("second create ok");
         let view = svc.session_view();
         assert_eq!(view.sessions.len(), 1, "只剩新会话");
         assert_eq!(view.sessions[0].name, "p3/pi-2", "名额递增不复用 (spec)");
@@ -1456,7 +1552,12 @@ mod tests {
         let mut svc = AgentService::with_session_factory(failing);
 
         let err = svc
-            .core_create(PathBuf::from("/p"), TemplateId::DEFAULT, SessionLocation::from_working_dir(PathBuf::from("/p")), Vec::new())
+            .core_create(
+                PathBuf::from("/p"),
+                TemplateId::DEFAULT,
+                SessionLocation::from_working_dir(PathBuf::from("/p")),
+                Vec::new(),
+            )
             .expect_err("工厂失败必须 Err");
         assert!(err.0.contains("pi missing"), "点名工厂错误: {}", err.0);
         assert!(svc.session_view().sessions.is_empty(), "失败无新行");
@@ -1496,7 +1597,12 @@ mod tests {
 
         // create → 注册表 + active 变化
         let created = svc
-            .core_create(PathBuf::from("/p2"), TemplateId::DEFAULT, SessionLocation::from_working_dir(PathBuf::from("/p2")), Vec::new())
+            .core_create(
+                PathBuf::from("/p2"),
+                TemplateId::DEFAULT,
+                SessionLocation::from_working_dir(PathBuf::from("/p2")),
+                Vec::new(),
+            )
             .expect("create ok")
             .0;
         let vs = views(&got);
@@ -1539,9 +1645,12 @@ mod tests {
         let got = recorder();
         let g = Arc::clone(&got);
         actor
-            .tell(Watch { deliver: app_core::contract::agent::FnAgentEvents::sessions(move |v: SessionView| {
-                    g.lock().expect("recorder").push(v);
-                }),
+            .tell(Watch {
+                deliver: app_core::contract::agent::FnAgentEvents::sessions(
+                    move |v: SessionView| {
+                        g.lock().expect("recorder").push(v);
+                    },
+                ),
             })
             .try_send()
             .expect("watch 投递");
@@ -1586,7 +1695,11 @@ mod tests {
             PathBuf::from("/tmp/proj"),
             Box::new(StubSession::new(Arc::clone(&script))),
         );
-        assert_eq!(svc.session_status(id), Some(SessionStatus::Starting), "起始态");
+        assert_eq!(
+            svc.session_status(id),
+            Some(SessionStatus::Starting),
+            "起始态"
+        );
 
         // 首批输出 → Running（legacy 后端折算「输出即事件」）
         script.lock().expect("script").inject_output();
@@ -1744,10 +1857,7 @@ mod tests {
         );
 
         // 未知 id → Err（与 close 同款错误面）
-        assert!(
-            svc.core_quit(SessionId(999_999)).is_err(),
-            "未知 id 回 Err"
-        );
+        assert!(svc.core_quit(SessionId(999_999)).is_err(), "未知 id 回 Err");
     }
 
     /// change `graceful-session-close` 验证 (spec: Manual session close):
@@ -1863,11 +1973,7 @@ mod tests {
             Box::new(StubSession::new(Arc::clone(&script))),
         );
 
-        assert_eq!(
-            script.lock().expect("script").idle,
-            None,
-            "默认桩即不可答"
-        );
+        assert_eq!(script.lock().expect("script").idle, None, "默认桩即不可答");
         assert_eq!(svc.core_idle(a), None, "不可答 → None");
     }
 
@@ -1880,7 +1986,10 @@ mod tests {
             idle: Some(true),
         };
         let value = app_core::serde_json::to_value(&filter).expect("serialize");
-        assert_eq!(value["project"], app_core::serde_json::json!("project:///p"));
+        assert_eq!(
+            value["project"],
+            app_core::serde_json::json!("project:///p")
+        );
         assert_eq!(value["idle"], app_core::serde_json::json!(true));
         let back: AgentFilter = app_core::serde_json::from_value(value).expect("deserialize");
         assert_eq!(back, filter, "serde 往返");
@@ -1958,11 +2067,7 @@ mod tests {
         let idle_q = insert(&mut svc, "q/pi-1", "/q");
         // 桩共享同一剧本 → 状态/活动位是行自己的快照，插入后按行直置。
         let set = |svc: &mut AgentService, id, status, busy| {
-            let h = svc
-                .sessions
-                .iter_mut()
-                .find(|h| h.id == id)
-                .expect("行在");
+            let h = svc.sessions.iter_mut().find(|h| h.id == id).expect("行在");
             h.status = status;
             h.busy = busy;
         };
@@ -2037,10 +2142,7 @@ mod tests {
             !hits.iter().any(|a| a.name.starts_with("q/")),
             "他 project 排除"
         );
-        assert!(
-            !all_p.iter().any(|a| a.name == "q/pi-1"),
-            "他 project 排除"
-        );
+        assert!(!all_p.iter().any(|a| a.name == "q/pi-1"), "他 project 排除");
         let _ = idle_q;
     }
 
@@ -2084,11 +2186,7 @@ mod tests {
         );
         let other = insert(&mut svc, "other/pi-1", "/ws/other");
         let set = |svc: &mut AgentService, id, status, busy| {
-            let h = svc
-                .sessions
-                .iter_mut()
-                .find(|h| h.id == id)
-                .expect("行在");
+            let h = svc.sessions.iter_mut().find(|h| h.id == id).expect("行在");
             h.status = status;
             h.busy = busy;
         };
@@ -2178,10 +2276,7 @@ mod tests {
         assert_eq!(view.sessions.len(), 2, "全量清单");
         assert_eq!(view.active, Some(b), "active 随快照携带");
         assert_eq!(view.sessions[0].name, "pi-1");
-        assert_eq!(
-            view.sessions[1].location.working_dir,
-            PathBuf::from("/p2")
-        );
+        assert_eq!(view.sessions[1].location.working_dir, PathBuf::from("/p2"));
         let _ = a;
     }
 
@@ -2234,15 +2329,14 @@ mod tests {
             stub_factory(Arc::clone(&script)),
             Some(Arc::new(dialog.clone())),
             None,
+            None,
         )
         .expect("直起 agent");
         let CreateOk(id) = agent
             .ask(Create {
                 root: PathBuf::from(format!("/repos/{tag}")),
                 template_id: TemplateId::DEFAULT,
-                location: SessionLocation::from_working_dir(PathBuf::from(format!(
-                    "/repos/{tag}"
-                ))),
+                location: SessionLocation::from_working_dir(PathBuf::from(format!("/repos/{tag}"))),
             })
             .await
             .expect("create ask");
@@ -2263,9 +2357,7 @@ mod tests {
             .expect("tell 受理");
         let (dlg, spec) = wait_dialog_open(&dialog).await;
         match &spec {
-            dialog_subsystem::DialogSpec::Confirm {
-                default, title, ..
-            } => {
+            dialog_subsystem::DialogSpec::Confirm { default, title, .. } => {
                 assert_eq!(*default, false, "default = 不关 (取消/超时兜底同值)");
                 assert_eq!(title, "关闭会话");
             }
@@ -2282,10 +2374,7 @@ mod tests {
             if session_names(&agent).await.is_empty() {
                 break;
             }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "确认关闭后会话应摘行"
-            );
+            assert!(std::time::Instant::now() < deadline, "确认关闭后会话应摘行");
             app_core::tokio::time::sleep(std::time::Duration::from_millis(3)).await;
         }
     }
@@ -2344,9 +2433,7 @@ mod tests {
             .expect("tell 受理");
         let (dlg, spec) = wait_dialog_open(&dialog).await;
         match &spec {
-            dialog_subsystem::DialogSpec::Input {
-                title, prefill, ..
-            } => {
+            dialog_subsystem::DialogSpec::Input { title, prefill, .. } => {
                 assert_eq!(title, "重命名会话");
                 assert_eq!(prefill, &current, "prefill = 当前有效展示名");
             }
@@ -2602,7 +2689,10 @@ mod tests {
                 working_dir: wt.clone(),
             },
         );
-        assert_eq!(wt_info.location.project, "project:///p", "归属仍是 project 根");
+        assert_eq!(
+            wt_info.location.project, "project:///p",
+            "归属仍是 project 根"
+        );
         assert_eq!(wt_info.location.worktree.as_deref(), Some(wt.as_path()));
         assert_eq!(wt_info.location.working_dir, wt);
 
@@ -2635,10 +2725,8 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "agent-templates-{tag}-{}-{n}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("agent-templates-{tag}-{}-{n}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("temp dir");
         dir
     }
@@ -2658,13 +2746,19 @@ mod tests {
         assert_eq!(snap.templates[0].id, TemplateId::DEFAULT);
         assert!(snap.templates[0].read_only);
 
-        let err = svc.core_save_template(draft("Reader")).expect_err("无工作区拒绝");
+        let err = svc
+            .core_save_template(draft("Reader"))
+            .expect_err("无工作区拒绝");
         assert!(err.0.contains("workspace"), "原因点名: {}", err.0);
         assert_eq!(svc.templates_snapshot().templates.len(), 1, "拒绝不变");
 
         let ws = temp_dir("bind");
         svc.core_bind_workspace(ws.clone()).expect("bind ok");
-        assert_eq!(svc.templates_snapshot().templates.len(), 1, "空目录 Default");
+        assert_eq!(
+            svc.templates_snapshot().templates.len(),
+            1,
+            "空目录 Default"
+        );
 
         let saved = svc.core_save_template(draft("Reader")).expect("save ok");
         assert_eq!(saved.id, TemplateId(1), "create 分配新 id");
@@ -2705,7 +2799,9 @@ mod tests {
 
         let e = svc.core_save_template(draft("   ")).expect_err("空名");
         assert!(e.0.contains("empty"), "{}", e.0);
-        let e = svc.core_save_template(draft(" Default ")).expect_err("Default 名");
+        let e = svc
+            .core_save_template(draft(" Default "))
+            .expect_err("Default 名");
         assert!(e.0.contains("Default"), "{}", e.0);
         let e = svc.core_save_template(draft(" Reader ")).expect_err("重名");
         assert!(e.0.contains("duplicate"), "{}", e.0);
@@ -2713,13 +2809,17 @@ mod tests {
             .core_save_template(draft("x").with_id(Some(TemplateId::DEFAULT)))
             .expect_err("Default 只读");
         assert!(e.0.contains("read-only"), "{}", e.0);
-        let e = svc.core_delete_template(TemplateId::DEFAULT).expect_err("Default 不可删");
+        let e = svc
+            .core_delete_template(TemplateId::DEFAULT)
+            .expect_err("Default 不可删");
         assert!(e.0.contains("read-only"), "{}", e.0);
         let e = svc
             .core_save_template(draft("x").with_id(Some(TemplateId(99))))
             .expect_err("未知模板");
         assert!(e.0.contains("no such"), "{}", e.0);
-        let e = svc.core_delete_template(TemplateId(99)).expect_err("未知删除");
+        let e = svc
+            .core_delete_template(TemplateId(99))
+            .expect_err("未知删除");
         assert!(e.0.contains("no such"), "{}", e.0);
 
         let after = svc.templates_snapshot();
@@ -2742,7 +2842,10 @@ mod tests {
             .expect("create from template")
             .0;
         svc.core_delete_template(TemplateId(1)).expect("delete ok");
-        assert!(svc.session_status(sid).is_some(), "删除模板不影响运行中会话");
+        assert!(
+            svc.session_status(sid).is_some(),
+            "删除模板不影响运行中会话"
+        );
         assert_eq!(svc.templates_snapshot().templates.len(), 1, "模板已消失");
         let _ = std::fs::remove_dir_all(&ws);
     }
@@ -2755,11 +2858,19 @@ mod tests {
 
         std::fs::write(&path, "{oops").unwrap();
         svc.core_bind_workspace(ws.clone()).expect("bind 不阻断");
-        assert_eq!(svc.templates_snapshot().templates.len(), 1, "坏 JSON → Default-only");
+        assert_eq!(
+            svc.templates_snapshot().templates.len(),
+            1,
+            "坏 JSON → Default-only"
+        );
 
         std::fs::write(&path, r#"{"version": 99, "value": []}"#).unwrap();
         svc.core_bind_workspace(ws.clone()).expect("bind 不阻断");
-        assert_eq!(svc.templates_snapshot().templates.len(), 1, "未知版本 → Default-only");
+        assert_eq!(
+            svc.templates_snapshot().templates.len(),
+            1,
+            "未知版本 → Default-only"
+        );
 
         let good = vec![AgentTemplate {
             id: TemplateId(1),
@@ -2783,7 +2894,11 @@ mod tests {
         }];
         app_core::config::save(&path, &invalid).unwrap();
         svc.core_bind_workspace(ws.clone()).expect("bind 不阻断");
-        assert_eq!(svc.templates_snapshot().templates.len(), 1, "语义非法 → Default-only");
+        assert_eq!(
+            svc.templates_snapshot().templates.len(),
+            1,
+            "语义非法 → Default-only"
+        );
         let _ = std::fs::remove_dir_all(&ws);
     }
 
@@ -2792,7 +2907,8 @@ mod tests {
         let base = temp_dir("write-fail");
         let missing = base.join("not-created-yet");
         let mut svc = rig(Arc::new(Mutex::new(StubScript::default())));
-        svc.core_bind_workspace(missing.clone()).expect("bind missing dir");
+        svc.core_bind_workspace(missing.clone())
+            .expect("bind missing dir");
         let err = svc
             .core_save_template(draft("Keep Me"))
             .expect_err("写失败必须报错");
@@ -2800,7 +2916,10 @@ mod tests {
         let snap = svc.templates_snapshot();
         assert_eq!(snap.templates.len(), 2, "内存变更保留");
         assert_eq!(snap.templates[1].name, "Keep Me");
-        assert!(!app_core::config::path(&missing, "agent").exists(), "文件未写出");
+        assert!(
+            !app_core::config::path(&missing, "agent").exists(),
+            "文件未写出"
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -2824,13 +2943,11 @@ mod tests {
             stub_factory(Arc::clone(&script)),
             Some(Arc::new(dialog.clone())),
             None,
+            None,
         )
         .expect("agent");
         let ws = temp_dir(&format!("picker-ws-{tag}"));
-        agent
-            .ask(BindWorkspace(ws.clone()))
-            .await
-            .expect("bind ok");
+        agent.ask(BindWorkspace(ws.clone())).await.expect("bind ok");
         let root = std::env::temp_dir().join(format!("picker-{tag}-{}", std::process::id()));
         (dialog, agent, script, ws, root)
     }
@@ -3010,6 +3127,7 @@ mod tests {
             factory,
             None,
             Some(Arc::new(StubSkills(vec![skill_dir.clone()]))),
+            None,
         )
         .expect("直起 agent");
         let root = PathBuf::from("/repos/skills");
@@ -3062,75 +3180,135 @@ mod tests {
 pub struct AgentServiceAdapter(pub ActorRef<AgentService>);
 
 impl app_core::contract::agent::AgentServicePort for AgentServiceAdapter {
-    fn select(&self, id: SessionId) -> app_core::contract::PortFuture<app_core::contract::agent::ControlResult<app_core::contract::agent::SelectOk>> {
+    fn select(
+        &self,
+        id: SessionId,
+    ) -> app_core::contract::PortFuture<
+        app_core::contract::agent::ControlResult<app_core::contract::agent::SelectOk>,
+    > {
         let svc = self.0.clone();
         Box::pin(async move {
             match svc.ask(Select(id)).await {
                 Ok(ok) => Ok(ok),
-                Err(e) => Err(app_core::contract::agent::ControlErr(format!("ask failed: {e}"))),
+                Err(e) => Err(app_core::contract::agent::ControlErr(format!(
+                    "ask failed: {e}"
+                ))),
             }
         })
     }
-    fn create(&self, root: PathBuf, template_id: app_core::contract::agent::TemplateId, location: app_core::vocab::SessionLocation) -> app_core::contract::PortFuture<app_core::contract::agent::ControlResult<app_core::contract::agent::CreateOk>> {
+    fn create(
+        &self,
+        root: PathBuf,
+        template_id: app_core::contract::agent::TemplateId,
+        location: app_core::vocab::SessionLocation,
+    ) -> app_core::contract::PortFuture<
+        app_core::contract::agent::ControlResult<app_core::contract::agent::CreateOk>,
+    > {
         let svc = self.0.clone();
         Box::pin(async move {
-            match svc.ask(Create { root, template_id, location }).await {
+            match svc
+                .ask(Create {
+                    root,
+                    template_id,
+                    location,
+                })
+                .await
+            {
                 Ok(ok) => Ok(ok),
-                Err(e) => Err(app_core::contract::agent::ControlErr(format!("ask failed: {e}"))),
+                Err(e) => Err(app_core::contract::agent::ControlErr(format!(
+                    "ask failed: {e}"
+                ))),
             }
         })
     }
-    fn bind_workspace(&self, dir: PathBuf) -> app_core::contract::PortFuture<app_core::contract::agent::ControlResult<()>> {
+    fn bind_workspace(
+        &self,
+        dir: PathBuf,
+    ) -> app_core::contract::PortFuture<app_core::contract::agent::ControlResult<()>> {
         let svc = self.0.clone();
         Box::pin(async move {
             match svc.ask(BindWorkspace(dir)).await {
                 Ok(ok) => Ok(ok),
-                Err(e) => Err(app_core::contract::agent::ControlErr(format!("ask failed: {e}"))),
+                Err(e) => Err(app_core::contract::agent::ControlErr(format!(
+                    "ask failed: {e}"
+                ))),
             }
         })
     }
-    fn query_templates(&self) -> app_core::contract::PortFuture<app_core::contract::agent::ControlResult<app_core::contract::agent::TemplatesSnapshot>> {
+    fn query_templates(
+        &self,
+    ) -> app_core::contract::PortFuture<
+        app_core::contract::agent::ControlResult<app_core::contract::agent::TemplatesSnapshot>,
+    > {
         let svc = self.0.clone();
         Box::pin(async move {
             match svc.ask(QueryTemplates).await {
                 Ok(ok) => Ok(ok),
-                Err(e) => Err(app_core::contract::agent::ControlErr(format!("ask failed: {e}"))),
+                Err(e) => Err(app_core::contract::agent::ControlErr(format!(
+                    "ask failed: {e}"
+                ))),
             }
         })
     }
-    fn save_template(&self, draft: app_core::contract::agent::TemplateDraft) -> app_core::contract::PortFuture<app_core::contract::agent::ControlResult<app_core::contract::agent::TemplateView>> {
+    fn save_template(
+        &self,
+        draft: app_core::contract::agent::TemplateDraft,
+    ) -> app_core::contract::PortFuture<
+        app_core::contract::agent::ControlResult<app_core::contract::agent::TemplateView>,
+    > {
         let svc = self.0.clone();
         Box::pin(async move {
             match svc.ask(SaveTemplate(draft)).await {
                 Ok(ok) => Ok(ok),
-                Err(e) => Err(app_core::contract::agent::ControlErr(format!("ask failed: {e}"))),
+                Err(e) => Err(app_core::contract::agent::ControlErr(format!(
+                    "ask failed: {e}"
+                ))),
             }
         })
     }
-    fn delete_template(&self, id: app_core::contract::agent::TemplateId) -> app_core::contract::PortFuture<app_core::contract::agent::ControlResult<()>> {
+    fn delete_template(
+        &self,
+        id: app_core::contract::agent::TemplateId,
+    ) -> app_core::contract::PortFuture<app_core::contract::agent::ControlResult<()>> {
         let svc = self.0.clone();
         Box::pin(async move {
             match svc.ask(DeleteTemplate(id)).await {
                 Ok(ok) => Ok(ok),
-                Err(e) => Err(app_core::contract::agent::ControlErr(format!("ask failed: {e}"))),
+                Err(e) => Err(app_core::contract::agent::ControlErr(format!(
+                    "ask failed: {e}"
+                ))),
             }
         })
     }
-    fn close(&self, id: SessionId) -> app_core::contract::PortFuture<app_core::contract::agent::ControlResult<app_core::contract::agent::CloseOk>> {
+    fn close(
+        &self,
+        id: SessionId,
+    ) -> app_core::contract::PortFuture<
+        app_core::contract::agent::ControlResult<app_core::contract::agent::CloseOk>,
+    > {
         let svc = self.0.clone();
         Box::pin(async move {
             match svc.ask(Close(id)).await {
                 Ok(ok) => Ok(ok),
-                Err(e) => Err(app_core::contract::agent::ControlErr(format!("ask failed: {e}"))),
+                Err(e) => Err(app_core::contract::agent::ControlErr(format!(
+                    "ask failed: {e}"
+                ))),
             }
         })
     }
-    fn quit(&self, id: SessionId) -> app_core::contract::PortFuture<app_core::contract::agent::ControlResult<app_core::contract::agent::QuitOk>> {
+    fn quit(
+        &self,
+        id: SessionId,
+    ) -> app_core::contract::PortFuture<
+        app_core::contract::agent::ControlResult<app_core::contract::agent::QuitOk>,
+    > {
         let svc = self.0.clone();
         Box::pin(async move {
             match svc.ask(Quit(id)).await {
                 Ok(ok) => Ok(ok),
-                Err(e) => Err(app_core::contract::agent::ControlErr(format!("ask failed: {e}"))),
+                Err(e) => Err(app_core::contract::agent::ControlErr(format!(
+                    "ask failed: {e}"
+                ))),
             }
         })
     }
@@ -3138,8 +3316,135 @@ impl app_core::contract::agent::AgentServicePort for AgentServiceAdapter {
         let svc = self.0.clone();
         Box::pin(async move { svc.ask(IsIdle(id)).await.unwrap_or(None) })
     }
-    fn query_agents(&self, filter: app_core::contract::agent::AgentFilter) -> app_core::contract::PortFuture<Vec<app_core::contract::agent::AgentInfo>> {
+    fn query_agents(
+        &self,
+        filter: app_core::contract::agent::AgentFilter,
+    ) -> app_core::contract::PortFuture<Vec<app_core::contract::agent::AgentInfo>> {
         let svc = self.0.clone();
         Box::pin(async move { svc.ask(QueryAgents(filter)).await.unwrap_or_default() })
+    }
+}
+
+#[cfg(test)]
+mod mcp_wiring_tests {
+    use super::*;
+    use app_core::contract::PortFuture;
+    use app_core::contract::mcp::{McpCallResult, McpServicePort, McpSnapshot, McpToolDef};
+    use app_core::vocab::SessionId;
+
+    struct StubMcp {
+        calls: Mutex<Vec<String>>,
+    }
+
+    impl StubMcp {
+        fn calls(&self) -> Vec<String> {
+            self.calls.lock().expect("calls").clone()
+        }
+    }
+
+    impl McpServicePort for StubMcp {
+        fn attach_session(&self, session: SessionId, template: u64) -> PortFuture<Vec<McpToolDef>> {
+            self.calls
+                .lock()
+                .expect("calls")
+                .push(format!("attach:{}:{}", session.0, template));
+            Box::pin(async {
+                vec![McpToolDef {
+                    name: "mcp__blender__execute_code".into(),
+                    label: Some("Blender · execute_code".into()),
+                    description: "run python".into(),
+                    parameters: app_core::serde_json::json!({"type": "object"}),
+                }]
+            })
+        }
+        fn detach_session(&self, session: SessionId) -> bool {
+            self.calls
+                .lock()
+                .expect("calls")
+                .push(format!("detach:{}", session.0));
+            true
+        }
+        fn call_tool(
+            &self,
+            _: SessionId,
+            _: String,
+            _: app_core::serde_json::Value,
+        ) -> PortFuture<McpCallResult> {
+            Box::pin(async { McpCallResult::ok("x") })
+        }
+        fn bind_workspace(&self, _: PathBuf) -> bool {
+            true
+        }
+        fn set_templates(&self, _: app_core::contract::mcp::ServerId, _: Vec<u64>) -> bool {
+            true
+        }
+        fn set_enabled(&self, _: app_core::contract::mcp::ServerId, _: bool) -> bool {
+            true
+        }
+        fn grant(&self, _: app_core::contract::mcp::ServerId, _: SessionId) -> bool {
+            true
+        }
+        fn revoke(&self, _: app_core::contract::mcp::ServerId, _: SessionId) -> bool {
+            true
+        }
+        fn reconnect(&self, _: app_core::contract::mcp::ServerId) -> bool {
+            true
+        }
+        fn snapshot(&self) -> PortFuture<McpSnapshot> {
+            Box::pin(async { McpSnapshot::default() })
+        }
+    }
+
+    #[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
+    async fn create_attaches_mcp_and_close_detaches() {
+        let script = Arc::new(Mutex::new(crate::testkit::StubScript::default()));
+        let seen: Arc<Mutex<Option<(Vec<String>, Vec<String>)>>> = Arc::new(Mutex::new(None));
+        let capture = Arc::clone(&seen);
+        let factory: crate::session::SessionFactory = Arc::new(move |_name, opts| {
+            *capture.lock().expect("capture") = Some((
+                opts.recipe.mcp_tools.clone(),
+                opts.recipe
+                    .mcp_tool_defs
+                    .iter()
+                    .map(|d| d.name.clone())
+                    .collect(),
+            ));
+            Ok(
+                Box::new(crate::testkit::StubSession::new(Arc::clone(&script)))
+                    as Box<dyn crate::session::SessionIo>,
+            )
+        });
+        let mcp = Arc::new(StubMcp {
+            calls: Mutex::new(Vec::new()),
+        });
+        let mut svc = AgentService::with_session_factory(factory);
+        svc.mcp = Some(mcp.clone() as Arc<dyn McpServicePort>);
+
+        let root = PathBuf::from("/repos/mcp-wiring");
+        let CreateOk(id) = svc
+            .core_create_async(
+                root.clone(),
+                TemplateId::DEFAULT,
+                SessionLocation::from_working_dir(root),
+                Vec::new(),
+            )
+            .await
+            .expect("create ok");
+        assert_eq!(id, SessionId(1));
+        assert_eq!(
+            mcp.calls(),
+            vec!["attach:1:0".to_string()],
+            "attach 收到会话 id 与模板 id，且在起会话前完成"
+        );
+        let (names, defs) = seen.lock().expect("seen").clone().expect("factory called");
+        assert_eq!(names, vec!["mcp__blender__execute_code".to_string()]);
+        assert_eq!(defs, names, "defs 与 names 同名同序");
+
+        svc.core_close(id).expect("close ok");
+        assert!(
+            mcp.calls().contains(&"detach:1".to_string()),
+            "关闭会话释放租约: {:?}",
+            mcp.calls()
+        );
     }
 }

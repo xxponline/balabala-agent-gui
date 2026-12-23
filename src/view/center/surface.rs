@@ -33,7 +33,7 @@ use gpui::gpui_kit::base::dock::{DockArea, DockEvent, PanelId};
 use gpui::gpui_kit::component::dock::DockPlacement;
 use gpui::gpui_kit::{App, Context, Entity, Subscription, WeakEntity, Window};
 
-use crate::vm::tabs::{plan, Slot, TabEdit, TabKey, TabsVM};
+use crate::vm::tabs::{Slot, TabEdit, TabKey, TabsVM, plan};
 
 use crate::app::TerminalApp;
 use app_core::skeleton::SealedSkeleton;
@@ -56,6 +56,7 @@ pub struct BootViews {
     pub console: BuiltPanel,
     pub asset: BuiltPanel,
     pub missives: BuiltPanel,
+    pub mcp: BuiltPanel,
 }
 
 /// site 表条目: 账本键 → 现场句柄。
@@ -117,15 +118,17 @@ impl TabSurface {
         // align 才采会吞掉"boot 后第一次真开签"的翻转 (接线当天实测)。
         this.applied_active = this.active_key(cx);
         // 账本变动 → 对齐 (D19: 三格共订阅一实体; 无关槽差集空零动作)
-        this._subs.push(cx.observe_in(&tabs, window, |this, _, window, cx| {
-            this.align(window, cx);
-        }));
+        this._subs
+            .push(cx.observe_in(&tabs, window, |this, _, window, cx| {
+                this.align(window, cx);
+            }));
         // D20 唯一回边
-        this._subs.push(cx.subscribe_in(&dock, window, |this, _, ev, window, cx| {
-            if matches!(ev, DockEvent::LayoutChanged) {
-                this.note_layout(window, cx);
-            }
-        }));
+        this._subs
+            .push(cx.subscribe_in(&dock, window, |this, _, ev, window, cx| {
+                if matches!(ev, DockEvent::LayoutChanged) {
+                    this.note_layout(window, cx);
+                }
+            }));
         this
     }
 
@@ -150,7 +153,12 @@ impl TabSurface {
         self.install_site(&key, &built, cx);
     }
 
-    fn install_site(&mut self, key: &TabKey, built: &BuiltPanel, cx: &mut Context<Self>) -> PanelId {
+    fn install_site(
+        &mut self,
+        key: &TabKey,
+        built: &BuiltPanel,
+        cx: &mut Context<Self>,
+    ) -> PanelId {
         let panel_id = built.view.panel_id(cx);
         self.site.insert(
             key.clone(),
@@ -244,8 +252,7 @@ impl TabSurface {
         // 中槽是根区 (不在 `docks` 折叠表里, is_dock_open(Center) 恒
         // false —— gpui-base dock_area.rs:293 只查 docks map), 判"缺席"
         // 只能以树为准; 左/右/底才有折叠门。
-        let open =
-            matches!(self.slot, Slot::Center) || area.is_dock_open(placement_of(self.slot));
+        let open = matches!(self.slot, Slot::Center) || area.is_dock_open(placement_of(self.slot));
         let has_tree = area.layout(placement_of(self.slot)).is_some();
         if !(open && has_tree) {
             return;
@@ -286,8 +293,7 @@ impl TabSurface {
             }
         }
         self.site.retain(|k, _| keys.iter().any(|p| p == k));
-        self.by_panel
-            .retain(|_, k| keys.iter().any(|p| p == k));
+        self.by_panel.retain(|_, k| keys.iter().any(|p| p == k));
         // 回边**只对账不交焦** (3.7 接线实测修正): 用户点签/点 X 的
         // 键盘交接库自己做 (TabGroup::select_tab→focus_active_panel;
         // remove_panel 的 candidates 兜底)。surface 再交一次会跨槽抢焦

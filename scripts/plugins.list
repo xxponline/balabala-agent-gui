@@ -9,3 +9,4 @@ workspace libworkspace_subsystem.dylib workspace_register
 agent libagent_subsystem.dylib agent_register
 missive libmissive_subsystem.dylib missive_register
 detail libdetail_content_subsystem.dylib detail_register
+mcp libmcp_subsystem.dylib mcp_register

@@ -10,42 +10,43 @@
 use std::any::Any;
 use std::sync::{Arc, RwLock};
 
-use app_core::contract::agent::{SessionFactoryPort, SESSIONS_VM_KEY, SESSION_FACTORY_KEY};
+use crate::app::TerminalApp;
+use crate::vm::handles::DomainHandles;
+use app_core::contract::agent::{SESSION_FACTORY_KEY, SESSIONS_VM_KEY, SessionFactoryPort};
 use app_core::contract::answers::{
-    AnswerDeliveryPort, AnswerOutbox, ANSWER_DELIVERY_KEY, ANSWER_OUTBOX_KEY,
+    ANSWER_DELIVERY_KEY, ANSWER_OUTBOX_KEY, AnswerDeliveryPort, AnswerOutbox,
 };
-use app_core::contract::lifecycle::{CrashReporter, CRASH_REPORTER_KEY};
+use app_core::contract::host_ui::{HOST_UI_KEY, HostUiPort, ViewCall};
+use app_core::contract::lifecycle::{CRASH_REPORTER_KEY, CrashReporter};
+use app_core::contract::mcp::MCP_SERVICE_KEY;
 use app_core::contract::missive::MISSIVE_SERVICE_KEY;
 use app_core::contract::notice::NOTICE_VM_KEY;
 use app_core::contract::settings::SETTINGS_HANDLE_KEY;
+use app_core::contract::tabs::{TABS_KEY, TabsPort};
 use app_core::skeleton::{InitCtx, InitError, PanelDecl, SealedSkeleton, Skeleton, Subsystem};
-use app_core::contract::host_ui::{HostUiPort, HOST_UI_KEY, ViewCall};
-use app_core::contract::tabs::{TabsPort, TABS_KEY};
 use app_core::vocab::{PanelKind, Slot};
-use gpui::gpui_kit::{Window, WeakEntity};
-use crate::app::TerminalApp;
-use crate::vm::handles::DomainHandles;
+use gpui::gpui_kit::{WeakEntity, Window};
 
+use super::WatchLedger;
 use super::answer::HostAnswerPort;
 use super::registry::ServiceRegistry;
-use super::settings;
 use super::runtime::ActorRuntime;
-use super::WatchLedger;
-use crate::vm::theme_pref::ThemePrefVM;
+use super::settings;
+use super::settings::SettingsHandle;
 #[cfg(debug_assertions)]
 use crate::vm::metrics::MetricsVM;
-use gpui::gpui_kit::App;
-#[cfg(not(test))]
-use gpui::gpui_kit::AppContext;
-use super::settings::SettingsHandle;
+use crate::vm::theme_pref::ThemePrefVM;
 use agent_subsystem::vm::SessionsDomain;
 use asset_subsystem::vm::AssetDomain;
 use cpp_language_subsystem::vm::CppDomain;
+use gpui::gpui_kit::App;
+#[cfg(not(test))]
+use gpui::gpui_kit::AppContext;
 use lua_language_subsystem::vm::LuaDomain;
-use missive_subsystem::vm::MissiveDomain;
-use workspace_subsystem::vm::WorkspaceDomain;
 use missive_subsystem::service::MissiveServiceAdapter;
+use missive_subsystem::vm::MissiveDomain;
 use notice_subsystem::NoticeDomain;
+use workspace_subsystem::vm::WorkspaceDomain;
 
 /// 端口取回后的具体类型 downcast（阶段 B 桥：宿主句柄壳保留具体域类型，
 /// 阶段 C 收敛为端口袋时移除）。
@@ -116,6 +117,7 @@ impl Subsystem for HostSessionFactorySubsystem {
 
     fn declare(&self, ctx: &InitCtx<'_>) -> Result<(), InitError> {
         ctx.require(MISSIVE_SERVICE_KEY);
+        ctx.require(MCP_SERVICE_KEY);
         ctx.require(SETTINGS_HANDLE_KEY);
         ctx.require(ANSWER_OUTBOX_KEY);
         let rt = self.runtime.clone();
@@ -126,11 +128,14 @@ impl Subsystem for HostSessionFactorySubsystem {
                 let adapter = cast_port::<MissiveServiceAdapter>(any, "missive.service")?;
                 let settings: SettingsHandle = (*deps.get(SETTINGS_HANDLE_KEY)?).clone();
                 let outbox: AnswerOutbox = (*deps.get(ANSWER_OUTBOX_KEY)?).clone();
+                let mcp: Arc<dyn app_core::contract::mcp::McpServicePort> =
+                    deps.get(MCP_SERVICE_KEY)?;
                 let factory = super::agent_session_factory(
                     adapter.0.clone(),
                     rt.clone(),
                     outbox,
                     settings,
+                    mcp,
                 );
                 Ok(Arc::new(factory))
             },
@@ -301,11 +306,15 @@ impl Subsystem for HostPortsSubsystem {
     fn declare(&self, ctx: &InitCtx<'_>) -> Result<(), InitError> {
         ctx.provide(
             HOST_UI_KEY,
-            Arc::new(AppHostUi { app: self.weak.clone() }) as Arc<dyn HostUiPort>,
+            Arc::new(AppHostUi {
+                app: self.weak.clone(),
+            }) as Arc<dyn HostUiPort>,
         );
         ctx.provide(
             TABS_KEY,
-            Arc::new(AppTabs { app: self.weak.clone() }) as Arc<dyn TabsPort>,
+            Arc::new(AppTabs {
+                app: self.weak.clone(),
+            }) as Arc<dyn TabsPort>,
         );
         Ok(())
     }
@@ -323,6 +332,7 @@ fn handles_from_ports(deps: &app_core::skeleton::Ports<'_>) -> Result<DomainHand
     use app_core::contract::cpp::CPP_VM_KEY;
     use app_core::contract::detail::DETAIL_VM_KEY;
     use app_core::contract::lua::LUA_VM_KEY;
+    use app_core::contract::mcp::MCP_VM_KEY;
     use app_core::contract::missive::MISSIVE_VM_KEY;
     use app_core::contract::workspace::WORKSPACE_VM_KEY;
     Ok(DomainHandles {
@@ -330,6 +340,7 @@ fn handles_from_ports(deps: &app_core::skeleton::Ports<'_>) -> Result<DomainHand
         asset: deps.get(ASSET_VM_KEY)?,
         detail: deps.get(DETAIL_VM_KEY)?,
         missive: deps.get(MISSIVE_VM_KEY)?,
+        mcp: deps.get(MCP_VM_KEY)?,
         lua: deps.get(LUA_VM_KEY)?,
         cpp: deps.get(CPP_VM_KEY)?,
         workspace: deps.get(WORKSPACE_VM_KEY)?,
@@ -350,12 +361,14 @@ impl Subsystem for HostPanelsSubsystem {
         use app_core::contract::cpp::CPP_VM_KEY;
         use app_core::contract::detail::DETAIL_VM_KEY;
         use app_core::contract::lua::LUA_VM_KEY;
+        use app_core::contract::mcp::MCP_VM_KEY;
         use app_core::contract::missive::MISSIVE_VM_KEY;
         use app_core::contract::workspace::WORKSPACE_VM_KEY;
         ctx.require(SESSIONS_VM_KEY);
         ctx.require(ASSET_VM_KEY);
         ctx.require(DETAIL_VM_KEY);
         ctx.require(MISSIVE_VM_KEY);
+        ctx.require(MCP_VM_KEY);
         ctx.require(LUA_VM_KEY);
         ctx.require(CPP_VM_KEY);
         ctx.require(WORKSPACE_VM_KEY);
@@ -367,9 +380,8 @@ impl Subsystem for HostPanelsSubsystem {
         ctx.declare_panel::<dyn gpui::panel::PanelFactory>(
             PanelDecl::new(PanelKind::Console, Slot::Center, true),
             move |_deps| {
-                let factory: Arc<dyn gpui::panel::PanelFactory> = Arc::new(
-                    crate::view::panels::ConsoleFactory { weak: weak_console },
-                );
+                let factory: Arc<dyn gpui::panel::PanelFactory> =
+                    Arc::new(crate::view::panels::ConsoleFactory { weak: weak_console });
                 Ok(factory)
             },
         );
@@ -386,9 +398,10 @@ impl Subsystem for HostPanelsSubsystem {
             PanelDecl::new(PanelKind::SolutionForm, Slot::Center, false),
             |deps| {
                 let handles = handles_from_ports(deps)?;
-                let factory: Arc<dyn gpui::panel::PanelFactory> = Arc::new(
-                    crate::view::panels::SolutionFormFactory { workspace: handles.workspace },
-                );
+                let factory: Arc<dyn gpui::panel::PanelFactory> =
+                    Arc::new(crate::view::panels::SolutionFormFactory {
+                        workspace: handles.workspace,
+                    });
                 Ok(factory)
             },
         );
@@ -396,9 +409,11 @@ impl Subsystem for HostPanelsSubsystem {
             PanelDecl::new(PanelKind::ConfigPanel, Slot::Center, false),
             move |deps| {
                 let handles = handles_from_ports(deps)?;
-                let factory: Arc<dyn gpui::panel::PanelFactory> = Arc::new(
-                    crate::view::panels::ConfigPanelFactory { handles, weak: weak_cfg },
-                );
+                let factory: Arc<dyn gpui::panel::PanelFactory> =
+                    Arc::new(crate::view::panels::ConfigPanelFactory {
+                        handles,
+                        weak: weak_cfg,
+                    });
                 Ok(factory)
             },
         );
@@ -409,9 +424,11 @@ impl Subsystem for HostPanelsSubsystem {
                 PanelDecl::new(PanelKind::DebugSection, Slot::Center, false),
                 move |deps| {
                     let handles = handles_from_ports(deps)?;
-                    let factory: Arc<dyn gpui::panel::PanelFactory> = Arc::new(
-                        crate::view::panels::DebugSectionFactory { handles, weak: weak_debug },
-                    );
+                    let factory: Arc<dyn gpui::panel::PanelFactory> =
+                        Arc::new(crate::view::panels::DebugSectionFactory {
+                            handles,
+                            weak: weak_debug,
+                        });
                     Ok(factory)
                 },
             );
@@ -448,8 +465,8 @@ pub(super) fn wire(
     declare(&HostPanelsSubsystem { weak })?;
 
     // T1：内置清单与加载的插件走同一 C 注册协议（顺序 = 既有装配顺序）。
-    let report = crate::host::plugins::register_plugins(&sk)
-        .map_err(|e| format!("插件注册失败: {e}"))?;
+    let report =
+        crate::host::plugins::register_plugins(&sk).map_err(|e| format!("插件注册失败: {e}"))?;
     app_core::log::info!("{}", crate::host::plugins::verify_marker(&report));
 
     sk.wire().map_err(|gaps| {
@@ -494,18 +511,18 @@ pub(crate) fn bootstrap(
         ($ty:ty, $key:expr, $what:expr) => {{
             let port = sealed.get($key);
             let any: Arc<dyn std::any::Any + Send + Sync> = port;
-            cast_port::<$ty>(any, $what)
-                .map_err(|e| format!("装配取口失败: {e}"))?
+            cast_port::<$ty>(any, $what).map_err(|e| format!("装配取口失败: {e}"))?
         }};
     }
     use app_core::contract::agent::{AGENT_SERVICE_KEY, SESSIONS_VM_KEY};
-    use app_core::contract::asset::ASSET_VM_KEY;
     #[cfg(test)]
     use app_core::contract::asset::ASSET_SERVICE_KEY;
+    use app_core::contract::asset::ASSET_VM_KEY;
     use app_core::contract::cpp::CPP_VM_KEY;
     use app_core::contract::detail::DETAIL_VM_KEY;
     use app_core::contract::dialog::DIALOG_VM_KEY;
     use app_core::contract::lua::LUA_VM_KEY;
+    use app_core::contract::mcp::MCP_VM_KEY;
     use app_core::contract::missive::MISSIVE_VM_KEY;
     use app_core::contract::notice::NOTICE_VM_KEY;
     use app_core::contract::workspace::WORKSPACE_VM_KEY;
@@ -554,6 +571,7 @@ pub(crate) fn bootstrap(
         asset: sealed.get(ASSET_VM_KEY),
         detail: sealed.get(DETAIL_VM_KEY),
         missive: sealed.get(MISSIVE_VM_KEY),
+        mcp: sealed.get(MCP_VM_KEY),
         lua: sealed.get(LUA_VM_KEY),
         cpp: sealed.get(CPP_VM_KEY),
         workspace: sealed.get(WORKSPACE_VM_KEY),
@@ -600,8 +618,8 @@ pub(crate) fn bootstrap(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use app_core::contract::host_ui::{HostUiPort, HOST_UI_KEY};
-    use app_core::contract::tabs::{TabsPort, TABS_KEY};
+    use app_core::contract::host_ui::{HOST_UI_KEY, HostUiPort};
+    use app_core::contract::tabs::{TABS_KEY, TabsPort};
     use app_core::vocab::{OpenObject, PanelKey};
 
     #[test]
@@ -626,7 +644,10 @@ mod tests {
         ui.close_dock_in(Slot::Right, &mut call);
         assert!(!tabs.open_tab_in(PanelKind::Console, "main".into(), &mut call));
         assert!(!tabs.open_object_in(
-            OpenObject { path: "/a.rs".into(), kind: app_core::vocab::AssetKind::File },
+            OpenObject {
+                path: "/a.rs".into(),
+                kind: app_core::vocab::AssetKind::File
+            },
             &mut call,
         ));
         assert!(!tabs.close_tab_in(&PanelKey::new(PanelKind::Console, "main"), &mut call));
@@ -640,7 +661,8 @@ mod tests {
                 .handle()
                 .clone(),
         );
-        sk.declare_subsystem(&HostPortsSubsystem { weak: None }).unwrap();
+        sk.declare_subsystem(&HostPortsSubsystem { weak: None })
+            .unwrap();
         let sealed = sk.wire().expect("wire host ports");
         assert!(sealed.contains(HOST_UI_KEY));
         assert!(sealed.contains(TABS_KEY));

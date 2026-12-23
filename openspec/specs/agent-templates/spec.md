@@ -267,8 +267,11 @@ prompt is empty, no system-prompt flag SHALL be added.
 On launch the service SHALL pass the names of all enabled pi built-in tools,
 the enabled `codemode` extension tool when enabled, and enabled injected
 tools as the `--tools` allowlist, SHALL omit disabled injected tools from the
-injected tool manifest, and SHALL pass `--no-builtin-tools` when no tool is
-enabled. MCP tools SHALL remain unaffected (no `mcp__` entry is added).
+injected tool manifest, and SHALL pass `--no-builtin-tools` only when neither
+these switches nor the MCP subsystem yield any tool name. MCP tool names SHALL
+be added to the `--tools` allowlist by the MCP subsystem according to the
+templates each server reverse-selects, independent of the template's tool
+switches.
 
 #### Scenario: Enabled tools form the allowlist
 
@@ -303,8 +306,15 @@ enabled. MCP tools SHALL remain unaffected (no `mcp__` entry is added).
 #### Scenario: No tools enabled
 
 - **WHEN** a template disables every built-in, injected, and extension tool
-- **THEN** the launch arguments carry `--no-builtin-tools`, the injected
-  manifest contains no tools, and no `mcp__` entry is added
+  and no MCP server reverse-selects it
+- **THEN** the launch arguments carry `--no-builtin-tools` and the injected
+  manifest contains no tools
+
+#### Scenario: MCP entries are independent of template switches
+
+- **WHEN** a server reverse-selects a template that enables no tool at all
+- **THEN** the launch arguments carry `--tools` naming exactly that server's
+  `mcp__` tool names, with no `--no-builtin-tools` flag
 
 ### Requirement: Agent Templates configuration panel
 

@@ -72,9 +72,7 @@ pub fn sessions_of(root: &std::path::Path) -> Vec<SharedSession> {
 }
 
 /// 某 root 下各会话抵达工厂的模板启动配方（按创建序）。
-pub fn launch_recipes_of(
-    root: &std::path::Path,
-) -> Vec<agent_subsystem::contract::LaunchRecipe> {
+pub fn launch_recipes_of(root: &std::path::Path) -> Vec<agent_subsystem::contract::LaunchRecipe> {
     sessions_of(root)
         .iter()
         .map(|s| s.lock().expect("test session").launch_recipe.clone())
@@ -118,18 +116,12 @@ fn delivered() -> &'static Mutex<Vec<(String, app_core::serde_json::Value)>> {
 
 /// 读全部注入记录（(composite, payload) 序）。
 pub fn delivered_payloads() -> Vec<(String, app_core::serde_json::Value)> {
-    delivered()
-        .lock()
-        .expect("delivered payloads")
-        .clone()
+    delivered().lock().expect("delivered payloads").clone()
 }
 
 /// 清空注入记录（用例前置）。
 pub fn clear_delivered() {
-    delivered()
-        .lock()
-        .expect("delivered payloads")
-        .clear();
+    delivered().lock().expect("delivered payloads").clear();
 }
 
 /// 记录型注入通道（`answer::FeedbackSink` 实现；登记到 outbox 的测试等价位）。
@@ -189,11 +181,8 @@ pub fn factory_with_outbox(
         if marker_rpc.exists() {
             let bin = std::fs::read_to_string(&marker_rpc)
                 .map_err(|e| format!(".rpc_bin 读取失败: {e}"))?;
-            let io = agent_subsystem::rpc_io::RpcSessionIo::spawn_with_bin(
-                bin.trim(),
-                &root,
-                recipe,
-            )?;
+            let io =
+                agent_subsystem::rpc_io::RpcSessionIo::spawn_with_bin(bin.trim(), &root, recipe)?;
             return Ok(Box::new(io) as Box<dyn SessionIo>);
         }
         let session: SharedSession = Arc::new(Mutex::new(TestSession {
@@ -211,9 +200,9 @@ pub fn factory_with_outbox(
         if let Some(outbox) = &outbox {
             outbox.register(
                 crate::vm::ask_tool::composite_id(&root, &name),
-                Arc::new(RecordingSink(
-                    crate::vm::ask_tool::composite_id(&root, &name),
-                )),
+                Arc::new(RecordingSink(crate::vm::ask_tool::composite_id(
+                    &root, &name,
+                ))),
             );
         }
         Ok(Box::new(SharedIo(session)) as Box<dyn SessionIo>)
@@ -269,13 +258,9 @@ pub fn confirm_template_picker(
                 _ => None,
             })
             .or_else(|| {
-                app.dialog_view
-                    .read(cx)
-                    .frame()
-                    .and_then(|f| {
-                        matches!(f.spec, dialog_subsystem::DialogSpec::Select { .. })
-                            .then_some(f.id)
-                    })
+                app.dialog_view.read(cx).frame().and_then(|f| {
+                    matches!(f.spec, dialog_subsystem::DialogSpec::Select { .. }).then_some(f.id)
+                })
             })
     });
     if let Some(id) = picker_id {
@@ -411,10 +396,7 @@ pub fn wait_until(
         if pred() {
             return;
         }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "等待超时: {what}"
-        );
+        assert!(std::time::Instant::now() < deadline, "等待超时: {what}");
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
 }
@@ -436,12 +418,12 @@ mod tests {
     /// 工厂入参包装 (change agent-launch-trust-menu: `root` 收进
     /// `LaunchOpts`, trust 取默认口径 —— 本组测试不关心信任态)。
     fn opts(root: std::path::PathBuf) -> agent_subsystem::session::LaunchOpts {
-        let location =
-            agent_subsystem::contract::SessionLocation::from_working_dir(root.clone());
+        let location = agent_subsystem::contract::SessionLocation::from_working_dir(root.clone());
         agent_subsystem::session::LaunchOpts {
             root,
             recipe: agent_subsystem::template::default_template().recipe(),
             location,
+            session_id: app_core::vocab::SessionId(0),
         }
     }
 
@@ -482,10 +464,8 @@ mod tests {
         factory("a".into(), opts(root.clone())).expect("空配置 = 桩会话");
 
         // 改成陈旧路径 → 第二次创建立即 Err (读到新值, 非装配期冻结)
-        handle
-            .write()
-            .expect("settings lock")
-            .pi_agent_path = "/nonexistent/stale-pi-binary-xyz".to_string();
+        handle.write().expect("settings lock").pi_agent_path =
+            "/nonexistent/stale-pi-binary-xyz".to_string();
         let err = match factory("b".into(), opts(root.clone())) {
             Ok(_) => panic!("改后第二次创建须 Err"),
             Err(e) => e,
@@ -493,10 +473,7 @@ mod tests {
         assert!(err.contains("/nonexistent/stale-pi-binary-xyz"), "{err}");
 
         // 改回空 → 第三次恢复 Ok (晚绑定双向)
-        handle
-            .write()
-            .expect("settings lock")
-            .pi_agent_path = String::new();
+        handle.write().expect("settings lock").pi_agent_path = String::new();
         factory("c".into(), opts(root.clone())).expect("改回空 = 桩会话");
 
         let _ = std::fs::remove_dir_all(&root);
