@@ -783,6 +783,20 @@ impl TerminalApp {
                     .into()
             },
         });
+        // change add-mcp-settings-panel 4.1: MCP 设置面板进注册表 (release 级,
+        // 与上面三个同位) → View > Settings… 可开; 右槽 MCP 面板空白区右键
+        // 开同 id 的签 (dedup 聚焦同一张)。
+        crate::view::settings::register(crate::view::settings::ConfigPanel {
+            id: "mcp",
+            title: "MCP",
+            factory: |_, cx, app, handles| {
+                let _ = app;
+                cx.new(|cx| {
+                    mcp_subsystem::view::settings::McpSettingsView::new(cx, handles.mcp.clone())
+                })
+                .into()
+            },
+        });
         // 应用菜单栏 (add-debug-console 6.1/6.3, specs/app-menu-bar): 装配
         // 完成后构建一次 (design D11) + 接 Debug 菜单项 action 分发 (6.3)。
         // bind_keys 在前 — macOS 建菜单项时读 keymap 出快捷键提示 (⌘C)。

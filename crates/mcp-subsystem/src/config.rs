@@ -4,69 +4,20 @@
 //! **回落**：缺失 / 读失败 / 坏 JSON / 版本不符 / 校验失败（重名、非法 id）
 //! 一律解析为空列表（`McpConfig::default()`），不阻断启动。
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use app_core::contract::mcp::{McpMode, McpTransportKind, ServerId};
+use app_core::contract::mcp::{McpMode, ServerId};
 use app_core::serde::{Deserialize, Serialize};
+
+/// 传输配置（change add-mcp-settings-panel D2：定义已上移契约，本模块
+/// 重导出保持 `config::McpTransportConfig` 旧路径可用；JSON 形状不变）。
+pub use app_core::contract::mcp::McpTransportConfig;
 
 /// 服务 id（文件名 = `.balabala.mcp.json`）。
 pub const SERVICE_ID: &str = "mcp";
 
 fn default_true() -> bool {
     true
-}
-fn default_host() -> String {
-    "127.0.0.1".to_string()
-}
-fn default_port() -> u16 {
-    9876
-}
-fn default_connect_timeout_s() -> u64 {
-    10
-}
-fn default_timeout_s() -> u64 {
-    600
-}
-
-/// 传输配置（tagged `type`）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(crate = "app_core::serde", tag = "type", rename_all = "kebab-case")]
-pub enum TransportConfig {
-    Stdio {
-        command: String,
-        #[serde(default)]
-        args: Vec<String>,
-        #[serde(default)]
-        env: BTreeMap<String, String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        cwd: Option<PathBuf>,
-    },
-    StreamableHttp {
-        url: String,
-        #[serde(default)]
-        headers: BTreeMap<String, String>,
-    },
-    BlenderLab {
-        #[serde(default = "default_host")]
-        host: String,
-        #[serde(default = "default_port")]
-        port: u16,
-        #[serde(default = "default_connect_timeout_s")]
-        connect_timeout_s: u64,
-        #[serde(default = "default_timeout_s")]
-        timeout_s: u64,
-    },
-}
-
-impl TransportConfig {
-    pub fn kind(&self) -> McpTransportKind {
-        match self {
-            TransportConfig::Stdio { .. } => McpTransportKind::Stdio,
-            TransportConfig::StreamableHttp { .. } => McpTransportKind::StreamableHttp,
-            TransportConfig::BlenderLab { .. } => McpTransportKind::BlenderLab,
-        }
-    }
 }
 
 /// 单个服务器配置。
@@ -81,7 +32,7 @@ pub struct McpServerConfig {
     /// 反向勾选的模板 id 列表（模板不带 MCP 字段）。
     #[serde(default)]
     pub templates: Vec<u64>,
-    pub transport: TransportConfig,
+    pub transport: McpTransportConfig,
 }
 
 /// 配置文件载荷。
@@ -107,10 +58,10 @@ impl McpConfig {
                 return Err(format!("empty server name: {}", s.id.0));
             }
             match &s.transport {
-                TransportConfig::Stdio { command, .. } if command.trim().is_empty() => {
+                McpTransportConfig::Stdio { command, .. } if command.trim().is_empty() => {
                     return Err(format!("empty stdio command: {}", s.id.0));
                 }
-                TransportConfig::StreamableHttp { url, .. } if url.trim().is_empty() => {
+                McpTransportConfig::StreamableHttp { url, .. } if url.trim().is_empty() => {
                     return Err(format!("empty streamable-http url: {}", s.id.0));
                 }
                 _ => {}
@@ -157,6 +108,8 @@ pub fn save(workspace_dir: &Path, cfg: &McpConfig) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use app_core::contract::mcp::McpTransportKind;
+    use std::collections::BTreeMap;
 
     fn temp_ws(tag: &str) -> PathBuf {
         let p = std::env::temp_dir().join(format!("mcp-cfg-{tag}-{}", std::process::id()));
@@ -173,7 +126,7 @@ mod tests {
                 mode: McpMode::Exclusive,
                 enabled: true,
                 templates: vec![0, 2],
-                transport: TransportConfig::BlenderLab {
+                transport: McpTransportConfig::BlenderLab {
                     host: "127.0.0.1".into(),
                     port: 9876,
                     connect_timeout_s: 10,
@@ -238,7 +191,7 @@ mod tests {
                     mode: McpMode::Shared,
                     enabled: true,
                     templates: vec![],
-                    transport: TransportConfig::Stdio {
+                    transport: McpTransportConfig::Stdio {
                         command: "mcp-server".into(),
                         args: vec!["--stdio".into()],
                         env: BTreeMap::new(),
@@ -251,7 +204,7 @@ mod tests {
                     mode: McpMode::Shared,
                     enabled: false,
                     templates: vec![1],
-                    transport: TransportConfig::StreamableHttp {
+                    transport: McpTransportConfig::StreamableHttp {
                         url: "http://127.0.0.1:8080/mcp".into(),
                         headers: BTreeMap::new(),
                     },
@@ -270,6 +223,7 @@ mod tests {
 #[cfg(test)]
 mod doc_tests {
     use super::*;
+    use app_core::contract::mcp::McpTransportKind;
 
     /// 任务 3.4：`Docs/mcp-subsystem.md` 的配置示例能通过配置加载器解析
     /// （三台服务器、三种传输各一）。

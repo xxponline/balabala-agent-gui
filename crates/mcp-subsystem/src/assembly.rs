@@ -6,7 +6,8 @@
 //! - `mcp.service`：`McpServiceAdapter` → core `McpServicePort`；
 //! - `mcp.vm`：`McpDomain`（requires `MCP_ACTOR_KEY` / `SESSIONS_VM_KEY` /
 //!   `AGENT_SERVICE_KEY`）→ core `McpVm`；
-//! - `mcp.panel`：右槽 `McpPanel` 工厂（`PanelKind::Mcp`）。
+//! - `mcp.panel`：右槽 `McpPanel` 工厂（`PanelKind::Mcp`；需 `TABS_KEY`
+//!   供空白区右键开 MCP 设置签）。
 
 use std::sync::Arc;
 
@@ -14,6 +15,7 @@ use app_core::contract::agent::{AGENT_SERVICE_KEY, AgentServicePort, SESSIONS_VM
 use app_core::contract::host_ui::{HOST_UI_KEY, HostUiPort};
 use app_core::contract::lifecycle::CRASH_REPORTER_KEY;
 use app_core::contract::mcp::{MCP_SERVICE_KEY, MCP_VM_KEY, McpServicePort, McpVm};
+use app_core::contract::tabs::{TABS_KEY, TabsPort};
 use app_core::kameo::actor::ActorRef;
 use app_core::skeleton::{InitCtx, InitError, PanelDecl, PortKey, Subsystem};
 use app_core::vocab::{PanelKind, Slot};
@@ -94,6 +96,7 @@ impl Subsystem for McpVmSubsystem {
 struct McpFactory {
     vm: Arc<dyn McpVm>,
     ui: Arc<dyn HostUiPort>,
+    tabs: Arc<dyn TabsPort>,
 }
 
 impl gpui::panel::PanelFactory for McpFactory {
@@ -105,7 +108,10 @@ impl gpui::panel::PanelFactory for McpFactory {
         use gpui::gpui_kit::AppContext;
         let vm = self.vm.clone();
         let ui = self.ui.clone();
-        let entity = ctx.cx.new(|cx| crate::view::McpPanel::new(vm, ui, cx));
+        let tabs = self.tabs.clone();
+        let entity = ctx
+            .cx
+            .new(|cx| crate::view::McpPanel::new(vm, ui, tabs, cx));
         Some(gpui::panel::BuiltPanel::of(entity))
     }
 }
@@ -120,12 +126,15 @@ impl Subsystem for McpPanelSubsystem {
     fn declare(&self, ctx: &InitCtx<'_>) -> Result<(), InitError> {
         ctx.require(MCP_VM_KEY);
         ctx.require(HOST_UI_KEY);
+        ctx.require(TABS_KEY);
         ctx.declare_panel::<dyn gpui::panel::PanelFactory>(
             PanelDecl::new(PanelKind::Mcp, Slot::Right, false),
             |deps| {
                 let vm = deps.get(MCP_VM_KEY)?;
                 let ui = deps.get(HOST_UI_KEY)?;
-                let factory: Arc<dyn gpui::panel::PanelFactory> = Arc::new(McpFactory { vm, ui });
+                let tabs = deps.get(TABS_KEY)?;
+                let factory: Arc<dyn gpui::panel::PanelFactory> =
+                    Arc::new(McpFactory { vm, ui, tabs });
                 Ok(factory)
             },
         );

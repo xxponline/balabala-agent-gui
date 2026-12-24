@@ -8,9 +8,8 @@ pub mod blender;
 pub mod http;
 pub mod stdio;
 
+use app_core::contract::mcp::McpTransportConfig;
 use app_core::serde_json::Value;
-
-use crate::config::TransportConfig;
 
 /// 上游声明的一条工具（名字为上游原名；前缀 `mcp__<server>__` 由服务层加）。
 #[derive(Debug, Clone, PartialEq)]
@@ -36,9 +35,9 @@ impl std::fmt::Debug for dyn Adapter {
 }
 
 /// 按配置构造适配器（不做 IO；连接在首次 `list_tools` 时建立）。
-pub fn create_adapter(cfg: &TransportConfig) -> Result<std::sync::Arc<dyn Adapter>, String> {
+pub fn create_adapter(cfg: &McpTransportConfig) -> Result<std::sync::Arc<dyn Adapter>, String> {
     match cfg {
-        TransportConfig::Stdio {
+        McpTransportConfig::Stdio {
             command,
             args,
             env,
@@ -49,10 +48,10 @@ pub fn create_adapter(cfg: &TransportConfig) -> Result<std::sync::Arc<dyn Adapte
             env,
             cwd.as_deref(),
         ))),
-        TransportConfig::StreamableHttp { url, headers } => Ok(std::sync::Arc::new(
+        McpTransportConfig::StreamableHttp { url, headers } => Ok(std::sync::Arc::new(
             http::StreamableHttpAdapter::new(url, headers),
         )),
-        TransportConfig::BlenderLab {
+        McpTransportConfig::BlenderLab {
             host,
             port,
             connect_timeout_s,

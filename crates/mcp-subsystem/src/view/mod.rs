@@ -1,7 +1,9 @@
 //! 右槽 MCP 面板（change add-mcp-subsystem design D9）：**以服务器为中心**。
 //!
-//! 面板只读 `McpVm` 快照 + 转发命令（`set_templates` / `grant` / `revoke` /
-//! `reconnect`）；无本地业务规则。
+//! 面板只读 `McpVm` 快照 + 转发命令（`grant` / `revoke` / `reconnect`）；
+//! 无本地业务规则。服务器编辑在 [`settings`]（中槽设置面板）。
+
+pub mod settings;
 
 use std::sync::Arc;
 
@@ -16,23 +18,30 @@ use gpui::gpui_kit::{
 
 use app_core::contract::host_ui::HostUiPort;
 use app_core::contract::mcp::{McpServerView, McpSnapshot, McpVm, ServerId};
-use app_core::vocab::{SessionId, Slot};
+use app_core::contract::tabs::TabsPort;
+use app_core::vocab::{PanelKind, SessionId, Slot};
 
 /// 右槽 MCP 面板实体。
 pub struct McpPanel {
     vm: Arc<dyn McpVm>,
-    #[allow(dead_code)]
     ui: Arc<dyn HostUiPort>,
+    tabs: Arc<dyn TabsPort>,
     focus: FocusHandle,
     pub last_generation: Option<u64>,
     pub view_pulls: usize,
 }
 
 impl McpPanel {
-    pub fn new(vm: Arc<dyn McpVm>, ui: Arc<dyn HostUiPort>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        vm: Arc<dyn McpVm>,
+        ui: Arc<dyn HostUiPort>,
+        tabs: Arc<dyn TabsPort>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         Self {
             vm,
             ui,
+            tabs,
             focus: cx.focus_handle(),
             last_generation: None,
             view_pulls: 0,
@@ -67,26 +76,10 @@ impl McpPanel {
         cx.notify();
     }
 
-    /// 测试/面板动作缝：切换某服务器的一个模板勾选。
-    pub fn toggle_template(&mut self, server: &ServerId, template: u64, cx: &mut Context<Self>) {
-        let current: Vec<u64> = self
-            .snapshot()
-            .and_then(|s| {
-                s.servers
-                    .iter()
-                    .find(|x| &x.id == server)
-                    .map(|x| x.templates.to_vec())
-            })
-            .unwrap_or_default();
-        let mut next = current.clone();
-        if let Some(pos) = next.iter().position(|t| *t == template) {
-            next.remove(pos);
-        } else {
-            next.push(template);
-            next.sort_unstable();
-        }
-        self.vm.set_templates(server.clone(), next);
-        cx.notify();
+    /// ViewCall 版开设置签动作（右键菜单/测试共用）。
+    pub fn open_settings_in(&self, call: &mut app_core::contract::host_ui::ViewCall<'_>) -> bool {
+        self.tabs
+            .open_tab_in(PanelKind::ConfigPanel, "mcp".to_string(), call)
     }
 
     pub fn grant(&mut self, server: &ServerId, session: SessionId, cx: &mut Context<Self>) {
@@ -181,12 +174,23 @@ impl Render for McpPanel {
                 .into_any_element()
         };
 
+        let tabs_root = self.tabs.clone();
         div()
             .id("mcp-root")
             .test_support()
             .size_full()
             .flex()
             .flex_col()
+            // 空白区（含空态）右键 → MCP Settings…（change add-mcp-settings-panel）
+            .context_menu(move |menu, _window, _cx| {
+                let tabs = tabs_root.clone();
+                menu.item(PopupMenuItem::new("MCP Settings…").on_click(
+                    move |_event, window, cx| {
+                        let mut call = app_core::contract::host_ui::ViewCall::new(window, cx);
+                        tabs.open_tab_in(PanelKind::ConfigPanel, "mcp".to_string(), &mut call);
+                    },
+                ))
+            })
             .child(
                 div()
                     .id("mcp-header")
@@ -255,12 +259,9 @@ fn server_row(
         holder_text
     );
 
-    // 菜单动作快照（'static 闭包）
-    let templates_owned: Vec<(u64, String)> =
-        templates.iter().map(|t| (t.id, t.label.clone())).collect();
+    // 菜单动作快照（'static 闭包）—— 模板勾选已移入中槽设置面板
     let sessions_owned: Vec<(SessionId, String)> =
         sessions.iter().map(|s| (s.id, s.label.clone())).collect();
-    let current_templates = server.templates.to_vec();
     let current_holders = server.holders.to_vec();
     let vm_menu = vm.clone();
     let server_for_menu = server_id.clone();
@@ -277,29 +278,6 @@ fn server_row(
         .flex_col()
         .gap_1()
         .context_menu(move |mut menu, _window, _cx| {
-            for (tid, label) in &templates_owned {
-                let vm = vm_menu.clone();
-                let server = server_for_menu.clone();
-                let mut next = current_templates.clone();
-                if let Some(pos) = next.iter().position(|t| t == tid) {
-                    next.remove(pos);
-                } else {
-                    next.push(*tid);
-                    next.sort_unstable();
-                }
-                let mark = if current_templates.contains(tid) {
-                    "✓"
-                } else {
-                    " "
-                };
-                menu = menu.item(
-                    PopupMenuItem::new(format!("{mark} Template: {label}")).on_click(
-                        move |_event, _window, _cx| {
-                            vm.set_templates(server.clone(), next.clone());
-                        },
-                    ),
-                );
-            }
             for (sid, label) in &sessions_owned {
                 let vm = vm_menu.clone();
                 let server = server_for_menu.clone();
@@ -368,9 +346,10 @@ fn server_row(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use app_core::contract::PortFuture;
     use app_core::contract::mcp::{
-        Effect, McpEvents, McpMode, McpServerView, McpSnapshot, McpTransportKind, ServerState,
-        SessionChoice, TemplateChoice,
+        Effect, McpEvents, McpMode, McpServerDraft, McpServerView, McpSnapshot, McpTransportConfig,
+        McpTransportKind, ProbeReport, ServerState, SessionChoice, TemplateChoice,
     };
     use gpui::gpui_kit::AppContext;
     use gpui::gpui_kit::test::TestWindowExt;
@@ -394,6 +373,12 @@ mod tests {
                         name: "Blender".into(),
                         mode: McpMode::Exclusive,
                         transport: McpTransportKind::BlenderLab,
+                        transport_config: McpTransportConfig::BlenderLab {
+                            host: "127.0.0.1".into(),
+                            port: 9876,
+                            connect_timeout_s: 10,
+                            timeout_s: 600,
+                        },
                         enabled: true,
                         templates: Arc::from(vec![0u64]),
                         state: ServerState::Connected,
@@ -483,6 +468,30 @@ mod tests {
                 .push(format!("reconnect:{}", server.0));
             true
         }
+        fn save_server(&self, draft: McpServerDraft) -> PortFuture<Result<(), String>> {
+            self.calls
+                .lock()
+                .expect("calls")
+                .push(format!("save_server:{}", draft.id.0));
+            Box::pin(async { Ok(()) })
+        }
+        fn remove_server(&self, server: ServerId) -> PortFuture<Result<(), String>> {
+            self.calls
+                .lock()
+                .expect("calls")
+                .push(format!("remove_server:{}", server.0));
+            Box::pin(async { Ok(()) })
+        }
+        fn probe_transport(
+            &self,
+            _transport: McpTransportConfig,
+        ) -> PortFuture<Result<ProbeReport, String>> {
+            self.calls
+                .lock()
+                .expect("calls")
+                .push("probe_transport".to_string());
+            Box::pin(async { Ok(ProbeReport { tool_count: 1 }) })
+        }
     }
 
     struct FakeUi;
@@ -494,17 +503,52 @@ mod tests {
         fn close_dock(&self, _slot: Slot) {}
     }
 
+    /// 记录开签动作的假签账本端口。
+    #[derive(Default)]
+    struct FakeTabs {
+        opened: Mutex<Vec<(PanelKind, String)>>,
+    }
+    impl FakeTabs {
+        fn opened(&self) -> Vec<(PanelKind, String)> {
+            self.opened.lock().expect("tabs").clone()
+        }
+    }
+    impl TabsPort for FakeTabs {
+        fn open_tab(&self, kind: PanelKind, key: String) -> bool {
+            self.opened.lock().expect("tabs").push((kind, key));
+            true
+        }
+        fn open_object(&self, _obj: app_core::vocab::OpenObject) -> bool {
+            false
+        }
+        fn close_tab(&self, _key: &app_core::vocab::PanelKey) -> bool {
+            false
+        }
+        fn open_tab_in(
+            &self,
+            kind: PanelKind,
+            key: String,
+            _call: &mut app_core::contract::host_ui::ViewCall<'_>,
+        ) -> bool {
+            self.opened.lock().expect("tabs").push((kind, key));
+            true
+        }
+    }
+
     fn open_panel(
         cx: &mut gpui::gpui_kit::TestAppContext,
         vm: Arc<dyn McpVm>,
     ) -> (
         gpui::gpui_kit::AnyWindowHandle,
         gpui::gpui_kit::Entity<McpPanel>,
+        Arc<FakeTabs>,
     ) {
         use gpui::gpui_kit::{Bounds, Point, WindowBounds, WindowOptions, px, size};
         cx.update(gpui::gpui_kit::init);
         let ui: Arc<dyn HostUiPort> = Arc::new(FakeUi);
-        cx.update(|cx| {
+        let tabs = Arc::new(FakeTabs::default());
+        let tabs_port: Arc<dyn TabsPort> = tabs.clone();
+        let (handle, panel) = cx.update(|cx| {
             gpui::gpui_kit::open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds {
@@ -514,10 +558,11 @@ mod tests {
                     ..Default::default()
                 },
                 cx,
-                |_window, cx| cx.new(|cx| McpPanel::new(vm, ui.clone(), cx)),
+                |_window, cx| cx.new(|cx| McpPanel::new(vm, ui.clone(), tabs_port.clone(), cx)),
             )
             .expect("open panel window")
-        })
+        });
+        (handle, panel, tabs)
     }
 
     fn render_texts(
@@ -539,7 +584,7 @@ mod tests {
     fn panel_renders_rows_and_updates_live(cx: &mut gpui::gpui_kit::TestAppContext) {
         let vm = FakeVm::new();
         let vm_dyn: Arc<dyn McpVm> = vm.clone();
-        let (handle, panel) = open_panel(cx, vm_dyn);
+        let (handle, panel, _tabs) = open_panel(cx, vm_dyn);
         let texts = render_texts(handle, cx);
         assert!(
             texts.iter().any(|t| t == "Blender"),
@@ -572,13 +617,12 @@ mod tests {
     fn panel_actions_forward_to_vm(cx: &mut gpui::gpui_kit::TestAppContext) {
         let vm = FakeVm::new();
         let vm_dyn: Arc<dyn McpVm> = vm.clone();
-        let (handle, panel) = open_panel(cx, vm_dyn);
+        let (handle, panel, _tabs) = open_panel(cx, vm_dyn);
         cx.update_window(handle, |_, _window, cx| {
             panel.update(cx, |p, cx| {
                 p.revoke(&ServerId::new("blender"), SessionId(7), cx);
                 p.grant(&ServerId::new("blender"), SessionId(7), cx);
                 p.reconnect(&ServerId::new("blender"), cx);
-                p.toggle_template(&ServerId::new("blender"), 1, cx);
             });
         })
         .expect("update");
@@ -590,10 +634,97 @@ mod tests {
             "{calls:?}"
         );
         assert!(
-            calls
-                .iter()
-                .any(|c| c.starts_with("set_templates:blender") && c.contains('1')),
-            "{calls:?}"
+            !calls.iter().any(|c| c.starts_with("set_templates:")),
+            "模板勾选已移入设置面板，右槽不再发 set_templates: {calls:?}"
+        );
+    }
+
+    /// change add-mcp-settings-panel 4.2: 空白区右键 → 「MCP Settings…」→
+    /// 经 TabsPort 开中槽 ConfigPanel 签 `"mcp"`。
+    #[gpui::gpui_kit::test]
+    fn blank_area_menu_opens_settings_tab(cx: &mut gpui::gpui_kit::TestAppContext) {
+        use gpui::gpui_kit::Role;
+        use gpui::gpui_kit::test::{TestQueryExt, TestWindowExt};
+        let vm = FakeVm::new();
+        let vm_dyn: Arc<dyn McpVm> = vm.clone();
+        // 空态也要能开（把服务器列表清空模拟空态）
+        *vm.snap.lock().expect("snap") = Arc::new(McpSnapshot::default());
+        let (handle, _panel, tabs) = open_panel(cx, vm_dyn);
+        let _ = render_texts(handle, cx);
+
+        cx.update_window(handle, |_, window, cx| window.right_click("mcp-empty", cx))
+            .expect("right click empty state");
+        cx.run_until_parked();
+        let item_id = cx
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                let items = window.find_all_by_role(Role::MenuItem);
+                let label = items
+                    .iter()
+                    .find(|i| i.label() == Some("MCP Settings…"))
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "空白区菜单须含 MCP Settings…, 实际: {:?}",
+                            items.iter().map(|i| i.label()).collect::<Vec<_>>()
+                        )
+                    });
+                label.path().last().expect("菜单项路径").clone()
+            })
+            .expect("menu items");
+        cx.update_window(handle, |_, window, cx| {
+            let mut menu = window.within("popup-menu");
+            menu.click(item_id, cx);
+        })
+        .expect("click MCP Settings…");
+        cx.run_until_parked();
+        assert_eq!(
+            tabs.opened(),
+            vec![(PanelKind::ConfigPanel, "mcp".to_string())],
+            "右键项应开中槽 MCP 设置签"
+        );
+    }
+
+    /// change add-mcp-settings-panel 4.2: 服务器行右键只剩租约 + 重连，
+    /// 模板勾选项已移除。
+    #[gpui::gpui_kit::test]
+    fn server_row_menu_keeps_leases_and_reconnect_only(cx: &mut gpui::gpui_kit::TestAppContext) {
+        use gpui::gpui_kit::Role;
+        use gpui::gpui_kit::test::{TestQueryExt, TestWindowExt};
+        let vm = FakeVm::new();
+        let vm_dyn: Arc<dyn McpVm> = vm.clone();
+        let (handle, _panel, _tabs) = open_panel(cx, vm_dyn);
+        let _ = render_texts(handle, cx);
+
+        cx.update_window(handle, |_, window, cx| {
+            window.right_click("mcp-server-blender", cx)
+        })
+        .expect("right click server row");
+        cx.run_until_parked();
+        let labels: Vec<String> = cx
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window
+                    .find_all_by_role(Role::MenuItem)
+                    .iter()
+                    .filter_map(|i| i.label().map(str::to_string))
+                    .collect()
+            })
+            .expect("menu items");
+        assert!(
+            labels.iter().any(|l| l == "Reconnect"),
+            "行菜单保留重连: {labels:?}"
+        );
+        assert!(
+            labels.iter().any(|l| l.contains("lease")),
+            "行菜单保留租约项: {labels:?}"
+        );
+        assert!(
+            !labels.iter().any(|l| l.contains("Template")),
+            "模板勾选已移入设置面板: {labels:?}"
+        );
+        assert!(
+            !labels.iter().any(|l| l.contains("MCP Settings")),
+            "设置入口在空白区不在行菜单: {labels:?}"
         );
     }
 

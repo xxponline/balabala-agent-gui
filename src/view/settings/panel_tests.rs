@@ -555,3 +555,65 @@ fn agent_templates_panel_opens_and_mirror_updates_without_restart(cx: &mut TestA
     );
     let _ = std::fs::remove_dir_all(&ws);
 }
+
+// ---------- change add-mcp-settings-panel 4.1: MCP 设置面板 ----------
+
+/// task 4.1: `mcp` 进注册表（title = MCP），`OpenConfigPanel { id: "mcp" }`
+/// 开中槽签；再开一次走 dedup 聚焦既有签。
+#[gpui::gpui_kit::test]
+fn mcp_settings_panel_registered_and_opens_as_center_tab(cx: &mut TestAppContext) {
+    let (handle, app) = open_app(cx);
+    let panel = settings::panel_by_id("mcp").expect("装配后注册表含 MCP 设置面板");
+    assert_eq!(panel.title, "MCP");
+    assert!(
+        settings::sections().iter().any(|p| p.id == "mcp"),
+        "sections() 是 View > Settings… 子菜单数据源"
+    );
+
+    cx.update_window(handle, |_, window, _| window.activate_window())
+        .expect("activate");
+    cx.update(|cx| {
+        cx.dispatch_action(&OpenConfigPanel {
+            id: "mcp".to_string(),
+        })
+    });
+    cx.run_until_parked();
+    let _ = render(handle, cx);
+    let panel_id = cx.update(|cx| {
+        app.read(cx)
+            .tab_panel_id(crate::vm::tabs::TabKind::ConfigPanel, "mcp", cx)
+            .expect("MCP 设置签打开")
+    });
+    let (panels, active) = center_tabs(cx, &app);
+    assert_eq!(panels.len(), 2, "console + 面板签");
+    assert_eq!(panels[0], console_id(cx, &app), "面板尾插 console 后");
+    assert!(panels.contains(&panel_id));
+    assert_eq!(active, 1, "新签激活");
+
+    let entity = panel_entity(cx, &app, "mcp");
+    let title = cx.update(|cx| entity.read(cx).title.clone());
+    assert_eq!(title.as_str(), "MCP");
+
+    // 再开一次：不产生第三签，聚焦既有签
+    cx.update_window(handle, |_, window, _| window.activate_window())
+        .expect("activate");
+    cx.update(|cx| {
+        cx.dispatch_action(&OpenConfigPanel {
+            id: "mcp".to_string(),
+        })
+    });
+    cx.run_until_parked();
+    let (panels2, active2) = center_tabs(cx, &app);
+    assert_eq!(panels2.len(), 2, "dedup: 仍只有 console + MCP 设置签");
+    assert_eq!(active2, 1, "既有签保持 active");
+    let panel_focus = cx.update(|cx| entity.read(cx).focus_handle(cx));
+    let focused = cx
+        .update_window(handle, |_, window, cx| window.focused(cx))
+        .expect("focused");
+    assert_eq!(
+        focused,
+        Some(panel_focus),
+        "重选 MCP 设置条目 → 聚焦既有签 (spec: re-selecting focuses it)"
+    );
+    let _ = render(handle, cx);
+}

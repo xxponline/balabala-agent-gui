@@ -3393,6 +3393,24 @@ mod mcp_wiring_tests {
         fn snapshot(&self) -> PortFuture<McpSnapshot> {
             Box::pin(async { McpSnapshot::default() })
         }
+        fn save_server(
+            &self,
+            _: app_core::contract::mcp::McpServerDraft,
+        ) -> PortFuture<Result<(), String>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn remove_server(
+            &self,
+            _: app_core::contract::mcp::ServerId,
+        ) -> PortFuture<Result<(), String>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn probe_transport(
+            &self,
+            _: app_core::contract::mcp::McpTransportConfig,
+        ) -> PortFuture<Result<app_core::contract::mcp::ProbeReport, String>> {
+            Box::pin(async { Ok(app_core::contract::mcp::ProbeReport { tool_count: 0 }) })
+        }
     }
 
     #[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]

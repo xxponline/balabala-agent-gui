@@ -87,11 +87,52 @@ JSON / 版本不符 / 校验失败 → 空服务器列表，不阻断启动。
 - 在途调用不因撤销中止（闸门只在开始检查一次）。
 - 关闭会话自动释放其全部租约；`shared` 会话集合、`exclusive` 单持有者。
 
+## 设置面板（中槽 `mcp`）
+
+change `add-mcp-settings-panel`：服务器配置在设置面板里编辑，不再是手写
+JSON 一条路。
+
+- **入口**：`View > Settings… > MCP`，或右槽 MCP 面板空白区（含空态）右键
+  `MCP Settings…`。注册进 service-config 注册表（`id: "mcp"`、`title: "MCP"`），
+  两条入口开的是同一张中槽签（重开聚焦既有签）。
+- **服务器列表**：增 / 删 / 选行编辑。`id` 只在新建时可填（小写 kebab、无
+  `__`、不与已有重名）；编辑态 `id` 只读。`name`、`mode`、`enabled`、协议
+  适配器（三种传输 = 三种字段组：stdio `command`/`args`/`env`/`cwd`、
+  streamable-http `url`/`headers`、blender-lab `host`/`port`/
+  `connect_timeout_s`/`timeout_s`）与模板反向勾选都在一张表单里。`args`
+  每行一条；`env`/`headers` 每行 `KEY=VALUE`（坏行 → 行内错误，不静默丢）。
+  编辑模板勾选即时发 `set_templates`；草稿（含模板）随 `save_server` 一起
+  落盘。
+- **校验**：面板行内预检（id 形状 / 重名 / 必填 / `KEY=VALUE`）→ 服务端
+  `save_server`/`remove_server` 复核；服务回执的 `Err` 进同一个行内槽。
+- **Connect Check**：对表单里的传输草稿试连，成功显示 `connected · N tools`，
+  失败显示原因。**不落盘、不改任何服务器状态与租约、不阻塞其他 MCP 操作**
+  （连接工作走阻塞池）；面板按探测序号丢弃过期回执。
+- **删除**：面板内二段确认（`delete` → `confirm delete` / `cancel`）。
+- **契约**：`McpTransportConfig`（原 `config::TransportConfig` 上移契约，
+  JSON 形状不变）、`McpServerDraft`、`ProbeReport`、`ServerState::Connecting`；
+  `McpServicePort`/`McpVm` 新增 ask 形 `save_server`/`remove_server`/
+  `probe_transport`。`McpServerView` 带 `transport_config` 供表单预填。
+
+## 连接状态
+
+`disabled` / `connecting` / `connected` / `failed: <原因>`。
+
+- 连接（`bind_workspace` 的 enabled 服务器、`save_server` 换传输或重新启用、
+  `set_enabled(true)`、`reconnect`）异步执行：先置 `connecting` 并发布，
+  `create_adapter` + `list_tools` 交给阻塞池，结果回投 actor 信箱。
+- **竞态守卫**：每服务器一个连接代数（`connect_gen`），回投结果代数不符、
+  服务器已删除或已禁用一律丢弃（迟到结果不得覆盖新编辑）；禁用会推进代数
+  并清租约。
+- `connecting` 期间的 `call_tool` 被拒（文案点名 connecting），不触达上游。
+- 编辑保留租约；换传输丢弃旧适配器/工具；删除服务器连带其租约。
+
 ## 面板（右槽第三张签）
 
-以服务器为中心：每行显示名称、连接状态、模式、工具数、租约持有者与勾选
-模板；右键服务器行 → 切换模板勾选 / 授予或取消某会话租约（独占授予 = 直接
-转交）/ 重连。`View > MCP` 打开或聚焦。
+以服务器为中心：每行显示名称、连接状态、模式、工具数、租约持有者与当前
+勾选模板（只读展示）；右键服务器行 → 授予或取消某会话租约（独占授予 = 直接
+转交）/ 重连；右键面板空白区（含空态）→ `MCP Settings…` 打开中槽设置面板。
+模板勾选与增删改在设置面板里。`View > MCP` 打开或聚焦。
 
 ## 原生 MCP 关闭
 

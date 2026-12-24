@@ -9,9 +9,11 @@ use std::sync::{Arc, Mutex};
 use arc_swap::ArcSwapOption;
 
 use crate::service::McpServiceAdapter;
+use app_core::contract::PortFuture;
 use app_core::contract::agent::{AgentServicePort, SessionsVm};
 use app_core::contract::mcp::{
-    Effect, McpEvents, McpSnapshot, McpVm, ServerId, SessionChoice, TemplateChoice,
+    Effect, McpEvents, McpServerDraft, McpServicePort, McpSnapshot, McpTransportConfig, McpVm,
+    ProbeReport, ServerId, SessionChoice, TemplateChoice,
 };
 use app_core::kameo::actor::ActorRef;
 use app_core::vocab::{SessionId, display_label};
@@ -170,6 +172,21 @@ impl McpVm for McpDomain {
     fn reconnect(&self, server: ServerId) -> bool {
         self.actor.tell(ReconnectMsg { server }).try_send().is_ok()
     }
+
+    fn save_server(&self, draft: McpServerDraft) -> PortFuture<Result<(), String>> {
+        self.port().save_server(draft)
+    }
+
+    fn remove_server(&self, server: ServerId) -> PortFuture<Result<(), String>> {
+        self.port().remove_server(server)
+    }
+
+    fn probe_transport(
+        &self,
+        transport: McpTransportConfig,
+    ) -> PortFuture<Result<ProbeReport, String>> {
+        self.port().probe_transport(transport)
+    }
 }
 
 /// 兼容别名：既文档/任务里名字。
@@ -178,7 +195,6 @@ pub type McpVM = McpDomain;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use app_core::contract::PortFuture;
     use app_core::contract::agent::Effect as AgentEffect;
     use app_core::contract::agent::{
         AgentEvents, AgentFilter, AgentInfo, AgentServicePort, ControlErr, ControlResult, CreateOk,
@@ -362,8 +378,9 @@ mod tests {
             }
         }
         let rec = Arc::new(Rec(Mutex::new(Vec::new())));
-        assert!(dom.watch(rec.clone()));
+        // 先等观看注册（spawn 时发的 WatchReq）落地，再 watch：注册即同步推当前快照。
         wait_for(|| dom.snapshot().is_some());
+        assert!(dom.watch(rec.clone()));
         assert!(
             !rec.0.lock().expect("rec").is_empty(),
             "watch 注册即推当前快照"
@@ -400,5 +417,66 @@ mod tests {
         assert_eq!(snap.servers[0].id, ServerId::new("local"));
         assert_eq!(snap.servers[0].state, ServerState::Disabled);
         let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    /// change add-mcp-settings-panel 2.7: 三条 ask 命令经域转发到真 actor，
+    /// 快照更新与 probe 回执都经本域可见。
+    #[test]
+    fn domain_forwards_save_remove_and_probe() {
+        use app_core::contract::mcp::{McpMode, McpServerDraft, McpTransportConfig, ProbeReport};
+
+        let handle = rt();
+        let actor = crate::service::spawn_service(&handle, || {}).expect("spawn");
+        let dom = McpDomain::spawn(actor.clone(), Arc::new(FakeAgent), fake_sessions());
+
+        let stdio = |cmd: &str| McpTransportConfig::Stdio {
+            command: cmd.to_string(),
+            args: Vec::new(),
+            env: Default::default(),
+            cwd: None,
+        };
+
+        let draft = McpServerDraft {
+            id: ServerId::new("local"),
+            name: "Local".into(),
+            mode: McpMode::Shared,
+            enabled: false,
+            transport: stdio("mcp-server"),
+            templates: vec![0],
+        };
+        handle
+            .block_on(dom.save_server(draft))
+            .expect("save via domain");
+        wait_for(|| {
+            dom.snapshot()
+                .map(|s| s.servers.iter().any(|x| x.id == ServerId::new("local")))
+                .unwrap_or(false)
+        });
+        let snap = dom.snapshot().expect("snap");
+        assert_eq!(snap.servers[0].state, ServerState::Disabled);
+
+        // probe 失败经域回执（不可执行命令 → 失败原因非空）
+        let err = handle
+            .block_on(dom.probe_transport(stdio("/nonexistent-mcp-probe-cmd")))
+            .expect_err("probe should fail");
+        assert!(!err.is_empty(), "失败原因应回执");
+        let _ = std::hint::black_box(&err);
+        // 探测失败不改快照（无发布会话）
+        let v_before = dom.version();
+        let _ = handle
+            .block_on(dom.probe_transport(stdio("mcp-server")))
+            .expect_err("未知命令探测失败");
+        assert_eq!(dom.version(), v_before, "probe 不改快照代数");
+        let _ = ProbeReport { tool_count: 0 };
+
+        handle
+            .block_on(dom.remove_server(ServerId::new("local")))
+            .expect("remove via domain");
+        wait_for(|| {
+            dom.snapshot()
+                .map(|s| s.servers.is_empty())
+                .unwrap_or(false)
+        });
+        let _ = ProbeReport { tool_count: 0 };
     }
 }

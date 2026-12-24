@@ -9,6 +9,7 @@
 //! 纪律：本文件不出现 kameo / oneshot / tokio 类型（门禁见 `gates.rs`）。
 
 use std::any::Any;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -67,7 +68,7 @@ impl McpMode {
     }
 }
 
-/// 传输种类（配置/面板展示用；具体字段在 mcp-subsystem::config）。
+/// 传输种类（配置/面板展示用；字段见 [`McpTransportConfig`]）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum McpTransportKind {
@@ -84,6 +85,70 @@ impl McpTransportKind {
             McpTransportKind::BlenderLab => "blender-lab",
         }
     }
+
+    /// 设置面板上的三种传输（界面顺序 = 本数组顺序）。
+    pub const ALL: [McpTransportKind; 3] = [
+        McpTransportKind::Stdio,
+        McpTransportKind::StreamableHttp,
+        McpTransportKind::BlenderLab,
+    ];
+}
+
+fn default_host() -> String {
+    "127.0.0.1".to_string()
+}
+fn default_port() -> u16 {
+    9876
+}
+fn default_connect_timeout_s() -> u64 {
+    10
+}
+fn default_timeout_s() -> u64 {
+    600
+}
+
+/// 传输配置（tagged `type`，kebab-case）——「协议适配器」的完整字段。
+///
+/// 上移契约（change add-mcp-settings-panel D2）：设置面板的表单草稿与
+/// Connect Check 都要跨端口边界传它；JSON 形状与原 mcp-subsystem 内部类型
+/// 完全一致（配置文件字节兼容）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+pub enum McpTransportConfig {
+    Stdio {
+        command: String,
+        #[serde(default)]
+        args: Vec<String>,
+        #[serde(default)]
+        env: BTreeMap<String, String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cwd: Option<PathBuf>,
+    },
+    StreamableHttp {
+        url: String,
+        #[serde(default)]
+        headers: BTreeMap<String, String>,
+    },
+    BlenderLab {
+        #[serde(default = "default_host")]
+        host: String,
+        #[serde(default = "default_port")]
+        port: u16,
+        #[serde(default = "default_connect_timeout_s")]
+        connect_timeout_s: u64,
+        #[serde(default = "default_timeout_s")]
+        timeout_s: u64,
+    },
+}
+
+impl McpTransportConfig {
+    pub fn kind(&self) -> McpTransportKind {
+        match self {
+            McpTransportConfig::Stdio { .. } => McpTransportKind::Stdio,
+            McpTransportConfig::StreamableHttp { .. } => McpTransportKind::StreamableHttp,
+            McpTransportConfig::BlenderLab { .. } => McpTransportKind::BlenderLab,
+        }
+    }
 }
 
 /// 服务器连接状态（面板展示）。
@@ -91,6 +156,7 @@ impl McpTransportKind {
 #[serde(tag = "state", rename_all = "lowercase")]
 pub enum ServerState {
     Disabled,
+    Connecting,
     Connected,
     Failed { reason: String },
 }
@@ -99,6 +165,7 @@ impl ServerState {
     pub fn label(&self) -> String {
         match self {
             ServerState::Disabled => "disabled".to_string(),
+            ServerState::Connecting => "connecting".to_string(),
             ServerState::Connected => "connected".to_string(),
             ServerState::Failed { reason } => format!("failed: {reason}"),
         }
@@ -142,7 +209,11 @@ pub struct McpServerView {
     pub id: ServerId,
     pub name: String,
     pub mode: McpMode,
+    /// 传输种类（展示用；字段见 `transport_config`）。
     pub transport: McpTransportKind,
+    /// 完整传输配置（change add-mcp-settings-panel）：设置面板编辑表单
+    /// 的预填源，面板仍只读快照、不直读配置文件。
+    pub transport_config: McpTransportConfig,
     pub enabled: bool,
     pub templates: Arc<[u64]>,
     pub state: ServerState,
@@ -199,6 +270,36 @@ pub trait McpServicePort: Send + Sync + Any + 'static {
     fn revoke(&self, server: ServerId, session: SessionId) -> bool;
     fn reconnect(&self, server: ServerId) -> bool;
     fn snapshot(&self) -> PortFuture<McpSnapshot>;
+
+    /// 保存服务器草稿（新建/编辑；校验失败/落盘失败 → `Err`）。
+    fn save_server(&self, draft: McpServerDraft) -> PortFuture<Result<(), String>>;
+    /// 删除服务器（连同租约）。
+    fn remove_server(&self, server: ServerId) -> PortFuture<Result<(), String>>;
+    /// Connect Check：只探测传输草稿，不写盘、不改运行时状态与租约。
+    fn probe_transport(
+        &self,
+        transport: McpTransportConfig,
+    ) -> PortFuture<Result<ProbeReport, String>>;
+}
+
+/// 设置面板提交的一份服务器草稿（add-mcp-settings-panel D2/D6）。
+///
+/// `id` 只在新建时可填；编辑时 id 不可变，保存按 id 定位现有运行时。
+/// `templates` 随草稿一起带上，新建服务器一条命令即可完整落盘。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpServerDraft {
+    pub id: ServerId,
+    pub name: String,
+    pub mode: McpMode,
+    pub enabled: bool,
+    pub transport: McpTransportConfig,
+    pub templates: Vec<u64>,
+}
+
+/// Connect Check 的回执（失败走 `Err(String)`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProbeReport {
+    pub tool_count: usize,
 }
 
 /// 面板下拉用的会话候选项（id + 展示名）。
@@ -229,6 +330,16 @@ pub trait McpVm: Send + Sync + Any + 'static {
     fn grant(&self, server: ServerId, session: SessionId) -> bool;
     fn revoke(&self, server: ServerId, session: SessionId) -> bool;
     fn reconnect(&self, server: ServerId) -> bool;
+
+    /// 设置面板：保存服务器草稿（ask 形，结果回表单）。
+    fn save_server(&self, draft: McpServerDraft) -> PortFuture<Result<(), String>>;
+    /// 设置面板：删除服务器（ask 形）。
+    fn remove_server(&self, server: ServerId) -> PortFuture<Result<(), String>>;
+    /// 设置面板：Connect Check（ask 形，不落盘）。
+    fn probe_transport(
+        &self,
+        transport: McpTransportConfig,
+    ) -> PortFuture<Result<ProbeReport, String>>;
 }
 
 /// MCP 服务端口键（agent 建会话/关会话/执行调用消费）。
@@ -264,6 +375,12 @@ mod tests {
                 name: "Blender".into(),
                 mode: McpMode::Exclusive,
                 transport: McpTransportKind::BlenderLab,
+                transport_config: McpTransportConfig::BlenderLab {
+                    host: "127.0.0.1".into(),
+                    port: 9876,
+                    connect_timeout_s: 10,
+                    timeout_s: 600,
+                },
                 enabled: true,
                 templates: Arc::from(vec![0u64, 2]),
                 state: ServerState::Connected,
@@ -274,6 +391,83 @@ mod tests {
         let json = serde_json::to_string(&snap).expect("serialize");
         let back: McpSnapshot = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(back, snap);
+    }
+
+    #[test]
+    fn connecting_state_round_trips_with_label() {
+        let snap = McpSnapshot {
+            servers: Arc::from(vec![McpServerView {
+                id: ServerId::new("blender"),
+                name: "Blender".into(),
+                mode: McpMode::Exclusive,
+                transport: McpTransportKind::BlenderLab,
+                transport_config: McpTransportConfig::BlenderLab {
+                    host: "127.0.0.1".into(),
+                    port: 9876,
+                    connect_timeout_s: 10,
+                    timeout_s: 600,
+                },
+                enabled: true,
+                templates: Arc::from(vec![0u64]),
+                state: ServerState::Connecting,
+                tool_count: 0,
+                holders: Arc::from(vec![]),
+            }]),
+        };
+        let json = serde_json::to_string(&snap).expect("serialize");
+        assert!(json.contains(r#""state":"connecting""#), "{json}");
+        let back: McpSnapshot = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(back, snap);
+        assert_eq!(ServerState::Connecting.label(), "connecting");
+    }
+
+    #[test]
+    fn server_draft_and_probe_report_round_trip() {
+        let draft = McpServerDraft {
+            id: ServerId::new("local"),
+            name: "Local".into(),
+            mode: McpMode::Shared,
+            enabled: true,
+            transport: McpTransportConfig::Stdio {
+                command: "mcp-server".into(),
+                args: vec!["--stdio".into()],
+                env: BTreeMap::from([("K".to_string(), "V".to_string())]),
+                cwd: None,
+            },
+            templates: vec![0, 2],
+        };
+        let json = serde_json::to_string(&draft).expect("serialize");
+        assert!(json.contains(r#""type":"stdio""#), "{json}");
+        let back: McpServerDraft = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(back, draft);
+
+        let report = ProbeReport { tool_count: 3 };
+        let json = serde_json::to_string(&report).expect("serialize");
+        assert_eq!(json, r#"{"tool_count":3}"#);
+        let back: ProbeReport = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(back, report);
+    }
+
+    #[test]
+    fn transport_config_kinds_and_defaults() {
+        let http: McpTransportConfig =
+            serde_json::from_str(r#"{"type":"streamable-http","url":"http://x/mcp"}"#)
+                .expect("parse http");
+        assert_eq!(http.kind(), McpTransportKind::StreamableHttp);
+        let blender: McpTransportConfig =
+            serde_json::from_str(r#"{"type":"blender-lab"}"#).expect("parse blender");
+        assert_eq!(
+            blender,
+            McpTransportConfig::BlenderLab {
+                host: "127.0.0.1".into(),
+                port: 9876,
+                connect_timeout_s: 10,
+                timeout_s: 600,
+            },
+            "缺省字段保持原配置默认值"
+        );
+        let kinds: Vec<&str> = McpTransportKind::ALL.iter().map(|k| k.as_str()).collect();
+        assert_eq!(kinds, vec!["stdio", "streamable-http", "blender-lab"]);
     }
 
     #[test]
