@@ -15,7 +15,7 @@ gpui = { package = "core-ui", path = "../core-ui" }
 vt100 = "0.18.1"
 crossterm = "0.29.0"
 # 会话所有权（RpcSession 后端；上游数据面类型只在 rpc_io 适配层）。
-pi-shell-rs = { git = "https://github.com/xxponline/pi-shell-rs.git", rev = "95447bdee60f3679b9099919bf0323abd8601da2", features = ["gpui-support"] }
+pi-shell-rs = { git = "https://github.com/xxponline/pi-shell-rs.git", rev = "f0282506702ac2c0992052b1d70cc251236d5100", features = ["gpui-support"] }
 # 快照/挂载集（第三方静态编译无跨界状态）。
 arc-swap = "1"
 indexmap = "2"
