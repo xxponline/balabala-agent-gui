@@ -37,10 +37,7 @@ mod tests {
         let args: Vec<_> = cmd.get_args().collect();
         assert_eq!(
             args,
-            vec![
-                std::ffi::OsStr::new("-R"),
-                std::ffi::OsStr::new("/ws/foo")
-            ]
+            vec![std::ffi::OsStr::new("-R"), std::ffi::OsStr::new("/ws/foo")]
         );
     }
 

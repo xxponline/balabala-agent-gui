@@ -94,8 +94,8 @@ mod tests {
         assert!(err.contains("何时合并？"), "点名题面: {err}");
         assert!(!err.contains("第 1 题"), "已答题不点名: {err}");
 
-        let err = compose_form(&payload, &["".to_string(), "".to_string()])
-            .expect_err("全空必须拒绝");
+        let err =
+            compose_form(&payload, &["".to_string(), "".to_string()]).expect_err("全空必须拒绝");
         assert!(err.contains("第 1 题") && err.contains("第 2 题"), "{err}");
     }
 
@@ -104,13 +104,13 @@ mod tests {
     #[test]
     fn composes_flat_reconciliation_without_context() {
         let payload = payload();
-        let text = compose_form(
-            &payload,
-            &["方案 A".to_string(), "明天".to_string()],
-        )
-        .expect("全答通过");
+        let text =
+            compose_form(&payload, &["方案 A".to_string(), "明天".to_string()]).expect("全答通过");
         assert!(text.starts_with("[1] 选哪个方案？\n方案 A"), "{text}");
-        assert!(text.contains("[2] 何时合并？\n明天"), "缺省 index 补号: {text}");
+        assert!(
+            text.contains("[2] 何时合并？\n明天"),
+            "缺省 index 补号: {text}"
+        );
         assert!(!text.contains("共享背景"), "context 不进对账: {text}");
 
         // 组包产物必过体裁校验器（格式单一来源的回环）。

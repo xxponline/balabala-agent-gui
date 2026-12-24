@@ -10,11 +10,9 @@ use gpui::gpui_kit::{
 };
 
 use super::AgentTemplatesView;
-use app_core::contract::agent::{Effect as AgentEffect, SessionsVm};
-use crate::contract::{
-    TemplateDraft, TemplateId, TemplateKind, TemplateView, TemplatesSnapshot,
-};
+use crate::contract::{TemplateDraft, TemplateId, TemplateKind, TemplateView, TemplatesSnapshot};
 use crate::template::default_template;
+use app_core::contract::agent::{Effect as AgentEffect, SessionsVm};
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
@@ -28,14 +26,30 @@ struct FakeHost {
 }
 
 impl SessionsVm for FakeHost {
-    fn version(&self) -> u64 { 0 }
-    fn sessions_view(&self) -> Option<Arc<app_core::vocab::SessionView>> { None }
-    fn templates_snapshot(&self) -> Option<TemplatesSnapshot> { lock(&self.snapshot).clone() }
-    fn watch(&self, _subscriber: Arc<dyn app_core::contract::agent::AgentEvents>) -> bool { false }
-    fn take_effects(&self) -> Vec<AgentEffect> { Vec::new() }
-    fn select(&self, _id: app_core::vocab::SessionId) -> bool { false }
-    fn begin_create(&self, _location: app_core::vocab::SessionLocation) -> bool { false }
-    fn bind_workspace(&self, _dir: std::path::PathBuf) -> bool { false }
+    fn version(&self) -> u64 {
+        0
+    }
+    fn sessions_view(&self) -> Option<Arc<app_core::vocab::SessionView>> {
+        None
+    }
+    fn templates_snapshot(&self) -> Option<TemplatesSnapshot> {
+        lock(&self.snapshot).clone()
+    }
+    fn watch(&self, _subscriber: Arc<dyn app_core::contract::agent::AgentEvents>) -> bool {
+        false
+    }
+    fn take_effects(&self) -> Vec<AgentEffect> {
+        Vec::new()
+    }
+    fn select(&self, _id: app_core::vocab::SessionId) -> bool {
+        false
+    }
+    fn begin_create(&self, _location: app_core::vocab::SessionLocation) -> bool {
+        false
+    }
+    fn bind_workspace(&self, _dir: std::path::PathBuf) -> bool {
+        false
+    }
     fn save_template(&self, draft: TemplateDraft) -> bool {
         lock(&self.saved).push(draft);
         true
@@ -44,16 +58,36 @@ impl SessionsVm for FakeHost {
         lock(&self.deleted).push(id);
         true
     }
-    fn close(&self, _id: app_core::vocab::SessionId) -> bool { false }
-    fn close_silent(&self, _id: app_core::vocab::SessionId) -> bool { false }
-    fn quit(&self, _id: app_core::vocab::SessionId) -> bool { false }
-    fn rename_prompt(&self, _id: app_core::vocab::SessionId) -> bool { false }
-    fn ask_idle(&self, _id: app_core::vocab::SessionId) -> bool { false }
-    fn finish_mount(&self, _id: app_core::vocab::SessionId) -> bool { false }
-    fn wants_submit(&self) -> Vec<app_core::vocab::SessionId> { Vec::new() }
-    fn take_successes(&self) -> Vec<crate::contract::CtrlOp> { Vec::new() }
-    fn take_idle_for_close(&self) -> Option<(app_core::vocab::SessionId, Option<bool>)> { None }
-    fn take_pending_select(&self) -> Option<app_core::vocab::SessionId> { None }
+    fn close(&self, _id: app_core::vocab::SessionId) -> bool {
+        false
+    }
+    fn close_silent(&self, _id: app_core::vocab::SessionId) -> bool {
+        false
+    }
+    fn quit(&self, _id: app_core::vocab::SessionId) -> bool {
+        false
+    }
+    fn rename_prompt(&self, _id: app_core::vocab::SessionId) -> bool {
+        false
+    }
+    fn ask_idle(&self, _id: app_core::vocab::SessionId) -> bool {
+        false
+    }
+    fn finish_mount(&self, _id: app_core::vocab::SessionId) -> bool {
+        false
+    }
+    fn wants_submit(&self) -> Vec<app_core::vocab::SessionId> {
+        Vec::new()
+    }
+    fn take_successes(&self) -> Vec<crate::contract::CtrlOp> {
+        Vec::new()
+    }
+    fn take_idle_for_close(&self) -> Option<(app_core::vocab::SessionId, Option<bool>)> {
+        None
+    }
+    fn take_pending_select(&self) -> Option<app_core::vocab::SessionId> {
+        None
+    }
 }
 
 fn snapshot_with(custom: Vec<TemplateView>) -> TemplatesSnapshot {
@@ -112,12 +146,23 @@ fn default_is_rendered_read_only(cx: &mut TestAppContext) {
     *lock(&host.snapshot) = Some(snapshot_with(vec![]));
     let texts = render_texts(handle, cx);
     assert!(
-        texts.iter().any(|t| t.contains("Default") && t.contains("customization")),
+        texts
+            .iter()
+            .any(|t| t.contains("Default") && t.contains("customization")),
         "Default 列出: {texts:?}"
     );
-    assert!(texts.iter().any(|t| t == "read-only"), "Default 只读标记: {texts:?}");
-    assert!(!texts.iter().any(|t| t == "edit"), "Default 无 edit 动作: {texts:?}");
-    assert!(!texts.iter().any(|t| t == "delete"), "Default 无 delete 动作: {texts:?}");
+    assert!(
+        texts.iter().any(|t| t == "read-only"),
+        "Default 只读标记: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "edit"),
+        "Default 无 edit 动作: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "delete"),
+        "Default 无 delete 动作: {texts:?}"
+    );
 }
 
 #[gpui::gpui_kit::test]
@@ -178,7 +223,11 @@ fn create_edit_delete_dispatch_through_host(cx: &mut TestAppContext) {
         });
     })
     .expect("delete");
-    assert_eq!(lock(&host.deleted).clone(), vec![TemplateId(3)], "仅自定义可删");
+    assert_eq!(
+        lock(&host.deleted).clone(),
+        vec![TemplateId(3)],
+        "仅自定义可删"
+    );
     let _ = (&handle, &host);
 }
 
@@ -192,16 +241,32 @@ fn form_exposes_twelve_tool_switches_and_trust(cx: &mut TestAppContext) {
     .expect("start create");
     let texts = render_texts(handle, cx);
     for name in [
-        "read", "bash", "powershell", "edit", "write", "grep", "find", "ls", "codemode",
-        "ask_user", "handoff_to_implement", "common_missive",
+        "read",
+        "bash",
+        "powershell",
+        "edit",
+        "write",
+        "grep",
+        "find",
+        "ls",
+        "codemode",
+        "ask_user",
+        "handoff_to_implement",
+        "common_missive",
     ] {
         assert!(
             texts.iter().any(|t| *t == format!("{name}=off")),
             "表单须暴露工具开关 {name}: {texts:?}"
         );
     }
-    assert!(texts.iter().any(|t| t == "trust=off"), "信任开关: {texts:?}");
-    assert!(texts.iter().any(|t| t == "type:customization*"), "类型选择: {texts:?}");
+    assert!(
+        texts.iter().any(|t| t == "trust=off"),
+        "信任开关: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "type:customization*"),
+        "类型选择: {texts:?}"
+    );
     let _ = view;
 }
 

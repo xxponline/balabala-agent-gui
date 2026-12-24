@@ -18,15 +18,11 @@ use gpui::gpui_kit::component::ActiveTheme;
 use gpui::gpui_kit::component::dock::{BasePanel, Panel, PanelEvent};
 use gpui::gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui::gpui_kit::{
-    AnyElement, App, ClickEvent, Context,
-    EventEmitter, FocusHandle,
-    Focusable, InteractiveElement, IntoElement, ParentElement,
-    Render, StatefulInteractiveElement, Styled, Window, div, px,
+    AnyElement, App, ClickEvent, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement,
+    IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
-use crate::contract::{
-    ACTION_COMPLETE, ACTION_FORWARD, MissiveInfo, MissiveSnapshot, Status,
-};
+use crate::contract::{ACTION_COMPLETE, ACTION_FORWARD, MissiveInfo, MissiveSnapshot, Status};
 
 /// 右槽书信面板实体。
 pub struct MissivesPanel {
@@ -208,7 +204,7 @@ impl Render for MissivesPanel {
                             .map(|missive| {
                                 let vm = vm_actions.clone();
                                 let detail = detail_actions.clone();
-                                    missive_row(missive, muted, accent, vm, detail, missive.id)
+                                missive_row(missive, muted, accent, vm, detail, missive.id)
                             })
                             .collect::<Vec<_>>()
                     });
@@ -225,7 +221,6 @@ impl Render for MissivesPanel {
                     .children(rows)
                     .into_any_element()
             };
-
 
         div()
             .id("missives-root")
@@ -315,8 +310,14 @@ impl Render for MissivesPanel {
                                     .on_click(cx.listener(
                                         |this, _event: &ClickEvent, window, cx| {
                                             let ui = this.ui.clone();
-                                            let mut call = app_core::contract::host_ui::ViewCall::new(window, &mut **cx);
-                                            ui.close_dock_in(app_core::vocab::Slot::Right, &mut call);
+                                            let mut call =
+                                                app_core::contract::host_ui::ViewCall::new(
+                                                    window, &mut **cx,
+                                                );
+                                            ui.close_dock_in(
+                                                app_core::vocab::Slot::Right,
+                                                &mut call,
+                                            );
                                         },
                                     )),
                             ),

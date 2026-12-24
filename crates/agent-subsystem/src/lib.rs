@@ -27,7 +27,6 @@
 //! - [`contract`]：GUI ↔ 服务消息契约（design D3）；
 //! - [`session`]：`SessionIo` 会话句柄抽象；
 
-
 pub mod assembly;
 pub mod contract;
 // change iterate-handoff-forward-dialog D3: 注入通道（自 bin answer.rs 迁入）

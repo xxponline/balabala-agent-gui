@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use app_core::contract::answers::ANSWER_DELIVERY_KEY;
-use app_core::contract::detail::{DetailVm, DETAIL_VM_KEY};
+use app_core::contract::detail::{DETAIL_VM_KEY, DetailVm};
 use app_core::contract::file::FILE_SERVICE_KEY;
 use app_core::contract::missive::MISSIVE_SERVICE_KEY;
 use app_core::skeleton::{InitCtx, InitError, PanelDecl, Subsystem};
@@ -27,13 +27,16 @@ impl Subsystem for DetailVmSubsystem {
         ctx.require(FILE_SERVICE_KEY);
         ctx.require(MISSIVE_SERVICE_KEY);
         ctx.require(ANSWER_DELIVERY_KEY);
-        ctx.provide_with(DETAIL_VM_KEY, move |deps| -> Result<Arc<dyn DetailVm>, InitError> {
-            let file = deps.get(FILE_SERVICE_KEY)?;
-            let missive = deps.get(MISSIVE_SERVICE_KEY)?;
-            let answer = deps.get(ANSWER_DELIVERY_KEY)?;
-            let dom = DetailDomain::spawn(Some(file), Some(missive), answer);
-            Ok(Arc::new(dom) as Arc<dyn DetailVm>)
-        });
+        ctx.provide_with(
+            DETAIL_VM_KEY,
+            move |deps| -> Result<Arc<dyn DetailVm>, InitError> {
+                let file = deps.get(FILE_SERVICE_KEY)?;
+                let missive = deps.get(MISSIVE_SERVICE_KEY)?;
+                let answer = deps.get(ANSWER_DELIVERY_KEY)?;
+                let dom = DetailDomain::spawn(Some(file), Some(missive), answer);
+                Ok(Arc::new(dom) as Arc<dyn DetailVm>)
+            },
+        );
         Ok(())
     }
 }
@@ -50,8 +53,7 @@ impl gpui::panel::PanelFactory for FileFactory {
             slot: Slot::Center,
             pinned: false,
             claims: |o: &app_core::vocab::OpenObject| {
-                o.kind == app_core::vocab::AssetKind::File
-                    && crate::claim_file(&o.path).is_some()
+                o.kind == app_core::vocab::AssetKind::File && crate::claim_file(&o.path).is_some()
             },
         }
     }
@@ -92,9 +94,9 @@ impl gpui::panel::PanelFactory for MissiveChainFactory {
         use gpui::gpui_kit::AppContext;
         let anchor: i64 = ctx.key.key.parse().ok()?;
         let detail = self.detail.clone();
-        let entity = ctx.cx.new(|cx| {
-            crate::view::missive::MissiveChainView::new(anchor, detail, ctx.window, cx)
-        });
+        let entity = ctx
+            .cx
+            .new(|cx| crate::view::missive::MissiveChainView::new(anchor, detail, ctx.window, cx));
         Some(gpui::panel::BuiltPanel::of(entity))
     }
 }
@@ -114,19 +116,14 @@ impl Subsystem for DetailPanelSubsystem {
             slot: Slot::Center,
             pinned: false,
             claims: |o: &app_core::vocab::OpenObject| {
-                o.kind == app_core::vocab::AssetKind::File
-                    && crate::claim_file(&o.path).is_some()
+                o.kind == app_core::vocab::AssetKind::File && crate::claim_file(&o.path).is_some()
             },
         };
-        ctx.declare_panel::<dyn gpui::panel::PanelFactory>(
-            file_decl,
-            |deps| {
-                let detail = deps.get(DETAIL_VM_KEY)?;
-                let factory: Arc<dyn gpui::panel::PanelFactory> =
-                    Arc::new(FileFactory { detail });
-                Ok(factory)
-            },
-        );
+        ctx.declare_panel::<dyn gpui::panel::PanelFactory>(file_decl, |deps| {
+            let detail = deps.get(DETAIL_VM_KEY)?;
+            let factory: Arc<dyn gpui::panel::PanelFactory> = Arc::new(FileFactory { detail });
+            Ok(factory)
+        });
         ctx.declare_panel::<dyn gpui::panel::PanelFactory>(
             PanelDecl::new(PanelKind::MissiveChain, Slot::Center, false),
             |deps| {

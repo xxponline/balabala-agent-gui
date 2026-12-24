@@ -95,10 +95,8 @@ pub fn register_builtin() {
         id: "lua-index",
         title: "lua-index",
         factory: |_, cx, _app, handles| {
-            cx.new(|cx| {
-                lua_language_subsystem::LuaIndexView::new(cx, handles.lua.clone())
-            })
-            .into()
+            cx.new(|cx| lua_language_subsystem::LuaIndexView::new(cx, handles.lua.clone()))
+                .into()
         },
     });
     register(DebugSection {
@@ -119,10 +117,8 @@ pub fn register_builtin() {
         id: "missives",
         title: "missives",
         factory: |_, cx, _app, handles| {
-            cx.new(|cx| {
-                missive_subsystem::MissivesDebugView::new(cx, handles.missive.clone())
-            })
-            .into()
+            cx.new(|cx| missive_subsystem::MissivesDebugView::new(cx, handles.missive.clone()))
+                .into()
         },
     });
 }
@@ -143,7 +139,6 @@ pub struct OpenDebugSection {
 // ---------- task 5.1: section 开签平行入口 ----------
 // 实现在 debug 模块内 (而非 app.rs): 方法体引用 `crate::view::debug`,
 // 跟着模块的 `#![cfg(debug_assertions)]` 一起在 release 消失。
-
 
 #[cfg(test)]
 mod tests {

@@ -71,9 +71,9 @@ fn notify(
     let id = NoticeId::next();
     let port: notice_subsystem::NoticePort = {
         let got = got.clone();
-        Arc::new(notice_subsystem::FnNoticeSink(move |fb: notice_subsystem::NoticeFeedback| {
-            got.lock().expect("feedbacks").push(fb)
-        }))
+        Arc::new(notice_subsystem::FnNoticeSink(
+            move |fb: notice_subsystem::NoticeFeedback| got.lock().expect("feedbacks").push(fb),
+        ))
     };
     let vm = cx.update(|c| app.read(c).domains.notice.vm());
     vm.tell(notice_subsystem::Show {

@@ -18,13 +18,12 @@ use gpui::gpui_kit::component::ActiveTheme;
 use gpui::gpui_kit::component::dock::{BasePanel, Panel as ComponentPanel};
 use gpui::gpui_kit::component::input::{Input, InputState};
 use gpui::gpui_kit::{
-    App, AppContext, AsyncApp, ClickEvent, Context, Entity, EventEmitter, Focusable, FocusHandle,
+    App, AppContext, AsyncApp, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement, IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled,
     Subscription, Task, TestSupportExt, Window, div, px,
 };
 
 use logging::LogEntry;
-
 
 type ClickListener = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
@@ -324,8 +323,14 @@ impl Render for LogViewerPanel {
         }
 
         // --- 显示级别行（spec: Level filter narrows the display） ---
-        let disp_defs: [(&str, u8); 6] =
-            [("全部", 0), ("TRACE", 1), ("DEBUG", 2), ("INFO", 3), ("WARN", 4), ("ERROR", 5)];
+        let disp_defs: [(&str, u8); 6] = [
+            ("全部", 0),
+            ("TRACE", 1),
+            ("DEBUG", 2),
+            ("INFO", 3),
+            ("WARN", 4),
+            ("ERROR", 5),
+        ];
         let mut disp_buttons = Vec::new();
         for (label, min) in disp_defs {
             let active = self.display_min == min;
@@ -343,7 +348,13 @@ impl Render for LogViewerPanel {
             let on_click: ClickListener = Box::new(cx.listener(move |this, _ev, _window, cx| {
                 this.set_src_filter(None, cx);
             }));
-            src_buttons.push(chip("src-all".into(), "全部来源".into(), active_none, chips, on_click));
+            src_buttons.push(chip(
+                "src-all".into(),
+                "全部来源".into(),
+                active_none,
+                chips,
+                on_click,
+            ));
         }
         for s in srcs {
             let active = self.src_filter.as_deref() == Some(s.as_str());
@@ -395,14 +406,19 @@ impl Render for LogViewerPanel {
                     // 双挂: child 绘制 + test_text 记录 (texts() 观测口)
                     .child(
                         div()
-                            .child(format!("\x1b[{}m{:<5}\x1b[0m", level_color(&e.level), e.level))
+                            .child(format!(
+                                "\x1b[{}m{:<5}\x1b[0m",
+                                level_color(&e.level),
+                                e.level
+                            ))
                             .test_text(line.clone()),
                     )
-                    .child(
-                        div()
-                            .text_color(theme_muted)
-                            .child(format!("{} [{}] ({})", ts_short(e), e.tag, e.src)),
-                    )
+                    .child(div().text_color(theme_muted).child(format!(
+                        "{} [{}] ({})",
+                        ts_short(e),
+                        e.tag,
+                        e.src
+                    )))
                     .child(div().child(e.msg.clone()))
             })
             .collect();
@@ -487,17 +503,10 @@ impl Render for LogViewerPanel {
                             ),
                     ),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .size_full()
-                    .children(rows),
-            )
+            .child(div().flex().flex_col().size_full().children(rows))
             .into_any_element()
     }
 }
-
 
 #[cfg(test)]
 #[path = "panel_tests.rs"]

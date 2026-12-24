@@ -362,8 +362,12 @@ mod tests {
     /// 任务 1.1 验证: 缺 git 二进制 → 结构化 Spawn 错误（非 panic）。
     #[test]
     fn missing_binary_is_structured_error() {
-        let err = run_program("no-such-git-binary-solution-gw", &["--version"], &scratch("spawn"))
-            .expect_err("注入的假程序必须 spawn 失败");
+        let err = run_program(
+            "no-such-git-binary-solution-gw",
+            &["--version"],
+            &scratch("spawn"),
+        )
+        .expect_err("注入的假程序必须 spawn 失败");
         assert!(matches!(err, GitError::Spawn(_)), "应为 Spawn: {err:?}");
         assert!(err.to_string().contains("no-such-git-binary"));
     }
@@ -402,8 +406,8 @@ mod tests {
         assert!(ok.contains("git version"));
 
         // 非 git 仓跑 status → 非零退出, stderr 是 git 的原话
-        let err = run_ok(&["status", "--porcelain"], &dir)
-            .expect_err("非 git 目录 status 必须非零");
+        let err =
+            run_ok(&["status", "--porcelain"], &dir).expect_err("非 git 目录 status 必须非零");
         match err {
             GitError::Failed { code, stderr } => {
                 assert_ne!(code, 0);

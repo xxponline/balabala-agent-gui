@@ -10,20 +10,20 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use app_core::kameo::actor::{Actor, ActorRef, PreparedActor};
+use app_core::kameo::error::Infallible;
+use app_core::kameo::mailbox;
+use app_core::kameo::message::{Context, Message};
 use dialog_subsystem::{
     Answer, DialogClient, DialogId, DialogSpec, Feedback, FnReplySink, InputDecision, ReplyPort,
     Show,
 };
 use gpui::gpui_kit::test::TestWindowExt;
 use gpui::gpui_kit::{AnyWindowHandle, App, AppContext, Entity, TestAppContext};
-use app_core::kameo::actor::{Actor, ActorRef, PreparedActor};
-use app_core::kameo::error::Infallible;
-use app_core::kameo::mailbox;
-use app_core::kameo::message::{Context, Message};
 
-use agent_subsystem::contract::SessionId;
 use crate::app::{DIALOG_WAKE_INTERVAL_MS, TerminalApp};
 use crate::view::test_kit::open_app;
+use agent_subsystem::contract::SessionId;
 
 // ---------------- 样板 ----------------
 
@@ -64,7 +64,10 @@ fn render_texts(handle: AnyWindowHandle, cx: &mut TestAppContext) -> Vec<String>
 }
 
 /// 取 overlay 实体（拆两次 update —— 避免同租约内嵌套借用）。
-fn view_of(cx: &mut TestAppContext, app: &Entity<TerminalApp>) -> Entity<crate::view::dialog::DialogView> {
+fn view_of(
+    cx: &mut TestAppContext,
+    app: &Entity<TerminalApp>,
+) -> Entity<crate::view::dialog::DialogView> {
     cx.update(|c| app.read(c).dialog_view.clone())
 }
 
@@ -398,7 +401,10 @@ impl Actor for Echo {
     type Args = Arc<Mutex<Vec<Feedback>>>;
     type Error = Infallible;
 
-    async fn on_start(got: Arc<Mutex<Vec<Feedback>>>, _me: ActorRef<Self>) -> Result<Self, Self::Error> {
+    async fn on_start(
+        got: Arc<Mutex<Vec<Feedback>>>,
+        _me: ActorRef<Self>,
+    ) -> Result<Self, Self::Error> {
         Ok(Self { got })
     }
 }
@@ -433,7 +439,6 @@ fn spawn_echo(
 /// 显示名不变（spec `agent-subsystem` / `workspace-overview` / `dialog`）。
 #[gpui::gpui_kit::test]
 fn rename_agent_end_to_end_from_event_to_sidebar_and_cancel(cx: &mut TestAppContext) {
-
     let (handle, app) = open_app(cx);
     // 注入最小工作区 + 项目树（会话 root 落在该 workspace → 侧栏有 agent 行）
     let root = PathBuf::from(cx.update(|c| {
@@ -463,11 +468,9 @@ fn rename_agent_end_to_end_from_event_to_sidebar_and_cancel(cx: &mut TestAppCont
         cx.run_until_parked();
         let found = cx.update(|c| {
             let snap = app.read(c).domains.sessions.snapshot();
-            snap.sessions_view.as_ref().and_then(|v| {
-                v.sessions
-                    .first()
-                    .map(|s| (s.id, s.label().to_string()))
-            })
+            snap.sessions_view
+                .as_ref()
+                .and_then(|v| v.sessions.first().map(|s| (s.id, s.label().to_string())))
         });
         if let Some(x) = found {
             break x;

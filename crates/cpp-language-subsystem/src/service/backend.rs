@@ -102,12 +102,9 @@ pub(crate) fn resolve_clangd(
     let sep = if cfg!(windows) { ';' } else { ':' };
     for dir in path_var.split(sep).filter(|d| !d.is_empty()) {
         if let Some(bin) = find_clangd_in(Path::new(dir)) {
-            let hint = missed.as_ref().map(|d| {
-                format!(
-                    "configured path {} missed, fell back to PATH",
-                    d.display()
-                )
-            });
+            let hint = missed
+                .as_ref()
+                .map(|d| format!("configured path {} missed, fell back to PATH", d.display()));
             return Ok(Resolution {
                 bin,
                 source: ClangdSource::Path,
@@ -226,10 +223,10 @@ fn language_id(p: &Path) -> &'static str {
 /// LSP SymbolKind 数字 → 本 crate 分类（后端中立边界）。
 fn map_symbol_kind(lsp: Option<u64>) -> SymbolKind {
     match lsp {
-        Some(12) | Some(6) => SymbolKind::Function,   // Function / Method
+        Some(12) | Some(6) => SymbolKind::Function, // Function / Method
         Some(13) | Some(14) => SymbolKind::Variable, // Variable / Constant
-        Some(7) | Some(8) => SymbolKind::Field,      // Property / Field
-        Some(2) | Some(3) => SymbolKind::Module,     // Module / Namespace
+        Some(7) | Some(8) => SymbolKind::Field,     // Property / Field
+        Some(2) | Some(3) => SymbolKind::Module,    // Module / Namespace
         _ => SymbolKind::Unknown,
     }
 }
@@ -504,7 +501,10 @@ fn kill_child(child: &Arc<Mutex<Option<Child>>>) {
 fn write_child_frame(child: &Arc<Mutex<Option<Child>>>, v: &Value) -> Result<(), String> {
     let mut guard = child.lock().unwrap_or_else(|p| p.into_inner());
     let c = guard.as_mut().ok_or_else(|| "clangd stopped".to_string())?;
-    let stdin = c.stdin.as_mut().ok_or_else(|| "clangd stdin closed".to_string())?;
+    let stdin = c
+        .stdin
+        .as_mut()
+        .ok_or_else(|| "clangd stdin closed".to_string())?;
     write_frame(stdin, v).map_err(|e| e.to_string())
 }
 
@@ -613,7 +613,8 @@ fn reader_loop(
                 return;
             }
             Ok(Some(v)) => {
-                if let Some(reason) = on_message(&port, &generation, gen_id, &v, file_count, &seen) {
+                if let Some(reason) = on_message(&port, &generation, gen_id, &v, file_count, &seen)
+                {
                     port.post(ReaderEvent::Exit { gen_id, reason });
                     return;
                 }
@@ -672,12 +673,18 @@ fn accumulate_diag(
     if !is_current(generation, gen_id) {
         return;
     }
-    seen.lock().unwrap_or_else(|e| e.into_inner()).insert(file.clone());
+    seen.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(file.clone());
     let diags = map_diagnostics(file.clone(), params);
     if diags.is_empty() {
         return;
     }
-    port.post(ReaderEvent::Diagnostics { gen_id, file, diags });
+    port.post(ReaderEvent::Diagnostics {
+        gen_id,
+        file,
+        diags,
+    });
 }
 
 /// 后端纯函数测试（task 2.1/2.3 — 解析三路 / URI / 清点 / wire 映射）。

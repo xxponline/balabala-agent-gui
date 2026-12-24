@@ -51,8 +51,8 @@ use std::time::Duration;
 use crate::content;
 use crate::contract::{
     ChainResult, ClaimReq, CompleteReq, CreateReq, DeleteReq, FinalizeReq, GetChain, GetState,
-    MissiveInfo, MissiveSnapshot, MissivesChanged, OpCall, OpError, OpResult, SetWorkspaceReq,
-    MissiveEvents, ParsedRequest, Status, UpdateReq, WatchReq, missive_actions,
+    MissiveEvents, MissiveInfo, MissiveSnapshot, MissivesChanged, OpCall, OpError, OpResult,
+    ParsedRequest, SetWorkspaceReq, Status, UpdateReq, WatchReq, missive_actions,
 };
 use crate::store::{
     Missive, MissivePatch, MissiveStore, NewMissive, sqlite::SqliteStore, store_path,
@@ -271,7 +271,9 @@ impl MissiveService {
                         } else {
                             // actor 已停（disable/重建间隙）：旧事实随实例消亡,
                             // 调用方截止时限会点名 —— 留痕, 不静默。
-                            app_core::log::error!("missive store_done dropped: service actor stopped");
+                            app_core::log::error!(
+                                "missive store_done dropped: service actor stopped"
+                            );
                         }
                     }
                 }
@@ -325,8 +327,7 @@ impl MissiveService {
                 // 补丁，失败时记录不变。
                 if let Some(new_content) = req.content.as_deref() {
                     let current = require(store, req.id)?;
-                    content::validate(current.missive_type, new_content)
-                        .map_err(content_errors)?;
+                    content::validate(current.missive_type, new_content).map_err(content_errors)?;
                 }
                 let patch = MissivePatch {
                     title: req.title,
@@ -604,11 +605,7 @@ impl Message<GetChain> for MissiveService {
     // Message handler never blocks on storage），回执随 future 结算直答
     // ask 调用方；调用方自持截止时限（D7）。
     type Reply = DelegatedReply<Result<ChainResult, Infallible>>;
-    async fn handle(
-        &mut self,
-        msg: GetChain,
-        ctx: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
+    async fn handle(&mut self, msg: GetChain, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
         let Some(store) = self.store.clone() else {
             // 未绑定工作区（注册从未到达 / 开库失败）—— 显式错误，不空显
             return ctx.reply(Ok(Err(OpError::NoWorkspace)));
@@ -636,7 +633,11 @@ impl Message<GetChain> for MissiveService {
 
 impl Message<WatchReq> for MissiveService {
     type Reply = ();
-    async fn handle(&mut self, msg: WatchReq, _ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+    async fn handle(
+        &mut self,
+        msg: WatchReq,
+        _ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
         self.on_watch(msg.vm);
     }
 }
@@ -706,7 +707,6 @@ impl Message<Fill> for MissiveService {
 
 /// 工厂起出的 actor 句柄（按 InstanceId）：适配壳 drop 即摘。
 
-
 #[cfg(test)]
 impl MissiveService {
     /// 裸起一个已接线自身引用的服务 actor（有界信箱, 工厂同款；
@@ -727,17 +727,15 @@ impl MissiveService {
         let pair = mailbox::bounded::<MissiveService>(SERVICE_MAILBOX_BOUND);
         let prepared = PreparedActor::new(pair);
         let me = prepared.actor_ref().clone();
-        let svc = MissiveService::new().with_self_ref(me.clone()).with_gate(rx);
+        let svc = MissiveService::new()
+            .with_self_ref(me.clone())
+            .with_gate(rx);
         let _join = prepared.spawn(svc);
         (me, tx)
     }
 }
 
 // ---------- 生命周期适配壳（装载/状态机/事件照旧） ----------
-
-
-
-
 
 /// 直起（change `retire-router-vml` design D2）：唯一起动面。
 ///
@@ -772,7 +770,6 @@ pub fn spawn_service(
     });
     Ok(actor_ref)
 }
-
 
 // ---------- 纯操作辅助（阻塞池内执行；测试可直接调用） ----------
 
@@ -884,44 +881,67 @@ impl From<Missive> for MissiveInfo {
 }
 
 #[cfg(test)]
-mod tests;
-#[cfg(test)]
 mod actor_tests;
+#[cfg(test)]
+mod tests;
 
 /// `MissiveServicePort` 适配器（core 端口 trait ← kameo actor 句柄）。
 #[derive(Clone)]
 pub struct MissiveServiceAdapter(pub ActorRef<MissiveService>);
 
 impl app_core::contract::missive::MissiveServicePort for MissiveServiceAdapter {
-    fn ops(&self, op: app_core::contract::missive::ParsedRequest) -> app_core::contract::PortFuture<app_core::contract::missive::OpResult> {
+    fn ops(
+        &self,
+        op: app_core::contract::missive::ParsedRequest,
+    ) -> app_core::contract::PortFuture<app_core::contract::missive::OpResult> {
         let svc = self.0.clone();
         Box::pin(async move {
             let (tx, rx) = app_core::tokio::sync::oneshot::channel();
             if svc.tell(OpCall { op, reply: tx }).try_send().is_err() {
-                return Err(app_core::contract::missive::OpError::Store("missive service unreachable".into()));
+                return Err(app_core::contract::missive::OpError::Store(
+                    "missive service unreachable".into(),
+                ));
             }
-            rx.await.unwrap_or_else(|_| Err(app_core::contract::missive::OpError::Store("op reply channel closed".into())))
+            rx.await.unwrap_or_else(|_| {
+                Err(app_core::contract::missive::OpError::Store(
+                    "op reply channel closed".into(),
+                ))
+            })
         })
     }
-    fn get_state(&self) -> app_core::contract::PortFuture<Result<app_core::contract::missive::MissiveSnapshot, app_core::contract::missive::OpError>> {
+    fn get_state(
+        &self,
+    ) -> app_core::contract::PortFuture<
+        Result<app_core::contract::missive::MissiveSnapshot, app_core::contract::missive::OpError>,
+    > {
         let svc = self.0.clone();
         Box::pin(async move {
             match svc.ask(GetState).await {
                 Ok(snap) => Ok(snap),
-                Err(e) => Err(app_core::contract::missive::OpError::Store(format!("ask failed: {e}"))),
+                Err(e) => Err(app_core::contract::missive::OpError::Store(format!(
+                    "ask failed: {e}"
+                ))),
             }
         })
     }
-    fn get_chain(&self, id: i64) -> app_core::contract::PortFuture<app_core::contract::missive::ChainResult> {
+    fn get_chain(
+        &self,
+        id: i64,
+    ) -> app_core::contract::PortFuture<app_core::contract::missive::ChainResult> {
         let svc = self.0.clone();
         Box::pin(async move {
             match svc.ask(GetChain { id }).await {
                 Ok(chain) => chain,
-                Err(e) => Err(app_core::contract::missive::OpError::Store(format!("ask failed: {e}"))),
+                Err(e) => Err(app_core::contract::missive::OpError::Store(format!(
+                    "ask failed: {e}"
+                ))),
             }
         })
     }
     fn set_workspace(&self, workspace_dir: std::path::PathBuf) -> bool {
-        self.0.tell(SetWorkspaceReq { workspace_dir }).try_send().is_ok()
+        self.0
+            .tell(SetWorkspaceReq { workspace_dir })
+            .try_send()
+            .is_ok()
     }
 }

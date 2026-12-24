@@ -10,10 +10,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use crate::vocab::payload::Payload;
-use crate::vocab::{SessionId, SessionStatus, SessionView};
 pub use crate::vocab::{
     ActionChild, ActionDesc, ExecutedBy, PROJECT_NODE_PREFIX, parse_project_node, project_node_id,
 };
+use crate::vocab::{SessionId, SessionStatus, SessionView};
 
 use super::PortFuture;
 
@@ -656,16 +656,12 @@ pub struct ProjectScope {
 pub fn project_scope(tree: &TreeSnapshot, root: &Path) -> Option<ProjectScope> {
     for solution in tree.hierarchy.iter() {
         for project in solution.projects.iter() {
-            let owned = project.desc.root == root
-                || project.worktrees.iter().any(|w| w.path == root);
+            let owned =
+                project.desc.root == root || project.worktrees.iter().any(|w| w.path == root);
             if owned {
                 return Some(ProjectScope {
                     project: project_node_id(&project.desc.root),
-                    worktrees: project
-                        .worktrees
-                        .iter()
-                        .map(|w| w.path.clone())
-                        .collect(),
+                    worktrees: project.worktrees.iter().map(|w| w.path.clone()).collect(),
                 });
             }
         }
@@ -718,7 +714,6 @@ pub type OpResult = Result<TreeSnapshot, OpError>;
 #[derive(Debug, Clone)]
 pub struct TreeChanged(pub TreeSnapshot);
 
-
 /// 仓库状态（change solution-git-sync design D4）——行内徽标语义。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RepoState {
@@ -756,7 +751,6 @@ pub struct GitOpFinished {
     /// 空 = 未检视任何仓库 → 视图保持原徽标。
     pub statuses: Vec<RepoStatus>,
 }
-
 
 #[derive(Clone)]
 pub struct Workspace {
@@ -977,9 +971,11 @@ impl WorkspaceSnapshot {
                                 .map(|p| {
                                     let mut row = project_row(p, ws, sessions);
                                     // 行徽标回填: 读本域观测表, 快照刷新不丢
-                                    row.badge = self.repo_status.get(&badge_key(&row.root)).copied();
+                                    row.badge =
+                                        self.repo_status.get(&badge_key(&row.root)).copied();
                                     for wt in &mut row.worktrees {
-                                        wt.badge = self.repo_status.get(&badge_key(&wt.path)).copied();
+                                        wt.badge =
+                                            self.repo_status.get(&badge_key(&wt.path)).copied();
                                     }
                                     row
                                 })
@@ -989,11 +985,7 @@ impl WorkspaceSnapshot {
                             id,
                             // D8: `name · simple` —— label 随身份走 name,
                             // 不再从 path 末段推
-                            label: format!(
-                                "{} · {}",
-                                node.item.name(),
-                                node.item.type_name()
-                            ),
+                            label: format!("{} · {}", node.item.name(), node.item.type_name()),
                             tooltip: node
                                 .item
                                 .paths()
@@ -1095,7 +1087,6 @@ pub trait WorkspaceVm: Send + Sync + Any + 'static {
         false
     }
 }
-
 
 /// workspace 服务端口键。
 pub const WORKSPACE_SERVICE_KEY: crate::skeleton::PortKey<dyn WorkspaceServicePort> =
@@ -1206,8 +1197,7 @@ mod tests {
             .map(|p| p.root.clone())
             .collect();
         // 原平表语义: 每个 item 一个 project, 顺序 = items 顺序, 不论注册开关
-        let old_flat: Vec<PathBuf> =
-            vec![on.paths()[0].clone(), off.paths()[0].clone()];
+        let old_flat: Vec<PathBuf> = vec![on.paths()[0].clone(), off.paths()[0].clone()];
         assert_eq!(derived, old_flat, "tree() 与原平表等价");
     }
 
@@ -1309,11 +1299,7 @@ mod tests {
             ],
             "project 节点恒声明 pull/push/create-worktree + 会话单入口 + 路径动作"
         );
-        assert_eq!(
-            root.item.name(),
-            "foo",
-            "item 原样保留在节点上"
-        );
+        assert_eq!(root.item.name(), "foo", "item 原样保留在节点上");
         assert_eq!(root.item.paths(), [Path::new("/a/foo")]);
     }
 
@@ -1399,10 +1385,7 @@ mod tests {
             ("project", project_actions(&[])),
             ("worktree", worktree_actions()),
         ] {
-            let pair: Vec<&ActionDesc> = acts
-                .iter()
-                .filter(|a| !is_git_action(&a.id))
-                .collect();
+            let pair: Vec<&ActionDesc> = acts.iter().filter(|a| !is_git_action(&a.id)).collect();
             assert_eq!(
                 pair.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(),
                 vec![
@@ -1576,11 +1559,7 @@ mod tests {
             ("agent", agent_actions()),
         ] {
             for a in acts.iter() {
-                assert!(
-                    !is_path_action(&a.id),
-                    "{what} 行不得带路径动作: {}",
-                    a.id
-                );
+                assert!(!is_path_action(&a.id), "{what} 行不得带路径动作: {}", a.id);
             }
         }
     }
@@ -1595,7 +1574,10 @@ mod tests {
             actions: worktree_actions(),
         };
         // 读回
-        assert_eq!(node.path, std::path::PathBuf::from("/ws/.balabala.worktrees/feature-x"));
+        assert_eq!(
+            node.path,
+            std::path::PathBuf::from("/ws/.balabala.worktrees/feature-x")
+        );
         assert_eq!(node.branch.as_deref(), Some("feature-x"));
         assert_eq!(node.actions[0].id, ACTION_DELETE_WORKTREE);
 

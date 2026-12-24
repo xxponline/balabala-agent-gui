@@ -20,7 +20,6 @@ pub mod panel;
 
 use std::sync::{Mutex, OnceLock};
 
-
 use gpui::gpui_kit::{AnyView, App};
 // 仅 cfg(test) 探针面板 Render 签名消费。
 #[cfg(test)]
@@ -65,9 +64,7 @@ fn registry() -> &'static Mutex<Vec<ConfigPanel>> {
 /// 同 `id` 重复注册 = 后者覆盖前者 (幂等, 菜单不产生重复项 — debug 同款)。
 #[allow(dead_code)] // 首个生产注册者: change cpp-language-subsystem (design D6)
 pub fn register(panel: ConfigPanel) {
-    let mut regs = registry()
-        .lock()
-        .expect("config panel registry poisoned");
+    let mut regs = registry().lock().expect("config panel registry poisoned");
     match regs.iter_mut().find(|p| p.id == panel.id) {
         Some(existing) => *existing = panel,
         None => regs.push(panel),
@@ -115,7 +112,6 @@ pub struct OpenConfigPanel {
 // ---------- 面板开签平行入口 ----------
 // 实现在本模块 (而非 app.rs): 与 debug 的 `open_debug_section` 同构 —
 // 方法体引用注册表, 留在 settings 模块保持 app.rs 无机制细节。
-
 
 // ---------- cfg(test) 装配探针 ----------
 
@@ -186,11 +182,20 @@ mod tests {
         let a: Vec<_> = regs.iter().filter(|p| p.id == "test::settings-a").collect();
         assert_eq!(a.len(), 1, "同 id 只留一项");
         assert_eq!(a[0].title, "Alpha Renamed", "后者覆盖前者");
-        assert!(regs.iter().any(|p| p.id == "test::settings-b"), "另一项在场");
+        assert!(
+            regs.iter().any(|p| p.id == "test::settings-b"),
+            "另一项在场"
+        );
 
         // 注册序 = 列表序 (菜单按此渲染, spec: in registration order)
-        let ia = regs.iter().position(|p| p.id == "test::settings-a").expect("a 在场");
-        let ib = regs.iter().position(|p| p.id == "test::settings-b").expect("b 在场");
+        let ia = regs
+            .iter()
+            .position(|p| p.id == "test::settings-a")
+            .expect("a 在场");
+        let ib = regs
+            .iter()
+            .position(|p| p.id == "test::settings-b")
+            .expect("b 在场");
         assert!(ia < ib, "sections() 保持注册序");
     }
 

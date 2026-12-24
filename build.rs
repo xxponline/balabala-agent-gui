@@ -26,8 +26,14 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=scripts/toolchain.lock");
 
-    let rustc = version_line(&std::env::var("RUSTC").unwrap_or_else(|_| "rustc".into()), "--version");
-    let cargo = version_line(&std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()), "--version");
+    let rustc = version_line(
+        &std::env::var("RUSTC").unwrap_or_else(|_| "rustc".into()),
+        "--version",
+    );
+    let cargo = version_line(
+        &std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()),
+        "--version",
+    );
 
     let lock_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/toolchain.lock");
     let lock = std::fs::read_to_string(&lock_path)

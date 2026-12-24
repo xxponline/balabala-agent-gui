@@ -7,8 +7,6 @@ use std::sync::Arc;
 
 use super::PortFuture;
 
-
-
 /// 符号种类 (spec: Symbol search answers by name — kind 分类)。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum SymbolKind {
@@ -53,7 +51,9 @@ pub struct SymbolHit {
 }
 
 /// 诊断严重度 (spec: Published diagnostics cover the workspace)。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub enum DiagnosticSeverity {
     /// 错误。
     Error,
@@ -157,13 +157,11 @@ pub struct IndexStatus {
     pub configured_dir: Option<PathBuf>,
 }
 
-
 /// cpp 服务端口键。
 pub const CPP_SERVICE_KEY: crate::skeleton::PortKey<dyn CppServicePort> =
     crate::skeleton::PortKey::new("cpp.service");
 /// cpp VM 端口键。
-pub const CPP_VM_KEY: crate::skeleton::PortKey<dyn CppVm> =
-    crate::skeleton::PortKey::new("cpp.vm");
+pub const CPP_VM_KEY: crate::skeleton::PortKey<dyn CppVm> = crate::skeleton::PortKey::new("cpp.vm");
 
 #[cfg(test)]
 mod tests {
@@ -183,7 +181,10 @@ mod tests {
             configured_dir: Some(PathBuf::from("/opt/llvm/bin")),
         };
         let text = serde_json::to_string(&status).expect("序列化");
-        assert!(text.contains("\"configured path missed"), "hint 入 wire: {text}");
+        assert!(
+            text.contains("\"configured path missed"),
+            "hint 入 wire: {text}"
+        );
         let back: IndexStatus = serde_json::from_str(&text).expect("反序列化");
         assert_eq!(back, status, "roundtrip 一致");
     }
@@ -195,12 +196,18 @@ mod tests {
             serde_json::to_string(&ClangdSource::Configured).unwrap(),
             "\"Configured\""
         );
-        assert_eq!(serde_json::to_string(&SymbolKind::Function).unwrap(), "\"Function\"");
+        assert_eq!(
+            serde_json::to_string(&SymbolKind::Function).unwrap(),
+            "\"Function\""
+        );
         assert_eq!(
             serde_json::to_string(&DiagnosticSeverity::Warning).unwrap(),
             "\"Warning\""
         );
-        assert_eq!(serde_json::to_string(&IndexPhase::Failed).unwrap(), "\"Failed\"");
+        assert_eq!(
+            serde_json::to_string(&IndexPhase::Failed).unwrap(),
+            "\"Failed\""
+        );
         assert_eq!(ClangdSource::Path.label(), "path");
         assert_eq!(SymbolKind::Field.label(), "field");
     }
@@ -228,7 +235,6 @@ mod tests {
         assert_eq!(back, d);
     }
 }
-
 
 // ---------- 请求 / 回执 / 快照 ----------
 
@@ -290,7 +296,11 @@ pub trait CppEvents: Send + Sync + 'static {
 
 /// Cpp 服务端口（请求-响应，`PortFuture`）。
 pub trait CppServicePort: Send + Sync + Any + 'static {
-    fn set_roots(&self, roots: Vec<PathBuf>, workspace_dir: Option<PathBuf>) -> PortFuture<OpResult>;
+    fn set_roots(
+        &self,
+        roots: Vec<PathBuf>,
+        workspace_dir: Option<PathBuf>,
+    ) -> PortFuture<OpResult>;
     fn search(&self, query: String) -> PortFuture<SearchHits>;
     fn set_clangd_path(&self, workspace_dir: PathBuf, clangd_dir: PathBuf) -> PortFuture<OpResult>;
 }

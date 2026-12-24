@@ -4,11 +4,11 @@
 //! - [`NoticeReplySink`]：反馈口（命名 trait，取代 `Arc<dyn Fn>` 闭包）；
 //! - [`NoticeVm`]：VM 端口（tell 形 + 效果取件）。
 
+use serde::{Deserialize, Serialize};
 use std::any::Any;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
-use serde::{Deserialize, Serialize};
 
 /// `info`/`warning` 通道默认时限（spec: 默认时限 5 秒；发起方可按条覆盖）。
 pub const INFO_TIMEOUT: Duration = Duration::from_secs(5);
@@ -93,11 +93,7 @@ impl NoticeSpec {
     }
 
     /// 构造并按条覆盖时限（spec「发起方可按条覆盖」）。
-    pub fn with_timeout(
-        level: NoticeLevel,
-        message: impl Into<String>,
-        timeout: Duration,
-    ) -> Self {
+    pub fn with_timeout(level: NoticeLevel, message: impl Into<String>, timeout: Duration) -> Self {
         Self {
             level,
             message: message.into(),
@@ -157,16 +153,10 @@ pub trait NoticeVm: Send + Sync + Any + 'static {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Effect {
     /// 上屏：携带规格供 overlay 渲染（级别 + 单段文案）。
-    Show {
-        id: NoticeId,
-        spec: NoticeSpec,
-    },
+    Show { id: NoticeId, spec: NoticeSpec },
     /// 出槽：泵按 id 关（迟到的 Close 不误关新条）。
-    Close {
-        id: NoticeId,
-    },
+    Close { id: NoticeId },
 }
-
 
 /// notice VM 端口键（`Arc<dyn NoticeVm>`）。
 pub const NOTICE_VM_KEY: crate::skeleton::PortKey<dyn NoticeVm> =

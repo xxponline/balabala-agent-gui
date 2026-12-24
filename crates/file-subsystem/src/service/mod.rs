@@ -23,17 +23,17 @@
 //! 本 actor 的长期状态**只有**在途镜像（reading/in_flight）、取消集合与
 //! 订阅者 —— 没有任何字段承载已交付内容；内容经回执/推送过路即弃。
 
+use app_core::contract::file::FileEvents;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
-use app_core::contract::file::FileEvents;
 use std::time::Duration;
 
 use crate::contract::{
     Cancel, FileChanged, FileEvent, Open, OpenReply, Progress, ReadComplete, ReadDone, ReadHandle,
     ReadProgress, Unwatch, Watch,
 };
-use crate::local_file::{spawn_worker, WorkerCmd, WorkerHandle};
+use crate::local_file::{WorkerCmd, WorkerHandle, spawn_worker};
 use app_core::kameo::actor::{Actor, ActorRef, PreparedActor};
 use app_core::kameo::error::Infallible;
 use app_core::kameo::mailbox;
@@ -251,7 +251,15 @@ fn spawn_forwarder(
             Ok(r) => r.map(Arc::from),
             Err(_) => Err("read task failed".to_string()),
         };
-        retry_tell(me, ReadDone { handle, path, result }).await;
+        retry_tell(
+            me,
+            ReadDone {
+                handle,
+                path,
+                result,
+            },
+        )
+        .await;
     });
 }
 
@@ -262,11 +270,11 @@ async fn retry_tell(me: ActorRef<FileService>, msg: ReadDone) {
         match me.tell(m).try_send() {
             Ok(()) => break,
             Err(e) => {
-                let m = e
-                    .msg()
-                    .expect("MailboxFull carries the message back");
+                let m = e.msg().expect("MailboxFull carries the message back");
                 if me.is_alive() {
-                    app_core::log::warn!("file-subsystem ReadDone mailbox full; retry in {SELF_RETRY_DELAY:?}");
+                    app_core::log::warn!(
+                        "file-subsystem ReadDone mailbox full; retry in {SELF_RETRY_DELAY:?}"
+                    );
                     app_core::tokio::time::sleep(SELF_RETRY_DELAY).await;
                     pending = Some(m);
                 } else {
@@ -316,11 +324,7 @@ impl Message<Watch> for FileService {
 
 impl Message<Unwatch> for FileService {
     type Reply = ();
-    async fn handle(
-        &mut self,
-        msg: Unwatch,
-        _ctx: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
+    async fn handle(&mut self, msg: Unwatch, _ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
         self.on_unwatch(&msg.path);
     }
 }
@@ -438,7 +442,10 @@ mod tests;
 pub struct FileServiceAdapter(pub ActorRef<FileService>);
 
 impl app_core::contract::file::FileServicePort for FileServiceAdapter {
-    fn open(&self, path: std::path::PathBuf) -> app_core::contract::PortFuture<app_core::contract::file::OpenReply> {
+    fn open(
+        &self,
+        path: std::path::PathBuf,
+    ) -> app_core::contract::PortFuture<app_core::contract::file::OpenReply> {
         let svc = self.0.clone();
         Box::pin(async move {
             match svc.ask(Open { path }).await {

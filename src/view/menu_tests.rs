@@ -5,18 +5,16 @@
 
 use crate::app::TerminalApp;
 // popup 查询扩展 (try_find/within/find_by_label) 仅非 macOS popup 路径用
+use gpui::gpui_kit::App;
 #[cfg(not(target_os = "macos"))]
 use gpui::gpui_kit::test::TestQueryExt;
-use gpui::gpui_kit::App;
 use gpui::gpui_kit::test::TestWindowExt;
 use gpui::gpui_kit::{
     AnyWindowHandle, AppContext, Focusable, OwnedMenu, OwnedMenuItem, TestAppContext,
 };
 
 // task 4.2: open_app 样板单源 `crate::view::test_kit` (空态钉口径)。
-fn open_app(
-    cx: &mut TestAppContext,
-) -> (AnyWindowHandle, gpui::gpui_kit::Entity<TerminalApp>) {
+fn open_app(cx: &mut TestAppContext) -> (AnyWindowHandle, gpui::gpui_kit::Entity<TerminalApp>) {
     crate::view::test_kit::open_app(cx)
 }
 
@@ -398,7 +396,9 @@ mod dispatch_tests {
     use crate::view::debug::{DebugSection, register};
     use gpui::gpui_kit::base::dock::PanelId;
     use gpui::gpui_kit::component::dock::DockPlacement;
-    use gpui::gpui_kit::{AnyView, Context, Entity, IntoElement, ParentElement, Render, Window, div};
+    use gpui::gpui_kit::{
+        AnyView, Context, Entity, IntoElement, ParentElement, Render, Window, div,
+    };
 
     /// 测试用 section 视图 (panel_tests StubSection 同款, 本地副本)。
     struct MenuStubSection;
@@ -426,7 +426,8 @@ mod dispatch_tests {
             let tree = area.layout(DockPlacement::Center).expect("center 槽在场");
             let mut panels = Vec::new();
             tree.root().walk(&mut |node| {
-                if let gpui::gpui_kit::base::dock::layout::PaneRef::Tabs { panels: ps, .. } = node.kind()
+                if let gpui::gpui_kit::base::dock::layout::PaneRef::Tabs { panels: ps, .. } =
+                    node.kind()
                 {
                     if panels.is_empty() {
                         panels = ps.to_vec();
@@ -512,16 +513,16 @@ mod dispatch_tests {
         let mut opened = Vec::new();
         // embed group4：term-rate section 随网格层删除
         let id = "threads-pipeline";
-        cx.update(|cx| cx.dispatch_action(&crate::view::debug::OpenDebugSection { id: id.to_string() }));
+        cx.update(|cx| {
+            cx.dispatch_action(&crate::view::debug::OpenDebugSection { id: id.to_string() })
+        });
         cx.run_until_parked();
         let _ = render(handle, cx); // 泵帧: defer flush + 新签渲染
-        opened.push(
-            cx.update(|cx| {
-                app.read(cx)
-                    .tab_panel_id(crate::vm::tabs::TabKind::DebugSection, id, cx)
-                    .expect("开签命中标记 (账本)")
-            }),
-        );
+        opened.push(cx.update(|cx| {
+            app.read(cx)
+                .tab_panel_id(crate::vm::tabs::TabKind::DebugSection, id, cx)
+                .expect("开签命中标记 (账本)")
+        }));
 
         // 中心槽 = [console, threads] — 依次尾插且顺序正确
         let console = cx.update(|cx| PanelId::from(app.read(cx).console_surface.entity_id()));
@@ -1147,7 +1148,10 @@ fn focus_outside_console_does_not_disable_copy(cx: &mut TestAppContext) {
 #[gpui::gpui_kit::test]
 fn register_then_rebuild_shows_section_in_debug_menu(cx: &mut TestAppContext) {
     /// 只建菜单、不打开 section — 本测试不碰视图工厂
-    fn never_opened(_: &'static str, _: &mut gpui::gpui_kit::Context<TerminalApp>) -> gpui::gpui_kit::AnyView {
+    fn never_opened(
+        _: &'static str,
+        _: &mut gpui::gpui_kit::Context<TerminalApp>,
+    ) -> gpui::gpui_kit::AnyView {
         unimplemented!("本测试只重建菜单, 不打开 section")
     }
 

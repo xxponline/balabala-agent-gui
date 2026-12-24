@@ -29,10 +29,9 @@ use gpui::gpui_kit::component::list::ListItem;
 use gpui::gpui_kit::component::menu::PopupMenuItem;
 use gpui::gpui_kit::component::tree::{TreeEvent, TreeItem, TreeState, tree};
 use gpui::gpui_kit::{
-    App, AppContext, ClickEvent, Context, Entity,
-    EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    ParentElement, Render, StatefulInteractiveElement, Styled, Subscription,
-    Window, div, px,
+    App, AppContext, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled,
+    Subscription, Window, div, px,
 };
 
 use std::path::PathBuf;
@@ -42,7 +41,6 @@ use crate::contract::{
     ACTION_COPY_PATH, ACTION_REVEAL, AssetKind, AssetNode, AssetState, TreeSnapshot,
 };
 use app_core::vocab::ActionDesc;
-
 
 pub struct AssetOverview {
     /// 域 view-model 端口（只读镜像 + ⟳ 命令）。
@@ -145,8 +143,7 @@ impl AssetOverview {
     /// app 实体已释放也按未渲染处理。
     fn right_dock_open(&self, cx: &mut Context<Self>) -> bool {
         let mut unit = ();
-        let mut call =
-            app_core::contract::host_ui::ViewCall::new(&mut unit, &mut **cx);
+        let mut call = app_core::contract::host_ui::ViewCall::new(&mut unit, &mut **cx);
         self.ui
             .is_slot_open_in(app_core::vocab::Slot::Right, &mut call)
     }
@@ -305,9 +302,7 @@ fn apply_effects(effects: Vec<AssetEffect>, _window: &mut Window, cx: &mut App) 
 /// 普通目录行正向走 `expanded` (默认折叠)。
 fn row_expanded(node: &AssetNode, expanded: &HashSet<String>, collapsed: &HashSet<String>) -> bool {
     match node.kind {
-        AssetKind::Project | AssetKind::Module => {
-            !collapsed.contains(&node.id)
-        }
+        AssetKind::Project | AssetKind::Module => !collapsed.contains(&node.id),
         _ => expanded.contains(&node.id),
     }
 }
@@ -439,62 +434,62 @@ impl Render for AssetOverview {
                     .flex_1()
                     .min_h(px(0.)) // flex 子项收缩 (pane 尺寸教训)
                     .w_full()
-                    .child(tree(&self.tree_state, move |_ix, entry, _selected, _w, _cx| {
-                        let id = entry.item().id.clone();
-                        let is_dir = dir_ids.contains(id.as_str());
-                        let marker = match (is_dir, entry.is_expanded()) {
-                            (true, true) => "▾ ",
-                            (true, false) => "▸ ",
-                            (false, _) => "  ",
-                        };
-                        // 行内 cell 自注册观测锚点 (find/click 用); 缩进归内容
-                        // 左键: 内容 on_click 分发打开意图 — 库保证内容
-                        // handler **先于**其内置"选中+切换"执行 (共存各恰一次),
-                        // 焦点交回由根级 on_click 冒泡统一处理 (spec: 键盘转发)
-                        ListItem::new(format!("row-{id}"))
-                            .on_click({
-                                let panel_weak = panel_weak.clone();
-                                let open_id = id.clone();
-                                move |_, window, cx| {
-                                    panel_weak
-                                        .update(cx, |panel, cx| {
-                                            panel.open_asset(&open_id, window, cx)
-                                        })
-                                        .ok();
-                                }
-                            })
-                            .child(
-                                div()
-                                    .id(format!("cell-{id}"))
-                                    .test_support()
-                                    .w_full()
-                                    .flex()
-                                    .items_center()
-                                    .whitespace_nowrap()
-                                    .pl(px(6. + entry.depth() as f32 * 14.))
-                                    .text_sm()
-                                    .child(format!("{marker}{}", entry.item().label)),
-                            )
-                    })
-                    .context_menu({
-                        // 右键: manager 描述功能 → PopupMenu; 项点击 → manager
-                        // 执行 → 面板落地效果 (spec: Right-click context menu)
-                        let panel_weak = menu_weak.clone();
-                        move |_ix, entry, menu, _window, cx| {
-                            let item_id = entry.item().id.clone();
-                            let descs = match panel_weak
-                                .update(cx, |panel, cx| panel.asset_menu(&item_id, cx))
-                            {
-                                Ok(descs) => descs,
-                                Err(_) => return menu,
+                    .child(
+                        tree(&self.tree_state, move |_ix, entry, _selected, _w, _cx| {
+                            let id = entry.item().id.clone();
+                            let is_dir = dir_ids.contains(id.as_str());
+                            let marker = match (is_dir, entry.is_expanded()) {
+                                (true, true) => "▾ ",
+                                (true, false) => "▸ ",
+                                (false, _) => "  ",
                             };
-                            let mut menu = menu;
-                            for desc in descs {
-                                let item_id = item_id.clone();
-                                let func_id = desc.id.clone();
-                                let pw = panel_weak.clone();
-                                menu = menu.item(
-                                    PopupMenuItem::new(desc.label).on_click(
+                            // 行内 cell 自注册观测锚点 (find/click 用); 缩进归内容
+                            // 左键: 内容 on_click 分发打开意图 — 库保证内容
+                            // handler **先于**其内置"选中+切换"执行 (共存各恰一次),
+                            // 焦点交回由根级 on_click 冒泡统一处理 (spec: 键盘转发)
+                            ListItem::new(format!("row-{id}"))
+                                .on_click({
+                                    let panel_weak = panel_weak.clone();
+                                    let open_id = id.clone();
+                                    move |_, window, cx| {
+                                        panel_weak
+                                            .update(cx, |panel, cx| {
+                                                panel.open_asset(&open_id, window, cx)
+                                            })
+                                            .ok();
+                                    }
+                                })
+                                .child(
+                                    div()
+                                        .id(format!("cell-{id}"))
+                                        .test_support()
+                                        .w_full()
+                                        .flex()
+                                        .items_center()
+                                        .whitespace_nowrap()
+                                        .pl(px(6. + entry.depth() as f32 * 14.))
+                                        .text_sm()
+                                        .child(format!("{marker}{}", entry.item().label)),
+                                )
+                        })
+                        .context_menu({
+                            // 右键: manager 描述功能 → PopupMenu; 项点击 → manager
+                            // 执行 → 面板落地效果 (spec: Right-click context menu)
+                            let panel_weak = menu_weak.clone();
+                            move |_ix, entry, menu, _window, cx| {
+                                let item_id = entry.item().id.clone();
+                                let descs = match panel_weak
+                                    .update(cx, |panel, cx| panel.asset_menu(&item_id, cx))
+                                {
+                                    Ok(descs) => descs,
+                                    Err(_) => return menu,
+                                };
+                                let mut menu = menu;
+                                for desc in descs {
+                                    let item_id = item_id.clone();
+                                    let func_id = desc.id.clone();
+                                    let pw = panel_weak.clone();
+                                    menu = menu.item(PopupMenuItem::new(desc.label).on_click(
                                         move |_, window, cx| {
                                             let effects = pw
                                                 .update(cx, |panel, cx| {
@@ -503,14 +498,12 @@ impl Render for AssetOverview {
                                                 .unwrap_or_default();
                                             apply_effects(effects, window, cx);
                                         },
-                                    ),
-                                );
+                                    ));
+                                }
+                                menu
                             }
-                            menu
-                        }
-                    })
+                        }),
                     )
-
                     .into_any_element()
             }
         };
@@ -557,12 +550,14 @@ impl Render for AssetOverview {
                                     .text_sm()
                                     .hover(|style| style.text_color(theme_accent))
                                     .child("⟳")
-                                    .on_click(cx.listener(|this, _event: &ClickEvent, _window, cx| {
-                                        // ⟳ → app → manager 重枚举 (入口代数已推进,
-                                        // 同步立即生效; 异步落树经 app 转发通知)
-                                        this.vm.refresh();
-                                        this.on_data_changed(cx);
-                                    })),
+                                    .on_click(cx.listener(
+                                        |this, _event: &ClickEvent, _window, cx| {
+                                            // ⟳ → app → manager 重枚举 (入口代数已推进,
+                                            // 同步立即生效; 异步落树经 app 转发通知)
+                                            this.vm.refresh();
+                                            this.on_data_changed(cx);
+                                        },
+                                    )),
                             )
                             .child(
                                 div()
@@ -573,11 +568,19 @@ impl Render for AssetOverview {
                                     .text_sm()
                                     .hover(|style| style.text_color(theme_danger))
                                     .child("×")
-                                    .on_click(cx.listener(|this, _event: &ClickEvent, window, cx| {
-                                        let ui = this.ui.clone();
-                                        let mut call = app_core::contract::host_ui::ViewCall::new(window, &mut **cx);
-                                        ui.close_dock_in(app_core::vocab::Slot::Right, &mut call);
-                                    })),
+                                    .on_click(cx.listener(
+                                        |this, _event: &ClickEvent, window, cx| {
+                                            let ui = this.ui.clone();
+                                            let mut call =
+                                                app_core::contract::host_ui::ViewCall::new(
+                                                    window, &mut **cx,
+                                                );
+                                            ui.close_dock_in(
+                                                app_core::vocab::Slot::Right,
+                                                &mut call,
+                                            );
+                                        },
+                                    )),
                             ),
                     ),
             )

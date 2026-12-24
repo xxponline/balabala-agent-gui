@@ -133,7 +133,11 @@ mod vm_tests {
         assert_eq!(vm.should_apply(Appearance::Light), Some(Appearance::Light));
         vm.note_applied(Appearance::Light);
         assert_eq!(vm.should_apply(Appearance::Light), None, "同值不重绘");
-        assert_eq!(vm.should_apply(Appearance::Dark), Some(Appearance::Dark), "翻转才动");
+        assert_eq!(
+            vm.should_apply(Appearance::Dark),
+            Some(Appearance::Dark),
+            "翻转才动"
+        );
     }
 
     /// 文件镜像兼容: serde 形状与退役前一致 (lowercase, 零迁移)。

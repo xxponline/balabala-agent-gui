@@ -34,12 +34,12 @@ use gpui::gpui_kit::base::dock::{PanelEvent, PanelId};
 use gpui::gpui_kit::component::ActiveTheme;
 use gpui::gpui_kit::component::dock::{BasePanel, Panel as ComponentPanel};
 use gpui::gpui_kit::component::input::{Input, InputState};
+use gpui::gpui_kit::prelude::FluentBuilder;
 use gpui::gpui_kit::{
-    App, AppContext, AsyncApp, ClickEvent, Context, Entity, EventEmitter, Focusable, FocusHandle,
+    App, AppContext, AsyncApp, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement, IntoElement, ParentElement, Render, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Task, TestSupportExt, Window, div, px,
 };
-use gpui::gpui_kit::prelude::FluentBuilder;
 
 use crate::contract::{SolutionItem, TreeSnapshot, parse_solution_node, solution_node_id};
 use crate::valid_checker::{norm_path, path_taken_excluding};
@@ -71,7 +71,6 @@ fn gate_sessions_of(view: &app_core::vocab::SessionView) -> Vec<(String, PathBuf
         .collect()
 }
 
-
 /// dedup key（固定身份 — 与文件 path / section id 双双独立;
 /// specs/center-tabs: Re-entry selects the single tab）。
 pub const SOLUTION_CONFIG_TAB_KEY: &str = "solution-config";
@@ -83,9 +82,7 @@ pub const SOLUTION_CONFIG_TAB_KEY: &str = "solution-config";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FormMode {
     Create,
-    Edit {
-        node: String,
-    },
+    Edit { node: String },
 }
 
 /// 预检（specs/project-model: Failed precheck blocks submission）。
@@ -146,15 +143,17 @@ impl Prechecks {
         let name_not_empty = !name.is_empty();
         let unique_name = name_not_empty
             && !tree.is_some_and(|t| {
-                t.solutions
-                    .iter()
-                    .any(|i| solution_node_id(i.name()) != exclude.unwrap_or("") && i.name() == name)
+                t.solutions.iter().any(|i| {
+                    solution_node_id(i.name()) != exclude.unwrap_or("") && i.name() == name
+                })
             });
 
         let trimmed: Vec<&str> = rows.iter().map(|r| r.trim()).collect();
         let paths_not_empty = !trimmed.is_empty() && trimmed.iter().all(|r| !r.is_empty());
         let existing_dir = paths_not_empty
-            && trimmed.iter().all(|r| std::fs::metadata(r).is_ok_and(|m| m.is_dir()));
+            && trimmed
+                .iter()
+                .all(|r| std::fs::metadata(r).is_ok_and(|m| m.is_dir()));
         // 比较键过归一（symlink 两种写法 = 同一目录, 与预检源同口径）
         let keys: Vec<PathBuf> = trimmed.iter().map(|r| norm_path(Path::new(r))).collect();
         let mut seen = std::collections::HashSet::new();
@@ -278,9 +277,7 @@ impl SolutionConfigPanel {
         // 1s tick（design D6）: 镜像变 → notify 重绘（脏门随之重估）。
         let tick = cx.spawn(async move |this, cx: &mut AsyncApp| {
             loop {
-                cx.background_executor()
-                    .timer(Duration::from_secs(1))
-                    .await;
+                cx.background_executor().timer(Duration::from_secs(1)).await;
                 let Some(panel) = this.upgrade() else {
                     break; // 面板亡 (关签) — 任务止
                 };
@@ -335,7 +332,8 @@ impl SolutionConfigPanel {
         if let Some(ix) = self.path_rows.iter().position(|r| r == target) {
             self.path_rows.remove(ix);
             if ix < self.row_subs.len() {
-                let _ = self.row_subs.remove(ix);            }
+                let _ = self.row_subs.remove(ix);
+            }
             cx.notify();
         }
     }
@@ -350,7 +348,12 @@ impl SolutionConfigPanel {
 
     /// name 原文（trim 后口径）。
     pub fn name_value(&self, cx: &App) -> String {
-        self.name_input.read(cx).value().to_string().trim().to_string()
+        self.name_input
+            .read(cx)
+            .value()
+            .to_string()
+            .trim()
+            .to_string()
     }
 
     /// 测试缝：灌 name（create 模式; edit 的 name 是只读行）。
@@ -395,9 +398,7 @@ impl SolutionConfigPanel {
             .cloned()
     }
 
-    fn tree_of(
-        vm: &Arc<dyn app_core::contract::workspace::WorkspaceVm>,
-    ) -> Option<TreeSnapshot> {
+    fn tree_of(vm: &Arc<dyn app_core::contract::workspace::WorkspaceVm>) -> Option<TreeSnapshot> {
         let snap = vm.snapshot();
         snap.tree_view_override
             .clone()
@@ -412,21 +413,12 @@ impl SolutionConfigPanel {
         self.workspace.snapshot().sol_config_error.clone()
     }
 
-    fn create_solution(
-        &self,
-        name: String,
-        paths: Vec<PathBuf>,
-        register: bool,
-        git: bool,
-    ) {
+    fn create_solution(&self, name: String, paths: Vec<PathBuf>, register: bool, git: bool) {
         let snap = self.workspace.snapshot();
         if snap.workspace.is_none() {
             return;
         }
-        let tree = snap
-            .tree_view_override
-            .as_ref()
-            .or(snap.tree_view.as_ref());
+        let tree = snap.tree_view_override.as_ref().or(snap.tree_view.as_ref());
         let dup = tree.is_some_and(|t| {
             crate::create_is_noop(&t.solutions, &name)
                 || paths.iter().any(|p| {
@@ -460,21 +452,12 @@ impl SolutionConfigPanel {
         }
     }
 
-    fn configure_solution(
-        &self,
-        node: &str,
-        register: bool,
-        git: bool,
-        paths: Vec<PathBuf>,
-    ) {
+    fn configure_solution(&self, node: &str, register: bool, git: bool, paths: Vec<PathBuf>) {
         let snap = self.workspace.snapshot();
         if snap.workspace.is_none() {
             return;
         }
-        let tree = snap
-            .tree_view_override
-            .as_ref()
-            .or(snap.tree_view.as_ref());
+        let tree = snap.tree_view_override.as_ref().or(snap.tree_view.as_ref());
         let stored: Vec<PathBuf> = tree
             .and_then(|t| {
                 t.solutions
@@ -489,9 +472,7 @@ impl SolutionConfigPanel {
             .filter(|p| !fresh.contains(&canon_path(p)))
             .map(|p| canon_path(p))
             .collect();
-        let projects = tree
-            .map(gate_projects_of)
-            .unwrap_or_default();
+        let projects = tree.map(gate_projects_of).unwrap_or_default();
         let sessions = snap
             .sessions_view
             .as_ref()
@@ -529,16 +510,18 @@ impl SolutionConfigPanel {
     /// edit 模式的镜像对 (register, git)（2.1）。
     pub fn mirror_pair(&self, cx: &App) -> Option<(bool, bool)> {
         let item = self.mirror_item_for(cx)?;
-        Some((
-            item.register_to_asset_manager(),
-            item.git_enabled(),
-        ))
+        Some((item.register_to_asset_manager(), item.git_enabled()))
     }
 
     /// 镜像成员列表（原文 display 口径, 与行值同形可比）。
     pub fn mirror_paths(&self, cx: &App) -> Option<Vec<String>> {
         let item = self.mirror_item_for(cx)?;
-        Some(item.paths().iter().map(|p| p.display().to_string()).collect())
+        Some(
+            item.paths()
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect(),
+        )
     }
 
     /// 镜像三元组（脏门与跟随的比较键, 成员取**存储原文** —— 预填照抄
@@ -548,7 +531,10 @@ impl SolutionConfigPanel {
         Some((
             item.register_to_asset_manager(),
             item.git_enabled(),
-            item.paths().iter().map(|p| p.display().to_string()).collect(),
+            item.paths()
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect(),
         ))
     }
 
@@ -777,7 +763,6 @@ impl Render for SolutionConfigPanel {
             this.push_row(String::new(), window, cx);
         }));
 
-
         // 创建/编辑时的两个 flag（change solution-create-flags D4）：面板
         // 局部状态, 默认勾选；文案与右键菜单同词 (D3 — 同概念同说法)。
         // id 挂测试观测/点击口 (同 error 行款: 按 id 断言, 不按文案)。
@@ -806,9 +791,7 @@ impl Render for SolutionConfigPanel {
                 .child(div().child(text.clone()).test_text(text))
         };
 
-        let row = |label: &str, ok: bool| -> String {
-            format!("{label}: {}", status(ok))
-        };
+        let row = |label: &str, ok: bool| -> String { format!("{label}: {}", status(ok)) };
         // child 才是绘制, test_text 只是记录 (texts() 只收录 test_text) —
         // 双挂: 真机有字 + 测试可断言 (workspace-overview 同款)
         let row_name_empty = row("name not empty", pre.name_not_empty);
@@ -954,11 +937,7 @@ impl Render for SolutionConfigPanel {
                                 div()
                                     .text_xs()
                                     .text_color(theme_muted)
-                                    .child(
-                                        div()
-                                            .child("solution name")
-                                            .test_text("solution name"),
-                                    ),
+                                    .child(div().child("solution name").test_text("solution name")),
                             )
                             // edit: 只读 name 行 (身份不可编辑, D7)
                             .children(edit.then(|| {
@@ -978,11 +957,7 @@ impl Render for SolutionConfigPanel {
                                 div()
                                     .text_xs()
                                     .text_color(theme_muted)
-                                    .child(
-                                        div()
-                                            .child("project paths")
-                                            .test_text("project paths"),
-                                    ),
+                                    .child(div().child("project paths").test_text("project paths")),
                             )
                             .children(path_rows_el)
                             .child(
@@ -1024,28 +999,43 @@ impl Render for SolutionConfigPanel {
                             // 只读身份行)
                             .children((!edit).then(|| {
                                 div().flex().flex_col().gap_1().child(
-                                    div().flex().flex_col().gap_1().child(
-                                        div()
-                                            .child(row_name_empty.clone())
-                                            .test_text(row_name_empty.clone()),
-                                    ).child(
-                                        div()
-                                            .child(row_name_uniq.clone())
-                                            .test_text(row_name_uniq.clone()),
-                                    ),
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .child(row_name_empty.clone())
+                                                .test_text(row_name_empty.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .child(row_name_uniq.clone())
+                                                .test_text(row_name_uniq.clone()),
+                                        ),
                                 )
                             }))
                             // path 聚合预检三行 (create only; edit 的行内
                             // 预检走每行 status 行)
                             .children((!edit).then(|| {
                                 div().flex().flex_col().gap_1().child(
-                                    div().flex().flex_col().gap_1().child(
-                                        div().child(row_empty.clone()).test_text(row_empty.clone()),
-                                    ).child(
-                                        div().child(row_uniq.clone()).test_text(row_uniq.clone()),
-                                    ).child(
-                                        div().child(row_dir.clone()).test_text(row_dir.clone()),
-                                    ),
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .child(row_empty.clone())
+                                                .test_text(row_empty.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .child(row_uniq.clone())
+                                                .test_text(row_uniq.clone()),
+                                        )
+                                        .child(
+                                            div().child(row_dir.clone()).test_text(row_dir.clone()),
+                                        ),
                                 )
                             }))
                             // edit: 节点不在快照 → 点名行 (spec: the tab
@@ -1073,7 +1063,11 @@ impl Render for SolutionConfigPanel {
                                     .border_color(cx.theme().border)
                                     .hover(|style| style.bg(theme_hover))
                                     .text_xs()
-                                    .text_color(if blocked { theme_muted } else { cx.theme().accent })
+                                    .text_color(if blocked {
+                                        theme_muted
+                                    } else {
+                                        cx.theme().accent
+                                    })
                                     .on_click(on_submit)
                                     .child(div().child(submit_text).test_text(submit_text)),
                             )

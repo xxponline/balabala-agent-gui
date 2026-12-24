@@ -23,22 +23,21 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use arc_swap::ArcSwapOption;
-use app_core::vocab::SessionView;
 use app_core::kameo::actor::{Actor, ActorId, ActorRef, Spawn};
 use app_core::kameo::error::Infallible;
 use app_core::kameo::mailbox;
 use app_core::kameo::message::{Context, Message};
+use app_core::vocab::SessionView;
+use arc_swap::ArcSwapOption;
 
 use crate::contract::{
-    ActionInvoke, GitOpFinished, TreeChanged,
-    TreeSnapshot, WorkspaceEvents, badge_key,
-};
-pub use app_core::contract::workspace::{
-    AgentRow, ProjectRow, SolutionRow, WorktreeRow, Workspace, WorkspaceCounters,
-    WorkspaceSnapshot, WsView,
+    ActionInvoke, GitOpFinished, TreeChanged, TreeSnapshot, WorkspaceEvents, badge_key,
 };
 use crate::service::WorkspaceService;
+pub use app_core::contract::workspace::{
+    AgentRow, ProjectRow, SolutionRow, Workspace, WorkspaceCounters, WorkspaceSnapshot,
+    WorktreeRow, WsView,
+};
 
 // ---- 左槽行数据（change merge-workspace-domain 3.3：树 × 会话 × 折叠态 ×
 // 徽标的 join 归 VM，view 只读快照）----
@@ -50,8 +49,7 @@ pub fn removal_gate(
     sessions: &[(String, PathBuf)],
 ) -> Option<(String, String)> {
     for root in removed {
-        let Some((name, worktrees, owner_root)) =
-            projects.iter().find(|(_, _, r)| r == root)
+        let Some((name, worktrees, owner_root)) = projects.iter().find(|(_, _, r)| r == root)
         else {
             continue; // 树里无此 project → 无会话可归, 不拦
         };
@@ -89,7 +87,6 @@ pub fn worktree_gate(
 
 /// 域侧需要界面做的动作（阶段 A 迁 `app_core::contract::workspace::Effect`；别名保路径）。
 pub use app_core::contract::workspace::Effect as VmEffect;
-
 
 // ---- 版本化快照（无锁读面）----
 
@@ -443,12 +440,13 @@ impl WorkspaceVM {
         let timeout = self.open_timeout();
         let fut = async move {
             let result = open_ask(svc, p.path.clone(), timeout, &shared).await;
-            let _ = me.tell(OpenOutcome {
-                generation: p.generation,
-                path: p.path,
-                result,
-            })
-            .try_send();
+            let _ = me
+                .tell(OpenOutcome {
+                    generation: p.generation,
+                    path: p.path,
+                    result,
+                })
+                .try_send();
         };
         let _guard = vm_runtime().enter();
         app_core::tokio::spawn(fut);
@@ -558,7 +556,11 @@ impl Message<VmSetOpenTimeout> for WorkspaceVM {
 
 impl Message<VmRetry> for WorkspaceVM {
     type Reply = ();
-    async fn handle(&mut self, _msg: VmRetry, _ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+    async fn handle(
+        &mut self,
+        _msg: VmRetry,
+        _ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
         self.retry_open();
     }
 }
@@ -590,8 +592,7 @@ impl Message<GitOpFinished> for WorkspaceVM {
         // 文案用 label (solution-git-sync D5, 未知 id 回退裸 id); 成功且
         // 带 detail (merge 摘要) → 一并上屏 (spec: completion notice
         // reports the merge result)。路由键 = action_id (node-actions)。
-        let name = crate::contract::action_label(&msg.action_id)
-            .unwrap_or(msg.action_id.as_str());
+        let name = crate::contract::action_label(&msg.action_id).unwrap_or(msg.action_id.as_str());
         let text = if msg.ok {
             if msg.detail.is_empty() {
                 format!("{name}完成: {}", msg.target)
@@ -664,7 +665,11 @@ impl Message<VmCollapseProject> for WorkspaceVM {
 
 impl Message<VmFormStart> for WorkspaceVM {
     type Reply = ();
-    async fn handle(&mut self, _msg: VmFormStart, _ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+    async fn handle(
+        &mut self,
+        _msg: VmFormStart,
+        _ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
         self.state.sol_config_inflight = true;
         self.state.sol_config_error = None;
         self.touch();
@@ -686,7 +691,11 @@ impl Message<VmFormFail> for WorkspaceVM {
 
 impl Message<VmFormOk> for WorkspaceVM {
     type Reply = ();
-    async fn handle(&mut self, _msg: VmFormOk, _ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+    async fn handle(
+        &mut self,
+        _msg: VmFormOk,
+        _ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
         self.state.sol_config_inflight = false;
         self.state.sol_config_error = None;
         self.touch();
@@ -726,12 +735,13 @@ impl Message<VmOp> for WorkspaceVM {
                     Err(_) => Err("route: request timed out".to_string()),
                 }
             };
-            let _ = me.tell(OpOutcome {
-                action_id,
-                label,
-                outcome,
-            })
-            .try_send();
+            let _ = me
+                .tell(OpOutcome {
+                    action_id,
+                    label,
+                    outcome,
+                })
+                .try_send();
         };
         let _guard = vm_runtime().enter();
         app_core::tokio::spawn(fut);
@@ -889,7 +899,13 @@ impl WorkspaceDomain {
 
     /// 取件效果消息（主线程 watcher 每拍调用; 取空即走）。
     pub fn take_effects(&self) -> Vec<VmEffect> {
-        std::mem::take(&mut *self.shared.effects.lock().expect("workspace effects poisoned"))
+        std::mem::take(
+            &mut *self
+                .shared
+                .effects
+                .lock()
+                .expect("workspace effects poisoned"),
+        )
     }
 
     /// 观测计数快照（薄观测口采样源）。
@@ -1174,13 +1190,24 @@ mod tests {
     fn gate_verdicts_are_pure_path_equality() {
         fn projects() -> Vec<(String, Vec<PathBuf>, PathBuf)> {
             vec![
-                ("alpha".into(), vec![PathBuf::from("/repo/wt-a")], PathBuf::from("/repo")),
-                ("beta".into(), vec![PathBuf::from("/other/wt-b1"), PathBuf::from("/other/wt-b2")], PathBuf::from("/other")),
+                (
+                    "alpha".into(),
+                    vec![PathBuf::from("/repo/wt-a")],
+                    PathBuf::from("/repo"),
+                ),
+                (
+                    "beta".into(),
+                    vec![PathBuf::from("/other/wt-b1"), PathBuf::from("/other/wt-b2")],
+                    PathBuf::from("/other"),
+                ),
             ]
         }
         let p = projects();
         // wt-a 属 alpha, 但 alpha 无会话 → 放行
-        assert_eq!(worktree_gate(PathBuf::from("/repo/wt-a").as_path(), &p, &[]), None);
+        assert_eq!(
+            worktree_gate(PathBuf::from("/repo/wt-a").as_path(), &p, &[]),
+            None
+        );
         // 会话在 alpha 的 root 上 → 拦, 点名 owner+session
         let s = vec![("pi-1".to_string(), PathBuf::from("/repo"))];
         assert_eq!(
@@ -1194,7 +1221,10 @@ mod tests {
             Some(("beta".into(), "pi-2".into()))
         );
         // 无主 worktree → 放行 (spec: 门只管有主的)
-        assert_eq!(worktree_gate(PathBuf::from("/stray").as_path(), &p, &s2), None);
+        assert_eq!(
+            worktree_gate(PathBuf::from("/stray").as_path(), &p, &s2),
+            None
+        );
     }
 
     /// task 2.3 验证: `removal_gate` 三面覆盖（与 `worktree_gate` 同形）——
@@ -1246,15 +1276,9 @@ mod tests {
         );
 
         // 树里没有被摘的 root → 放行 (无从归属会话, 不静默扩范围)
-        assert_eq!(
-            removal_gate(&[PathBuf::from("/stray")], &p, &s),
-            None
-        );
+        assert_eq!(removal_gate(&[PathBuf::from("/stray")], &p, &s), None);
         // 空会话投影 → 放行
-        assert_eq!(
-            removal_gate(&[PathBuf::from("/repo")], &p, &[]),
-            None
-        );
+        assert_eq!(removal_gate(&[PathBuf::from("/repo")], &p, &[]), None);
     }
 
     /// task 2.2 验证: solution 行身份 = `name` —— id 形态
@@ -1302,9 +1326,15 @@ mod tests {
         let view = state.ws_view().expect("视图");
 
         // id 形态 + label 形态
-        assert_eq!(view.solutions[0].id, "solution://web-a", "id = 命名空间 + name");
+        assert_eq!(
+            view.solutions[0].id, "solution://web-a",
+            "id = 命名空间 + name"
+        );
         assert_eq!(view.solutions[1].id, "solution://web-b");
-        assert_eq!(view.solutions[0].label, "web-a · simple", "label = name · 类型标记");
+        assert_eq!(
+            view.solutions[0].label, "web-a · simple",
+            "label = name · 类型标记"
+        );
         assert_eq!(view.solutions[1].label, "web-b · simple");
 
         // 同 project 末段 (ui) 的两个 solution 不撞行
@@ -1312,8 +1342,7 @@ mod tests {
         assert_eq!(view.solutions[0].projects[0].name, "ui");
         assert_eq!(view.solutions[1].projects[0].name, "ui", "显示名可重复");
         assert_ne!(
-            view.solutions[0].projects[0].root,
-            view.solutions[1].projects[0].root,
+            view.solutions[0].projects[0].root, view.solutions[1].projects[0].root,
             "project 身份仍是 root"
         );
 
@@ -1349,7 +1378,9 @@ mod tests {
             "添加 solution".into(),
         ));
         let e = wait_effect(&dom, |e| matches!(e, VmEffect::Notice(_, _)));
-        let VmEffect::Notice(id, text) = e else { unreachable!() };
+        let VmEffect::Notice(id, text) = e else {
+            unreachable!()
+        };
         assert_eq!(
             id.as_deref(),
             Some(crate::contract::ACTION_CONFIGURE),
@@ -1403,8 +1434,14 @@ mod tests {
                 ok: false,
                 detail: "rejected".into(),
                 statuses: vec![
-                    RepoStatus { path: "C:\\repo\\wt".into(), state: RepoState::Conflict },
-                    RepoStatus { path: "C:/repo/wt".into(), state: RepoState::Clean },
+                    RepoStatus {
+                        path: "C:\\repo\\wt".into(),
+                        state: RepoState::Conflict
+                    },
+                    RepoStatus {
+                        path: "C:/repo/wt".into(),
+                        state: RepoState::Clean
+                    },
                 ],
             })
             .try_send()
@@ -1558,10 +1595,16 @@ mod tests {
         );
         // 死线过线 → Fatal 效果点名 + open_failure 落账
         let e = wait_effect(&dom, |e| matches!(e, VmEffect::Fatal(_)));
-        let VmEffect::Fatal(msg) = e else { unreachable!() };
+        let VmEffect::Fatal(msg) = e else {
+            unreachable!()
+        };
         assert!(msg.contains("不可达"), "点名口径: {msg}");
         let snap = dom.snapshot();
-        assert_eq!(snap.open_failure.as_deref(), Some(msg.as_str()), "失败记录同拍");
+        assert_eq!(
+            snap.open_failure.as_deref(),
+            Some(msg.as_str()),
+            "失败记录同拍"
+        );
         assert!(!snap.open_inflight, "死线后不在途");
         assert!(snap.workspace.is_none(), "失败不开窗");
     }
@@ -1606,19 +1649,45 @@ mod tests {
 }
 
 impl app_core::contract::workspace::WorkspaceVm for WorkspaceDomain {
-    fn snapshot(&self) -> Arc<WorkspaceSnapshot> { WorkspaceDomain::snapshot(self) }
-    fn version(&self) -> u64 { WorkspaceDomain::version(self) }
-    fn take_effects(&self) -> Vec<app_core::contract::workspace::Effect> { WorkspaceDomain::take_effects(self) }
-    fn open(&self, path: PathBuf) -> bool { WorkspaceDomain::open(self, path) }
-    fn op(&self, invoke: ActionInvoke, label: String) -> bool { WorkspaceDomain::op(self, invoke, label) }
-    fn sessions(&self, view: SessionView) -> bool { WorkspaceDomain::sessions(self, view) }
-    fn collapse_solution(&self, id: String, on: bool) -> bool { WorkspaceDomain::collapse_solution(self, id, on) }
-    fn collapse_project(&self, root: PathBuf, on: bool) -> bool { WorkspaceDomain::collapse_project(self, root, on) }
-    fn form_start(&self) -> bool { WorkspaceDomain::form_start(self) }
-    fn form_fail(&self, text: String) -> bool { WorkspaceDomain::form_fail(self, text) }
-    fn form_ok(&self) -> bool { WorkspaceDomain::form_ok(self) }
-    fn form_clear_error(&self) -> bool { WorkspaceDomain::form_clear_error(self) }
-    fn consume_successes(&self, ids: &[String]) -> bool { WorkspaceDomain::consume_successes(self, ids) }
+    fn snapshot(&self) -> Arc<WorkspaceSnapshot> {
+        WorkspaceDomain::snapshot(self)
+    }
+    fn version(&self) -> u64 {
+        WorkspaceDomain::version(self)
+    }
+    fn take_effects(&self) -> Vec<app_core::contract::workspace::Effect> {
+        WorkspaceDomain::take_effects(self)
+    }
+    fn open(&self, path: PathBuf) -> bool {
+        WorkspaceDomain::open(self, path)
+    }
+    fn op(&self, invoke: ActionInvoke, label: String) -> bool {
+        WorkspaceDomain::op(self, invoke, label)
+    }
+    fn sessions(&self, view: SessionView) -> bool {
+        WorkspaceDomain::sessions(self, view)
+    }
+    fn collapse_solution(&self, id: String, on: bool) -> bool {
+        WorkspaceDomain::collapse_solution(self, id, on)
+    }
+    fn collapse_project(&self, root: PathBuf, on: bool) -> bool {
+        WorkspaceDomain::collapse_project(self, root, on)
+    }
+    fn form_start(&self) -> bool {
+        WorkspaceDomain::form_start(self)
+    }
+    fn form_fail(&self, text: String) -> bool {
+        WorkspaceDomain::form_fail(self, text)
+    }
+    fn form_ok(&self) -> bool {
+        WorkspaceDomain::form_ok(self)
+    }
+    fn form_clear_error(&self) -> bool {
+        WorkspaceDomain::form_clear_error(self)
+    }
+    fn consume_successes(&self, ids: &[String]) -> bool {
+        WorkspaceDomain::consume_successes(self, ids)
+    }
     fn reject(&self, text: String) -> bool {
         self.shared.notice(None, text);
         true

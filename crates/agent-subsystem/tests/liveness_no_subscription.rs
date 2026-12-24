@@ -16,8 +16,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use agent_subsystem::template::default_template;
 use agent_subsystem::rpc_io::RpcSessionIo;
+use agent_subsystem::template::default_template;
 
 /// 源码红线：agent-subsystem src 内禁止出现的订阅面 token。
 const BANNED: &[&str] = &[".subscribe(", "take_events(", "Subscribe"];
@@ -38,12 +38,17 @@ fn service_source_never_subscribes_data_plane() {
 /// 订阅方）；接收端槽位已空（`events()` panic 为证）。
 #[test]
 fn spawn_discards_primary_receiver() {
-    let unique = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
     let dir = std::env::temp_dir().join(format!("pi-rpc-liveness-{unique}-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     let stub = ensure_fake_pi();
 
-    let io = RpcSessionIo::spawn_with_bin(stub.to_str().unwrap(), &dir, default_template().recipe()).expect("spawn 应成功");
+    let io =
+        RpcSessionIo::spawn_with_bin(stub.to_str().unwrap(), &dir, default_template().recipe())
+            .expect("spawn 应成功");
 
     // 主订阅已废弃：events() 槽位空 → panic。即弃即证 —— 服务侧零
     // 数据面接收端，事件流只经组件自订阅消费（无第二订阅方）。

@@ -10,7 +10,6 @@
 use gpui::gpui_kit::base::dock::{DockArea, PanelId};
 use gpui::gpui_kit::component::dock::DockPlacement;
 
-
 pub mod surface;
 
 // ── task 3.9 (D11): 旧打开系统目录退役, 住户并入 `center/` ──
@@ -28,7 +27,8 @@ pub fn active_center_panel_id(area: &DockArea) -> Option<PanelId> {
     let mut active = None;
     tree.root().walk(&mut |node| {
         if active.is_none()
-            && let gpui::gpui_kit::base::dock::layout::PaneRef::Tabs { panels, active_ix } = node.kind()
+            && let gpui::gpui_kit::base::dock::layout::PaneRef::Tabs { panels, active_ix } =
+                node.kind()
         {
             active = panels.get(active_ix).copied();
         }

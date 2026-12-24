@@ -20,8 +20,8 @@ use gpui::gpui_kit::{
 use super::GeneralSettingsView;
 use crate::app::TerminalApp;
 use crate::host::settings_file;
-use crate::vm::settings::AppSettings;
 use crate::view::settings::panel::SettingsPanel;
+use crate::vm::settings::AppSettings;
 
 // ---------- 样板 ----------
 
@@ -177,7 +177,9 @@ fn invalid_save_shows_error_and_keeps_stored_value(cx: &mut TestAppContext) {
 
     // 开签 → 首帧建输入
     cx.update_window(handle, |_, window, cx| {
-        app.update(cx, |app, cx| app.open_config_panel("app.general", window, cx));
+        app.update(cx, |app, cx| {
+            app.open_config_panel("app.general", window, cx)
+        });
     })
     .expect("open panel");
     cx.run_until_parked();
@@ -205,7 +207,10 @@ fn invalid_save_shows_error_and_keeps_stored_value(cx: &mut TestAppContext) {
             .pi_agent_path
             .clone()
     });
-    assert_eq!(stored, "", "无效保存不得改句柄 (stored setting keeps previous value)");
+    assert_eq!(
+        stored, "",
+        "无效保存不得改句柄 (stored setting keeps previous value)"
+    );
     assert!(
         settings_file::load_at(&settings_path) == AppSettings::default(),
         "无效保存不得落盘"
@@ -222,7 +227,9 @@ fn valid_save_persists_and_visible_after_reload(cx: &mut TestAppContext) {
     let (handle, app) = open_app_with_settings(cx, settings_path.clone());
 
     cx.update_window(handle, |_, window, cx| {
-        app.update(cx, |app, cx| app.open_config_panel("app.general", window, cx));
+        app.update(cx, |app, cx| {
+            app.open_config_panel("app.general", window, cx)
+        });
     })
     .expect("open panel");
     cx.run_until_parked();
@@ -278,7 +285,9 @@ fn valid_save_persists_and_visible_after_reload(cx: &mut TestAppContext) {
     cx.run_until_parked();
 
     cx.update_window(handle, |_, window, cx| {
-        app.update(cx, |app, cx| app.open_config_panel("app.general", window, cx));
+        app.update(cx, |app, cx| {
+            app.open_config_panel("app.general", window, cx)
+        });
     })
     .expect("reopen panel");
     cx.run_until_parked();
@@ -304,7 +313,9 @@ fn browse_cancel_leaves_field_untouched(cx: &mut TestAppContext) {
     let (handle, app) = open_app_with_settings(cx, settings_path.clone());
 
     cx.update_window(handle, |_, window, cx| {
-        app.update(cx, |app, cx| app.open_config_panel("app.general", window, cx));
+        app.update(cx, |app, cx| {
+            app.open_config_panel("app.general", window, cx)
+        });
     })
     .expect("open panel");
     cx.run_until_parked();
@@ -350,7 +361,9 @@ fn panel_prefills_from_shared_handle(cx: &mut TestAppContext) {
     });
 
     cx.update_window(handle, |_, window, cx| {
-        app.update(cx, |app, cx| app.open_config_panel("app.general", window, cx));
+        app.update(cx, |app, cx| {
+            app.open_config_panel("app.general", window, cx)
+        });
     })
     .expect("open panel");
     cx.run_until_parked();
@@ -396,21 +409,22 @@ fn saved_value_survives_restart_via_new_app_instance(cx: &mut TestAppContext) {
             .pi_agent_path
             .clone()
     });
-    assert_eq!(stored, saved, "新实例装配期回灌已存值 (Saved value survives restart)");
+    assert_eq!(
+        stored, saved,
+        "新实例装配期回灌已存值 (Saved value survives restart)"
+    );
 
     // 开面板 → 输入预填该值
     cx.update_window(handle, |_, window, cx| {
-        app.update(cx, |app, cx| app.open_config_panel("app.general", window, cx));
+        app.update(cx, |app, cx| {
+            app.open_config_panel("app.general", window, cx)
+        });
     })
     .expect("open panel");
     cx.run_until_parked();
     let _ = render_texts(handle, cx);
     let view = general_view(cx, &app);
-    assert_eq!(
-        path_value(&view, cx),
-        saved,
-        "重启后面板预填已存值"
-    );
+    assert_eq!(path_value(&view, cx), saved, "重启后面板预填已存值");
 
     let _ = std::fs::remove_file(&settings_path);
     let _ = std::fs::remove_file(&pi_file);

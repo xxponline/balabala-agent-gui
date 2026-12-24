@@ -8,9 +8,9 @@ use std::time::Duration;
 use app_core::kameo::actor::{Actor, ActorRef, Spawn};
 use app_core::kameo::error::{Infallible, SendError};
 use app_core::kameo::message::{Context, Message};
+use app_core::vocab::payload::Payload;
 use pi_shell_rs::gpui_agent::actor::RpcActor;
 use pi_shell_rs::rpc::client::CommandSender;
-use app_core::vocab::payload::Payload;
 
 // ---------- 测试桩 actor ----------
 
@@ -124,7 +124,10 @@ fn s3_blocking_tell_from_plain_thread() {
     });
     // 当前线程未 enter runtime —— 与 gpui 主线程同型
     let res = actor_ref.tell(Ping).blocking_send();
-    assert!(res.is_ok(), "S3: 非 runtime 线程 blocking_send 成功: {res:?}");
+    assert!(
+        res.is_ok(),
+        "S3: 非 runtime 线程 blocking_send 成功: {res:?}"
+    );
     // 二次发送仍成功（订阅/attach 重发语义）
     let res2 = actor_ref.tell(Ping).blocking_send();
     assert!(res2.is_ok(), "S3: 重复发送: {res2:?}");

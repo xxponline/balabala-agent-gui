@@ -41,18 +41,13 @@ const VM_IO_BANNED: &[&str] = &[
 /// `LauncherVM` 禁的 **总线 transport** token（`manager.tell` / `listener` /
 /// 提交面，与"裸取 transport 成员同罪"的那几个）。
 const VM_BUS_BANNED: &[&str] = &[
-    "manager",
-    "listener",
-    "Envelope",
-    "Route::",
-    "submit(",
-    ".tell(",
-    ".ask(",
-    "Corr",
+    "manager", "listener", "Envelope", "Route::", "submit(", ".tell(", ".ask(", "Corr",
 ];
 
 fn launcher_src() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join("launcher")
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src")
+        .join("launcher")
 }
 
 /// 命中的禁词（**按 token 归类，不按行内容** —— 一行同时含 I/O 与

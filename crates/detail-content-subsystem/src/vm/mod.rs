@@ -27,13 +27,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use arc_swap::ArcSwapOption;
 use app_core::contract::file::{FileEvent, FileEvents, FileServicePort, OpenReply};
 use app_core::contract::missive::{MissiveInfo, MissiveServicePort, OpError, Status};
 use app_core::kameo::actor::{Actor, ActorRef, Spawn};
 use app_core::kameo::error::Infallible;
 use app_core::kameo::mailbox;
 use app_core::kameo::message::{Context, Message};
+use arc_swap::ArcSwapOption;
 
 /// VM 信箱容量（design D4：容量即失败边界，对齐 asset `VM_MAILBOX_BOUND`）。
 pub const VM_MAILBOX_BOUND: usize = 64;
@@ -267,7 +267,10 @@ impl DetailContentVM {
         // （Failed 例外：重开即重试）
         if let Some(entry) = self.entries.get(&ObjectKey::File(path.clone())) {
             let loading_or_live = !matches!(entry.state, EntryState::Failed { .. });
-            self.shared.open_tab_effect(app_core::vocab::PanelKind::File, path.to_string_lossy().into_owned());
+            self.shared.open_tab_effect(
+                app_core::vocab::PanelKind::File,
+                path.to_string_lossy().into_owned(),
+            );
             let _ = view;
             if loading_or_live {
                 return;
@@ -289,7 +292,10 @@ impl DetailContentVM {
                 },
             );
             self.publish();
-            self.shared.open_tab_effect(app_core::vocab::PanelKind::File, path.to_string_lossy().into_owned());
+            self.shared.open_tab_effect(
+                app_core::vocab::PanelKind::File,
+                path.to_string_lossy().into_owned(),
+            );
             let _ = view;
         }
         self.ask_open(path).await;
@@ -299,17 +305,21 @@ impl DetailContentVM {
     async fn ask_open(&mut self, path: PathBuf) {
         self.shared.c_open_asks.fetch_add(1, Ordering::Relaxed);
         let Some(svc) = self.svc.clone() else {
-            self.settle(&path, OpenReply::Failed {
-                reason: "文件服务未就绪".to_string(),
-            });
+            self.settle(
+                &path,
+                OpenReply::Failed {
+                    reason: "文件服务未就绪".to_string(),
+                },
+            );
             return;
         };
-        let reply = match app_core::tokio::time::timeout(VM_ASK_TIMEOUT, svc.open(path.clone())).await {
-            Ok(reply) => reply,
-            Err(_elapsed) => OpenReply::Failed {
-                reason: "文件服务超时".to_string(),
-            },
-        };
+        let reply =
+            match app_core::tokio::time::timeout(VM_ASK_TIMEOUT, svc.open(path.clone())).await {
+                Ok(reply) => reply,
+                Err(_elapsed) => OpenReply::Failed {
+                    reason: "文件服务超时".to_string(),
+                },
+            };
         self.settle(&path, reply);
     }
 
@@ -322,7 +332,10 @@ impl DetailContentVM {
             return; // 形态不匹配（防御）：文件结算不落书信 entry
         };
         match reply {
-            OpenReply::Ready { content: ready, handle: _ } => {
+            OpenReply::Ready {
+                content: ready,
+                handle: _,
+            } => {
                 // 内容就位即 Ready（spec: content replaces loading）
                 *content = Some(ready);
                 entry.state = EntryState::Ready;
@@ -353,7 +366,8 @@ impl DetailContentVM {
         // 臂0：同锚既有 entry（spec: Repeated intent … selects the tab）
         if let Some(entry) = self.entries.get(&ObjectKey::Missive(anchor)) {
             let loading_or_live = !matches!(entry.state, EntryState::Failed { .. });
-            self.shared.open_tab_effect(app_core::vocab::PanelKind::MissiveChain, anchor.to_string());
+            self.shared
+                .open_tab_effect(app_core::vocab::PanelKind::MissiveChain, anchor.to_string());
             if loading_or_live {
                 return; // Loading 在途 / Ready → 零二读
             }
@@ -376,7 +390,8 @@ impl DetailContentVM {
             _ => None,
         });
         if let Some(host) = host {
-            self.shared.open_tab_effect(app_core::vocab::PanelKind::MissiveChain, host.to_string()); // 激活既有签（键 = 首点锚）
+            self.shared
+                .open_tab_effect(app_core::vocab::PanelKind::MissiveChain, host.to_string()); // 激活既有签（键 = 首点锚）
             let flipped = match self.entries.get_mut(&ObjectKey::Missive(host)) {
                 Some(entry) => match &mut entry.body {
                     EntryBody::Missive { selected, .. } if *selected != anchor => {
@@ -409,7 +424,8 @@ impl DetailContentVM {
             },
         );
         self.publish();
-        self.shared.open_tab_effect(app_core::vocab::PanelKind::MissiveChain, anchor.to_string());
+        self.shared
+            .open_tab_effect(app_core::vocab::PanelKind::MissiveChain, anchor.to_string());
         self.ask_chain(anchor).await;
     }
 
@@ -479,7 +495,9 @@ impl DetailContentVM {
             ObjectKey::Missive(a)
                 if matches!(&e.body, EntryBody::Missive { chain, .. }
                     if chain.iter().any(|m| m.id == id)) =>
-            Some(*a),
+            {
+                Some(*a)
+            }
             _ => None,
         }) else {
             return; // 无此链（关签竞态，防御）
@@ -556,7 +574,11 @@ impl DetailContentVM {
     /// VmUnwatch（决议 #3：账本回边的落点）：撤 entry（丢内容）+
     /// Tell 服务停听/取消在途读。
     fn on_close(&mut self, path: &Path) {
-        if self.entries.remove(&ObjectKey::File(path.to_path_buf())).is_none() {
+        if self
+            .entries
+            .remove(&ObjectKey::File(path.to_path_buf()))
+            .is_none()
+        {
             return; // 幂等：重复 close 零变化
         }
         self.shared.c_closes.fetch_add(1, Ordering::Relaxed);
@@ -617,7 +639,8 @@ impl DetailContentVM {
             }
             FileEvent::FileChanged(changed) => {
                 // spec: Dirty 幂等 —— 已 Dirty/Loading/Failed 不重复发布
-                let Some(entry) = self.entries.get_mut(&ObjectKey::File(changed.path.clone())) else {
+                let Some(entry) = self.entries.get_mut(&ObjectKey::File(changed.path.clone()))
+                else {
                     return;
                 };
                 if !matches!(entry.state, EntryState::Ready) {
@@ -749,7 +772,7 @@ impl DetailDomain {
     pub fn spawn(
         service: Option<Arc<dyn FileServicePort>>,
         missive: Option<Arc<dyn MissiveServicePort>>,
-            answer: Arc<dyn AnswerPort>,
+        answer: Arc<dyn AnswerPort>,
     ) -> Self {
         let rt = vm_runtime();
         let _guard = rt.enter();

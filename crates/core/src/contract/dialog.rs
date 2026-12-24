@@ -4,12 +4,11 @@
 //! - [`DialogReplySink`]：回执口（命名 trait，取代 `Arc<dyn Fn>` 闭包）；
 //! - [`DialogVm`]：VM 端口（tell 形，仅表受理 + 效果取件）。
 
+use serde::{Deserialize, Serialize};
 use std::any::Any;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
-use serde::{Deserialize, Serialize};
-
 
 /// 通知框默认超时时长（change `retire-notice-merge-dialog` design D5：
 /// 失败连发时串行弹框不得堆积待关 —— 呈现即起钟、超时关框出队）。
@@ -88,10 +87,7 @@ pub enum DialogSpec {
     /// 错误通知框（级别由变体名承担 —— dialog 只剩错误级一型）：
     /// **无回执**；呈现时起超时钟，超时关框出队、不铸回执（spec: 通知框无回执
     /// —— 用户关闭与超时出队不可区分），出队后立即呈现下一个。
-    NoticeError {
-        title: String,
-        message: String,
-    },
+    NoticeError { title: String, message: String },
 }
 
 impl DialogSpec {
@@ -223,17 +219,10 @@ pub trait DialogVm: Send + Sync + Any + 'static {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Effect {
     /// 开框：携带规格供 overlay 渲染（含 `Input` 预填默认值）。
-    Open {
-        id: DialogId,
-        spec: DialogSpec,
-    },
+    Open { id: DialogId, spec: DialogSpec },
     /// 关框：泵按 id 关（迟到的 Close 不误关新框）。
-    Close {
-        id: DialogId,
-    },
+    Close { id: DialogId },
 }
-
-
 
 /// 发起方内嵌对话脚手架（`K` = 发起方业务键，永不跨边界）。
 ///
@@ -260,7 +249,12 @@ where
     }
 
     /// 发起一个弹框；同键覆盖撤旧；VM 不可达 → `None` + 日志留痕。
-    pub fn show(&mut self, key: K, spec: DialogSpec, timeout: std::time::Duration) -> Option<DialogId> {
+    pub fn show(
+        &mut self,
+        key: K,
+        spec: DialogSpec,
+        timeout: std::time::Duration,
+    ) -> Option<DialogId> {
         let id = DialogId::next();
         // 先送达再记账: 不可达 ⇒ 整笔静默失败, 不留残簿记。
         if !self.vm.show(id, spec, timeout, Arc::clone(&self.reply)) {
@@ -311,7 +305,6 @@ where
     }
 }
 
-
 /// dialog VM 端口键（`Arc<dyn DialogVm>`）。
 pub const DIALOG_VM_KEY: crate::skeleton::PortKey<dyn DialogVm> =
     crate::skeleton::PortKey::new("dialog.vm");
@@ -336,7 +329,10 @@ mod tests {
         all.sort_unstable();
         all.dedup();
         assert_eq!(all.len(), before, "16 个 id 互不相同 (跨 client 共享计数)");
-        assert!(client_a.iter().all(|id| !client_b.contains(id)), "两 client 不撞号");
+        assert!(
+            client_a.iter().all(|id| !client_b.contains(id)),
+            "两 client 不撞号"
+        );
     }
 
     /// task 1.3：类型形状符合 spec「跨边界词汇最小集」—— 四型规格、

@@ -195,9 +195,7 @@ impl fmt::Display for ActorType {
 /// `handoff_to_implement` 与 `common` 同口径 —— 平铺 md 裸文本不校验。
 /// change add-common-missive D1：`Default` 更名 `Common`（wire 名 `common`，
 /// 兼容读取旧值 `default`）。
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema,
-)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum MissiveType {
     /// 自由文本正文（v1 旧书信与无体裁记录的兜底）。
     #[default]
@@ -330,7 +328,6 @@ pub struct DeleteReq {
     pub id: i64,
 }
 
-
 /// 绑定/切换工作区 —— 存储文件随工作区切换。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SetWorkspaceReq {
@@ -451,12 +448,10 @@ impl fmt::Display for OpError {
 /// 写操作回执：成功时携带**操作后的发布快照**（订阅者与调用方同一份）。
 pub type OpResult = Result<MissiveSnapshot, OpError>;
 
-
 /// 链读回执：head→tail 有序全链（全字段记录、含活跃/已完成两面混态
 /// 成员），或显式错误（[`OpError::NotFound`] / [`OpError::NoWorkspace`] /
 /// [`OpError::Store`]）。链读零视图发布。
 pub type ChainResult = Result<Vec<MissiveInfo>, OpError>;
-
 
 // ---------- 强类型操作请求（原 ops::ParsedRequest） ----------
 

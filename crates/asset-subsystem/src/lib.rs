@@ -57,12 +57,12 @@ pub mod contract;
 /// **service 块**：资产域服务 actor（状态机 + 工厂/生命周期适配壳）与其
 /// 专属的枚举/过滤引擎、测试组。
 pub mod service;
+/// **view 块**：`AssetOverview` 右槽面板（原 `panel/`；只读快照 + 命令
+/// 出口经宿主窄缝 `AssetHost` 回访, 零服务触碰）。
+pub mod view;
 /// **vm 块**（change asset-kameo-actor-pilot 模板）：域 view-model actor —
 /// 版本化快照发布 / 命令出口 / 效果消息 / 薄观测计数；`AssetDomain` 是
 /// GUI 侧唯一入口。依赖方向 vm → service + contract（service 不认识 vm）。
 pub mod vm;
-/// **view 块**：`AssetOverview` 右槽面板（原 `panel/`；只读快照 + 命令
-/// 出口经宿主窄缝 `AssetHost` 回访, 零服务触碰）。
-pub mod view;
 // T1 插件/内置统一注册入口：把本 crate 的 `assembly::subsystems()` 声明进宿主共享 `Skeleton`。
 app_core::export_plugin!(asset_register, "asset");

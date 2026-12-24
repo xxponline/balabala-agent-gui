@@ -145,7 +145,6 @@ pub trait FileServicePort: Send + Sync + Any + 'static {
     fn unwatch(&self, path: PathBuf) -> bool;
 }
 
-
 /// file 服务端口键（`Arc<dyn FileServicePort>`）。
 pub const FILE_SERVICE_KEY: crate::skeleton::PortKey<dyn FileServicePort> =
     crate::skeleton::PortKey::new("file.service");

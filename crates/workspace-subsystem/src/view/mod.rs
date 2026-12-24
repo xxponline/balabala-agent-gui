@@ -43,16 +43,15 @@ pub(crate) async fn native_pick_folder() -> Option<PathBuf> {
 
 pub mod solution_config;
 
-use gpui::gpui_kit::{
-    AnyElement, App, AppContext, ClickEvent, Context, Div,
-    EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Render, Stateful, StatefulInteractiveElement, Styled,
-    Window, div, px,
-};
 use gpui::gpui_kit::base::{TestSupportExt, TestTextExt};
 use gpui::gpui_kit::component::ActiveTheme;
 use gpui::gpui_kit::component::dock::{BasePanel, Panel, PanelEvent};
 use gpui::gpui_kit::component::menu::{ContextMenu, ContextMenuExt, PopupMenuItem};
+use gpui::gpui_kit::{
+    AnyElement, App, AppContext, ClickEvent, Context, Div, EventEmitter, FocusHandle, Focusable,
+    FontWeight, InteractiveElement, IntoElement, ParentElement, Render, Stateful,
+    StatefulInteractiveElement, Styled, Window, div, px,
+};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -60,8 +59,8 @@ use crate::contract::{
     ACTION_AGENT_CREATE, ACTION_AGENT_RENAME, ExecutedBy, RepoState, agent_actions, badge_key,
     project_node_id,
 };
-use app_core::contract::asset::{ACTION_COPY_PATH, ACTION_REVEAL};
 use crate::vm::{AgentRow, ProjectRow, SolutionRow, WorktreeRow};
+use app_core::contract::asset::{ACTION_COPY_PATH, ACTION_REVEAL};
 use app_core::vocab::{PanelKind, SessionId, SessionLocation, SessionStatus};
 
 pub use app_core::contract::workspace::SidebarSnapshot;
@@ -398,15 +397,14 @@ fn build_solution_row(
     let element_id = format!("solution-row-{}", sol.id);
     let group = format!("solution-{}", sol.id);
     let toggle_id = sol.id.clone();
-    let on_toggle: ClickListener = Box::new(cx.listener(
-        move |this, _event: &ClickEvent, _window, cx| {
+    let on_toggle: ClickListener =
+        Box::new(cx.listener(move |this, _event: &ClickEvent, _window, cx| {
             this.dispatch_event(
                 WorkspaceOverviewEvent::ToggleSolutionCollapse(toggle_id.clone()),
                 _window,
                 cx,
             );
-        },
-    ));
+        }));
     // 语义 token 快照 (Hsla: Copy) — 闭包捕获值 (design D3)
     let theme_hover = cx.theme().list_hover;
     let tooltip = sol.tooltip.clone();
@@ -531,15 +529,14 @@ fn build_project_row(
     let root = PathBuf::from(&p.root);
     let group = format!("project-{}", p.root);
     let toggle_root = root.clone();
-    let on_toggle: ClickListener = Box::new(cx.listener(
-        move |this, _event: &ClickEvent, _window, cx| {
+    let on_toggle: ClickListener =
+        Box::new(cx.listener(move |this, _event: &ClickEvent, _window, cx| {
             this.dispatch_event(
                 WorkspaceOverviewEvent::ToggleProjectCollapse(toggle_root.clone()),
                 _window,
                 cx,
             );
-        },
-    ));
+        }));
     // 语义 token 快照 (Hsla: Copy) — 闭包捕获值 (design D3)
     let theme_hover = cx.theme().list_hover;
     let full_path = p.root.clone();
@@ -614,23 +611,21 @@ fn build_project_row(
                         let launch_location = launch_location.clone();
                         let row_path = root.clone();
                         item = item.on_click(move |_, window, cx| {
-                            weak.update(cx, |panel, cx| {
-                                match act_exec {
-                                    ExecutedBy::View => panel.activate_view_action(
-                                        &act_id,
-                                        &row_path,
-                                        &launch_location,
-                                        window,
-                                        cx,
-                                    ),
-                                    ExecutedBy::Service => panel.invoke_action(
-                                        node.clone(),
-                                        act_id.clone(),
-                                        act_label.clone(),
-                                        act_checked,
-                                        cx,
-                                    ),
-                                }
+                            weak.update(cx, |panel, cx| match act_exec {
+                                ExecutedBy::View => panel.activate_view_action(
+                                    &act_id,
+                                    &row_path,
+                                    &launch_location,
+                                    window,
+                                    cx,
+                                ),
+                                ExecutedBy::Service => panel.invoke_action(
+                                    node.clone(),
+                                    act_id.clone(),
+                                    act_label.clone(),
+                                    act_checked,
+                                    cx,
+                                ),
                             })
                             .ok();
                         });
@@ -753,26 +748,23 @@ fn build_worktree_row(
                     // 路径动作的载荷 = 行本身路径（worktree 行 node 即裸路径, D2）
                     let row_path = node.clone();
                     item = item.on_click(move |_, window, cx| {
-                        weak
-                            .update(cx, |panel, cx| {
-                                match act_exec {
-                                    ExecutedBy::View => panel.activate_view_action(
-                                        &act_id,
-                                        Path::new(&row_path),
-                                        &launch_location,
-                                        window,
-                                        cx,
-                                    ),
-                                    ExecutedBy::Service => panel.invoke_action(
-                                        node.clone(),
-                                        act_id.clone(),
-                                        act_label.clone(),
-                                        act_checked,
-                                        cx,
-                                    ),
-                                }
-                            })
-                            .ok();
+                        weak.update(cx, |panel, cx| match act_exec {
+                            ExecutedBy::View => panel.activate_view_action(
+                                &act_id,
+                                Path::new(&row_path),
+                                &launch_location,
+                                window,
+                                cx,
+                            ),
+                            ExecutedBy::Service => panel.invoke_action(
+                                node.clone(),
+                                act_id.clone(),
+                                act_label.clone(),
+                                act_checked,
+                                cx,
+                            ),
+                        })
+                        .ok();
                     });
                     menu = menu.item(item);
                 }
@@ -791,17 +783,15 @@ fn build_agent_row(
     let id = agent.id;
     let group = format!("agent-{id}");
 
-    let on_select: ClickListener = Box::new(cx.listener(
-        move |this, _event: &ClickEvent, window, cx| {
+    let on_select: ClickListener =
+        Box::new(cx.listener(move |this, _event: &ClickEvent, window, cx| {
             this.dispatch_event(WorkspaceOverviewEvent::SelectAgent(id), window, cx);
-        },
-    ));
-    let on_close: ClickListener = Box::new(cx.listener(
-        move |this, _event: &ClickEvent, window, cx| {
+        }));
+    let on_close: ClickListener =
+        Box::new(cx.listener(move |this, _event: &ClickEvent, window, cx| {
             this.dispatch_event(WorkspaceOverviewEvent::CloseAgent(id), window, cx);
             cx.stop_propagation(); // 别连带触发选中
-        },
-    ));
+        }));
 
     // 语义 token 快照 (Hsla: Copy) — 闭包捕获值 (design D3)
     let theme_danger = cx.theme().danger;
@@ -863,50 +853,48 @@ fn build_agent_row(
             .text_color(dot_color)
             .child("●"),
     )
-        .child(
-            div()
-                // 观测/点击锚点 (no-op): 内层子元素, 点击冒泡到行 on_select
-                .id(format!("agent-name-{id}"))
-                .test_support()
-                .text_sm()
-                .child(name),
-        )
-        .child(close)
-        // 右键菜单: 从服务声明的 agent_actions 构建（同 worktree 行形态）
-        .context_menu({
-            let weak = cx.entity().downgrade();
-            let actions = agent_actions();
-            move |menu, _window, _cx| {
-                let mut menu = menu;
-                for desc in actions.iter() {
-                    assert!(
-                        matches!(desc.execution, ExecutedBy::View),
-                        "agent 行动作必须视图执行: {}",
-                        desc.id
-                    );
-                    let act_id = desc.id.clone();
-                    let weak = weak.clone();
-                    let item = PopupMenuItem::new(desc.label.clone()).on_click(
-                        move |_, window, cx| {
-                            weak.update(cx, |panel, cx| {
-                                if act_id == ACTION_AGENT_RENAME {
-                                    panel.dispatch_event(
-                                        WorkspaceOverviewEvent::RenameAgent(id),
-                                        window,
-                                        cx,
-                                    );
-                                } else {
-                                    app_core::log::debug!("agent 行动作未实现: {act_id}");
-                                }
-                            })
-                            .ok();
-                        },
-                    );
-                    menu = menu.item(item);
-                }
-                menu
+    .child(
+        div()
+            // 观测/点击锚点 (no-op): 内层子元素, 点击冒泡到行 on_select
+            .id(format!("agent-name-{id}"))
+            .test_support()
+            .text_sm()
+            .child(name),
+    )
+    .child(close)
+    // 右键菜单: 从服务声明的 agent_actions 构建（同 worktree 行形态）
+    .context_menu({
+        let weak = cx.entity().downgrade();
+        let actions = agent_actions();
+        move |menu, _window, _cx| {
+            let mut menu = menu;
+            for desc in actions.iter() {
+                assert!(
+                    matches!(desc.execution, ExecutedBy::View),
+                    "agent 行动作必须视图执行: {}",
+                    desc.id
+                );
+                let act_id = desc.id.clone();
+                let weak = weak.clone();
+                let item = PopupMenuItem::new(desc.label.clone()).on_click(move |_, window, cx| {
+                    weak.update(cx, |panel, cx| {
+                        if act_id == ACTION_AGENT_RENAME {
+                            panel.dispatch_event(
+                                WorkspaceOverviewEvent::RenameAgent(id),
+                                window,
+                                cx,
+                            );
+                        } else {
+                            app_core::log::debug!("agent 行动作未实现: {act_id}");
+                        }
+                    })
+                    .ok();
+                });
+                menu = menu.item(item);
             }
-        })
+            menu
+        }
+    })
 }
 
 /// 零 project 工作区的 "+ add solution" 动作 (spec: Solution creation
@@ -914,11 +902,10 @@ fn build_agent_row(
 fn build_add_solution_button(cx: &mut Context<WorkspaceOverviewPanel>) -> Stateful<Div> {
     let theme_hover = cx.theme().list_hover;
     let theme_muted = cx.theme().muted_foreground;
-    let on_add: ClickListener = Box::new(cx.listener(
-        move |this, _event: &ClickEvent, _window, cx| {
+    let on_add: ClickListener =
+        Box::new(cx.listener(move |this, _event: &ClickEvent, _window, cx| {
             this.dispatch_event(WorkspaceOverviewEvent::AddSolution, _window, cx);
-        },
-    ));
+        }));
 
     div()
         .id("add-solution")

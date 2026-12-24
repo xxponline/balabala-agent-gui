@@ -53,7 +53,9 @@ async fn inject_timeout_emits_named_effect() {
     let (svc, _gate) = CppIndexService::spawn_bridged_gated();
     let dom = CppDomain::spawn(Some(svc.clone()));
     drop(_guard);
-    svc.tell(crate::service::Gate).try_send().expect("空信箱必达");
+    svc.tell(crate::service::Gate)
+        .try_send()
+        .expect("空信箱必达");
     *dom.shared.ask_timeout.lock().unwrap() = Some(Duration::ZERO);
     assert!(dom.set_roots(vec![PathBuf::from("/tmp")], None));
     assert!(
@@ -75,9 +77,13 @@ async fn config_without_service_names_failure() {
     assert!(dom.set_clangd_path(PathBuf::from("/tmp"), PathBuf::from("/nowhere")));
     assert!(
         wait_until(
-            || dom.take_effects().iter().any(|e| matches!(e, CppEffect::Notice(t) if t.contains("clangd 配置失败"))),
+            || dom
+                .take_effects()
+                .iter()
+                .any(|e| matches!(e, CppEffect::Notice(t) if t.contains("clangd 配置失败"))),
             3
-        ).await,
+        )
+        .await,
         "缺位必点名"
     );
 }
@@ -98,9 +104,15 @@ async fn search_failure_is_silent() {
 #[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
 async fn version_gates_coalesce_without_loss() {
     let dom = bridged_domain(None);
-    CppEvents::on_index_changed(&crate::vm::VmEvents(dom.vm.clone()), snap(IndexPhase::InProgress));
+    CppEvents::on_index_changed(
+        &crate::vm::VmEvents(dom.vm.clone()),
+        snap(IndexPhase::InProgress),
+    );
     CppEvents::on_index_changed(&crate::vm::VmEvents(dom.vm.clone()), snap(IndexPhase::Idle));
-    assert!(wait_until(|| dom.version() >= 2, 5).await, "burst 两版皆发布");
+    assert!(
+        wait_until(|| dom.version() >= 2, 5).await,
+        "burst 两版皆发布"
+    );
     let decided = dom.version();
     CppEvents::on_index_changed(&crate::vm::VmEvents(dom.vm.clone()), snap(IndexPhase::Idle));
     assert!(wait_until(|| dom.version() > decided, 5).await);
@@ -116,7 +128,9 @@ async fn command_send_fails_fast_when_vm_mailbox_full() {
     let (svc, _gate) = CppIndexService::spawn_bridged_gated();
     let dom = CppDomain::spawn(Some(svc.clone()));
     drop(_guard);
-    svc.tell(crate::service::Gate).try_send().expect("空信箱必达");
+    svc.tell(crate::service::Gate)
+        .try_send()
+        .expect("空信箱必达");
     *dom.shared.ask_timeout.lock().unwrap() = Some(Duration::from_secs(60));
     let start = std::time::Instant::now();
     let mut accepted = 0;
@@ -127,7 +141,10 @@ async fn command_send_fails_fast_when_vm_mailbox_full() {
             break;
         }
     }
-    assert!(accepted >= VM_MAILBOX_BOUND / 2, "容量内受理, 实收 {accepted}");
+    assert!(
+        accepted >= VM_MAILBOX_BOUND / 2,
+        "容量内受理, 实收 {accepted}"
+    );
     assert!(start.elapsed() < Duration::from_millis(200), "满即失败");
     assert!(dom.counters().failed_sends >= 1);
 }
@@ -136,10 +153,9 @@ async fn command_send_fails_fast_when_vm_mailbox_full() {
 #[cfg(unix)]
 #[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
 async fn stub_inject_and_search_land() {
-    let stub = crate::test_support::write_stub_clangd(&std::env::temp_dir().join(format!(
-        "cpp-vm-stub-{}",
-        std::process::id()
-    )));
+    let stub = crate::test_support::write_stub_clangd(
+        &std::env::temp_dir().join(format!("cpp-vm-stub-{}", std::process::id())),
+    );
     let fx = std::env::temp_dir().join(format!("cpp-vm-fx-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&fx);
     std::fs::create_dir_all(&fx).unwrap();
@@ -152,7 +168,13 @@ async fn stub_inject_and_search_land() {
     assert!(dom.set_clangd_path(ws.clone(), stub.clone()));
     assert!(dom.set_roots(vec![fx.clone()], Some(ws.clone())));
     assert!(
-        wait_until(|| dom.view().is_some_and(|v| v.status.phase == IndexPhase::Idle), 10).await,
+        wait_until(
+            || dom
+                .view()
+                .is_some_and(|v| v.status.phase == IndexPhase::Idle),
+            10
+        )
+        .await,
         "Idle 镜像经推送落地"
     );
     assert!(dom.search("stub".into()));

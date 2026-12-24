@@ -5,8 +5,8 @@
 //! （pi-shell-rs 已是本 crate 依赖），且送入 `missive-subsystem` 收口转发编排
 //! 时只需一份共享实例（bin 创建 → 会话工厂登记 sink、MissiveVM 读取注入）。
 
-use pi_shell_rs::rpc::{CommandSender, ResponsePolicy};
 use app_core::serde_json::Value;
+use pi_shell_rs::rpc::{CommandSender, ResponsePolicy};
 use std::time::Duration;
 
 pub use app_core::contract::answers::{AnswerOutbox, FeedbackSink};
@@ -36,4 +36,3 @@ impl FeedbackSink for CommanderSink {
             .map_err(|e| format!("注入失败: {e}"))
     }
 }
-

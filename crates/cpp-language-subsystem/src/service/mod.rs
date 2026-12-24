@@ -30,8 +30,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::contract::{
-    CppEvents, GetState, IndexChanged, IndexSnapshot, OpResult, SearchCall,
-    SearchHits, SetClangdPathReq, SetRootsReq, WatchReq,
+    CppEvents, GetState, IndexChanged, IndexSnapshot, OpResult, SearchCall, SearchHits,
+    SetClangdPathReq, SetRootsReq, WatchReq,
 };
 use crate::service::backend::{
     Backend, ClangdBackend, ReaderEvent, ReaderPort, Resolution, find_clangd_in, map_symbols,
@@ -186,7 +186,8 @@ impl CppIndexService {
     fn bind_workspace(&mut self, ws: &Path) {
         self.ws_dir = Some(ws.to_path_buf());
         self.status.configured_dir =
-            app_core::config::load::<String>(&app_core::config::path(ws, "clangd")).map(PathBuf::from);
+            app_core::config::load::<String>(&app_core::config::path(ws, "clangd"))
+                .map(PathBuf::from);
     }
 
     /// 全量替换同步半边：代际递增 + 状态复位 + 注入即推。返回新代际。
@@ -201,7 +202,12 @@ impl CppIndexService {
         self.flush_scheduled = false;
         let (phase, error, source, hint) = match launch {
             Launch::Clear => (IndexPhase::Empty, None, None, None),
-            Launch::Run(res) => (IndexPhase::InProgress, None, Some(res.source), res.hint.clone()),
+            Launch::Run(res) => (
+                IndexPhase::InProgress,
+                None,
+                Some(res.source),
+                res.hint.clone(),
+            ),
             Launch::Fail(e) => (
                 IndexPhase::Failed,
                 Some(e.clone()),
@@ -345,7 +351,9 @@ impl CppIndexService {
         let file = app_core::config::path(&req.workspace_dir, "clangd");
         let value = req.clangd_dir.to_string_lossy().into_owned();
         // 服务侧唯一写点（离载小写盘，单一写者纪律不变）。
-        let save = app_core::tokio::task::spawn_blocking(move || app_core::config::save(&file, &value)).await;
+        let save =
+            app_core::tokio::task::spawn_blocking(move || app_core::config::save(&file, &value))
+                .await;
         match save {
             Ok(Ok(())) => {}
             Ok(Err(e)) => return Err(format!("save config: {e}")),
@@ -393,7 +401,12 @@ impl CppIndexService {
         }
     }
 
-    fn on_search_response(&mut self, gen_id: u64, id: u64, result: Result<app_core::serde_json::Value, String>) {
+    fn on_search_response(
+        &mut self,
+        gen_id: u64,
+        id: u64,
+        result: Result<app_core::serde_json::Value, String>,
+    ) {
         let Some(p) = self.pending.map.remove(&id) else {
             return; // 未知应答丢弃
         };
@@ -469,7 +482,11 @@ impl Actor for CppIndexService {
 
 impl Message<SetRootsReq> for CppIndexService {
     type Reply = OpResult;
-    async fn handle(&mut self, msg: SetRootsReq, _ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+    async fn handle(
+        &mut self,
+        msg: SetRootsReq,
+        _ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
         self.on_set_roots(msg).await
     }
 }
@@ -487,32 +504,56 @@ impl Message<SetClangdPathReq> for CppIndexService {
 
 impl Message<SearchCall> for CppIndexService {
     type Reply = ();
-    async fn handle(&mut self, msg: SearchCall, _ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+    async fn handle(
+        &mut self,
+        msg: SearchCall,
+        _ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
         self.on_search(msg);
     }
 }
 
 impl Message<GetState> for CppIndexService {
     type Reply = Result<IndexSnapshot, Infallible>;
-    async fn handle(&mut self, _msg: GetState, _ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+    async fn handle(
+        &mut self,
+        _msg: GetState,
+        _ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
         Ok(self.snapshot())
     }
 }
 
 impl Message<WatchReq> for CppIndexService {
     type Reply = ();
-    async fn handle(&mut self, msg: WatchReq, _ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+    async fn handle(
+        &mut self,
+        msg: WatchReq,
+        _ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
         self.on_watch(msg);
     }
 }
 
 impl Message<ReaderEvent> for CppIndexService {
     type Reply = ();
-    async fn handle(&mut self, msg: ReaderEvent, _ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+    async fn handle(
+        &mut self,
+        msg: ReaderEvent,
+        _ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
         match msg {
-            ReaderEvent::HandshakeDone { gen_id, file_count } => self.on_handshake_done(gen_id, file_count),
-            ReaderEvent::Diagnostics { gen_id, file, diags } => self.on_diagnostics(gen_id, file, diags),
-            ReaderEvent::SearchResponse { gen_id, id, result } => self.on_search_response(gen_id, id, result),
+            ReaderEvent::HandshakeDone { gen_id, file_count } => {
+                self.on_handshake_done(gen_id, file_count)
+            }
+            ReaderEvent::Diagnostics {
+                gen_id,
+                file,
+                diags,
+            } => self.on_diagnostics(gen_id, file, diags),
+            ReaderEvent::SearchResponse { gen_id, id, result } => {
+                self.on_search_response(gen_id, id, result)
+            }
             ReaderEvent::Exit { gen_id, reason } => self.on_exit(gen_id, reason),
         }
     }
@@ -525,7 +566,11 @@ pub(crate) struct FlushTrailing {
 
 impl Message<FlushTrailing> for CppIndexService {
     type Reply = ();
-    async fn handle(&mut self, msg: FlushTrailing, _ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+    async fn handle(
+        &mut self,
+        msg: FlushTrailing,
+        _ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
         self.on_flush_trailing(msg.gen_id);
     }
 }
@@ -557,8 +602,6 @@ impl Message<Fill> for CppIndexService {
 
 // ---------- 装载期句柄登记 ----------
 
-
-
 #[cfg(test)]
 impl CppIndexService {
     /// 裸起一个已接线自身引用的服务 actor（可注 PATH 覆盖；需 tokio 上下文）。
@@ -577,17 +620,15 @@ impl CppIndexService {
         let pair = mailbox::bounded::<CppIndexService>(SERVICE_MAILBOX_BOUND);
         let prepared = PreparedActor::new(pair);
         let me = prepared.actor_ref().clone();
-        let svc = CppIndexService::new().with_self_ref(me.clone()).with_gate(rx);
+        let svc = CppIndexService::new()
+            .with_self_ref(me.clone())
+            .with_gate(rx);
         let _join = prepared.spawn(svc);
         (me, tx)
     }
 }
 
 // ---------- 生命周期适配壳 ----------
-
-
-
-
 
 /// 直起（change `retire-router-vml` design D2）：唯一起动面。
 ///
@@ -623,44 +664,80 @@ pub fn spawn_service(
     Ok(actor_ref)
 }
 
-
 /// 诊断表 → 全量扁平行（BTreeMap 路径有序 → 快照稳定）。
 fn flatten(diags: &BTreeMap<PathBuf, Vec<CppDiagnostic>>) -> Vec<CppDiagnostic> {
     diags.values().flatten().cloned().collect()
 }
 
 #[cfg(test)]
-mod tests;
-#[cfg(test)]
 mod actor_tests;
+#[cfg(test)]
+mod tests;
 /// `CppServicePort` 适配器（core 端口 trait ← kameo actor 句柄）。
 #[derive(Clone)]
 pub struct CppServiceAdapter(pub ActorRef<CppIndexService>);
 
 impl app_core::contract::cpp::CppServicePort for CppServiceAdapter {
-    fn set_roots(&self, roots: Vec<PathBuf>, workspace_dir: Option<PathBuf>) -> app_core::contract::PortFuture<app_core::contract::cpp::OpResult> {
+    fn set_roots(
+        &self,
+        roots: Vec<PathBuf>,
+        workspace_dir: Option<PathBuf>,
+    ) -> app_core::contract::PortFuture<app_core::contract::cpp::OpResult> {
         let svc = self.0.clone();
         Box::pin(async move {
-            match svc.ask(SetRootsReq { roots, workspace_dir }).await {
+            match svc
+                .ask(SetRootsReq {
+                    roots,
+                    workspace_dir,
+                })
+                .await
+            {
                 Ok(()) => Ok(()),
                 Err(err) => Err(format!("cpp service ask failed: {err}")),
             }
         })
     }
-    fn search(&self, query: String) -> app_core::contract::PortFuture<app_core::contract::cpp::SearchHits> {
+    fn search(
+        &self,
+        query: String,
+    ) -> app_core::contract::PortFuture<app_core::contract::cpp::SearchHits> {
         let svc = self.0.clone();
         Box::pin(async move {
             let (tx, rx) = app_core::tokio::sync::oneshot::channel();
-            if svc.tell(SearchCall { query: query.clone(), reply: tx }).try_send().is_err() {
-                return app_core::contract::cpp::SearchHits { query, hits: Vec::new() };
+            if svc
+                .tell(SearchCall {
+                    query: query.clone(),
+                    reply: tx,
+                })
+                .try_send()
+                .is_err()
+            {
+                return app_core::contract::cpp::SearchHits {
+                    query,
+                    hits: Vec::new(),
+                };
             }
-            rx.await.unwrap_or_else(|_| app_core::contract::cpp::SearchHits { query, hits: Vec::new() })
+            rx.await
+                .unwrap_or_else(|_| app_core::contract::cpp::SearchHits {
+                    query,
+                    hits: Vec::new(),
+                })
         })
     }
-    fn set_clangd_path(&self, workspace_dir: PathBuf, clangd_dir: PathBuf) -> app_core::contract::PortFuture<app_core::contract::cpp::OpResult> {
+    fn set_clangd_path(
+        &self,
+        workspace_dir: PathBuf,
+        clangd_dir: PathBuf,
+    ) -> app_core::contract::PortFuture<app_core::contract::cpp::OpResult> {
         let svc = self.0.clone();
         Box::pin(async move {
-            match svc.ask(SetClangdPathReq { workspace_dir, clangd_dir }).await {
+            match svc
+                .ask(SetClangdPathReq {
+                    workspace_dir,
+                    clangd_dir,
+                })
+                .await
+            {
                 Ok(()) => Ok(()),
                 Err(err) => Err(format!("cpp service ask failed: {err}")),
             }

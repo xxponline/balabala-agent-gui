@@ -22,11 +22,10 @@ use gpui::gpui_kit::{AnyWindowHandle, AppContext, Entity, TestAppContext};
 
 use crate::app::TerminalApp;
 use crate::view::debug::panel::DebugSectionPanel;
-use cpp_language_subsystem::contract::IndexSnapshot;
 use cpp_language_subsystem::IndexPhase as CppPhase;
+use cpp_language_subsystem::contract::IndexSnapshot;
 
 // ---------- helper (lua_index_tests 同款副本) ----------
-
 
 /// 走平行入口开一个 section (真实调用链)。
 fn open_section_in(
@@ -152,7 +151,8 @@ fn cpp_index_section_open_configure_inject_and_render(cx: &mut TestAppContext) {
     // 受理与否由下方 `source == Configured` + 末尾零 notice 双兑底 ----
     app.update(cx, |app, _| {
         assert!(
-            app.domains.submit_cpp_set_clangd_path(None, ws.clone(), stub.clone()),
+            app.domains
+                .submit_cpp_set_clangd_path(None, ws.clone(), stub.clone()),
             "配置命令受理 (cpp Available)"
         );
     });
@@ -160,7 +160,8 @@ fn cpp_index_section_open_configure_inject_and_render(cx: &mut TestAppContext) {
     // ---- 注入 ask 经 domains (workspace 随 ask 携带, D10) ----
     app.update(cx, |app, _| {
         assert!(
-            app.domains.submit_cpp_set_roots(None, vec![fx.clone()], Some(ws.clone())),
+            app.domains
+                .submit_cpp_set_roots(None, vec![fx.clone()], Some(ws.clone())),
             "注入命令受理"
         );
     });
@@ -181,7 +182,8 @@ fn cpp_index_section_open_configure_inject_and_render(cx: &mut TestAppContext) {
     );
     assert_eq!(snap.diagnostics[0].message, "stub diagnostic");
     assert!(
-        cx.update(|cx| crate::view::test_kit::notice_text(app.read(cx), cx)).is_none(),
+        cx.update(|cx| crate::view::test_kit::notice_text(app.read(cx), cx))
+            .is_none(),
         "成功路径零噪音 (无通知框)"
     );
 
@@ -202,7 +204,13 @@ fn cpp_index_section_open_configure_inject_and_render(cx: &mut TestAppContext) {
         std::thread::sleep(Duration::from_millis(4));
     };
 
-    for expect in ["files=1", "phase=Idle", "clangd=configured", "hits=", "diagnostics="] {
+    for expect in [
+        "files=1",
+        "phase=Idle",
+        "clangd=configured",
+        "hits=",
+        "diagnostics=",
+    ] {
         assert!(
             texts.iter().any(|t| t.contains(expect)),
             "注入后须含 {expect:?}\n实际 texts={texts:?}"

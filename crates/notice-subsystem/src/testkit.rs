@@ -57,7 +57,11 @@ impl Actor for Probe {
 
 impl Message<ProbeMsg> for Probe {
     type Reply = ();
-    async fn handle(&mut self, msg: ProbeMsg, _ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+    async fn handle(
+        &mut self,
+        msg: ProbeMsg,
+        _ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
         let ProbeMsg::Fb(fb) = msg;
         self.got.lock().expect("probe poisoned").push(fb);
     }

@@ -28,17 +28,17 @@
 
 /// vm 块：域 actor、快照、认领门与开签口。
 pub mod assembly;
-pub mod vm;
 /// view 块：只读 viewer（task 3.1 落地）。
 pub mod view;
+pub mod vm;
 
 /// 测试共用夹具（真书信服务 + 临时工作区 + 链构造；生产零表面）。
 #[cfg(test)]
 mod testkit;
 
 pub use vm::{
-    claim_file, AnswerFlow, AnswerPort, DetailDomain, DetailSnapshot, EntryBody, EntryState,
-    EntryView, FileViewKind, ObjectKey, VM_MAILBOX_BOUND, inert_answer_port,
+    AnswerFlow, AnswerPort, DetailDomain, DetailSnapshot, EntryBody, EntryState, EntryView,
+    FileViewKind, ObjectKey, VM_MAILBOX_BOUND, claim_file, inert_answer_port,
 };
 // T1 插件/内置统一注册入口：把本 crate 的 `assembly::subsystems()` 声明进宿主共享 `Skeleton`。
 app_core::export_plugin!(detail_register, "detail");

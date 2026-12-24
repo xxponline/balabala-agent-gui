@@ -12,8 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::LuaIndexService;
-use crate::contract::{
-    IndexChanged, LuaEvents, SearchHits, SearchReq, SetRootsReq, };
+use crate::contract::{IndexChanged, LuaEvents, SearchHits, SearchReq, SetRootsReq};
 use crate::types::{DiagnosticSeverity, IndexPhase, IndexStatus, LuaDiagnostic, SymbolKind};
 
 /// 捕获型推口（同步断言面）。
@@ -50,13 +49,21 @@ fn diagnostics(svc: &LuaIndexService) -> Vec<LuaDiagnostic> {
 
 /// 注入（受理即回执）+ 排干自投队列到落定（纯核缝：同步收敛）。
 fn inject_settled(svc: &mut LuaIndexService, roots: Vec<PathBuf>) {
-    assert_eq!(svc.on_set_roots(SetRootsReq { roots }), Ok(()), "注入应受理");
+    assert_eq!(
+        svc.on_set_roots(SetRootsReq { roots }),
+        Ok(()),
+        "注入应受理"
+    );
     svc.settle();
 }
 
 /// 注入同步半边（不排干 —— 后台索引语义/块间插队用例）。
 fn inject(svc: &mut LuaIndexService, roots: Vec<PathBuf>) {
-    assert_eq!(svc.on_set_roots(SetRootsReq { roots }), Ok(()), "注入应受理");
+    assert_eq!(
+        svc.on_set_roots(SetRootsReq { roots }),
+        Ok(()),
+        "注入应受理"
+    );
 }
 
 fn search(svc: &LuaIndexService, query: &str) -> SearchHits {
@@ -105,7 +112,10 @@ fn set_roots_acks_and_full_replaces() {
     assert_eq!(st.phase, IndexPhase::Idle, "A 索引落定: {st:?}");
     assert_eq!(st.roots, vec![a.clone()], "状态记录注入 roots");
     assert!(
-        search(&svc, "alpha").hits.iter().any(|h| h.name == "alpha_fn"),
+        search(&svc, "alpha")
+            .hits
+            .iter()
+            .any(|h| h.name == "alpha_fn"),
         "A 符号可搜出"
     );
 
@@ -120,10 +130,16 @@ fn set_roots_acks_and_full_replaces() {
     assert_eq!(st.phase, IndexPhase::Idle, "B 索引落定: {st:?}");
     assert_eq!(st.roots, vec![b.clone()]);
     assert!(
-        search(&svc, "beta").hits.iter().any(|h| h.name == "beta_fn"),
+        search(&svc, "beta")
+            .hits
+            .iter()
+            .any(|h| h.name == "beta_fn"),
         "B 符号可搜出"
     );
-    assert!(search(&svc, "alpha").hits.is_empty(), "旧 roots 符号不得残留");
+    assert!(
+        search(&svc, "alpha").hits.is_empty(),
+        "旧 roots 符号不得残留"
+    );
 
     // 空注入 = 清空一切（spec: Empty injection clears everything）。
     inject(&mut svc, vec![]);
@@ -140,7 +156,10 @@ fn set_roots_acks_and_full_replaces() {
 #[test]
 fn search_without_workspace_is_empty() {
     let (svc, _cap) = new_svc();
-    assert!(search(&svc, "anything").hits.is_empty(), "无 workspace → 空列表");
+    assert!(
+        search(&svc, "anything").hits.is_empty(),
+        "无 workspace → 空列表"
+    );
 }
 
 #[test]
@@ -213,7 +232,11 @@ fn stale_generation_never_lands() {
     for d in &diags {
         assert!(d.file.starts_with(&b), "诊断只属 B: {d:?}");
     }
-    assert_eq!(diags[0].severity, DiagnosticSeverity::Error, "B 语法错误 = ERROR");
+    assert_eq!(
+        diags[0].severity,
+        DiagnosticSeverity::Error,
+        "B 语法错误 = ERROR"
+    );
 
     cleanup(&a);
     cleanup(&b);
@@ -267,9 +290,21 @@ fn no_watcher_means_zero_pushes() {
 fn push_due_respects_interval_and_force() {
     let t0 = Instant::now();
     assert!(LuaIndexService::push_due(None, false, t0));
-    assert!(!LuaIndexService::push_due(Some(t0), false, t0 + Duration::from_millis(999)));
-    assert!(LuaIndexService::push_due(Some(t0), false, t0 + Duration::from_secs(1)));
-    assert!(LuaIndexService::push_due(Some(t0), true, t0 + Duration::from_millis(1)));
+    assert!(!LuaIndexService::push_due(
+        Some(t0),
+        false,
+        t0 + Duration::from_millis(999)
+    ));
+    assert!(LuaIndexService::push_due(
+        Some(t0),
+        false,
+        t0 + Duration::from_secs(1)
+    ));
+    assert!(LuaIndexService::push_due(
+        Some(t0),
+        true,
+        t0 + Duration::from_millis(1)
+    ));
 }
 
 // ---------- 后台索引 / 部分可见性 ----------
@@ -286,7 +321,11 @@ fn indexing_runs_in_background() {
 
     inject(&mut svc, vec![dir.clone()]);
     let st = status(&svc);
-    assert_eq!(st.phase, IndexPhase::InProgress, "注入回执后须处于后台索引中: {st:?}");
+    assert_eq!(
+        st.phase,
+        IndexPhase::InProgress,
+        "注入回执后须处于后台索引中: {st:?}"
+    );
     assert!(st.file_count < n, "文件计数须在增长中而非已完成: {st:?}");
 
     svc.settle();
@@ -305,21 +344,38 @@ fn symbol_search_answers_by_name() {
         "bus-search",
         &[
             ("src/net/client.lua", "function on_ready()\nend\n"),
-            ("src/util.lua", "function on_ready_extra()\nend\nlocal helper = 1\n"),
+            (
+                "src/util.lua",
+                "function on_ready_extra()\nend\nlocal helper = 1\n",
+            ),
         ],
     );
     inject_settled(&mut svc, vec![dir.clone()]);
     assert_eq!(status(&svc).phase, IndexPhase::Idle);
 
     let hits = search(&svc, "on_").hits;
-    let h = hits.iter().find(|x| x.name == "on_ready").expect("on_ready 须命中");
+    let h = hits
+        .iter()
+        .find(|x| x.name == "on_ready")
+        .expect("on_ready 须命中");
     assert_eq!(h.kind, SymbolKind::Function, "`function` 分类为 Function");
-    assert!(h.file.ends_with("src/net/client.lua"), "命中定位到定义文件: {:?}", h.file);
+    assert!(
+        h.file.ends_with("src/net/client.lua"),
+        "命中定位到定义文件: {:?}",
+        h.file
+    );
     assert_eq!((h.line, h.col), (1, 10), "1-based 行列");
 
     let hits = search(&svc, "on_ready").hits;
-    assert_eq!(hits.first().map(|x| x.name.as_str()), Some("on_ready"), "精确优先于前缀");
-    assert!(hits.iter().any(|x| x.name == "on_ready_extra"), "前缀命中仍在场");
+    assert_eq!(
+        hits.first().map(|x| x.name.as_str()),
+        Some("on_ready"),
+        "精确优先于前缀"
+    );
+    assert!(
+        hits.iter().any(|x| x.name == "on_ready_extra"),
+        "前缀命中仍在场"
+    );
 
     inject(&mut svc, vec![]);
     assert!(search(&svc, "on_").hits.is_empty());
@@ -360,7 +416,11 @@ fn query_during_indexing_reads_partial_state() {
     svc.settle();
     assert_eq!(status(&svc).phase, IndexPhase::Idle);
     assert_eq!(status(&svc).file_count, n);
-    assert_eq!(search(&svc, "bus_part_sym_").hits.len(), n, "落定后全量符号可搜");
+    assert_eq!(
+        search(&svc, "bus_part_sym_").hits.len(),
+        n,
+        "落定后全量符号可搜"
+    );
 
     cleanup(&dir);
 }
@@ -374,8 +434,15 @@ fn workspace_diagnostics_after_indexing() {
 
     let diags = diagnostics(&svc);
     assert!(!diags.is_empty(), "语法错误须产出诊断");
-    let d = diags.iter().find(|d| d.file.ends_with("broken.lua")).expect("诊断定位坏文件");
-    assert_eq!(d.severity, DiagnosticSeverity::Error, "SyntaxError 默认 ERROR: {d:?}");
+    let d = diags
+        .iter()
+        .find(|d| d.file.ends_with("broken.lua"))
+        .expect("诊断定位坏文件");
+    assert_eq!(
+        d.severity,
+        DiagnosticSeverity::Error,
+        "SyntaxError 默认 ERROR: {d:?}"
+    );
     assert!(!d.message.is_empty(), "诊断须带消息: {d:?}");
 
     cleanup(&bad);
@@ -394,5 +461,8 @@ fn invalid_root_lands_failed() {
     assert_eq!(st.phase, IndexPhase::Failed, "非法 root 落 Failed: {st:?}");
     assert!(st.error.is_some(), "Failed 带错误文案");
     let p = cap.take();
-    assert!(p.iter().any(|e| e.0.status.phase == IndexPhase::Failed), "Failed 翻转必推");
+    assert!(
+        p.iter().any(|e| e.0.status.phase == IndexPhase::Failed),
+        "Failed 翻转必推"
+    );
 }

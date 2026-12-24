@@ -187,9 +187,7 @@ impl DialogView {
 
     /// 读当前输入文本（测试缝）。
     pub fn input_value(&self, cx: &gpui::gpui_kit::App) -> Option<String> {
-        self.input
-            .as_ref()
-            .map(|i| i.read(cx).value().to_string())
+        self.input.as_ref().map(|i| i.read(cx).value().to_string())
     }
 
     /// 首帧建输入 + 按 `prefill` 预填（`InputState::new` 要 window ——
@@ -206,7 +204,9 @@ impl DialogView {
         if let DialogSpec::Input { prefill, .. } = &frame.spec
             && !prefill.is_empty()
         {
-            input.update(cx, |state, cx| state.set_value(prefill.as_str(), window, cx));
+            input.update(cx, |state, cx| {
+                state.set_value(prefill.as_str(), window, cx)
+            });
         }
         self.input = Some(input);
     }
@@ -362,39 +362,37 @@ impl Render for DialogView {
                             .child(div().child(opt.label.clone()).test_text(opt.label.clone())),
                     );
                 }
-                card = card
-                    .child(list)
-                    .child(
-                        div()
-                            .id("dialog-buttons")
-                            .flex()
-                            .gap_2()
-                            .justify_end()
-                            .child(
-                                div()
-                                    .id("dialog-cancel")
-                                    .cursor_pointer()
-                                    .px_2()
-                                    .py_1()
-                                    .border_1()
-                                    .rounded_md()
-                                    .border_color(theme_border)
-                                    .on_click(on_cancel)
-                                    .child(div().child("取消").test_text("取消")),
-                            )
-                            .child(
-                                div()
-                                    .id("dialog-confirm")
-                                    .cursor_pointer()
-                                    .px_2()
-                                    .py_1()
-                                    .border_1()
-                                    .rounded_md()
-                                    .border_color(theme_border)
-                                    .on_click(on_confirm)
-                                    .child(div().child("确认").test_text("确认")),
-                            ),
-                    );
+                card = card.child(list).child(
+                    div()
+                        .id("dialog-buttons")
+                        .flex()
+                        .gap_2()
+                        .justify_end()
+                        .child(
+                            div()
+                                .id("dialog-cancel")
+                                .cursor_pointer()
+                                .px_2()
+                                .py_1()
+                                .border_1()
+                                .rounded_md()
+                                .border_color(theme_border)
+                                .on_click(on_cancel)
+                                .child(div().child("取消").test_text("取消")),
+                        )
+                        .child(
+                            div()
+                                .id("dialog-confirm")
+                                .cursor_pointer()
+                                .px_2()
+                                .py_1()
+                                .border_1()
+                                .rounded_md()
+                                .border_color(theme_border)
+                                .on_click(on_confirm)
+                                .child(div().child("确认").test_text("确认")),
+                        ),
+                );
             }
             DialogSpec::NoticeError { .. } => {
                 // 通知框只有 dismiss (无回执, spec「通知框无回执」)
@@ -422,25 +420,23 @@ impl Render for DialogView {
 
         let viewport = window.viewport_size();
         deferred(
-            anchored()
-                .position(point(px(0.), px(0.)))
-                .child(
-                    div()
-                        .id("dialog-overlay")
-                        .test_support()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .w(viewport.width)
-                        .h(viewport.height)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .occlude()
-                        // 模态背景: 挡住下层交互 (presses stay off the backdrop)
-                        .bg(gpui::gpui_kit::rgba(0x000000).opacity(0.45))
-                        .child(card),
-                ),
+            anchored().position(point(px(0.), px(0.))).child(
+                div()
+                    .id("dialog-overlay")
+                    .test_support()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .w(viewport.width)
+                    .h(viewport.height)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .occlude()
+                    // 模态背景: 挡住下层交互 (presses stay off the backdrop)
+                    .bg(gpui::gpui_kit::rgba(0x000000).opacity(0.45))
+                    .child(card),
+            ),
         )
         .into_any_element()
     }

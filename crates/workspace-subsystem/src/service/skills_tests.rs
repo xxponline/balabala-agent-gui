@@ -75,7 +75,11 @@ fn multiple_case_variants_all_returned_in_deterministic_order() {
     assert_eq!(got, got_again, "两次查询顺序一致");
     if both {
         assert_eq!(got.len(), 2, "多命中应全部返回: {got:?}");
-        assert_eq!(got, vec![ws.join("Skills"), ws.join("skills")], "按文件名排序");
+        assert_eq!(
+            got,
+            vec![ws.join("Skills"), ws.join("skills")],
+            "按文件名排序"
+        );
     } else {
         assert_eq!(got.len(), 1, "大小写不敏感 fs 只能命中一个: {got:?}");
     }

@@ -238,7 +238,11 @@ mod tests {
     fn wrong_type_downcast_reports_mismatch_message() {
         let any = erase::<dyn Alpha>(Arc::new(A(1)));
         assert!(downcast_erased::<dyn Beta>(&*any).is_none());
-        let msg = type_mismatch_message("alpha", std::any::type_name::<dyn Beta>(), std::any::type_name::<dyn Alpha>());
+        let msg = type_mismatch_message(
+            "alpha",
+            std::any::type_name::<dyn Beta>(),
+            std::any::type_name::<dyn Alpha>(),
+        );
         assert!(msg.contains("端口 `alpha` 类型不匹配"), "{msg}");
         assert!(msg.contains("期望"), "{msg}");
         assert!(msg.contains("实际"), "{msg}");
@@ -255,21 +259,37 @@ mod tests {
         assert_eq!(K_ALPHA, K_ALPHA_SAME_ID);
         assert_ne!(K_ALPHA.id(), "beta");
         assert_eq!(K_ALPHA.descriptor().id, "alpha");
-        assert_eq!(K_ALPHA.descriptor().type_name, std::any::type_name::<dyn Alpha>());
+        assert_eq!(
+            K_ALPHA.descriptor().type_name,
+            std::any::type_name::<dyn Alpha>()
+        );
     }
 
     #[test]
     fn gap_reason_blocking_only_unused_is_non_blocking() {
         assert!(!GapReason::UnusedProvider.is_blocking());
         assert!(GapReason::MissingProvider.is_blocking());
-        assert!(GapReason::DuplicateProvider { providers: vec!["a", "b"] }.is_blocking());
-        assert!(GapReason::DependencyCycle { keys: vec!["x", "y"] }.is_blocking());
+        assert!(
+            GapReason::DuplicateProvider {
+                providers: vec!["a", "b"]
+            }
+            .is_blocking()
+        );
+        assert!(
+            GapReason::DependencyCycle {
+                keys: vec!["x", "y"]
+            }
+            .is_blocking()
+        );
         let gap = PortGap {
             subsystem: "workspace",
             key_id: "agent.sessions",
             reason: GapReason::MissingProvider,
         };
         let text = gap.to_string();
-        assert!(text.contains("workspace") && text.contains("agent.sessions"), "{text}");
+        assert!(
+            text.contains("workspace") && text.contains("agent.sessions"),
+            "{text}"
+        );
     }
 }

@@ -36,13 +36,11 @@ use app_core::contract::dialog::{
     Answer, DialogClient, DialogOption, DialogReplySink, DialogSpec, DialogVm, Feedback,
     InputDecision,
 };
-use app_core::contract::notice::{
-    FnNoticeSink, NoticeId, NoticeLevel, NoticeSpec, NoticeVm,
-};
+use app_core::contract::notice::{FnNoticeSink, NoticeId, NoticeLevel, NoticeSpec, NoticeVm};
 
 use crate::contract::{
-    CompleteReq, MissiveSnapshot, MissiveType, MissivesChanged, OpCall, OpError, OpResult,
-    SetWorkspaceReq, MissiveEvents, WatchReq,
+    CompleteReq, MissiveEvents, MissiveSnapshot, MissiveType, MissivesChanged, OpCall, OpError,
+    OpResult, SetWorkspaceReq, WatchReq,
 };
 use crate::forward;
 use crate::ops::ParsedRequest;
@@ -283,10 +281,7 @@ impl Actor for MissiveVM {
 /// - 记录了来源 project → 同 project 候选项稳定排前（原名），他 project
 ///   候选项排后且标签追加项目路径（去掉 `project://` 前缀）；缺失 project
 ///   的候选项按他 project 处理（无路径可追加则保持原名）。
-fn common_forward_options(
-    list: Vec<AgentInfo>,
-    source_project: Option<&str>,
-) -> Vec<DialogOption> {
+fn common_forward_options(list: Vec<AgentInfo>, source_project: Option<&str>) -> Vec<DialogOption> {
     let Some(source) = source_project else {
         return list
             .into_iter()
@@ -321,11 +316,13 @@ impl MissiveVM {
     /// 发布新版本快照（唯一出口）。
     fn publish(&mut self) {
         self.version += 1;
-        self.shared.published.store(Some(Arc::new(MissiveVmSnapshot {
-            version: self.version,
-            view: self.view.clone(),
-            debug_result: self.debug_result.clone(),
-        })));
+        self.shared
+            .published
+            .store(Some(Arc::new(MissiveVmSnapshot {
+                version: self.version,
+                view: self.view.clone(),
+                debug_result: self.debug_result.clone(),
+            })));
     }
 
     /// debug 回执落地（序号 +1，视图按序号 O(1) 失效检测）。
@@ -378,7 +375,9 @@ impl MissiveVM {
             }
             Err(_) => {
                 self.shared.c_failed.fetch_add(1, Ordering::Relaxed);
-                app_core::log::warn!("missive bind tell failed (mailbox full/stopped); retry next tick");
+                app_core::log::warn!(
+                    "missive bind tell failed (mailbox full/stopped); retry next tick"
+                );
                 self.schedule_retry();
             }
         }
@@ -438,7 +437,9 @@ impl MissiveVM {
         let (missive_type, project) = match found {
             Some(pair) => pair,
             None => {
-                app_core::log::info!("missive forward: 书信 #{missive_id} 不在视图，按无可用会话处理");
+                app_core::log::info!(
+                    "missive forward: 书信 #{missive_id} 不在视图，按无可用会话处理"
+                );
                 // notice 无标题（spec「无标题单段文案」）—— 单段 = 原 message
                 self.show_notice(
                     NoticeLevel::Info,
@@ -510,11 +511,10 @@ impl MissiveVM {
         } = msg;
         match result {
             Err(reason) => {
-                app_core::log::warn!("missive forward: 书信 #{missive_id} 查询有效会话失败: {reason}");
-                self.show_notice(
-                    NoticeLevel::Error,
-                    format!("获取有效会话失败：{reason}"),
+                app_core::log::warn!(
+                    "missive forward: 书信 #{missive_id} 查询有效会话失败: {reason}"
                 );
+                self.show_notice(NoticeLevel::Error, format!("获取有效会话失败：{reason}"));
             }
             Ok(list) if list.is_empty() => {
                 let text = if missive_type == MissiveType::Common {
@@ -587,7 +587,9 @@ impl MissiveVM {
                     )
                     .await
                     {
-                        app_core::log::warn!("missive forward: 书信 #{missive_id} 未转发：{reason}");
+                        app_core::log::warn!(
+                            "missive forward: 书信 #{missive_id} 未转发：{reason}"
+                        );
                     }
                 };
                 let _guard = vm_runtime().enter();
@@ -822,10 +824,7 @@ impl MissiveDomain {
 
     /// 起带转发依赖的域 actor（change `iterate-handoff-forward-dialog` D4：
     /// bin 装配 agent / sessions / outbox / dialog；测试按需注入）。
-    pub fn spawn_with_deps(
-        service: Option<ActorRef<MissiveService>>,
-        deps: MissiveVmDeps,
-    ) -> Self {
+    pub fn spawn_with_deps(service: Option<ActorRef<MissiveService>>, deps: MissiveVmDeps) -> Self {
         let rt = vm_runtime();
         let _guard = rt.enter();
         let shared = Arc::new(Shared::default());
@@ -877,7 +876,11 @@ impl MissiveDomain {
         // 同值去重（handle 侧）：已投递过同值 ⇒ 零动作（VM 内另有自愈
         // 重试，不需要 GUI 每拍重投）。投递失败不记 ⇒ 下拍重试（旧纪律）。
         {
-            let last = self.shared.last_bind.lock().expect("missive last_bind poisoned");
+            let last = self
+                .shared
+                .last_bind
+                .lock()
+                .expect("missive last_bind poisoned");
             if last.as_ref() == Some(&workspace_dir) {
                 return true;
             }
@@ -885,8 +888,11 @@ impl MissiveDomain {
         self.shared.c_bind.fetch_add(1, Ordering::Relaxed);
         let ok = self.send(VmBindWorkspace(workspace_dir.clone()));
         if ok {
-            *self.shared.last_bind.lock().expect("missive last_bind poisoned") =
-                Some(workspace_dir);
+            *self
+                .shared
+                .last_bind
+                .lock()
+                .expect("missive last_bind poisoned") = Some(workspace_dir);
         }
         ok
     }
@@ -930,11 +936,25 @@ impl MissiveDomain {
 mod tests;
 
 impl app_core::contract::missive::MissiveVm for MissiveDomain {
-    fn version(&self) -> u64 { MissiveDomain::version(self) }
-    fn view(&self) -> Option<MissiveSnapshot> { MissiveDomain::view(self) }
-    fn debug_result(&self) -> Option<(u64, OpResult)> { MissiveDomain::debug_result(self) }
-    fn bind_workspace(&self, workspace_dir: PathBuf) -> bool { MissiveDomain::bind_workspace(self, workspace_dir) }
-    fn debug_op(&self, op: app_core::contract::missive::ParsedRequest) -> bool { MissiveDomain::debug_op(self, op) }
-    fn begin_forward(&self, missive_id: i64) -> bool { MissiveDomain::begin_forward(self, missive_id) }
-    fn complete(&self, missive_id: i64) -> bool { MissiveDomain::complete(self, missive_id) }
+    fn version(&self) -> u64 {
+        MissiveDomain::version(self)
+    }
+    fn view(&self) -> Option<MissiveSnapshot> {
+        MissiveDomain::view(self)
+    }
+    fn debug_result(&self) -> Option<(u64, OpResult)> {
+        MissiveDomain::debug_result(self)
+    }
+    fn bind_workspace(&self, workspace_dir: PathBuf) -> bool {
+        MissiveDomain::bind_workspace(self, workspace_dir)
+    }
+    fn debug_op(&self, op: app_core::contract::missive::ParsedRequest) -> bool {
+        MissiveDomain::debug_op(self, op)
+    }
+    fn begin_forward(&self, missive_id: i64) -> bool {
+        MissiveDomain::begin_forward(self, missive_id)
+    }
+    fn complete(&self, missive_id: i64) -> bool {
+        MissiveDomain::complete(self, missive_id)
+    }
 }

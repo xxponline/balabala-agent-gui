@@ -64,7 +64,10 @@ mod tests {
         fs::create_dir_all(dir.join("a")).unwrap();
         let inner = dir.join("a/..");
         // 存在的怪路径 → 归一(消掉 a/..)
-        assert_eq!(canonicalize_or_self(&inner), fs::canonicalize(&dir).unwrap());
+        assert_eq!(
+            canonicalize_or_self(&inner),
+            fs::canonicalize(&dir).unwrap()
+        );
         // 不存在的路径 → 保留原样(不 Err, 门不因此改判)
         let ghost = dir.join("ghost");
         assert_eq!(canonicalize_or_self(&ghost), ghost);

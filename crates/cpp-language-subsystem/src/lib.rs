@@ -19,8 +19,8 @@ pub mod assembly;
 pub mod contract;
 pub mod service;
 pub mod types;
-pub mod vm;
 pub mod view;
+pub mod vm;
 
 /// 实例态测试脚手架 + 假 clangd 桩（design D12: in-crate 测试与
 /// `test-support` feature 两用）。
@@ -29,8 +29,7 @@ pub mod test_support;
 
 pub use service::CppIndexService;
 pub use types::{
-    ClangdSource, CppDiagnostic, DiagnosticSeverity, IndexPhase, IndexStatus, SymbolHit,
-    SymbolKind,
+    ClangdSource, CppDiagnostic, DiagnosticSeverity, IndexPhase, IndexStatus, SymbolHit, SymbolKind,
 };
 pub use view::ClangdConfigView;
 #[cfg(debug_assertions)]

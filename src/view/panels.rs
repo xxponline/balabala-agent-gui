@@ -6,10 +6,10 @@
 
 use std::sync::Arc;
 
-use gpui::gpui_kit::{AppContext, WeakEntity};
-use gpui::panel::{BuiltPanel, PanelBuildCtx, PanelFactory};
 use app_core::skeleton::PanelDecl as CorePanelDecl;
 use app_core::vocab::{PanelKind, Slot};
+use gpui::gpui_kit::{AppContext, WeakEntity};
+use gpui::panel::{BuiltPanel, PanelBuildCtx, PanelFactory};
 
 use crate::app::TerminalApp;
 use crate::vm::handles::DomainHandles;
@@ -66,16 +66,11 @@ impl PanelFactory for SolutionFormFactory {
         let entity = ctx.cx.new(|cx| {
             if key.starts_with(workspace_subsystem::contract::SOLUTION_NODE_PREFIX) {
                 workspace_subsystem::view::solution_config::SolutionConfigPanel::new_for_solution(
-                    key,
-                    workspace,
-                    ctx.window,
-                    cx,
+                    key, workspace, ctx.window, cx,
                 )
             } else {
                 workspace_subsystem::view::solution_config::SolutionConfigPanel::new(
-                    workspace,
-                    ctx.window,
-                    cx,
+                    workspace, ctx.window, cx,
                 )
             }
         });
@@ -96,12 +91,7 @@ impl PanelFactory for ConfigPanelFactory {
     fn build(&self, ctx: &mut PanelBuildCtx) -> Option<BuiltPanel> {
         let registered = crate::view::settings::panel_by_id(&ctx.key.key)?;
         let weak = self.weak.clone()?;
-        let view = (registered.factory)(
-            registered.id,
-            ctx.cx,
-            weak.clone(),
-            &self.handles,
-        );
+        let view = (registered.factory)(registered.id, ctx.cx, weak.clone(), &self.handles);
         let app = weak;
         let entity = ctx.cx.new(|cx| {
             crate::view::settings::panel::SettingsPanel::new(registered.title, view, app, cx)
@@ -125,12 +115,7 @@ impl PanelFactory for DebugSectionFactory {
     fn build(&self, ctx: &mut PanelBuildCtx) -> Option<BuiltPanel> {
         let section = crate::view::debug::section_by_id(&ctx.key.key)?;
         let weak = self.weak.clone()?;
-        let view = (section.factory)(
-            section.id,
-            ctx.cx,
-            weak.clone(),
-            &self.handles,
-        );
+        let view = (section.factory)(section.id, ctx.cx, weak.clone(), &self.handles);
         let app = weak;
         let entity = ctx.cx.new(|cx| {
             crate::view::debug::panel::DebugSectionPanel::new(section.title, view, app, cx)
@@ -138,4 +123,3 @@ impl PanelFactory for DebugSectionFactory {
         Some(BuiltPanel::of(entity))
     }
 }
-

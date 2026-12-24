@@ -20,6 +20,6 @@
 // 构建下 "未使用" 属预期, 不是死码, 故放行。
 #[allow(unused_imports)]
 pub use workspace_subsystem::lifecycle::{
-    MARKER_FILE, MARKER_VERSION, SOLUTIONS_FILE, MarkerStatus, WorkspaceMarker,
+    MARKER_FILE, MARKER_VERSION, MarkerStatus, SOLUTIONS_FILE, WorkspaceMarker,
     create_workspace_files, marker_path, marker_status, solutions_path,
 };

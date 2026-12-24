@@ -48,12 +48,7 @@ fn recorded(got: &Receipts) -> Vec<Feedback> {
 }
 
 /// 直投 `Show`（回执落记录器）。
-fn show(
-    dom: &DialogDomain,
-    spec: DialogSpec,
-    timeout: Duration,
-    got: &Receipts,
-) -> DialogId {
+fn show(dom: &DialogDomain, spec: DialogSpec, timeout: Duration, got: &Receipts) -> DialogId {
     let id = DialogId::next();
     let got = got.clone();
     let port: ReplyPort = Arc::new(FnReplySink(move |fb: Feedback| {
@@ -319,7 +314,9 @@ fn notice_view_dismisses_without_receipt(cx: &mut TestAppContext) {
         );
     }
     assert!(
-        !texts.iter().any(|t| t == "取消" || t == "确定" || t == "确认"),
+        !texts
+            .iter()
+            .any(|t| t == "取消" || t == "确定" || t == "确认"),
         "通知框不该有反馈键: {texts:?}"
     );
 
@@ -366,10 +363,7 @@ fn stale_close_does_not_dismiss_newer_frame(cx: &mut TestAppContext) {
 
     // 真的关闭该 id 才生效
     cx.update(|c| view.update(c, |v, cx| v.close(id, cx)));
-    assert!(
-        !cx.update(|c| view.read(c).is_open()),
-        "id 匹配关闭生效"
-    );
+    assert!(!cx.update(|c| view.read(c).is_open()), "id 匹配关闭生效");
 }
 
 /// Select 型（change `iterate-handoff-forward-dialog` 2.2/2.3）：只显示
@@ -399,11 +393,23 @@ fn select_renders_labels_and_confirm_returns_hidden_id(cx: &mut TestAppContext) 
     cx.update(|c| view.update(c, |v, cx| v.open(id, spec, cx)));
 
     let texts = render_texts(handle, cx);
-    for want in ["选择目标", "挑一个会话", "后端重构", "foo/pi-2", "取消", "确认"] {
-        assert!(texts.iter().any(|t| t.contains(want)), "缺 {want:?}: {texts:?}");
+    for want in [
+        "选择目标",
+        "挑一个会话",
+        "后端重构",
+        "foo/pi-2",
+        "取消",
+        "确认",
+    ] {
+        assert!(
+            texts.iter().any(|t| t.contains(want)),
+            "缺 {want:?}: {texts:?}"
+        );
     }
     assert!(
-        !texts.iter().any(|t| t.contains("hidden-a") || t.contains("hidden-b")),
+        !texts
+            .iter()
+            .any(|t| t.contains("hidden-a") || t.contains("hidden-b")),
         "隐藏 id 不得呈现: {texts:?}"
     );
 

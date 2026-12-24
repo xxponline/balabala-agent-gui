@@ -49,16 +49,27 @@ fn core_is_the_third_party_facade() {
     let manifest =
         fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml")).expect("read");
     // facade 折叠必须依赖的第三方（T1 §1.2）。
-    for required in ["serde ", "serde_json ", "tokio ", "kameo ", "log ", "schemars "] {
+    for required in [
+        "serde ",
+        "serde_json ",
+        "tokio ",
+        "kameo ",
+        "log ",
+        "schemars ",
+    ] {
         assert!(
-            manifest.lines().any(|l| l.starts_with(required) || l.contains(&format!("{required}="))),
+            manifest
+                .lines()
+                .any(|l| l.starts_with(required) || l.contains(&format!("{required}="))),
             "core 必须折叠 facade 依赖 {required}"
         );
     }
     // 禁止进 core 的依赖。
     for banned in ["gpui-kit ", "logging ", "pi-shell-rs "] {
         assert!(
-            !manifest.lines().any(|l| l.starts_with(banned) || l.contains(&format!("{banned}="))),
+            !manifest
+                .lines()
+                .any(|l| l.starts_with(banned) || l.contains(&format!("{banned}="))),
             "core 不得依赖 {banned}"
         );
     }
@@ -82,7 +93,15 @@ fn facade_reexports_are_reachable() {
 fn third_party_only_via_facade() {
     // T1 task 1.3：除 core/core-ui（facade dylib 本体）外，任何 crate
     // （宿主与插件，含 logging）都不得直接依赖折叠第三方。
-    const BANNED: &[&str] = &["gpui-kit", "kameo", "tokio", "log", "serde", "serde_json", "schemars"];
+    const BANNED: &[&str] = &[
+        "gpui-kit",
+        "kameo",
+        "tokio",
+        "log",
+        "serde",
+        "serde_json",
+        "schemars",
+    ];
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut manifests: Vec<PathBuf> = vec![root.join("Cargo.toml")];
     for entry in fs::read_dir(root.join("crates")).expect("crates dir") {
@@ -94,7 +113,13 @@ fn third_party_only_via_facade() {
     let mut bad = Vec::new();
     for m in &manifests {
         let m = &m.canonicalize().unwrap_or_else(|_| m.clone());
-        let crate_dir = m.parent().unwrap().file_name().unwrap().to_string_lossy().to_string();
+        let crate_dir = m
+            .parent()
+            .unwrap()
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
         // core/core-ui 是 facade 本身（折叠第三方并 re-export）。
         if crate_dir == "core" || crate_dir == "core-ui" {
             continue;
@@ -174,7 +199,8 @@ fn subsystem_manifests_have_no_internal_normal_deps() {
             if !in_normal_deps || t.starts_with('#') || !t.contains("path = ") {
                 continue;
             }
-            if t.contains("path = \"../core\"") || t.contains("package = \"core\"")
+            if t.contains("path = \"../core\"")
+                || t.contains("package = \"core\"")
                 || t.contains("path = \"../core-ui\"")
             {
                 continue;
@@ -231,15 +257,19 @@ fn phase_c_view_seams_are_retired() {
             let has_app_host = code.match_indices("App").any(|(idx, _)| {
                 let rest = &code[idx + 3..];
                 rest.starts_with(|c: char| c.is_ascii_uppercase())
-                    && rest.split(|c: char| !c.is_alphanumeric()).next().is_some_and(|w| w.ends_with("Host"))
+                    && rest
+                        .split(|c: char| !c.is_alphanumeric())
+                        .next()
+                        .is_some_and(|w| w.ends_with("Host"))
             });
             if has_app_host || (code.contains("impl ") && code.contains("Host for")) {
                 bad.push(format!("{}:{}: {}", f.display(), i + 1, code.trim()));
             }
             // 子系统 view 源码不得出现 TerminalApp。
-            let in_view = f.components().any(|c| c.as_os_str() == "view")
-                && !f.starts_with(root.join("src"));
-            if in_view && (line.contains("TerminalApp") || line.contains("WeakEntity<TerminalApp>")) {
+            let in_view =
+                f.components().any(|c| c.as_os_str() == "view") && !f.starts_with(root.join("src"));
+            if in_view && (line.contains("TerminalApp") || line.contains("WeakEntity<TerminalApp>"))
+            {
                 bad.push(format!("{}:{}: {}", f.display(), i + 1, line.trim()));
             }
         }
@@ -273,11 +303,19 @@ fn production_manifests_do_not_enable_test_support() {
             if t.starts_with('#') || t.is_empty() {
                 continue;
             }
-            if (section == "[dependencies]" || section.starts_with("[target.")) && t.contains("test-support") {
-                bad.push(format!("{}: normal deps 请求 test-support: {t}", m.display()));
+            if (section == "[dependencies]" || section.starts_with("[target."))
+                && t.contains("test-support")
+            {
+                bad.push(format!(
+                    "{}: normal deps 请求 test-support: {t}",
+                    m.display()
+                ));
             }
             if section == "[features]" && t.starts_with("default") && t.contains("test-support") {
-                bad.push(format!("{}: default feature 含 test-support: {t}", m.display()));
+                bad.push(format!(
+                    "{}: default feature 含 test-support: {t}",
+                    m.display()
+                ));
             }
         }
     }

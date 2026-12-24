@@ -11,7 +11,9 @@ use gpui::gpui_kit::{
 };
 
 use super::MissivesPanel;
-use crate::contract::{Actor, ActorType, MissiveInfo, MissiveSnapshot, MissiveType, Status, missive_actions};
+use crate::contract::{
+    Actor, ActorType, MissiveInfo, MissiveSnapshot, MissiveType, Status, missive_actions,
+};
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
@@ -63,23 +65,43 @@ impl app_core::contract::host_ui::HostUiPort for FakeHost {
     }
     fn focus_active_center(&self) {}
     fn close_dock(&self, _slot: app_core::vocab::Slot) {}
-    fn close_dock_in(&self, _slot: app_core::vocab::Slot, _call: &mut app_core::contract::host_ui::ViewCall<'_>) {
+    fn close_dock_in(
+        &self,
+        _slot: app_core::vocab::Slot,
+        _call: &mut app_core::contract::host_ui::ViewCall<'_>,
+    ) {
         *lock(&self.closed) += 1;
     }
 }
 
 impl app_core::contract::tabs::TabsPort for FakeHost {
-    fn open_tab(&self, _kind: app_core::vocab::PanelKind, _key: String) -> bool { false }
-    fn open_object(&self, _obj: app_core::vocab::OpenObject) -> bool { false }
-    fn close_tab(&self, _key: &app_core::vocab::PanelKey) -> bool { false }
+    fn open_tab(&self, _kind: app_core::vocab::PanelKind, _key: String) -> bool {
+        false
+    }
+    fn open_object(&self, _obj: app_core::vocab::OpenObject) -> bool {
+        false
+    }
+    fn close_tab(&self, _key: &app_core::vocab::PanelKey) -> bool {
+        false
+    }
 }
 
 impl app_core::contract::missive::MissiveVm for FakeHost {
-    fn version(&self) -> u64 { 0 }
-    fn view(&self) -> Option<MissiveSnapshot> { lock(&self.snapshot).clone() }
-    fn debug_result(&self) -> Option<(u64, crate::contract::OpResult)> { None }
-    fn bind_workspace(&self, _workspace_dir: std::path::PathBuf) -> bool { false }
-    fn debug_op(&self, _op: crate::ops::ParsedRequest) -> bool { false }
+    fn version(&self) -> u64 {
+        0
+    }
+    fn view(&self) -> Option<MissiveSnapshot> {
+        lock(&self.snapshot).clone()
+    }
+    fn debug_result(&self) -> Option<(u64, crate::contract::OpResult)> {
+        None
+    }
+    fn bind_workspace(&self, _workspace_dir: std::path::PathBuf) -> bool {
+        false
+    }
+    fn debug_op(&self, _op: crate::ops::ParsedRequest) -> bool {
+        false
+    }
     fn begin_forward(&self, missive_id: i64) -> bool {
         lock(&self.forwards).push(missive_id);
         true
@@ -91,15 +113,23 @@ impl app_core::contract::missive::MissiveVm for FakeHost {
 }
 
 impl app_core::contract::detail::DetailVm for FakeHost {
-    fn snapshot(&self) -> Option<std::sync::Arc<app_core::contract::detail::DetailSnapshot>> { None }
-    fn version(&self) -> u64 { 0 }
+    fn snapshot(&self) -> Option<std::sync::Arc<app_core::contract::detail::DetailSnapshot>> {
+        None
+    }
+    fn version(&self) -> u64 {
+        0
+    }
     fn open(&self, _path: std::path::PathBuf) {}
-    fn open_missive(&self, anchor: i64) { lock(&self.opens).push(anchor); }
+    fn open_missive(&self, anchor: i64) {
+        lock(&self.opens).push(anchor);
+    }
     fn close_missive(&self, _anchor: i64) {}
     fn answer(&self, _id: i64, _text: String) {}
     fn reload(&self, _path: std::path::PathBuf) {}
     fn close(&self, _path: std::path::PathBuf) {}
-    fn take_effects(&self) -> Vec<app_core::contract::detail::Effect> { Vec::new() }
+    fn take_effects(&self) -> Vec<app_core::contract::detail::Effect> {
+        Vec::new()
+    }
 }
 
 /// `handoff_to_implement` 行（带 project —— 候选查询的入参来源）。
@@ -169,7 +199,17 @@ fn open_panel(
                 ..Default::default()
             },
             cx,
-            |_window, cx| cx.new(|cx| MissivesPanel::new(Arc::clone(&for_vm), Arc::clone(&for_detail), Arc::clone(&for_tabs), Arc::clone(&for_ui), cx)),
+            |_window, cx| {
+                cx.new(|cx| {
+                    MissivesPanel::new(
+                        Arc::clone(&for_vm),
+                        Arc::clone(&for_detail),
+                        Arc::clone(&for_tabs),
+                        Arc::clone(&for_ui),
+                        cx,
+                    )
+                })
+            },
         )
         .expect("open panel window")
     });
@@ -419,11 +459,7 @@ fn row_click_opens_chain_detail_without_panel_changes(cx: &mut TestAppContext) {
     cx.update_window(handle, |_, window, cx| window.click("missive-row-2", cx))
         .expect("click finished row");
     cx.run_until_parked();
-    assert_eq!(
-        *lock(&host.opens),
-        vec![1, 2],
-        "已完成行同权可点"
-    );
+    assert_eq!(*lock(&host.opens), vec![1, 2], "已完成行同权可点");
 }
 
 /// change missive-row-context-menu 2.2（spec: Row offers a right-click
@@ -528,8 +564,10 @@ fn open_forward_menu(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     use gpui::gpui_kit::Role;
     use gpui::gpui_kit::test::{TestQueryExt, TestWindowExt};
 
-    cx.update_window(handle, |_, window, cx| window.right_click("missive-row-1", cx))
-        .expect("right click handoff row");
+    cx.update_window(handle, |_, window, cx| {
+        window.right_click("missive-row-1", cx)
+    })
+    .expect("right click handoff row");
     cx.run_until_parked();
     let item_id = cx
         .update_window(handle, |_, window, cx| {
@@ -631,7 +669,11 @@ fn forward_entry_requests_forward_without_in_panel_popup(cx: &mut TestAppContext
     });
 
     open_forward_menu(cx, handle);
-    assert_eq!(host.forwards(), vec![1], "恰一次转发请求（只带 missive_id）");
+    assert_eq!(
+        host.forwards(),
+        vec![1],
+        "恰一次转发请求（只带 missive_id）"
+    );
     cx.update_window(handle, |_, window, _| {
         assert!(
             window.try_find("forward-popup").is_none(),
@@ -678,10 +720,7 @@ fn forward_request_stays_retryable_while_row_is_new(cx: &mut TestAppContext) {
         "行仍 new ⇒ 转发入口仍在，可再次发起请求"
     );
     let texts = render_texts(handle, cx);
-    assert!(
-        texts.iter().any(|t| t == "new"),
-        "行仍显示 new: {texts:?}"
-    );
+    assert!(texts.iter().any(|t| t == "new"), "行仍显示 new: {texts:?}");
 }
 
 // ---- change add-common-missive task 2.3 ----

@@ -30,9 +30,9 @@ use crate::app::TerminalApp;
 // change merge-workspace-domain 2.1 (P2): B 类数据归位 launcher 区 ——
 // 全局历史与 legacy 迁移源住应用数据目录 / app 根, 不在 workspace 根内。
 pub mod history;
+mod model;
 pub mod store;
 pub mod vm;
-mod model;
 
 /// Launcher 窗口实体。
 pub struct LauncherView {
@@ -75,12 +75,7 @@ impl LauncherView {
     ///
     /// 收 `AnyWindowHandle` 而非 `&mut Window`: picker 在 async 里回来,
     /// 那里拿不到窗口租约 — 句柄可以在任意上下文取回窗口。
-    pub fn choose(
-        &mut self,
-        path: PathBuf,
-        launcher: AnyWindowHandle,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn choose(&mut self, path: PathBuf, launcher: AnyWindowHandle, cx: &mut Context<Self>) {
         self.vm.clear_error();
         // shell 调纯函数 (fs) → 判决作命令参数回灌 VM。
         match model::precheck(&path) {
@@ -396,11 +391,13 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use gpui::gpui_kit::test::TestWindowExt;
-    use gpui::gpui_kit::{AppContext, Entity, TestAppContext, WindowBounds, WindowOptions, px, size};
+    use gpui::gpui_kit::{
+        AppContext, Entity, TestAppContext, WindowBounds, WindowOptions, px, size,
+    };
 
     use super::{LauncherView, open_with_history};
-    use crate::project_model;
     use crate::launcher::history::History;
+    use crate::project_model;
 
     /// 进程内序号 — 保证并发测试各自拿到不同历史文件。
     ///
@@ -427,7 +424,10 @@ mod tests {
     /// 测试用的空 legacy 路径 (确定性不存在 → 播种 no-op, 不碰仓库根)。
     fn empty_legacy_path() -> PathBuf {
         let n = SEQ.fetch_add(1, Ordering::Relaxed);
-        let p = std::env::temp_dir().join(format!("launcher-legacy-none-{}-{n}.json", std::process::id()));
+        let p = std::env::temp_dir().join(format!(
+            "launcher-legacy-none-{}-{n}.json",
+            std::process::id()
+        ));
         let _ = std::fs::remove_file(&p);
         p
     }
@@ -436,7 +436,10 @@ mod tests {
     ///
     /// 生产路径由 `main.rs` 的 `gpui::gpui_kit::init` 完成; 测试环境每例独立
     /// `TestAppContext`, 必须自己 init (app.rs 各测试同款)。
-    fn start_launcher(cx: &mut TestAppContext, history: PathBuf) -> gpui::gpui_kit::AnyWindowHandle {
+    fn start_launcher(
+        cx: &mut TestAppContext,
+        history: PathBuf,
+    ) -> gpui::gpui_kit::AnyWindowHandle {
         cx.update(gpui::gpui_kit::init);
         let legacy = empty_legacy_path();
         cx.update(|cx| open_with_history(cx, history, legacy))
@@ -557,7 +560,10 @@ mod tests {
     }
 
     /// 无头 render 文本收集 (app.rs `render_texts` 同款)。
-    fn render_texts(handle: gpui::gpui_kit::AnyWindowHandle, cx: &mut TestAppContext) -> Vec<String> {
+    fn render_texts(
+        handle: gpui::gpui_kit::AnyWindowHandle,
+        cx: &mut TestAppContext,
+    ) -> Vec<String> {
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             gpui::gpui_kit::base::test_support::texts(window)
@@ -642,11 +648,7 @@ mod tests {
     fn corrupt_marker_stays_in_launcher(cx: &mut TestAppContext) {
         let ws = ghost_dir("corrupt");
         std::fs::create_dir_all(&ws).unwrap();
-        std::fs::write(
-            ws.join(project_model::files::MARKER_FILE),
-            "{ not json",
-        )
-        .unwrap();
+        std::fs::write(ws.join(project_model::files::MARKER_FILE), "{ not json").unwrap();
 
         let (handle, _texts) = launcher_with(cx, vec![ws.clone()]);
         cx.update_window(handle, |_, window, cx| {
@@ -737,7 +739,8 @@ mod tests {
         // 交棒: 主窗已开, Launcher 已关 (design D1 顺序) —
         // 用句柄身份断言: 剩下的那个窗口不是 Launcher, 即主窗。
         // 关窗延后一拍 (handoff doc) — 推进虚拟时钟触发定时摘窗。
-        cx.executor().advance_clock(std::time::Duration::from_millis(50));
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(50));
         cx.run_until_parked();
         let windows = cx.windows();
         assert_eq!(windows.len(), 1, "交棒后只剩一个窗口, 实际: {windows:?}");
@@ -767,7 +770,8 @@ mod tests {
         .expect("click launcher entry");
         cx.run_until_parked();
         // 关窗延后一拍 (handoff doc) — 推进虚拟时钟触发定时摘窗
-        cx.executor().advance_clock(std::time::Duration::from_millis(50));
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(50));
         cx.run_until_parked();
 
         let windows = cx.windows();
@@ -782,7 +786,8 @@ mod tests {
             "Launcher 已关, 留下的是主窗"
         );
         assert!(
-            cx.update(|cx| entity.read(cx).error().map(str::to_string)).is_none(),
+            cx.update(|cx| entity.read(cx).error().map(str::to_string))
+                .is_none(),
             "合法路径不就地报错"
         );
         let _ = std::fs::remove_dir_all(&ws);
@@ -824,11 +829,8 @@ mod tests {
         cx.update(gpui::gpui_kit::init);
         let history = fresh_history_path();
         let legacy = empty_legacy_path();
-        std::fs::write(
-            &legacy,
-            r#"{"workspaces":["/legacy/one","/legacy/two"]}"#,
-        )
-        .expect("write legacy");
+        std::fs::write(&legacy, r#"{"workspaces":["/legacy/one","/legacy/two"]}"#)
+            .expect("write legacy");
         let legacy_before = std::fs::read_to_string(&legacy).expect("read legacy");
 
         let handle = cx.update(|cx| open_with_history(cx, history.clone(), legacy.clone()));
@@ -849,7 +851,10 @@ mod tests {
         let reopened = cx.update(|cx| open_with_history(cx, history, legacy.clone()));
         cx.run_until_parked();
         let texts2 = render_texts(reopened, cx);
-        let count = texts2.iter().filter(|t| t.as_str() == "/legacy/one").count();
+        let count = texts2
+            .iter()
+            .filter(|t| t.as_str() == "/legacy/one")
+            .count();
         assert_eq!(count, 1, "二次打开不重复播种, 实际: {texts2:?}");
     }
 }

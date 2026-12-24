@@ -113,7 +113,8 @@ mod tests {
             "wire 名是 type"
         );
         // app_core::schemars 规格沿用同一 rename（debug 视图/工具共享这份规格）。
-        let schema = app_core::serde_json::to_value(app_core::schemars::schema_for!(CreateReq)).expect("schema json");
+        let schema = app_core::serde_json::to_value(app_core::schemars::schema_for!(CreateReq))
+            .expect("schema json");
         assert!(
             schema
                 .get("properties")
@@ -126,7 +127,8 @@ mod tests {
             "from": {"type": "agent", "id": "a"},
             "to": {"type": "user", "id": "u"}
         });
-        let legacy: CreateReq = app_core::serde_json::from_value(legacy_value).expect("legacy parses");
+        let legacy: CreateReq =
+            app_core::serde_json::from_value(legacy_value).expect("legacy parses");
         assert_eq!(legacy.missive_type, MissiveType::Common);
         assert_eq!(legacy.from_session, None);
         assert_eq!(legacy.to_session, None);
@@ -157,10 +159,12 @@ mod tests {
     /// 缺省 `common` 不受影响。
     #[test]
     fn handoff_type_round_trips_and_legacy_stays_common() {
-        let value = app_core::serde_json::to_value(MissiveType::HandoffToImplement).expect("serialize");
+        let value =
+            app_core::serde_json::to_value(MissiveType::HandoffToImplement).expect("serialize");
         assert_eq!(value, app_core::serde_json::json!("handoff_to_implement"));
         let back: MissiveType =
-            app_core::serde_json::from_value(app_core::serde_json::json!("handoff_to_implement")).expect("parse");
+            app_core::serde_json::from_value(app_core::serde_json::json!("handoff_to_implement"))
+                .expect("parse");
         assert_eq!(back, MissiveType::HandoffToImplement);
         assert_eq!(back.to_string(), "handoff_to_implement");
         // 旧调用方载荷无 type → 缺省 common（既有语义不破）。
@@ -172,7 +176,8 @@ mod tests {
         .expect("legacy parses");
         assert_eq!(legacy.missive_type, MissiveType::Common);
         // app_core::schemars 规格同样携带新词（debug 视图/工具共享这份规格）。
-        let schema = app_core::serde_json::to_value(app_core::schemars::schema_for!(CreateReq)).expect("schema json");
+        let schema = app_core::serde_json::to_value(app_core::schemars::schema_for!(CreateReq))
+            .expect("schema json");
         assert!(
             schema.to_string().contains("handoff_to_implement"),
             "schema 枚举词表须含 handoff_to_implement"
@@ -191,7 +196,8 @@ mod tests {
         assert_eq!(back, MissiveType::Common);
         assert_eq!(back.to_string(), "common");
         let legacy: MissiveType =
-            app_core::serde_json::from_value(app_core::serde_json::json!("default")).expect("legacy alias parses");
+            app_core::serde_json::from_value(app_core::serde_json::json!("default"))
+                .expect("legacy alias parses");
         assert_eq!(legacy, MissiveType::Common);
         assert_eq!(MissiveType::default(), MissiveType::Common);
     }

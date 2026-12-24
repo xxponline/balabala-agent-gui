@@ -19,8 +19,8 @@ use gpui::gpui_kit::base::TestTextExt;
 use gpui::gpui_kit::component::ActiveTheme;
 use gpui::gpui_kit::component::input::{Input, InputState};
 use gpui::gpui_kit::{
-    AppContext, AsyncApp, Context, Entity, InteractiveElement, IntoElement, ParentElement,
-    Render, StatefulInteractiveElement, Styled, Subscription, Task, Window, div,
+    AppContext, AsyncApp, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
+    StatefulInteractiveElement, Styled, Subscription, Task, Window, div,
 };
 
 use crate::types::IndexStatus;
@@ -65,9 +65,7 @@ impl ClangdConfigView {
         }
         let task = cx.spawn(async move |this, cx: &mut AsyncApp| {
             loop {
-                cx.background_executor()
-                    .timer(Duration::from_secs(1))
-                    .await;
+                cx.background_executor().timer(Duration::from_secs(1)).await;
                 let Some(view) = this.upgrade() else {
                     break; // 面板亡 (关签) — 任务止
                 };
@@ -142,7 +140,10 @@ impl ClangdConfigView {
         };
         let current = input.read(cx).value().to_string();
         let owned_by_mirror = current.trim().is_empty()
-            || self.last_prefill.as_ref().is_some_and(|p| p.to_string_lossy() == current);
+            || self
+                .last_prefill
+                .as_ref()
+                .is_some_and(|p| p.to_string_lossy() == current);
         if owned_by_mirror {
             let text = dir.to_string_lossy().into_owned();
             input.update(cx, |state, cx| state.set_value(text, window, cx));
@@ -209,10 +210,7 @@ impl Render for ClangdConfigView {
             .map(status_row)
             .unwrap_or_else(|| "clangd=unresolved".to_string());
 
-        let dir_input = self
-            .dir_input
-            .clone()
-            .expect("ensure_input 已建目录输入");
+        let dir_input = self.dir_input.clone().expect("ensure_input 已建目录输入");
         let on_save = cx.listener(|view, _ev, _window, cx| view.submit(cx));
         let on_browse = cx.listener(|view, _ev, _window, cx| view.browse(cx));
         let theme_border = cx.theme().border;

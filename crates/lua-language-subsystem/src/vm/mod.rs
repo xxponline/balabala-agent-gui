@@ -140,10 +140,7 @@ impl Actor for LuaVM {
     type Args = (Option<ActorRef<LuaIndexService>>, Arc<Shared>);
     type Error = Infallible;
 
-    async fn on_start(
-        (svc, shared): Self::Args,
-        me: ActorRef<Self>,
-    ) -> Result<Self, Self::Error> {
+    async fn on_start((svc, shared): Self::Args, me: ActorRef<Self>) -> Result<Self, Self::Error> {
         Ok(Self {
             svc,
             me,
@@ -189,7 +186,12 @@ impl LuaVM {
             self.shared.notice("注入失败: 服务未就绪".to_string());
             return;
         };
-        match app_core::tokio::time::timeout(self.shared.ask_timeout(), svc.ask(SetRootsReq { roots })).await {
+        match app_core::tokio::time::timeout(
+            self.shared.ask_timeout(),
+            svc.ask(SetRootsReq { roots }),
+        )
+        .await
+        {
             Ok(Ok(_)) => {} // 受理 — 镜像随 IndexChanged 推送落地
             Ok(Err(app_core::kameo::error::SendError::HandlerError(msg))) => {
                 self.shared.notice(format!("注入失败: {msg}"));
@@ -211,7 +213,12 @@ impl LuaVM {
         let Some(svc) = self.ensure_service() else {
             return; // 静默
         };
-        match app_core::tokio::time::timeout(self.shared.ask_timeout(), svc.ask(SearchReq { query })).await {
+        match app_core::tokio::time::timeout(
+            self.shared.ask_timeout(),
+            svc.ask(SearchReq { query }),
+        )
+        .await
+        {
             Ok(Ok(hits)) => {
                 self.hits = Some((hits.query, hits.hits));
                 self.publish();
@@ -375,12 +382,24 @@ impl LuaDomain {
 }
 
 impl app_core::contract::lua::LuaVm for LuaDomain {
-    fn version(&self) -> u64 { LuaDomain::version(self) }
-    fn view(&self) -> Option<IndexSnapshot> { LuaDomain::view(self) }
-    fn hits(&self) -> Option<(String, Vec<SymbolHit>)> { LuaDomain::hits(self) }
-    fn take_effects(&self) -> Vec<app_core::contract::lua::Effect> { LuaDomain::take_effects(self) }
-    fn set_roots(&self, roots: Vec<PathBuf>) -> bool { LuaDomain::set_roots(self, roots) }
-    fn search(&self, query: String) -> bool { LuaDomain::search(self, query) }
+    fn version(&self) -> u64 {
+        LuaDomain::version(self)
+    }
+    fn view(&self) -> Option<IndexSnapshot> {
+        LuaDomain::view(self)
+    }
+    fn hits(&self) -> Option<(String, Vec<SymbolHit>)> {
+        LuaDomain::hits(self)
+    }
+    fn take_effects(&self) -> Vec<app_core::contract::lua::Effect> {
+        LuaDomain::take_effects(self)
+    }
+    fn set_roots(&self, roots: Vec<PathBuf>) -> bool {
+        LuaDomain::set_roots(self, roots)
+    }
+    fn search(&self, query: String) -> bool {
+        LuaDomain::search(self, query)
+    }
 }
 
 #[cfg(test)]

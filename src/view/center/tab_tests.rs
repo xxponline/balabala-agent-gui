@@ -63,7 +63,11 @@ fn opener_len(_app: &gpui::gpui_kit::Entity<TerminalApp>, _cx: &mut TestAppConte
 
 /// 跨线程/假时钟等链（VM actor 真线程 + 泵假时钟 —— 双推进；asset
 /// `wait_asset_state` 同款轮询口径）。
-fn wait_until(cx: &mut TestAppContext, mut cond: impl FnMut(&mut TestAppContext) -> bool, what: &str) {
+fn wait_until(
+    cx: &mut TestAppContext,
+    mut cond: impl FnMut(&mut TestAppContext) -> bool,
+    what: &str,
+) {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         cx.executor().advance_clock(Duration::from_millis(60));
@@ -92,7 +96,11 @@ fn open_object_in(
     })
     .expect("update window");
     // ① VM 受理（认领门在域侧）② 开签队列排空（泵已出队）③ defer 落地
-    wait_until(cx, |cx| detail_of(app, cx).counters().opens > opens0, "VM 受理 open");
+    wait_until(
+        cx,
+        |cx| detail_of(app, cx).counters().opens > opens0,
+        "VM 受理 open",
+    );
     wait_until(cx, |cx| opener_len(app, cx) == 0, "开签队列排空");
     cx.run_until_parked();
 }
@@ -156,8 +164,6 @@ fn close_viewer(
     cx.run_until_parked();
 }
 
-
-
 #[gpui::gpui_kit::test]
 fn top_bar_always_visible(cx: &mut TestAppContext) {
     let (handle, _app) = open_app(cx);
@@ -181,8 +187,14 @@ fn top_bar_always_visible(cx: &mut TestAppContext) {
             (title, !tab_strip)
         })
         .expect("update window");
-    assert!(title_there, "单 console 签时顶栏常驻 (render_title 顶栏在场)");
-    assert!(not_tab_strip, "单签形态为 simple title 而非 tab 条 (Auto 样式)");
+    assert!(
+        title_there,
+        "单 console 签时顶栏常驻 (render_title 顶栏在场)"
+    );
+    assert!(
+        not_tab_strip,
+        "单签形态为 simple title 而非 tab 条 (Auto 样式)"
+    );
 }
 
 // ---------- 2.2 滚轮/点击分发 ----------
@@ -197,9 +209,6 @@ fn top_bar_always_visible(cx: &mut TestAppContext) {
 // ---------- 2.1 选区手势与 overlay ----------
 
 // ---------- 4.1 点击坐标转发 ----------
-
-
-
 
 // ---------- 1.x dedup 生命周期 ----------
 
@@ -232,7 +241,10 @@ fn open_object_without_handler_is_noop(cx: &mut TestAppContext) {
     );
 
     let (after, active_after) = center_tabs(cx, &app);
-    assert_eq!(after, before, "未认领对象不建签 (spec: Unclaimed opens nothing)");
+    assert_eq!(
+        after, before,
+        "未认领对象不建签 (spec: Unclaimed opens nothing)"
+    );
     assert_eq!(active_after, active_before, "active 不变");
     let _ = render(handle, cx);
 }
@@ -254,8 +266,9 @@ fn open_object_twice_yields_one_tab(cx: &mut TestAppContext) {
     // 切回 console, 再开同一对象 → 不新建, 而是聚焦既有 viewer
     cx.update_window(handle, |_, window, cx| {
         app.update(cx, |app, cx| {
-            app.dock_area
-                .update(cx, |area, cx| area.select_panel(console_id_raw(app), window, cx));
+            app.dock_area.update(cx, |area, cx| {
+                area.select_panel(console_id_raw(app), window, cx)
+            });
         });
     })
     .expect("update window");
@@ -353,7 +366,11 @@ fn console_is_first_and_unclosable(cx: &mut TestAppContext) {
     // 关 viewer → 回落单 console 签
     close_viewer(cx, handle, &app, viewer);
     let (tabs_after, _) = center_tabs(cx, &app);
-    assert_eq!(tabs_after, vec![console_id(cx, &app)], "关 viewer 后仅剩 console");
+    assert_eq!(
+        tabs_after,
+        vec![console_id(cx, &app)],
+        "关 viewer 后仅剩 console"
+    );
     let _ = render(handle, cx);
 }
 
@@ -377,7 +394,17 @@ fn viewer_shows_content_readonly(cx: &mut TestAppContext) {
     // 内容异步落地 (先开签 → 读路 → Ready → 唤醒重绘 → 灌 editor)
     wait_until(
         cx,
-        |cx| cx.update(|cx| !viewer.read(cx).state.read(cx).value().to_string().is_empty()),
+        |cx| {
+            cx.update(|cx| {
+                !viewer
+                    .read(cx)
+                    .state
+                    .read(cx)
+                    .value()
+                    .to_string()
+                    .is_empty()
+            })
+        },
         "viewer 内容落地",
     );
     let (value, readonly, lang, cursor) = cx.update(|cx| {
@@ -480,7 +507,11 @@ fn rs_file_opens_viewer_non_rs_noop(cx: &mut TestAppContext) {
 #[gpui::gpui_kit::test]
 fn lua_viewer_shows_content_readonly(cx: &mut TestAppContext) {
     let (handle, app) = open_app(cx);
-    let path = write_temp_file("lua-ro", "lua", "local function lua_probe()\n  return 1\nend\n");
+    let path = write_temp_file(
+        "lua-ro",
+        "lua",
+        "local function lua_probe()\n  return 1\nend\n",
+    );
     open_object_in(
         cx,
         handle,
@@ -499,7 +530,17 @@ fn lua_viewer_shows_content_readonly(cx: &mut TestAppContext) {
     let viewer = viewer_entity(cx, &app, &path);
     wait_until(
         cx,
-        |cx| cx.update(|cx| !viewer.read(cx).state.read(cx).value().to_string().is_empty()),
+        |cx| {
+            cx.update(|cx| {
+                !viewer
+                    .read(cx)
+                    .state
+                    .read(cx)
+                    .value()
+                    .to_string()
+                    .is_empty()
+            })
+        },
         "lua viewer 内容落地",
     );
     let (value, readonly, lang) = cx.update(|cx| {
@@ -515,7 +556,10 @@ fn lua_viewer_shows_content_readonly(cx: &mut TestAppContext) {
         value.contains("local function lua_probe()"),
         "viewer 灌入 lua 内容: {value:?}"
     );
-    assert!(readonly, "状态侧 readonly (spec: SHALL NOT permit modifying)");
+    assert!(
+        readonly,
+        "状态侧 readonly (spec: SHALL NOT permit modifying)"
+    );
     assert_eq!(lang, "lua", "language(\"lua\") 生效 — syntect Lua 高亮选中");
 
     // tab 标题 = 文件名 (spec: titled with the file's name)
@@ -664,7 +708,11 @@ fn md_opens_rendered_with_dual_states(cx: &mut TestAppContext) {
     let md = write_temp_file("md-open", "md", "# 标题\n\n正文 `code`");
     open_md(cx, handle, &app, &md);
 
-    assert_eq!(center_tabs(cx, &app).0.len(), 2, ".md → 开 md viewer 签 (2.1)");
+    assert_eq!(
+        center_tabs(cx, &app).0.len(),
+        2,
+        ".md → 开 md viewer 签 (2.1)"
+    );
     let panel = md_view_entity(cx, &app, &md);
     let (mode, title, has_md, has_editor) = cx.update(|cx| {
         let p = panel.read(cx);
@@ -675,7 +723,11 @@ fn md_opens_rendered_with_dual_states(cx: &mut TestAppContext) {
             p.editor.entity_id(),
         )
     });
-    assert_eq!(mode, ViewMode::Rendered, "默认渲染视图 (1.3, proposal 定案)");
+    assert_eq!(
+        mode,
+        ViewMode::Rendered,
+        "默认渲染视图 (1.3, proposal 定案)"
+    );
     let expected = std::path::Path::new(&md)
         .file_name()
         .unwrap()
@@ -712,7 +764,8 @@ fn md_dedup_close_reopen_resets_to_rendered(cx: &mut TestAppContext) {
     close_md(cx, handle, &app, panel);
     assert!(
         cx.update(|cx| {
-            !app.read(cx).tab_open(crate::vm::tabs::TabKind::File, &md, cx)
+            !app.read(cx)
+                .tab_open(crate::vm::tabs::TabKind::File, &md, cx)
         }),
         "关签即账本摘除 (2.2)"
     );
@@ -770,10 +823,11 @@ fn md_toggle_absent_on_console_and_rs(cx: &mut TestAppContext) {
     let (handle, app) = open_app(cx);
     // console 恒为首签且默认 active (spec: permanent first tab)
     let _ = render(handle, cx);
-    let has_toggle = cx.update_window(handle, |_, window, _| {
-        window.try_find("md-toggle").is_some()
-    })
-    .expect("find");
+    let has_toggle = cx
+        .update_window(handle, |_, window, _| {
+            window.try_find("md-toggle").is_some()
+        })
+        .expect("find");
     assert!(!has_toggle, "console 无切换按钮 (spec: no toggle)");
 
     // 开 rs viewer (激活该签): 同样无
@@ -788,10 +842,11 @@ fn md_toggle_absent_on_console_and_rs(cx: &mut TestAppContext) {
         },
     );
     let _ = render(handle, cx);
-    let has_toggle = cx.update_window(handle, |_, window, _| {
-        window.try_find("md-toggle").is_some()
-    })
-    .expect("find");
+    let has_toggle = cx
+        .update_window(handle, |_, window, _| {
+            window.try_find("md-toggle").is_some()
+        })
+        .expect("find");
     assert!(!has_toggle, "rs viewer 无切换按钮 (spec: no toggle)");
 }
 
@@ -803,7 +858,17 @@ fn md_readonly_source_mode(cx: &mut TestAppContext) {
     let panel = md_view_entity(cx, &app, &md);
     wait_until(
         cx,
-        |cx| cx.update(|cx| !panel.read(cx).editor.read(cx).value().to_string().is_empty()),
+        |cx| {
+            cx.update(|cx| {
+                !panel
+                    .read(cx)
+                    .editor
+                    .read(cx)
+                    .value()
+                    .to_string()
+                    .is_empty()
+            })
+        },
         "md source 内容落地",
     );
     let value = cx.update(|cx| panel.read(cx).editor.read(cx).value().to_string());
@@ -839,10 +904,14 @@ fn md_rendered_view_renders_format(cx: &mut TestAppContext) {
     let _ = render(handle, cx);
 
     // 默认渲染: md-pane 在树, source pane 不在 (spec: opens rendered)
-    let (in_rendered, in_source) = cx.update_window(handle, |_, window, _| {
-        (window.try_find("md-pane").is_some(), window.try_find("md-source-pane").is_some())
-    })
-    .expect("find");
+    let (in_rendered, in_source) = cx
+        .update_window(handle, |_, window, _| {
+            (
+                window.try_find("md-pane").is_some(),
+                window.try_find("md-source-pane").is_some(),
+            )
+        })
+        .expect("find");
     assert!(in_rendered, "默认渲染视图元素在场 (4.1)");
     assert!(!in_source, "源码元素未挂载 (4.1)");
 
@@ -852,11 +921,18 @@ fn md_rendered_view_renders_format(cx: &mut TestAppContext) {
         .expect("click");
     cx.run_until_parked();
     let _ = render(handle, cx);
-    let (in_rendered, in_source) = cx.update_window(handle, |_, window, _| {
-        (window.try_find("md-pane").is_some(), window.try_find("md-source-pane").is_some())
-    })
-    .expect("find");
-    assert!(!in_rendered && in_source, "切换后源码视图元素在场 (3.2/4.1)");
+    let (in_rendered, in_source) = cx
+        .update_window(handle, |_, window, _| {
+            (
+                window.try_find("md-pane").is_some(),
+                window.try_find("md-source-pane").is_some(),
+            )
+        })
+        .expect("find");
+    assert!(
+        !in_rendered && in_source,
+        "切换后源码视图元素在场 (3.2/4.1)"
+    );
     let _ = panel;
     let _ = render(handle, cx);
 }
@@ -864,7 +940,10 @@ fn md_rendered_view_renders_format(cx: &mut TestAppContext) {
 // ---------- add-missive-chain-detail 4.2: MissiveChain 签族 ----------
 
 /// 链签队列在队数 (泵排水观测)。
-fn missive_opener_len(_app: &gpui::gpui_kit::Entity<TerminalApp>, _cx: &mut TestAppContext) -> usize {
+fn missive_opener_len(
+    _app: &gpui::gpui_kit::Entity<TerminalApp>,
+    _cx: &mut TestAppContext,
+) -> usize {
     0
 }
 
@@ -963,11 +1042,7 @@ fn missive_chain_tab_coexists_with_file_tabs(cx: &mut TestAppContext) {
     open_missive_in(cx, &app, 7);
 
     let (tabs, active) = center_tabs(cx, &app);
-    assert_eq!(
-        tabs.len(),
-        3,
-        "console + viewer + chain —— 两族并存不串签"
-    );
+    assert_eq!(tabs.len(), 3, "console + viewer + chain —— 两族并存不串签");
     assert_eq!(active, 2, "链签尾插即 active, 文件签未被当同一签夺换");
     let _ = render(handle, cx);
 }
@@ -1018,12 +1093,7 @@ fn closed_chain_tab_can_be_reopened(cx: &mut TestAppContext) {
 
 // ---------- 5.x 焦点/键盘跟随 active tab ----------
 
-fn open_app(
-    cx: &mut TestAppContext,
-) -> (
-    AnyWindowHandle,
-    gpui::gpui_kit::Entity<TerminalApp>,
-) {
+fn open_app(cx: &mut TestAppContext) -> (AnyWindowHandle, gpui::gpui_kit::Entity<TerminalApp>) {
     // task 4.2: 样板单源 `crate::view::test_kit`
     crate::view::test_kit::open_app(cx)
 }

@@ -10,8 +10,8 @@ use gpui::gpui_kit::base::dock::{PanelEvent, PanelId};
 use gpui::gpui_kit::component::ActiveTheme;
 use gpui::gpui_kit::component::dock::{BasePanel, Panel as ComponentPanel};
 use gpui::gpui_kit::{
-    AnyView, App, Context, EventEmitter, Focusable, FocusHandle, InteractiveElement,
-    IntoElement, ParentElement, Render, SharedString, Styled, WeakEntity, Window, div,
+    AnyView, App, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
+    ParentElement, Render, SharedString, Styled, WeakEntity, Window, div,
 };
 
 use crate::app::TerminalApp;

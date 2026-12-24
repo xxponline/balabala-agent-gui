@@ -6,9 +6,9 @@
 
 use crate::entry::LogEntry;
 use std::collections::VecDeque;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::Mutex;
 
 /// 默认容量（tasks 1.4: 5000 起步）。
 pub const DEFAULT_RING_CAPACITY: usize = 5000;
@@ -52,7 +52,12 @@ impl Ring {
 
     /// 全量快照（查看器打开时初始 drain）。
     pub fn snapshot(&self) -> Vec<LogEntry> {
-        self.entries.lock().expect("ring poisoned").iter().cloned().collect()
+        self.entries
+            .lock()
+            .expect("ring poisoned")
+            .iter()
+            .cloned()
+            .collect()
     }
 
     /// 增量：自 `since` 版本之后的新条目（含淘汰导致的全量回退）。

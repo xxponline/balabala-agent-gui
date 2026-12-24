@@ -8,20 +8,19 @@
 
 use std::sync::Arc;
 
-use app_core::contract::asset::{AssetServicePort, AssetVm, ASSET_SERVICE_KEY, ASSET_VM_KEY};
-use app_core::contract::tabs::TABS_KEY;
-use app_core::skeleton::PanelDecl;
-use app_core::vocab::{PanelKind, Slot};
+use app_core::contract::asset::{ASSET_SERVICE_KEY, ASSET_VM_KEY, AssetServicePort, AssetVm};
 use app_core::contract::lifecycle::CRASH_REPORTER_KEY;
+use app_core::contract::tabs::TABS_KEY;
 use app_core::kameo::actor::ActorRef;
+use app_core::skeleton::PanelDecl;
 use app_core::skeleton::{InitCtx, InitError, PortKey, Subsystem};
+use app_core::vocab::{PanelKind, Slot};
 
 use crate::service::{AssetService, AssetServiceAdapter};
 use crate::vm::AssetDomain;
 
 /// 内部端口键：`AssetService` actor 句柄（仅本 crate 装配参与者使用）。
-pub const ASSET_ACTOR_KEY: PortKey<ActorRef<AssetService>> =
-    PortKey::new("asset.service.actor");
+pub const ASSET_ACTOR_KEY: PortKey<ActorRef<AssetService>> = PortKey::new("asset.service.actor");
 
 /// asset 服务 actor 参与者。
 pub struct AssetActorSubsystem;
@@ -34,12 +33,16 @@ impl Subsystem for AssetActorSubsystem {
     fn declare(&self, ctx: &InitCtx<'_>) -> Result<(), InitError> {
         let rt = ctx.runtime();
         ctx.require(CRASH_REPORTER_KEY);
-        ctx.provide_with(ASSET_ACTOR_KEY, move |deps| -> Result<Arc<ActorRef<AssetService>>, InitError> {
-            let crash = deps.get(CRASH_REPORTER_KEY)?;
-            let actor = crate::service::spawn_service(&rt, move || crash.service_crashed("asset"))
-                .map_err(|e| InitError::new(format!("直起 asset: {e}")))?;
-            Ok(Arc::new(actor))
-        });
+        ctx.provide_with(
+            ASSET_ACTOR_KEY,
+            move |deps| -> Result<Arc<ActorRef<AssetService>>, InitError> {
+                let crash = deps.get(CRASH_REPORTER_KEY)?;
+                let actor =
+                    crate::service::spawn_service(&rt, move || crash.service_crashed("asset"))
+                        .map_err(|e| InitError::new(format!("直起 asset: {e}")))?;
+                Ok(Arc::new(actor))
+            },
+        );
         Ok(())
     }
 }
@@ -54,10 +57,13 @@ impl Subsystem for AssetServiceSubsystem {
 
     fn declare(&self, ctx: &InitCtx<'_>) -> Result<(), InitError> {
         ctx.require(ASSET_ACTOR_KEY);
-        ctx.provide_with(ASSET_SERVICE_KEY, |deps| -> Result<Arc<dyn AssetServicePort>, InitError> {
-            let actor = (*deps.get(ASSET_ACTOR_KEY)?).clone();
-            Ok(Arc::new(AssetServiceAdapter(actor)) as Arc<dyn AssetServicePort>)
-        });
+        ctx.provide_with(
+            ASSET_SERVICE_KEY,
+            |deps| -> Result<Arc<dyn AssetServicePort>, InitError> {
+                let actor = (*deps.get(ASSET_ACTOR_KEY)?).clone();
+                Ok(Arc::new(AssetServiceAdapter(actor)) as Arc<dyn AssetServicePort>)
+            },
+        );
         Ok(())
     }
 }
@@ -72,11 +78,14 @@ impl Subsystem for AssetVmSubsystem {
 
     fn declare(&self, ctx: &InitCtx<'_>) -> Result<(), InitError> {
         ctx.require(ASSET_ACTOR_KEY);
-        ctx.provide_with(ASSET_VM_KEY, |deps| -> Result<Arc<dyn AssetVm>, InitError> {
-            let actor = (*deps.get(ASSET_ACTOR_KEY)?).clone();
-            let dom = AssetDomain::spawn(Some(actor));
-            Ok(Arc::new(dom) as Arc<dyn AssetVm>)
-        });
+        ctx.provide_with(
+            ASSET_VM_KEY,
+            |deps| -> Result<Arc<dyn AssetVm>, InitError> {
+                let actor = (*deps.get(ASSET_ACTOR_KEY)?).clone();
+                let dom = AssetDomain::spawn(Some(actor));
+                Ok(Arc::new(dom) as Arc<dyn AssetVm>)
+            },
+        );
         Ok(())
     }
 }
@@ -97,7 +106,9 @@ impl gpui::panel::PanelFactory for AssetTreeFactory {
         let vm = self.vm.clone();
         let tabs = self.tabs.clone();
         let ui = ctx.ui.clone();
-        let entity = ctx.cx.new(|cx| crate::view::AssetOverview::new(vm, tabs, ui, cx));
+        let entity = ctx
+            .cx
+            .new(|cx| crate::view::AssetOverview::new(vm, tabs, ui, cx));
         Some(gpui::panel::BuiltPanel::of(entity))
     }
 }
@@ -118,7 +129,8 @@ impl Subsystem for AssetPanelSubsystem {
             |deps| {
                 let vm = deps.get(ASSET_VM_KEY)?;
                 let tabs = deps.get(TABS_KEY)?;
-                let factory: Arc<dyn gpui::panel::PanelFactory> = Arc::new(AssetTreeFactory { vm, tabs });
+                let factory: Arc<dyn gpui::panel::PanelFactory> =
+                    Arc::new(AssetTreeFactory { vm, tabs });
                 Ok(factory)
             },
         );

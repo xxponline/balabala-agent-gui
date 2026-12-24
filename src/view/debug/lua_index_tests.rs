@@ -23,11 +23,10 @@ use gpui::gpui_kit::{AnyWindowHandle, AppContext, Entity, TestAppContext};
 
 use crate::app::TerminalApp;
 use crate::view::debug::panel::DebugSectionPanel;
-use lua_language_subsystem::contract::IndexSnapshot;
 use lua_language_subsystem::IndexPhase;
+use lua_language_subsystem::contract::IndexSnapshot;
 
 // ---------- helper (term_rate_tests 同款副本) ----------
-
 
 /// 走平行入口开一个 section (真实调用链: update_window → app.update)。
 fn open_section_in(
@@ -168,7 +167,8 @@ fn lua_index_section_open_dedup_and_render(cx: &mut TestAppContext) {
         snap.diagnostics[0]
     );
     assert!(
-        cx.update(|cx| crate::view::test_kit::notice_text(app.read(cx), cx)).is_none(),
+        cx.update(|cx| crate::view::test_kit::notice_text(app.read(cx), cx))
+            .is_none(),
         "成功路径零噪音 (无通知框)"
     );
 
@@ -196,12 +196,14 @@ fn lua_index_section_open_dedup_and_render(cx: &mut TestAppContext) {
         );
     }
     assert!(
-        texts.iter()
+        texts
+            .iter()
             .any(|t| t.starts_with("on_ready fn ") && t.contains("client.lua:1:10")),
         "命中行 `on_ready fn <file>:1:10` 须渲染\n实际 texts={texts:?}"
     );
     assert!(
-        texts.iter()
+        texts
+            .iter()
             .any(|t| t.starts_with("error ") && t.contains("broken.lua")),
         "诊断行 `error <file>…` 须渲染\n实际 texts={texts:?}"
     );

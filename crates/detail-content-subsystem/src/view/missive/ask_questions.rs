@@ -8,13 +8,13 @@
 //! source of truth）—— 点预设即用其文本覆盖自答框，再编辑以框内文本
 //! 为准；没有独立的选中态。
 
-use app_core::contract::missive_content::{QuestionItem, parse_ask};
 use app_core::contract::missive::MissiveInfo;
+use app_core::contract::missive_content::{QuestionItem, parse_ask};
 
 use gpui::gpui_kit::base::TestTextExt;
+use gpui::gpui_kit::component::ActiveTheme;
 use gpui::gpui_kit::component::input::Textarea;
 use gpui::gpui_kit::component::text::TextView;
-use gpui::gpui_kit::component::ActiveTheme;
 use gpui::gpui_kit::{
     AnyElement, ClickEvent, Context, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, TestSupportExt, div,
@@ -99,38 +99,44 @@ fn submit_row(
         } else {
             cx.theme().foreground
         })
-        .child(if inflight { "提交 (发送中)" } else { "提交" })
-        .test_text(if inflight { "提交 (发送中)" } else { "提交" })
+        .child(if inflight {
+            "提交 (发送中)"
+        } else {
+            "提交"
+        })
+        .test_text(if inflight {
+            "提交 (发送中)"
+        } else {
+            "提交"
+        })
         // 单飞双保险（spec: a further activation SHALL dispatch nothing）；
         // Failed 放行重试（域侧同口径）。
-        .on_click(cx.listener(
-            move |this, _: &ClickEvent, _window, cx| {
-                let current = this.entry().map(|(_, _, _, f)| f);
-                if current == Some(AnswerFlow::InFlight) || current.is_none() {
-                    return;
+        .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+            let current = this.entry().map(|(_, _, _, f)| f);
+            if current == Some(AnswerFlow::InFlight) || current.is_none() {
+                return;
+            }
+            let answers: Vec<String> = (0..count)
+                .map(|ix| {
+                    this.form_inputs
+                        .get(&(target, ix))
+                        .map(|input| input.read(cx).value().to_string())
+                        .unwrap_or_default()
+                })
+                .collect();
+            match ask_form::compose_form(&payload, &answers) {
+                Ok(text) => {
+                    this.ask_form_error = None;
+                    detail.answer(target, text);
                 }
-                let answers: Vec<String> = (0..count)
-                    .map(|ix| {
-                        this.form_inputs
-                            .get(&(target, ix))
-                            .map(|input| input.read(cx).value().to_string())
-                            .unwrap_or_default()
-                    })
-                    .collect();
-                match ask_form::compose_form(&payload, &answers) {
-                    Ok(text) => {
-                        this.ask_form_error = None;
-                        detail.answer(target, text);
-                    }
-                    Err(message) => {
-                        // 空题点名：不派发（spec: nothing SHALL be dispatched
-                        // and the form SHALL name the questions lacking an answer）。
-                        this.ask_form_error = Some(message);
-                    }
+                Err(message) => {
+                    // 空题点名：不派发（spec: nothing SHALL be dispatched
+                    // and the form SHALL name the questions lacking an answer）。
+                    this.ask_form_error = Some(message);
                 }
-                cx.notify();
-            },
-        ));
+            }
+            cx.notify();
+        }));
     div()
         .id(format!("missive-ask-submit-row-{}", m.id))
         .test_support()
@@ -222,16 +228,14 @@ fn question_node(
                         .cursor_pointer()
                         .child(text.clone())
                         .test_text(text.clone())
-                        .on_click(cx.listener(
-                            move |_, _: &ClickEvent, window, cx| {
-                                if let Some(fill) = fill.clone() {
-                                    fill.update(cx, |state, cx| {
-                                        state.set_value(&text, window, cx);
-                                    });
-                                }
-                                cx.notify();
-                            },
-                        ))
+                        .on_click(cx.listener(move |_, _: &ClickEvent, window, cx| {
+                            if let Some(fill) = fill.clone() {
+                                fill.update(cx, |state, cx| {
+                                    state.set_value(&text, window, cx);
+                                });
+                            }
+                            cx.notify();
+                        }))
                 })),
         );
     }

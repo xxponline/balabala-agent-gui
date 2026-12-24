@@ -194,5 +194,4 @@ mod tests {
         let p = Project::from_root("/a/bar".into());
         assert_eq!(p.modules[0].root, PathBuf::from("/a/bar"));
     }
-
 }

@@ -21,7 +21,7 @@ use gpui::gpui_kit::component::dock::BasePanel;
 use gpui::gpui_kit::component::dock::Panel as ComponentPanel;
 use gpui::gpui_kit::component::input::{Editor, EditorState};
 use gpui::gpui_kit::{
-    App, AppContext, ClickEvent, Context, Entity, EventEmitter, Focusable, FocusHandle,
+    App, AppContext, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement, IntoElement, ParentElement, Render, SharedString, Styled, TestSupportExt,
     Window, div,
 };

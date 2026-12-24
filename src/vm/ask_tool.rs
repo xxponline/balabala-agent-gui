@@ -14,13 +14,13 @@
 
 use agent_subsystem::contract::SessionInfo;
 use app_core::kameo::actor::ActorRef;
-use missive_subsystem::contract::{KIND_CREATE, MissiveSnapshot, OpCall};
+use app_core::serde_json::{Value, json};
 use missive_subsystem::content::parse_ask;
+use missive_subsystem::contract::{KIND_CREATE, MissiveSnapshot, OpCall};
 use missive_subsystem::ops::{self, ParsedRequest};
 use missive_subsystem::service::MissiveService;
 use pi_shell_rs::rpc::bridge::ToolSpec;
 use pi_shell_rs::rpc::{ToolExecResult, ToolExecutor};
-use app_core::serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -256,8 +256,13 @@ fn build_ask_content(raw: &Value) -> Result<String, String> {
     let text = Value::Object(payload).to_string();
 
     // D4 同源校验器：条目语义点名到 questions[i].title 等路径。
-    parse_ask(&text)
-        .map_err(|fields| fields.iter().map(ToString::to_string).collect::<Vec<_>>().join("; "))?;
+    parse_ask(&text).map_err(|fields| {
+        fields
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("; ")
+    })?;
     Ok(text)
 }
 
@@ -283,10 +288,8 @@ fn execute_ask(ctx: &AskContext, args: Value) -> ToolExecResult {
     // 宿主身份后覆盖（project 不填 —— ask 现状；handoff 见 execute_handoff）。
     host_overrides(ctx, &mut raw, Value::Null);
     match submit_create(ctx, raw) {
-        Ok(id) => ToolExecResult::ok(format!(
-            "已创建书信 #{id}，等待操作者回答（会话将暂停）"
-        ))
-        .with_terminate(),
+        Ok(id) => ToolExecResult::ok(format!("已创建书信 #{id}，等待操作者回答（会话将暂停）"))
+            .with_terminate(),
         Err(message) => ToolExecResult::error(message),
     }
 }
@@ -377,10 +380,8 @@ fn execute_common(ctx: &AskContext, args: Value) -> ToolExecResult {
     // 转发按 missive.project 查空闲会话）。
     host_overrides(ctx, &mut raw, json!(ctx.project));
     match submit_create(ctx, raw) {
-        Ok(id) => ToolExecResult::ok(format!(
-            "已创建书信 #{id}，内容已交给操作者（会话将暂停）"
-        ))
-        .with_terminate(),
+        Ok(id) => ToolExecResult::ok(format!("已创建书信 #{id}，内容已交给操作者（会话将暂停）"))
+            .with_terminate(),
         Err(message) => ToolExecResult::error(message),
     }
 }
@@ -424,9 +425,9 @@ fn submit_create(ctx: &AskContext, raw: Value) -> Result<i64, String> {
     // 截止等待（design D5：无截止 = 服务挂起时模型永远拿不到结果）。
     // timeout 必须在 async block 内构造 —— 与 `rt.block_on(sleep(..))`
     // 同款陷阱：参数急切求值发生在进 runtime 之前，timer 句柄拿不到。
-    let outcome = ctx.runtime.block_on(async {
-        app_core::tokio::time::timeout(ctx.ask_timeout, rx).await
-    });
+    let outcome = ctx
+        .runtime
+        .block_on(async { app_core::tokio::time::timeout(ctx.ask_timeout, rx).await });
     match outcome {
         Ok(Ok(Ok(snapshot))) => newest_id(&snapshot)
             .ok_or_else(|| "created, but published snapshot carries no missive".to_string()),
@@ -566,10 +567,8 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .expect("clock")
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "ask-tool-{tag}-{}-{nanos}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("ask-tool-{tag}-{}-{nanos}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("temp dir");
         dir
     }
@@ -635,7 +634,11 @@ mod tests {
         };
         assert!(!result.is_error, "创建必须成功: {}", result.text);
         assert!(result.terminate, "成功必须收束（spec: session waits）");
-        assert!(result.text.contains("等待"), "结果要点明等待: {}", result.text);
+        assert!(
+            result.text.contains("等待"),
+            "结果要点明等待: {}",
+            result.text
+        );
 
         let snap = snapshot(&rt, &svc);
         assert_eq!(snap.missives.len(), 1, "恰好一封");
@@ -663,8 +666,8 @@ mod tests {
             "来源会话对记录"
         );
         assert_eq!(m.to_session, None, "操作者不是会话");
-        let payload = missive_subsystem::content::parse_ask(&m.content)
-            .expect("content 是合法 ask payload");
+        let payload =
+            missive_subsystem::content::parse_ask(&m.content).expect("content 是合法 ask payload");
         assert_eq!(payload.context.as_deref(), Some("当前分支有两个实现方案"));
         assert_eq!(payload.questions.len(), 2);
         assert_eq!(
@@ -704,10 +707,7 @@ mod tests {
             bad_item.text
         );
 
-        let bad_shape = exec(
-            ASK_USER,
-            json!({"title": "q", "questions": "不是数组"}),
-        );
+        let bad_shape = exec(ASK_USER, json!({"title": "q", "questions": "不是数组"}));
         assert!(bad_shape.is_error, "questions 非数组必须错误");
         assert!(
             bad_shape.text.contains("questions"),
@@ -735,7 +735,10 @@ mod tests {
             "点名原因: {}",
             result.text
         );
-        assert!(!result.terminate, "失败不收束（spec: turn stays with model）");
+        assert!(
+            !result.terminate,
+            "失败不收束（spec: turn stays with model）"
+        );
 
         let bad = exec(ASK_USER, json!({"title": "q"}));
         assert!(bad.is_error, "缺 questions 必须字段错误");
@@ -795,7 +798,10 @@ mod tests {
         assert_eq!(props["title"]["type"], json!("string"));
         assert_eq!(props["content"]["type"], json!("string"));
         assert_eq!(spec.parameters["additionalProperties"], json!(false));
-        assert!(spec.prompt_snippet.is_none(), "无 prompt 面（Skill 显式驱动）");
+        assert!(
+            spec.prompt_snippet.is_none(),
+            "无 prompt 面（Skill 显式驱动）"
+        );
         assert!(spec.prompt_guidelines.is_none(), "无 guidelines");
         // 注入清单两件（工具声明照常注入每个会话）。
         assert_eq!(ask_user_spec().name, ASK_USER);
@@ -818,10 +824,7 @@ mod tests {
         let md = "# 交接任务\n\n- [ ] 第一步\n正文原样";
         let deadline = Instant::now() + Duration::from_secs(5);
         let result = loop {
-            let r = exec(
-                HANDOFF,
-                json!({"title": "实现转发闭环", "content": md}),
-            );
+            let r = exec(HANDOFF, json!({"title": "实现转发闭环", "content": md}));
             if r.is_error && r.text.contains("no workspace bound") && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(20)); // 绑定在途
                 continue;
@@ -830,7 +833,11 @@ mod tests {
         };
         assert!(!result.is_error, "创建必须成功: {}", result.text);
         assert!(result.terminate, "成功必须收束（spec: becomes idle）");
-        assert!(result.text.contains("交接"), "结果点明交接: {}", result.text);
+        assert!(
+            result.text.contains("交接"),
+            "结果点明交接: {}",
+            result.text
+        );
 
         let snap = snapshot(&rt, &svc);
         assert_eq!(snap.missives.len(), 1, "恰好一封");
@@ -842,7 +849,11 @@ mod tests {
         assert_eq!(m.from.kind, ActorType::Agent);
         let composite = composite_id(Path::new("/repos/a/foo"), "foo/pi-1");
         assert_eq!(m.from.id, composite, "from = 复合身份");
-        assert_eq!(m.from_session.as_deref(), Some(composite.as_str()), "会话对");
+        assert_eq!(
+            m.from_session.as_deref(),
+            Some(composite.as_str()),
+            "会话对"
+        );
         assert_eq!(m.to.kind, ActorType::User);
         assert_eq!(m.to.id, OPERATOR_ID, "to = user:operator");
         assert_eq!(m.to_session, None, "操作者不是会话");
@@ -850,8 +861,7 @@ mod tests {
         assert_eq!(
             m.project.as_deref(),
             Some(
-                workspace_subsystem::contract::project_node_id(Path::new("/repos/a/foo"))
-                    .as_str()
+                workspace_subsystem::contract::project_node_id(Path::new("/repos/a/foo")).as_str()
             ),
             "补填 project = project_node_id(root)"
         );
@@ -880,7 +890,10 @@ mod tests {
             "点名原因: {}",
             result.text
         );
-        assert!(!result.terminate, "失败不收束（spec: turn stays with model）");
+        assert!(
+            !result.terminate,
+            "失败不收束（spec: turn stays with model）"
+        );
 
         let missing = exec(HANDOFF, json!({"title": "t"}));
         assert!(missing.is_error, "缺 content 必须错误");
@@ -892,7 +905,10 @@ mod tests {
         assert!(!missing.terminate);
 
         let wrong = exec(HANDOFF, json!({"title": "t", "content": 42}));
-        assert!(wrong.is_error && wrong.text.contains("content"), "{wrong:?}");
+        assert!(
+            wrong.is_error && wrong.text.contains("content"),
+            "{wrong:?}"
+        );
 
         let unknown = exec("not_a_tool", json!({}));
         assert!(unknown.is_error && unknown.text.contains("unknown tool"));
@@ -1004,7 +1020,11 @@ mod tests {
         };
         assert!(!result.is_error, "创建必须成功: {}", result.text);
         assert!(result.terminate, "成功必须收束（spec: becomes idle）");
-        assert!(result.text.contains("操作者"), "结果点明交给操作者: {}", result.text);
+        assert!(
+            result.text.contains("操作者"),
+            "结果点明交给操作者: {}",
+            result.text
+        );
 
         let snap = snapshot(&rt, &svc);
         assert_eq!(snap.missives.len(), 1, "恰好一封");
@@ -1016,7 +1036,11 @@ mod tests {
         assert_eq!(m.from.kind, ActorType::Agent);
         let composite = composite_id(Path::new("/repos/a/foo"), "foo/pi-1");
         assert_eq!(m.from.id, composite, "from = 复合身份");
-        assert_eq!(m.from_session.as_deref(), Some(composite.as_str()), "会话对");
+        assert_eq!(
+            m.from_session.as_deref(),
+            Some(composite.as_str()),
+            "会话对"
+        );
         assert_eq!(m.to.kind, ActorType::User);
         assert_eq!(m.to.id, OPERATOR_ID, "to = user:operator");
         assert_eq!(m.to_session, None, "操作者不是会话");
@@ -1025,8 +1049,7 @@ mod tests {
         assert_eq!(
             m.project.as_deref(),
             Some(
-                workspace_subsystem::contract::project_node_id(Path::new("/repos/a/foo"))
-                    .as_str()
+                workspace_subsystem::contract::project_node_id(Path::new("/repos/a/foo")).as_str()
             ),
             "补填 project = ctx.project（转发前提）"
         );
@@ -1055,15 +1078,25 @@ mod tests {
             "点名原因: {}",
             result.text
         );
-        assert!(!result.terminate, "失败不收束（spec: turn stays with model）");
+        assert!(
+            !result.terminate,
+            "失败不收束（spec: turn stays with model）"
+        );
 
         let missing = exec(COMMON_MISSIVE, json!({"title": "t"}));
         assert!(missing.is_error, "缺 content 必须错误");
-        assert!(missing.text.contains("content"), "点名字段: {}", missing.text);
+        assert!(
+            missing.text.contains("content"),
+            "点名字段: {}",
+            missing.text
+        );
         assert!(!missing.terminate);
 
         let wrong = exec(COMMON_MISSIVE, json!({"title": "t", "content": 42}));
-        assert!(wrong.is_error && wrong.text.contains("content"), "{wrong:?}");
+        assert!(
+            wrong.is_error && wrong.text.contains("content"),
+            "{wrong:?}"
+        );
 
         // 事后绑定：快照仍空 —— 失败零记录。
         let dir = temp_dir("common-unbound");
@@ -1089,7 +1122,10 @@ mod tests {
         let elapsed = started.elapsed();
         assert!(result.is_error, "停服必须错误结果: {}", result.text);
         assert!(!result.terminate);
-        assert!(elapsed < Duration::from_secs(2), "不得等满截止: {elapsed:?}");
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "不得等满截止: {elapsed:?}"
+        );
     }
 
     /// change add-common-missive 4.2：注入候选清单（ask_user + handoff +
@@ -1267,6 +1303,9 @@ mod tests {
         let elapsed = started.elapsed();
         assert!(result.is_error, "停服必须错误结果: {}", result.text);
         assert!(!result.terminate);
-        assert!(elapsed < Duration::from_secs(2), "不得等满截止: {elapsed:?}");
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "不得等满截止: {elapsed:?}"
+        );
     }
 }

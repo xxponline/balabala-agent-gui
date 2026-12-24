@@ -68,16 +68,17 @@ fn known_snapshot() -> Snapshot {
 fn feed(cx: &mut TestAppContext, app: &Entity<TerminalApp>, s: &Snapshot) {
     cx.update(|cx| {
         app.update(cx, |app, cx| {
-            app.domains.sample_env(Some(cx), s.threads, s.dropped_frames, s.sessions);
+            app.domains
+                .sample_env(Some(cx), s.threads, s.dropped_frames, s.sessions);
             for (domain, c) in &s.actor_counts {
-                app.domains.sample_actor(Some(cx), domain, c.send_fails, c.ask_timeouts);
+                app.domains
+                    .sample_actor(Some(cx), domain, c.send_fails, c.ask_timeouts);
             }
         });
     });
 }
 
 // ---------- helper (panel_tests 同款副本) ----------
-
 
 /// 走平行入口开一个 section (真实调用链: update_window → app.update)。
 fn open_section_in(
@@ -133,11 +134,7 @@ fn close_section(
 }
 
 /// 切到 console 签 (激活别的签 — D10 的 inactive 分支)。
-fn select_console(
-    cx: &mut TestAppContext,
-    handle: AnyWindowHandle,
-    app: &Entity<TerminalApp>,
-) {
+fn select_console(cx: &mut TestAppContext, handle: AnyWindowHandle, app: &Entity<TerminalApp>) {
     cx.update_window(handle, |_, window, cx| {
         let console = PanelId::from(app.read(cx).console_surface.entity_id());
         let area = app.read(cx).dock_area.clone();
@@ -226,7 +223,10 @@ fn renders_metrics_unavailable_and_invisible_stops_sampling(cx: &mut TestAppCont
     cx.executor().advance_clock(Duration::from_secs(2));
     cx.run_until_parked();
     let visible = os_query_calls();
-    assert!(visible > base, "签可见时按秒采 OS 线程数: {base} → {visible}");
+    assert!(
+        visible > base,
+        "签可见时按秒采 OS 线程数: {base} → {visible}"
+    );
 
     select_console(cx, handle, &app); // inactive 分支 (实体仍活)
     let inactive_base = os_query_calls();

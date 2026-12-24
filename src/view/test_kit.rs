@@ -97,17 +97,15 @@ pub fn open_app_sized(
 
 /// 中心 tab 组 (panels 预序, active_ix) —— 签序断言的观测口。
 #[allow(dead_code)] // 消费方随 workspace-kameo-migration 测试换代
-pub fn center_tabs(
-    cx: &mut TestAppContext,
-    app: &Entity<TerminalApp>,
-) -> (Vec<PanelId>, usize) {
+pub fn center_tabs(cx: &mut TestAppContext, app: &Entity<TerminalApp>) -> (Vec<PanelId>, usize) {
     cx.update(|cx| {
         let app = app.read(cx);
         let area = app.dock_area.read(cx);
         let tree = area.layout(DockPlacement::Center).expect("center 槽在场");
         let mut found = (Vec::new(), 0usize);
         tree.root().walk(&mut |node| {
-            if let gpui::gpui_kit::base::dock::layout::PaneRef::Tabs { panels, active_ix } = node.kind()
+            if let gpui::gpui_kit::base::dock::layout::PaneRef::Tabs { panels, active_ix } =
+                node.kind()
             {
                 if found.0.is_empty() {
                     found = (panels.to_vec(), active_ix);
@@ -234,10 +232,7 @@ pub fn wait_notice(
         {
             return msg;
         }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "通知框未落定: {what}"
-        );
+        assert!(std::time::Instant::now() < deadline, "通知框未落定: {what}");
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
 }
@@ -263,7 +258,9 @@ pub fn dismiss_notices(cx: &mut TestAppContext, app: &Entity<TerminalApp>) {
                 .take_effects()
                 .into_iter()
                 .find_map(|e| match e {
-                    dialog_subsystem::Effect::Open { id, spec } if !spec.needs_feedback() => Some(id),
+                    dialog_subsystem::Effect::Open { id, spec } if !spec.needs_feedback() => {
+                        Some(id)
+                    }
                     _ => None,
                 })
                 .or_else(|| {
@@ -319,10 +316,7 @@ pub fn dismiss_notices(cx: &mut TestAppContext, app: &Entity<TerminalApp>) {
                 clicked_last_round = clicked_now;
             }
         }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "失败反馈清场超时"
-        );
+        assert!(std::time::Instant::now() < deadline, "失败反馈清场超时");
         std::thread::sleep(std::time::Duration::from_millis(3));
     }
 }

@@ -4,7 +4,7 @@
 use std::time::{Duration, Instant};
 
 use crate::contract::{GetState, SearchCall};
-use crate::service::{Fill, Gate, CppIndexService};
+use crate::service::{CppIndexService, Fill, Gate};
 use app_core::kameo::actor::PreparedActor;
 use app_core::kameo::mailbox;
 
@@ -32,7 +32,10 @@ async fn bounded_mailbox_fails_fast_when_full() {
             Err(e) => break e,
         }
     };
-    assert!(start.elapsed() < Duration::from_millis(50), "满信箱不得等待");
+    assert!(
+        start.elapsed() < Duration::from_millis(50),
+        "满信箱不得等待"
+    );
     assert!(accepted >= 2, "容量内收得下");
     drop(err.msg().expect("MailboxFull 带回消息"));
 
@@ -67,7 +70,10 @@ async fn search_without_process_answers_immediately() {
         .await
         .expect("立即直答")
         .expect("通道在");
-    assert!(start.elapsed() < Duration::from_millis(500), "无进程搜索不阻塞");
+    assert!(
+        start.elapsed() < Duration::from_millis(500),
+        "无进程搜索不阻塞"
+    );
     assert_eq!(hits.query, "q");
     assert!(hits.hits.is_empty());
 }

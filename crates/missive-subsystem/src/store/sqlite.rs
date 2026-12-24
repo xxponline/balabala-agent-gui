@@ -484,11 +484,9 @@ mod tests {
         {
             let conn = Connection::open(&path).expect("raw open");
             let stored: String = conn
-                .query_row(
-                    "SELECT type FROM missives WHERE title = 'fresh'",
-                    [],
-                    |r| r.get(0),
-                )
+                .query_row("SELECT type FROM missives WHERE title = 'fresh'", [], |r| {
+                    r.get(0)
+                })
                 .expect("select type");
             assert_eq!(stored, "common", "new writes emit common");
             conn.execute(

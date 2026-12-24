@@ -237,9 +237,15 @@ mod precheck_tests {
     fn create_writes_workspace_identity_files() {
         let ws = temp_dir("create");
         let _ = fs::remove_dir_all(&ws);
-        assert!(matches!(precheck(&ws), Choice::Error(_)), "目录不存在 = 就地报错");
+        assert!(
+            matches!(precheck(&ws), Choice::Error(_)),
+            "目录不存在 = 就地报错"
+        );
         fs::create_dir_all(&ws).unwrap();
-        assert!(matches!(precheck(&ws), Choice::CreateConfirm), "空目录缺 marker");
+        assert!(
+            matches!(precheck(&ws), Choice::CreateConfirm),
+            "空目录缺 marker"
+        );
         create(&ws).expect("落盘两文件");
         assert!(ws.join(MARKER_FILE).exists());
         assert!(ws.join(SOLUTIONS_FILE).exists());

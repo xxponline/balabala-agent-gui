@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::contract::{
-    Actor, ActorType, CompleteReq, CreateReq, GetChain, GetState, MissiveSnapshot,
-    MissivesChanged, OpCall, OpError, MissiveEvents, SetWorkspaceReq, Status, WatchReq,
+    Actor, ActorType, CompleteReq, CreateReq, GetChain, GetState, MissiveEvents, MissiveSnapshot,
+    MissivesChanged, OpCall, OpError, SetWorkspaceReq, Status, WatchReq,
 };
 use crate::ops::ParsedRequest;
 use crate::service::{Fill, Gate, MissiveService, SERVICE_MAILBOX_BOUND};
@@ -226,12 +226,13 @@ async fn bounded_mailbox_fails_fast_when_full() {
 async fn watch_op_push_end_to_end() {
     let me = spawn_with(Box::new(SqliteStore::open_in_memory().expect("memory db")));
     let p = probe();
-    me.tell(WatchReq {
-        vm: p.clone(),
-    })
-    .try_send()
-    .expect("握手必达");
-    assert!(wait_until(|| probe_count(&p) >= 1, 5).await, "握手先推当前快照");
+    me.tell(WatchReq { vm: p.clone() })
+        .try_send()
+        .expect("握手必达");
+    assert!(
+        wait_until(|| probe_count(&p) >= 1, 5).await,
+        "握手先推当前快照"
+    );
 
     let rx = call_op(&me, ParsedRequest::Create(create_req("e2e")));
     let result = app_core::tokio::time::timeout(Duration::from_secs(5), rx)
@@ -285,11 +286,9 @@ async fn workspace_bind_offload_lands() {
     std::fs::create_dir_all(&dir).expect("temp ws");
     let me = spawn_with(Box::new(SqliteStore::open_in_memory().expect("memory db")));
     let p = probe();
-    me.tell(WatchReq {
-        vm: p.clone(),
-    })
-    .try_send()
-    .expect("握手必达");
+    me.tell(WatchReq { vm: p.clone() })
+        .try_send()
+        .expect("握手必达");
 
     me.tell(SetWorkspaceReq {
         workspace_dir: dir.clone(),
@@ -299,7 +298,10 @@ async fn workspace_bind_offload_lands() {
 
     // 等绑定落地（握手帧 + 清场帧 + 开库完成帧）再操作 —— 否则操作会
     // 落在清场后的空存储位（NoWorkspace）。
-    assert!(wait_until(|| probe_count(&p) >= 3, 5).await, "绑定 offload 必落地");
+    assert!(
+        wait_until(|| probe_count(&p) >= 3, 5).await,
+        "绑定 offload 必落地"
+    );
 
     // 绑定完成后操作落在新库（内存库被替换）。
     let rx = call_op(&me, ParsedRequest::Create(create_req("bound")));
@@ -349,12 +351,13 @@ async fn ask_chain(me: &ActorRef<MissiveService>, id: i64) -> crate::contract::C
 async fn chain_read_replies_whole_chain_in_order() {
     let me = spawn_with(Box::new(SqliteStore::open_in_memory().expect("memory db")));
     let p = probe();
-    me.tell(WatchReq {
-        vm: p.clone(),
-    })
-    .try_send()
-    .expect("握手必达");
-    assert!(wait_until(|| probe_count(&p) >= 1, 5).await, "握手先推当前快照");
+    me.tell(WatchReq { vm: p.clone() })
+        .try_send()
+        .expect("握手必达");
+    assert!(
+        wait_until(|| probe_count(&p) >= 1, 5).await,
+        "握手先推当前快照"
+    );
 
     // A(PhaseDone) → B(PhaseDone) → C(new)：前驱出历史面、尾在行动面。
     let a = op_snapshot(&me, ParsedRequest::Create(create_prev("head", None)))

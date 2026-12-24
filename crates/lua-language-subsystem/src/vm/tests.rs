@@ -65,11 +65,16 @@ async fn set_roots_command_lands_versioned_snapshot() {
     let dom = bridged_domain();
     assert!(dom.snapshot().is_none(), "起点无快照");
     assert!(dom.set_roots(vec![dir.clone()]), "命令受理");
-    assert!(wait_until(|| dom.view().is_some(), 5).await, "注入后必有推送");
+    assert!(
+        wait_until(|| dom.view().is_some(), 5).await,
+        "注入后必有推送"
+    );
     assert!(dom.version() >= 1);
     assert!(
         wait_until(
-            || dom.view().is_some_and(|v| v.status.phase == IndexPhase::Idle),
+            || dom
+                .view()
+                .is_some_and(|v| v.status.phase == IndexPhase::Idle),
             30
         )
         .await,
@@ -85,11 +90,23 @@ async fn search_command_lands_hits() {
     let dom = bridged_domain();
     dom.set_roots(vec![dir.clone()]);
     assert!(
-        wait_until(|| dom.view().is_some_and(|v| v.status.phase == IndexPhase::Idle), 30).await
+        wait_until(
+            || dom
+                .view()
+                .is_some_and(|v| v.status.phase == IndexPhase::Idle),
+            30
+        )
+        .await
     );
     assert!(dom.search("vm_fn".into()));
     assert!(
-        wait_until(|| dom.hits().is_some_and(|(q, h)| q == "vm_fn" && !h.is_empty()), 5).await,
+        wait_until(
+            || dom
+                .hits()
+                .is_some_and(|(q, h)| q == "vm_fn" && !h.is_empty()),
+            5
+        )
+        .await,
         "搜索命中落镜像"
     );
     let _ = std::fs::remove_dir_all(&dir);
@@ -102,7 +119,9 @@ async fn inject_timeout_emits_named_effect() {
     let (svc, _gate) = LuaIndexService::spawn_bridged_gated();
     let dom = LuaDomain::spawn(Some(svc.clone()));
     drop(_guard);
-    svc.tell(crate::service::Gate).try_send().expect("空信箱必达");
+    svc.tell(crate::service::Gate)
+        .try_send()
+        .expect("空信箱必达");
     *dom.shared.ask_timeout.lock().unwrap() = Some(Duration::ZERO);
     assert!(dom.set_roots(vec![temp_root("timeout")]));
     assert!(
@@ -137,7 +156,10 @@ async fn inject_without_service_names_failure() {
     assert!(dom.set_roots(vec![temp_root("nosvc")]));
     assert!(
         wait_until(
-            || dom.take_effects().iter().any(|e| matches!(e, LuaEffect::Notice(t) if t.contains("注入失败"))),
+            || dom
+                .take_effects()
+                .iter()
+                .any(|e| matches!(e, LuaEffect::Notice(t) if t.contains("注入失败"))),
             3
         )
         .await,
@@ -149,9 +171,15 @@ async fn inject_without_service_names_failure() {
 #[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
 async fn version_gates_coalesce_without_loss() {
     let dom = bridged_domain();
-    LuaEvents::on_index_changed(&crate::vm::VmEvents(dom.vm.clone()), snap(IndexPhase::InProgress));
+    LuaEvents::on_index_changed(
+        &crate::vm::VmEvents(dom.vm.clone()),
+        snap(IndexPhase::InProgress),
+    );
     LuaEvents::on_index_changed(&crate::vm::VmEvents(dom.vm.clone()), snap(IndexPhase::Idle));
-    assert!(wait_until(|| dom.version() >= 2, 5).await, "burst 两版皆发布");
+    assert!(
+        wait_until(|| dom.version() >= 2, 5).await,
+        "burst 两版皆发布"
+    );
     let decided = dom.version();
     LuaEvents::on_index_changed(&crate::vm::VmEvents(dom.vm.clone()), snap(IndexPhase::Idle));
     assert!(wait_until(|| dom.version() > decided, 5).await);
@@ -167,7 +195,9 @@ async fn command_send_fails_fast_when_vm_mailbox_full() {
     let (svc, _gate) = LuaIndexService::spawn_bridged_gated();
     let dom = LuaDomain::spawn(Some(svc.clone()));
     drop(_guard);
-    svc.tell(crate::service::Gate).try_send().expect("空信箱必达");
+    svc.tell(crate::service::Gate)
+        .try_send()
+        .expect("空信箱必达");
     *dom.shared.ask_timeout.lock().unwrap() = Some(Duration::from_secs(60));
     let start = std::time::Instant::now();
     let mut accepted = 0;
@@ -178,7 +208,10 @@ async fn command_send_fails_fast_when_vm_mailbox_full() {
             break;
         }
     }
-    assert!(accepted >= VM_MAILBOX_BOUND / 2, "容量内受理, 实收 {accepted}");
+    assert!(
+        accepted >= VM_MAILBOX_BOUND / 2,
+        "容量内受理, 实收 {accepted}"
+    );
     assert!(start.elapsed() < Duration::from_millis(200), "满即失败");
     assert!(dom.counters().failed_sends >= 1);
 }

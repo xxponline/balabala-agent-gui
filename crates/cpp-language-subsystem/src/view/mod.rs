@@ -3,13 +3,13 @@
 //! （[`debug`]，随 `debug_assertions` 门控）。依赖方向 view → contract +
 //! types；经窄缝 trait 回访宿主，不认识 service/vm 内部。
 
-pub mod panel;
 #[cfg(debug_assertions)]
 pub mod debug;
+pub mod panel;
 
-pub use panel::ClangdConfigView;
 #[cfg(debug_assertions)]
 pub use debug::CppIndexView;
+pub use panel::ClangdConfigView;
 
 /// 门控胶水 (change `no-native-dialogs-in-tests`, spec `test-hermeticity`)：
 /// 本 crate 的 rfd 只住这里（panel 与 debug 两处 browse 共用）——生产 =

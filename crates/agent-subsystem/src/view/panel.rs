@@ -14,7 +14,7 @@ use gpui::gpui_kit::{
 };
 
 use crate::contract::{
-    TemplatesSnapshot, TemplateDraft, TemplateId, TemplateKind, TemplateView, ToolSwitches,
+    TemplateDraft, TemplateId, TemplateKind, TemplateView, TemplatesSnapshot, ToolSwitches,
 };
 use crate::template::default_template;
 
@@ -40,10 +40,7 @@ pub struct AgentTemplatesView {
 }
 
 impl AgentTemplatesView {
-    pub fn new(
-        cx: &mut Context<Self>,
-        vm: Arc<dyn app_core::contract::agent::SessionsVm>,
-    ) -> Self {
+    pub fn new(cx: &mut Context<Self>, vm: Arc<dyn app_core::contract::agent::SessionsVm>) -> Self {
         let task = cx.spawn(async move |this, cx: &mut gpui::gpui_kit::AsyncApp| {
             loop {
                 cx.background_executor()
@@ -84,12 +81,11 @@ impl AgentTemplatesView {
 
     /// 当前快照（`None` 时回落 Default 单条，保证面板始终可见 Default）。
     fn current_snapshot(&self, _cx: &App) -> TemplatesSnapshot {
-        self.vm.templates_snapshot().unwrap_or_else(|| TemplatesSnapshot {
-            templates: Arc::from(vec![TemplateView::from_template(
-                &default_template(),
-                true,
-            )]),
-        })
+        self.vm
+            .templates_snapshot()
+            .unwrap_or_else(|| TemplatesSnapshot {
+                templates: Arc::from(vec![TemplateView::from_template(&default_template(), true)]),
+            })
     }
 
     /// 开始新建表单。
@@ -199,7 +195,13 @@ impl AgentTemplatesView {
     }
 
     /// 供测试注入输入值（需 window）。
-    pub fn set_inputs(&mut self, name: &str, prompt: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn set_inputs(
+        &mut self,
+        name: &str,
+        prompt: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.ensure_inputs(window, cx);
         if let Some(input) = &self.name_input {
             input.update(cx, |state, cx| state.set_value(name, window, cx));
@@ -244,10 +246,7 @@ fn tool_on(tools: &ToolSwitches, name: &str) -> bool {
 }
 
 fn text_row(text: String) -> gpui::gpui_kit::AnyElement {
-    div()
-        .child(text.clone())
-        .test_text(text)
-        .into_any_element()
+    div().child(text.clone()).test_text(text).into_any_element()
 }
 
 fn button(
@@ -278,11 +277,11 @@ impl Render for AgentTemplatesView {
 
         for t in snap.templates.iter() {
             let id = t.id;
-            let mut row = div()
-                .flex()
-                .gap_1()
-                .items_center()
-                .child(text_row(format!("{} [{}]", t.name, t.kind.as_str())));
+            let mut row = div().flex().gap_1().items_center().child(text_row(format!(
+                "{} [{}]",
+                t.name,
+                t.kind.as_str()
+            )));
             if t.read_only {
                 row = row.child(text_row("read-only".to_string()));
             } else {
@@ -329,12 +328,21 @@ impl Render for AgentTemplatesView {
                 } else {
                     format!("type:{}", kind.as_str())
                 };
-                kinds = kinds.child(div().id(format!("agent-template-kind-{}", kind.as_str())).cursor_pointer().on_click(on_kind).child(text_row(label)));
+                kinds = kinds.child(
+                    div()
+                        .id(format!("agent-template-kind-{}", kind.as_str()))
+                        .cursor_pointer()
+                        .on_click(on_kind)
+                        .child(text_row(label)),
+                );
             }
             root = root.child(kinds);
             root = root.child(text_row("system prompt".to_string()));
-            root = root
-                .child(div().h(gpui::gpui_kit::px(80.)).child(Textarea::new(&prompt_input).w_full()));
+            root = root.child(
+                div()
+                    .h(gpui::gpui_kit::px(80.))
+                    .child(Textarea::new(&prompt_input).w_full()),
+            );
             root = root.child(text_row("tools".to_string()));
             let mut tools_row = div().flex().flex_wrap().gap_1();
             for (name, _label) in TOOL_LABELS {
@@ -342,7 +350,8 @@ impl Render for AgentTemplatesView {
                 let marker = if on { "on" } else { "off" };
                 let text = format!("{name}={marker}");
                 let name_owned = name.to_string();
-                let on_toggle = cx.listener(move |view, _ev, _w, cx| view.toggle_tool(&name_owned, cx));
+                let on_toggle =
+                    cx.listener(move |view, _ev, _w, cx| view.toggle_tool(&name_owned, cx));
                 tools_row = tools_row.child(
                     div()
                         .id(format!("agent-template-tool-{name}"))
@@ -352,7 +361,11 @@ impl Render for AgentTemplatesView {
                 );
             }
             root = root.child(tools_row);
-            let trusted_text = if form.trusted { "trust=on" } else { "trust=off" };
+            let trusted_text = if form.trusted {
+                "trust=on"
+            } else {
+                "trust=off"
+            };
             let on_trust = cx.listener(|view, _ev, _w, cx| view.toggle_trusted(cx));
             root = root.child(
                 div()

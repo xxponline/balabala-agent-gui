@@ -45,9 +45,7 @@ pub fn path_taken_excluding(
     let Some(tree) = tree else {
         return false;
     };
-    let is_self = |i: &SolutionItem| {
-        exclude.is_some_and(|n| solution_node_id(i.name()) == n)
-    };
+    let is_self = |i: &SolutionItem| exclude.is_some_and(|n| solution_node_id(i.name()) == n);
     let target = norm_path(path);
     let own: Vec<PathBuf> = tree
         .solutions
@@ -115,7 +113,10 @@ mod tests {
         // 空集 → 可创建
         assert!(!create_is_noop(&[], "foo"));
         // 同 path 不同名 → 可创建 (身份是 name, path 是成员)
-        assert!(!create_is_noop(&[item("x", &["/a/foo"], true, true)], "foo"));
+        assert!(!create_is_noop(
+            &[item("x", &["/a/foo"], true, true)],
+            "foo"
+        ));
     }
 
     /// 成员占用（预检源）：成员表与 project 根同集。
@@ -129,12 +130,7 @@ mod tests {
 
     #[test]
     fn configure_noop_matrix() {
-        let items = vec![item(
-            "foo",
-            &["/a/foo", "/a/bar"],
-            true,
-            false,
-        )];
+        let items = vec![item("foo", &["/a/foo", "/a/bar"], true, false)];
         // 同值 (全字段) → no-op
         assert!(configure_is_noop(
             &items,

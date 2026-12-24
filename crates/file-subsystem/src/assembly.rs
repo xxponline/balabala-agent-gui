@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use app_core::contract::file::{FileServicePort, FILE_SERVICE_KEY};
+use app_core::contract::file::{FILE_SERVICE_KEY, FileServicePort};
 use app_core::contract::lifecycle::CRASH_REPORTER_KEY;
 use app_core::skeleton::{InitCtx, InitError, Subsystem};
 
@@ -20,12 +20,16 @@ impl Subsystem for FileServiceSubsystem {
     fn declare(&self, ctx: &InitCtx<'_>) -> Result<(), InitError> {
         let rt = ctx.runtime();
         ctx.require(CRASH_REPORTER_KEY);
-        ctx.provide_with(FILE_SERVICE_KEY, move |deps| -> Result<Arc<dyn FileServicePort>, InitError> {
-            let crash = deps.get(CRASH_REPORTER_KEY)?;
-            let actor = crate::service::spawn_service(&rt, move || crash.service_crashed("file"))
-                .map_err(|e| InitError::new(format!("直起 file: {e}")))?;
-            Ok(Arc::new(crate::service::FileServiceAdapter(actor)) as Arc<dyn FileServicePort>)
-        });
+        ctx.provide_with(
+            FILE_SERVICE_KEY,
+            move |deps| -> Result<Arc<dyn FileServicePort>, InitError> {
+                let crash = deps.get(CRASH_REPORTER_KEY)?;
+                let actor =
+                    crate::service::spawn_service(&rt, move || crash.service_crashed("file"))
+                        .map_err(|e| InitError::new(format!("直起 file: {e}")))?;
+                Ok(Arc::new(crate::service::FileServiceAdapter(actor)) as Arc<dyn FileServicePort>)
+            },
+        );
         Ok(())
     }
 }

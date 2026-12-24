@@ -33,22 +33,22 @@
 //! `service → contract (+ store/ops)`，service 不认识 vm。
 
 pub mod assembly;
+pub mod content;
 pub mod contract;
 /// 转发交付流水线（change `iterate-handoff-forward-dialog` D4：自 bin
 /// `handoff.rs` 迁入 missive-subsystem）。
 pub mod forward;
-pub mod content;
 pub mod ops;
 pub mod service;
 pub mod store;
-pub mod vm;
 pub mod view;
+pub mod vm;
 
 // 旧读口路径保持（types 门面纪律）：`missive::panel::*` 经 view 块转口。
-pub use view::panel;
-pub use view::MissivesPanel;
 #[cfg(debug_assertions)]
 pub use view::MissivesDebugView;
+pub use view::MissivesPanel;
+pub use view::panel;
 
 pub use service::MissiveService;
 pub use vm::{MissiveCounters, MissiveDomain, MissiveVM, MissiveVmSnapshot};

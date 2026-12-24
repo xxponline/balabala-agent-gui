@@ -110,9 +110,7 @@ impl PairingTable {
 
     /// 活配对判定（S1：upgrade 成功 = 活）。
     pub fn is_live(&self, id: SessionId) -> bool {
-        self.entries
-            .get(&id)
-            .is_some_and(|w| w.upgrade().is_some())
+        self.entries.get(&id).is_some_and(|w| w.upgrade().is_some())
     }
 
     /// 摘除（close 路径, task 2.7）。

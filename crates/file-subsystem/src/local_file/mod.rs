@@ -42,10 +42,7 @@ const READ_CHUNK: usize = 64 * 1024;
 ///
 /// 进度经 `on_progress(pct)` 回调（0-100，仅整数变化时上报；快读通常
 /// 只有完成、无进度拍）。
-pub fn read_text(
-    path: &Path,
-    mut on_progress: impl FnMut(u8),
-) -> Result<String, String> {
+pub fn read_text(path: &Path, mut on_progress: impl FnMut(u8)) -> Result<String, String> {
     let meta = std::fs::metadata(path).map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => format!("file not found: {}", path.display()),
         std::io::ErrorKind::PermissionDenied => {
@@ -180,9 +177,7 @@ fn worker_loop(
                 }
                 let result = read_text(&path, |pct| {
                     // fail-fast: 满载即弃（进度是锦上添花, 不留背压）
-                    let _ = actor_ref
-                        .tell(ReadProgress { handle, pct })
-                        .try_send();
+                    let _ = actor_ref.tell(ReadProgress { handle, pct }).try_send();
                 });
                 // 结算走 oneshot（快路直答 ask / 慢路由前置任务回投）；
                 // send 失败 = 取消已发生, 结果静默丢弃。

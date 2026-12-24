@@ -9,17 +9,20 @@
 
 use std::path::PathBuf;
 
-use gpui::gpui_kit::base::TestTextExt;
 use gpui::gpui_kit::App;
+use gpui::gpui_kit::base::TestTextExt;
 use gpui::gpui_kit::base::dock::PanelId;
 use gpui::gpui_kit::component::dock::{BasePanel, DockPlacement, PanelHandle};
 use gpui::gpui_kit::test::TestWindowExt;
-use gpui::gpui_kit::{AnyView, AnyWindowHandle, AppContext, Context, Entity, Focusable, IntoElement, ParentElement, Render, TestAppContext, Window, div};
+use gpui::gpui_kit::{
+    AnyView, AnyWindowHandle, AppContext, Context, Entity, Focusable, IntoElement, ParentElement,
+    Render, TestAppContext, Window, div,
+};
 
 use crate::app::TerminalApp;
+use crate::view::center::OpenObject;
 use crate::view::debug::panel::DebugSectionPanel;
 use crate::view::debug::{DebugSection, register};
-use crate::view::center::OpenObject;
 use asset_subsystem::contract::AssetKind;
 
 // ---------- 测试替身 ----------
@@ -62,7 +65,9 @@ fn center_tabs(cx: &mut TestAppContext, app: &Entity<TerminalApp>) -> (Vec<Panel
         let tree = area.layout(DockPlacement::Center).expect("center 槽在场");
         let mut found = (Vec::new(), 0usize);
         tree.root().walk(&mut |node| {
-            if let gpui::gpui_kit::base::dock::layout::PaneRef::Tabs { panels, active_ix } = node.kind() {
+            if let gpui::gpui_kit::base::dock::layout::PaneRef::Tabs { panels, active_ix } =
+                node.kind()
+            {
                 if found.0.is_empty() {
                     found = (panels.to_vec(), active_ix);
                 }
@@ -207,7 +212,11 @@ fn section_opens_after_console_and_focuses(cx: &mut TestAppContext) {
     );
     let section_id = cx.update(|cx| {
         app.read(cx)
-            .tab_panel_id(crate::vm::tabs::TabKind::DebugSection, "test::tail-insert", cx)
+            .tab_panel_id(
+                crate::vm::tabs::TabKind::DebugSection,
+                "test::tail-insert",
+                cx,
+            )
             .expect("账本登记")
     });
     assert_eq!(after[1], section_id, "section 尾插 index 1");
@@ -290,9 +299,13 @@ fn closed_section_can_be_reopened(cx: &mut TestAppContext) {
     close_section(cx, handle, &app, first);
 
     let gone = cx.update(|cx| {
-        !app.read(cx).tab_open(crate::vm::tabs::TabKind::DebugSection, "test::reopen", cx)
+        !app.read(cx)
+            .tab_open(crate::vm::tabs::TabKind::DebugSection, "test::reopen", cx)
     });
-    assert!(gone, "关闭即账本摘除 (spec: Closing a tab removes its entry)");
+    assert!(
+        gone,
+        "关闭即账本摘除 (spec: Closing a tab removes its entry)"
+    );
     let (tabs, _) = center_tabs(cx, &app);
     assert_eq!(
         tabs,

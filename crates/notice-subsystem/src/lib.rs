@@ -38,14 +38,14 @@ pub mod assembly;
 pub mod client;
 /// 跨边界词汇最小集（design D1）：业务键与执行逻辑不进本 crate。
 pub mod contract;
-/// 纯内存域 vm 块：`NoticeVM` actor + [`NoticeDomain`] 句柄 + 效果队列。
-pub mod vm;
 /// view 块：右下角提示条堆叠 overlay。
 pub mod view;
+/// 纯内存域 vm 块：`NoticeVM` actor + [`NoticeDomain`] 句柄 + 效果队列。
+pub mod vm;
 
 pub use client::NoticeClient;
 pub use contract::{
-    Effect, ERROR_TIMEOUT, FnNoticeSink, INFO_TIMEOUT, NoticeFeedback, NoticeFeedbackKind,
+    ERROR_TIMEOUT, Effect, FnNoticeSink, INFO_TIMEOUT, NoticeFeedback, NoticeFeedbackKind,
     NoticeId, NoticeLevel, NoticePort, NoticeReplySink, NoticeSpec, NoticeVm, Show,
 };
 pub use view::NoticeView;

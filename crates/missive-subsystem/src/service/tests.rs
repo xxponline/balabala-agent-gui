@@ -12,8 +12,8 @@ use app_core::vocab::ExecutedBy;
 
 use crate::contract::{
     ACTION_OPEN, Actor, ActorType, ClaimReq, CompleteReq, CreateReq, DeleteReq, FinalizeReq,
-    MissiveSnapshot, MissiveType, MissivesChanged, OpError, OpResult, MissiveEvents, SetWorkspaceReq,
-    Status, UpdateReq,
+    MissiveEvents, MissiveSnapshot, MissiveType, MissivesChanged, OpError, OpResult,
+    SetWorkspaceReq, Status, UpdateReq,
 };
 use crate::ops::ParsedRequest;
 use crate::service::MissiveService;
@@ -124,7 +124,10 @@ fn create_accepts_well_formed_ask_payload() {
     let snapshot = op(&mut svc, ParsedRequest::Create(req)).expect("well-formed ask accepted");
     let created = snapshot.missives.last().expect("visible");
     assert_eq!(created.missive_type, MissiveType::AskQuestions);
-    assert_eq!(created.from_session.as_deref(), Some("project:///p\x1fmain"));
+    assert_eq!(
+        created.from_session.as_deref(),
+        Some("project:///p\x1fmain")
+    );
     assert!(created.content.contains("用哪个方案？"), "payload 落地");
 }
 

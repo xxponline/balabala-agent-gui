@@ -100,7 +100,9 @@ pub struct ActionChild {
 // 路径零改写。全部 std-only 自包含，守本 crate 零依赖纪律。
 
 /// 会话稳定身份（服务分配；`gpui EntityId` 消亡后的替代，design D4）。
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub struct SessionId(pub u64);
 
 impl std::fmt::Display for SessionId {
@@ -156,7 +158,9 @@ pub fn project_node_id(root: &std::path::Path) -> String {
 /// `parse_solution_node`（None = 契约 bug → reject；前缀对但无此 project
 /// → `OpError::NoSuch`）。
 pub fn parse_project_node(node: Option<&str>) -> Option<std::path::PathBuf> {
-    node?.strip_prefix(PROJECT_NODE_PREFIX).map(std::path::PathBuf::from)
+    node?
+        .strip_prefix(PROJECT_NODE_PREFIX)
+        .map(std::path::PathBuf::from)
 }
 
 /// 会话归属位置（change `iterate-handoff-forward-dialog` D1）：创建时由
@@ -305,7 +309,10 @@ mod session_location_tests {
             status: SessionStatus::Running,
             busy: false,
         };
-        assert_eq!(info.working_dir(), std::path::Path::new("/p/.balabala.worktrees/feat"));
+        assert_eq!(
+            info.working_dir(),
+            std::path::Path::new("/p/.balabala.worktrees/feat")
+        );
         assert_eq!(info.label(), "feat/pi-1", "location 不改变展示名");
 
         let bare = SessionLocation::from_working_dir("/p".into());

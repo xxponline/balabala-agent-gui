@@ -229,7 +229,14 @@ mod tests {
     #[test]
     fn ask_schema_documents_every_field() {
         let text = ask_schema().to_string();
-        for field in ["context", "questions", "index", "title", "content", "suggestions"] {
+        for field in [
+            "context",
+            "questions",
+            "index",
+            "title",
+            "content",
+            "suggestions",
+        ] {
             assert!(text.contains(&format!("\"{field}\"")), "schema 缺 {field}");
         }
     }
@@ -297,7 +304,10 @@ mod tests {
     /// 任意文本（含空串、题头样文本）原样通过、无规格。
     #[test]
     fn handoff_content_is_plain_text_and_never_validates() {
-        assert!(content_spec(MissiveType::HandoffToImplement).is_none(), "无规格");
+        assert!(
+            content_spec(MissiveType::HandoffToImplement).is_none(),
+            "无规格"
+        );
         assert!(validate(MissiveType::HandoffToImplement, "").is_ok());
         let md = "# 任务\n\n- [ ] 第一步\n任意 [1] 似题头";
         assert!(validate(MissiveType::HandoffToImplement, md).is_ok());
@@ -342,13 +352,14 @@ mod tests {
     /// 1.3: 对账文本拒空 / 拒无题头 / 拒题头无答案 / 拒题头前正文。
     #[test]
     fn ack_validation_rejects_malformed_texts() {
-        let empty =
-            validate(MissiveType::AckQuestions, "   ").expect_err("empty is rejected");
+        let empty = validate(MissiveType::AckQuestions, "   ").expect_err("empty is rejected");
         assert!(empty[0].message.contains("empty"), "{empty:?}");
 
-        let no_header =
-            validate(MissiveType::AckQuestions, "裸文本").expect_err("no header");
-        assert!(no_header[0].message.contains("no question header"), "{no_header:?}");
+        let no_header = validate(MissiveType::AckQuestions, "裸文本").expect_err("no header");
+        assert!(
+            no_header[0].message.contains("no question header"),
+            "{no_header:?}"
+        );
 
         let no_answer = validate(
             MissiveType::AckQuestions,
@@ -362,7 +373,10 @@ mod tests {
 
         let preamble =
             validate(MissiveType::AckQuestions, "前置说明\n[1] 题\n答").expect_err("preamble");
-        assert!(preamble[0].message.contains("before the first header"), "{preamble:?}");
+        assert!(
+            preamble[0].message.contains("before the first header"),
+            "{preamble:?}"
+        );
     }
 
     /// 1.3: content_spec 覆盖两个 typed 体裁，common / handoff 无规格。

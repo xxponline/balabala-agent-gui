@@ -64,7 +64,9 @@ impl GeneralSettingsView {
             .pi_agent_path
             .clone();
         if !current.is_empty() {
-            input.update(cx, |state, cx| state.set_value(current.as_str(), window, cx));
+            input.update(cx, |state, cx| {
+                state.set_value(current.as_str(), window, cx)
+            });
         }
         self.path_input = Some(input);
     }
@@ -100,9 +102,7 @@ impl GeneralSettingsView {
             return; // 首帧前无输入可存
         };
         let value = input.read(cx).value().to_string();
-        let result = self
-            .app
-            .update(cx, |app, _| app.save_pi_agent_path(&value));
+        let result = self.app.update(cx, |app, _| app.save_pi_agent_path(&value));
         self.error = match result {
             Ok(Ok(())) => None,
             Ok(Err(e)) => Some(e),
@@ -120,10 +120,7 @@ fn row(text: String) -> AnyElement {
 impl Render for GeneralSettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_input(window, cx);
-        let input = self
-            .path_input
-            .clone()
-            .expect("ensure_input 已建路径输入");
+        let input = self.path_input.clone().expect("ensure_input 已建路径输入");
         let on_save = cx.listener(|view, _ev, _window, cx| view.save(cx));
         let on_browse = cx.listener(|view, _ev, _window, cx| view.browse(cx));
         let theme_border = cx.theme().border;
@@ -135,35 +132,39 @@ impl Render for GeneralSettingsView {
             .p_2()
             .child(row("pi agent path".to_string()))
             .child(
-                div().flex().gap_1().child(Input::new(&input).w_full()).child(
-                    div()
-                        .flex()
-                        .gap_1()
-                        .child(
-                            div()
-                                .id("general-browse")
-                                .cursor_pointer()
-                                .px_2()
-                                .py_1()
-                                .border_1()
-                                .rounded_md()
-                                .border_color(theme_border)
-                                .on_click(on_browse)
-                                .child(div().child("browse…").test_text("browse…")),
-                        )
-                        .child(
-                            div()
-                                .id("general-save")
-                                .cursor_pointer()
-                                .px_2()
-                                .py_1()
-                                .border_1()
-                                .rounded_md()
-                                .border_color(theme_border)
-                                .on_click(on_save)
-                                .child(div().child("save").test_text("save")),
-                        ),
-                ),
+                div()
+                    .flex()
+                    .gap_1()
+                    .child(Input::new(&input).w_full())
+                    .child(
+                        div()
+                            .flex()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .id("general-browse")
+                                    .cursor_pointer()
+                                    .px_2()
+                                    .py_1()
+                                    .border_1()
+                                    .rounded_md()
+                                    .border_color(theme_border)
+                                    .on_click(on_browse)
+                                    .child(div().child("browse…").test_text("browse…")),
+                            )
+                            .child(
+                                div()
+                                    .id("general-save")
+                                    .cursor_pointer()
+                                    .px_2()
+                                    .py_1()
+                                    .border_1()
+                                    .rounded_md()
+                                    .border_color(theme_border)
+                                    .on_click(on_save)
+                                    .child(div().child("save").test_text("save")),
+                            ),
+                    ),
             );
         if let Some(err) = &self.error {
             root = root.child(row(format!("error: {err}")));

@@ -16,16 +16,16 @@
 //! re-export。
 
 pub mod config;
-pub mod plugin;
 pub mod contract;
+pub mod plugin;
 pub mod schema;
 pub mod skeleton;
 pub mod vocab;
 
 // 第三方 facade re-export（见模块 doc / 设计 §1.2）。
 pub use kameo;
-pub use schemars;
 pub use log;
+pub use schemars;
 pub use serde;
 pub use serde_json;
 pub use tokio;

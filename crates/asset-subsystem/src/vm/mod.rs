@@ -29,8 +29,8 @@ use std::time::Duration;
 use arc_swap::ArcSwapOption;
 
 use crate::contract::{
-    ActionInvoke, AssetRegistration, ProjectRegistration, RefreshReq, TreeChanged, TreeSnapshot,
-    AssetEvents, WatchReq,
+    ActionInvoke, AssetEvents, AssetRegistration, ProjectRegistration, RefreshReq, TreeChanged,
+    TreeSnapshot, WatchReq,
 };
 use crate::service::AssetService;
 use app_core::kameo::actor::{Actor, ActorId, ActorRef, Spawn};
@@ -183,10 +183,7 @@ impl Actor for AssetVM {
     type Args = (Option<ActorRef<AssetService>>, Arc<Shared>);
     type Error = Infallible;
 
-    async fn on_start(
-        (svc, shared): Self::Args,
-        me: ActorRef<Self>,
-    ) -> Result<Self, Self::Error> {
+    async fn on_start((svc, shared): Self::Args, me: ActorRef<Self>) -> Result<Self, Self::Error> {
         Ok(Self {
             svc,
             me,
@@ -243,7 +240,8 @@ impl AssetVM {
         // kameo 0.22: `Reply = Result<T, E>` 被扁平化为
         // `Result<T, SendError<M, E>>` —— HandlerError = 服务结构化错误,
         // 其余 Err = 投递/存活面失败 (fail-fast, 点名回显)。
-        match app_core::tokio::time::timeout(self.shared.ask_timeout(), svc.ask(reg.clone())).await {
+        match app_core::tokio::time::timeout(self.shared.ask_timeout(), svc.ask(reg.clone())).await
+        {
             // 服务受理 (镜像随 TreeChanged 推送落地); applied 记输入 ⇒
             // 同输入零动作 (spec: no view message … not changed)
             Ok(Ok(_snap)) => {
@@ -307,12 +305,7 @@ impl Message<VmRegister> for AssetVM {
         _ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
         // 输入未变（且无待应用集）→ 零动作
-        if self.held.is_none()
-            && self
-                .applied
-                .as_ref()
-                .is_some_and(|a| reg_eq(a, &msg.0))
-        {
+        if self.held.is_none() && self.applied.as_ref().is_some_and(|a| reg_eq(a, &msg.0)) {
             return;
         }
         // 新命令 supersede 旧待应用集（在途 ask 的结果按 held 比对丢弃）
@@ -363,7 +356,9 @@ impl Message<VmAction> for AssetVM {
             self.shared.notice("资产动作失败: 服务未就绪".to_string());
             return;
         };
-        match app_core::tokio::time::timeout(self.shared.ask_timeout(), svc.ask(msg.0.clone())).await {
+        match app_core::tokio::time::timeout(self.shared.ask_timeout(), svc.ask(msg.0.clone()))
+            .await
+        {
             Ok(Ok(_)) => {}
             Ok(Err(app_core::kameo::error::SendError::HandlerError(op))) => {
                 self.shared.notice(format!("资产动作失败: {op}"))
@@ -427,9 +422,9 @@ fn mods_eq(
     b: &[crate::contract::ModuleRegistration],
 ) -> bool {
     a.len() == b.len()
-        && a.iter().zip(b).all(|(x, y)| {
-            x.name == y.name && x.root == y.root && mods_eq(&x.children, &y.children)
-        })
+        && a.iter()
+            .zip(b)
+            .all(|(x, y)| x.name == y.name && x.root == y.root && mods_eq(&x.children, &y.children))
 }
 
 // ---------------- handle（GUI 侧唯一入口；零 kameo 类型外泄） ----------------
@@ -585,13 +580,19 @@ mod tests {
     /// 得到回执, VM 侧超时分支**确定性**命中（与本机调度无关）。
     fn bridged_domain_gated(
         tag: &str,
-    ) -> (std::path::PathBuf, AssetDomain, app_core::tokio::sync::oneshot::Sender<()>) {
+    ) -> (
+        std::path::PathBuf,
+        AssetDomain,
+        app_core::tokio::sync::oneshot::Sender<()>,
+    ) {
         let dir = temp_root(tag);
         let _guard = vm_runtime().enter();
         let (svc, tx) = AssetService::spawn_bridged_gated();
         let dom = AssetDomain::spawn(Some(svc.clone()));
         drop(_guard);
-        svc.tell(crate::service::Gate).try_send().expect("空信箱必达");
+        svc.tell(crate::service::Gate)
+            .try_send()
+            .expect("空信箱必达");
         (dir, dom, tx)
     }
 
@@ -659,13 +660,23 @@ mod tests {
         let (dir, dom) = bridged_domain("noop");
         let reg = reg_for(&dir);
         dom.register(reg.clone());
-        assert!(wait_until(|| matches!(dom.view(), Some(t) if matches!(t.state, AssetState::Forest { .. })), 10).await);
+        assert!(
+            wait_until(
+                || matches!(dom.view(), Some(t) if matches!(t.state, AssetState::Forest { .. })),
+                10
+            )
+            .await
+        );
         let v = dom.version();
         let c = dom.counters();
         dom.register(reg);
         app_core::tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(dom.version(), v, "输入未变不得发布");
-        assert_eq!(dom.counters().register_sends, c.register_sends + 1, "受理计数照常");
+        assert_eq!(
+            dom.counters().register_sends,
+            c.register_sends + 1,
+            "受理计数照常"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -686,7 +697,10 @@ mod tests {
         loop {
             let effs = dom2.take_effects();
             if let Some(VmEffect::Retrying(text)) = effs.first() {
-                assert!(text.contains("资产注册失败") && text.contains("超时"), "点名操作: {text}");
+                assert!(
+                    text.contains("资产注册失败") && text.contains("超时"),
+                    "点名操作: {text}"
+                );
                 assert!(dom2.counters().ask_timeouts >= 1, "超时计入观测口");
                 break;
             }
@@ -783,24 +797,37 @@ mod tests {
     async fn version_gates_coalesce_without_loss() {
         let (dir, dom) = bridged_domain("wake");
         // 直投两条服务推送 (模拟 burst; 无服务也走推口)
-        let snap1 = TreeChanged(TreeSnapshot { state: AssetState::Empty, generation: 1 });
+        let snap1 = TreeChanged(TreeSnapshot {
+            state: AssetState::Empty,
+            generation: 1,
+        });
         let snap2 = TreeChanged(TreeSnapshot {
             state: AssetState::Forest { nodes: vec![] },
             generation: 2,
         });
         AssetEvents::push_tree(&crate::vm::VmEvents(dom.vm.clone()), snap1);
         AssetEvents::push_tree(&crate::vm::VmEvents(dom.vm.clone()), snap2);
-        assert!(wait_until(|| dom.version() >= 2, 5).await, "burst 两版皆发布");
+        assert!(
+            wait_until(|| dom.version() >= 2, 5).await,
+            "burst 两版皆发布"
+        );
 
         // watcher 门: 决策于 v>=2; render 前又有新落地 (register 触发)
         let decided = dom.version();
         dom.register(reg_for(&dir));
-        assert!(wait_until(|| dom.version() > decided, 5).await, "后续版本继续单调");
+        assert!(
+            wait_until(|| dom.version() > decided, 5).await,
+            "后续版本继续单调"
+        );
         // 关键: render 读**当下最新**并记录其版本 —— 不丢更新
         let painted = dom.snapshot().unwrap();
         assert!(painted.version >= decided, "读到的是所绘时刻的最新版本");
         // 该版本记为 painted 后, watcher 以 version == painted 静默 (合并)
-        assert_eq!(dom.version(), painted.version, "同间隔内多版本合并为一次重绘");
+        assert_eq!(
+            dom.version(),
+            painted.version,
+            "同间隔内多版本合并为一次重绘"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -826,17 +853,35 @@ mod tests {
         }
         let waited = start.elapsed();
         let _ = std::fs::remove_dir_all(&dir);
-        assert!(accepted >= VM_MAILBOX_BOUND / 2, "容量内照常受理, 实收 {accepted}");
-        assert!(waited < Duration::from_millis(200), "满即失败, 不背压等待: {waited:?}");
+        assert!(
+            accepted >= VM_MAILBOX_BOUND / 2,
+            "容量内照常受理, 实收 {accepted}"
+        );
+        assert!(
+            waited < Duration::from_millis(200),
+            "满即失败, 不背压等待: {waited:?}"
+        );
         assert!(dom.counters().failed_sends >= 1, "投递失败计入观测口");
     }
 }
 
 impl app_core::contract::asset::AssetVm for AssetDomain {
-    fn version(&self) -> u64 { AssetDomain::version(self) }
-    fn view(&self) -> Option<TreeSnapshot> { AssetDomain::view(self) }
-    fn take_effects(&self) -> Vec<app_core::contract::asset::Effect> { AssetDomain::take_effects(self) }
-    fn register(&self, reg: AssetRegistration) -> bool { AssetDomain::register(self, reg) }
-    fn refresh(&self) -> bool { AssetDomain::refresh(self) }
-    fn action(&self, node: Option<String>, action_id: String) -> bool { AssetDomain::action(self, node, action_id) }
+    fn version(&self) -> u64 {
+        AssetDomain::version(self)
+    }
+    fn view(&self) -> Option<TreeSnapshot> {
+        AssetDomain::view(self)
+    }
+    fn take_effects(&self) -> Vec<app_core::contract::asset::Effect> {
+        AssetDomain::take_effects(self)
+    }
+    fn register(&self, reg: AssetRegistration) -> bool {
+        AssetDomain::register(self, reg)
+    }
+    fn refresh(&self) -> bool {
+        AssetDomain::refresh(self)
+    }
+    fn action(&self, node: Option<String>, action_id: String) -> bool {
+        AssetDomain::action(self, node, action_id)
+    }
 }

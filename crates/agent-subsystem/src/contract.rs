@@ -92,9 +92,7 @@ impl std::fmt::Debug for AttachOk {
 
 impl AttachOk {
     /// 从 core 的 `SessionAttach`（不透明句柄）还原 typed 三件；类型不符 → None。
-    pub fn from_session_attach(
-        att: app_core::contract::agent::SessionAttach,
-    ) -> Option<AttachOk> {
+    pub fn from_session_attach(att: app_core::contract::agent::SessionAttach) -> Option<AttachOk> {
         let rpc_actor = att
             .rpc_actor
             .downcast::<ActorRef<RpcActor>>()
@@ -124,7 +122,11 @@ mod tests {
         tools.ask_user = true;
         let draft = TemplateDraft::new("Reader", TemplateKind::Reviewer, "prompt", tools, true);
         let value = app_core::serde_json::to_value(&draft).expect("serialize draft");
-        assert_eq!(value["id"], app_core::serde_json::Value::Null, "id: None 形态");
+        assert_eq!(
+            value["id"],
+            app_core::serde_json::Value::Null,
+            "id: None 形态"
+        );
         assert_eq!(value["name"], "Reader");
         assert_eq!(value["kind"], "reviewer");
         assert_eq!(value["tools"]["read"], true);

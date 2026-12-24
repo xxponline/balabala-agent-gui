@@ -40,7 +40,8 @@ pub fn sanitize_name(raw: &str) -> Result<String, GitError> {
         return Err(invalid("absolute path"));
     }
     let b = trimmed.as_bytes();
-    if b.len() >= 3 && b[1] == b':' && (b[2] == b'/' || b[2] == b'\\') && b[0].is_ascii_alphabetic() {
+    if b.len() >= 3 && b[1] == b':' && (b[2] == b'/' || b[2] == b'\\') && b[0].is_ascii_alphabetic()
+    {
         return Err(invalid("absolute path (drive letter)"));
     }
     // 组件级拒绝 . / .. (含斜杠分隔后的形态: "a/../b" 折前先查)
@@ -120,7 +121,11 @@ fn remove(repo_root: &Path, worktree_path: &Path) -> Result<(), GitError> {
 
 /// 异步出口：`git worktree add` 在**阻塞池**执行（不占单 worker，
 /// change solution-git-offload design D1 —— 模块外只拿得到本函数）。
-pub async fn add_async(repo_root: &Path, parent: &Path, raw_name: &str) -> Result<PathBuf, GitError> {
+pub async fn add_async(
+    repo_root: &Path,
+    parent: &Path,
+    raw_name: &str,
+) -> Result<PathBuf, GitError> {
     let repo_root = repo_root.to_path_buf();
     let parent = parent.to_path_buf();
     let raw_name = raw_name.to_string();
@@ -230,7 +235,10 @@ mod tests {
         // 脏树 remove 被拒且目录原封 (git 先查后删原子, design D2)
         std::fs::write(dest.join("dirty.txt"), "x").unwrap();
         let err = remove(&main, &dest).expect_err("脏树必须被 git 门拒下");
-        assert!(err.to_string().contains("modified or untracked"), "git 原话: {err}");
+        assert!(
+            err.to_string().contains("modified or untracked"),
+            "git 原话: {err}"
+        );
         assert!(dest.is_dir(), "被拒后目录必须原封不动");
 
         // 干净后 remove 删净, list 不再见
@@ -291,7 +299,9 @@ mod tests {
             };
             assert!(entries.iter().any(same), "list 应见新条目");
 
-            remove_async(&main, &dest).await.expect("remove_async 应成功");
+            remove_async(&main, &dest)
+                .await
+                .expect("remove_async 应成功");
             assert!(!dest.exists(), "目录应删净");
         });
     }
@@ -303,19 +313,37 @@ mod tests {
         assert_eq!(sanitize_name("feature/x").unwrap(), "feature-x");
         assert_eq!(sanitize_name("a\\b").unwrap(), "a-b");
         // Windows 非法字符替换
-        assert_eq!(sanitize_name("a:b*c?d\"e<f>g|h").unwrap(), "a-b-c-d-e-f-g-h");
+        assert_eq!(
+            sanitize_name("a:b*c?d\"e<f>g|h").unwrap(),
+            "a-b-c-d-e-f-g-h"
+        );
         // 连续折叠 + 首尾修剪
         assert_eq!(sanitize_name("--x--").unwrap(), "x");
         assert_eq!(sanitize_name("  x  ").unwrap(), "x");
         // 拒 .. / 绝对路径 / 空
         assert!(matches!(sanitize_name(".."), Err(GitError::InvalidName(_))));
-        assert!(matches!(sanitize_name("a/../b"), Err(GitError::InvalidName(_))));
+        assert!(matches!(
+            sanitize_name("a/../b"),
+            Err(GitError::InvalidName(_))
+        ));
         assert!(matches!(sanitize_name("."), Err(GitError::InvalidName(_))));
-        assert!(matches!(sanitize_name("/abs"), Err(GitError::InvalidName(_))));
-        assert!(matches!(sanitize_name("C:\\win"), Err(GitError::InvalidName(_))));
-        assert!(matches!(sanitize_name("   "), Err(GitError::InvalidName(_))));
+        assert!(matches!(
+            sanitize_name("/abs"),
+            Err(GitError::InvalidName(_))
+        ));
+        assert!(matches!(
+            sanitize_name("C:\\win"),
+            Err(GitError::InvalidName(_))
+        ));
+        assert!(matches!(
+            sanitize_name("   "),
+            Err(GitError::InvalidName(_))
+        ));
         // ".." 不会以折叠逃逸: 三点是合法字符, 但组件已拒; 全非法字符 → 空
-        assert!(matches!(sanitize_name(":::"), Err(GitError::InvalidName(_))));
+        assert!(matches!(
+            sanitize_name(":::"),
+            Err(GitError::InvalidName(_))
+        ));
     }
 
     /// list 解析: prunable 标记 (手删目录遗留) 与 detached 容忍。
@@ -339,7 +367,10 @@ detached
         assert_eq!(entries.len(), 3);
         assert_eq!(entries[0].branch.as_deref(), Some("main"));
         assert_eq!(entries[0].prunable, None);
-        assert_eq!(entries[1].prunable.as_deref(), Some("gitdir file points to non-existent location"));
+        assert_eq!(
+            entries[1].prunable.as_deref(),
+            Some("gitdir file points to non-existent location")
+        );
         assert_eq!(entries[1].branch.as_deref(), Some("z"));
         assert_eq!(entries[2].branch, None, "detached → None");
         assert_eq!(entries[2].head, "3333333333333333333333333333333333333333");

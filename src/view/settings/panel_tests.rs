@@ -4,11 +4,14 @@
 //! 开两次得单签且聚焦 (3.2)。样板 (debug panel_tests / menu_tests 同款,
 //! 本地副本 — 各测试文件自带 helpers 是本仓惯例)。
 
-use gpui::gpui_kit::base::dock::PanelId;
 use gpui::gpui_kit::App;
+use gpui::gpui_kit::base::dock::PanelId;
 use gpui::gpui_kit::component::dock::{DockPlacement, PanelHandle};
 use gpui::gpui_kit::test::TestWindowExt;
-use gpui::gpui_kit::{AnyView, AnyWindowHandle, AppContext, Context, Entity, Focusable, IntoElement, OwnedMenuItem, ParentElement, Render, TestAppContext, Window, div};
+use gpui::gpui_kit::{
+    AnyView, AnyWindowHandle, AppContext, Context, Entity, Focusable, IntoElement, OwnedMenuItem,
+    ParentElement, Render, TestAppContext, Window, div,
+};
 
 use crate::app::TerminalApp;
 use crate::view::settings::{self, ConfigPanel, OpenConfigPanel, panel::SettingsPanel};
@@ -43,7 +46,6 @@ fn register_stub(id: &'static str, title: &'static str) {
 
 // ---------- 样板 (menu_tests/panel_tests 同款, 本地副本) ----------
 
-
 /// 中心 tab 组 (panels 预序, active_ix) — 签序断言的观测口。
 fn center_tabs(cx: &mut TestAppContext, app: &Entity<TerminalApp>) -> (Vec<PanelId>, usize) {
     cx.update(|cx| {
@@ -52,7 +54,9 @@ fn center_tabs(cx: &mut TestAppContext, app: &Entity<TerminalApp>) -> (Vec<Panel
         let tree = area.layout(DockPlacement::Center).expect("center 槽在场");
         let mut found = (Vec::new(), 0usize);
         tree.root().walk(&mut |node| {
-            if let gpui::gpui_kit::base::dock::layout::PaneRef::Tabs { panels, active_ix } = node.kind() {
+            if let gpui::gpui_kit::base::dock::layout::PaneRef::Tabs { panels, active_ix } =
+                node.kind()
+            {
                 if found.0.is_empty() {
                     found = (panels.to_vec(), active_ix);
                 }
@@ -75,7 +79,12 @@ fn render(handle: AnyWindowHandle, cx: &mut TestAppContext) {
 }
 
 /// 走真实调用链开一个配置面板 (update_window → app.update)。
-fn open_panel_in(cx: &mut TestAppContext, handle: AnyWindowHandle, app: &Entity<TerminalApp>, id: &str) {
+fn open_panel_in(
+    cx: &mut TestAppContext,
+    handle: AnyWindowHandle,
+    app: &Entity<TerminalApp>,
+    id: &str,
+) {
     cx.update_window(handle, |_, window, cx| {
         app.update(cx, |app, cx| app.open_config_panel(id, window, cx));
     })
@@ -84,7 +93,11 @@ fn open_panel_in(cx: &mut TestAppContext, handle: AnyWindowHandle, app: &Entity<
 }
 
 /// 面板实体 (dedup 表 → dock → 两跳 downcast, debug section_entity 同款)。
-fn panel_entity(cx: &mut TestAppContext, app: &Entity<TerminalApp>, id: &str) -> Entity<SettingsPanel> {
+fn panel_entity(
+    cx: &mut TestAppContext,
+    app: &Entity<TerminalApp>,
+    id: &str,
+) -> Entity<SettingsPanel> {
     cx.update(|cx| {
         let app = app.read(cx);
         let panel_id = app
@@ -138,7 +151,11 @@ fn settings_menu_item_opens_panel_tab(cx: &mut TestAppContext) {
 
     let panel_id = cx.update(|cx| {
         app.read(cx)
-            .tab_panel_id(crate::vm::tabs::TabKind::ConfigPanel, "test::cfg-menu-open", cx)
+            .tab_panel_id(
+                crate::vm::tabs::TabKind::ConfigPanel,
+                "test::cfg-menu-open",
+                cx,
+            )
             .expect("菜单项 action → 开签入口命中")
     });
     let (panels, _) = center_tabs(cx, &app);
@@ -164,7 +181,11 @@ fn open_twice_yields_single_tab_and_focus(cx: &mut TestAppContext) {
     open_panel_in(cx, handle, &app, "test::cfg-twice");
     let (after_first, active_first) = center_tabs(cx, &app);
     assert_eq!(after_first.len(), 2, "console + 面板两签");
-    assert_eq!(after_first[0], console_id(cx, &app), "尾插: console 仍 index 0");
+    assert_eq!(
+        after_first[0],
+        console_id(cx, &app),
+        "尾插: console 仍 index 0"
+    );
     assert_eq!(active_first, 1, "新开签 active");
 
     let panel = panel_entity(cx, &app, "test::cfg-twice");
@@ -179,7 +200,10 @@ fn open_twice_yields_single_tab_and_focus(cx: &mut TestAppContext) {
     let (after_second, active_second) = center_tabs(cx, &app);
     assert_eq!(after_second.len(), 2, "二次开签不产生第三签 (dedup)");
     assert_eq!(active_second, 1, "既有签保持 active");
-    let dedup_len = cx.update(|cx| app.read(cx).tab_count(crate::vm::tabs::TabKind::ConfigPanel, cx));
+    let dedup_len = cx.update(|cx| {
+        app.read(cx)
+            .tab_count(crate::vm::tabs::TabKind::ConfigPanel, cx)
+    });
     assert_eq!(dedup_len, 1, "账本族内单条登记");
 
     let focused_again = cx
@@ -212,7 +236,13 @@ fn close_then_reopen_yields_fresh_tab(cx: &mut TestAppContext) {
     .expect("remove panel");
     cx.run_until_parked();
     assert!(
-        cx.update(|cx| { !app.read(cx).tab_open(crate::vm::tabs::TabKind::ConfigPanel, "test::cfg-reopen", cx) }),
+        cx.update(|cx| {
+            !app.read(cx).tab_open(
+                crate::vm::tabs::TabKind::ConfigPanel,
+                "test::cfg-reopen",
+                cx,
+            )
+        }),
         "关签即账本摘除"
     );
 
@@ -220,7 +250,13 @@ fn close_then_reopen_yields_fresh_tab(cx: &mut TestAppContext) {
     let (reopened, _) = center_tabs(cx, &app);
     assert_eq!(reopened.len(), 2, "重开得新签 (console + 面板)");
     assert!(
-        cx.update(|cx| { app.read(cx).tab_open(crate::vm::tabs::TabKind::ConfigPanel, "test::cfg-reopen", cx) }),
+        cx.update(|cx| {
+            app.read(cx).tab_open(
+                crate::vm::tabs::TabKind::ConfigPanel,
+                "test::cfg-reopen",
+                cx,
+            )
+        }),
         "重开后账本重登记"
     );
 }
@@ -233,8 +269,8 @@ fn close_then_reopen_yields_fresh_tab(cx: &mut TestAppContext) {
 fn assembly_registers_cpp_clangd_panel(cx: &mut TestAppContext) {
     let (_handle, _app) = open_app(cx);
 
-    let panel = settings::panel_by_id("cpp.clangd")
-        .expect("装配后注册表含 clangd 面板 (首个真实注册者)");
+    let panel =
+        settings::panel_by_id("cpp.clangd").expect("装配后注册表含 clangd 面板 (首个真实注册者)");
     assert_eq!(panel.title, "C++ (clangd)", "标题 = Settings… 与签标题");
 }
 
@@ -315,8 +351,7 @@ fn open_app(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<TerminalApp>) {
 fn assembly_registers_general_panel(cx: &mut TestAppContext) {
     let (_handle, _app) = open_app(cx);
 
-    let panel = settings::panel_by_id("app.general")
-        .expect("装配后注册表含 General 面板");
+    let panel = settings::panel_by_id("app.general").expect("装配后注册表含 General 面板");
     assert_eq!(panel.title, "General", "标题 = Settings… 与签标题");
 }
 
@@ -423,8 +458,8 @@ fn agent_templates_panel_opens_and_mirror_updates_without_restart(cx: &mut TestA
     use agent_subsystem::contract::{TemplateDraft, TemplateKind, ToolSwitches};
 
     let (handle, app) = open_app(cx);
-    let panel = settings::panel_by_id("agent.templates")
-        .expect("装配后注册表含 Agent Templates 面板");
+    let panel =
+        settings::panel_by_id("agent.templates").expect("装配后注册表含 Agent Templates 面板");
     assert_eq!(panel.title, "Agent Templates");
 
     cx.update_window(handle, |_, window, _| window.activate_window())

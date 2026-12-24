@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 
 use super::*;
 use crate::contract::{DialogSpec, Effect};
-use crate::vm::DialogDomain;
 use crate::testkit::{K, Receipts, recorded, spawn_probe, wrap};
+use crate::vm::DialogDomain;
 
 // ---------------- 样板 ----------------
 
@@ -64,11 +64,13 @@ fn input(tag: &str, prefill: &str) -> DialogSpec {
 }
 
 fn has_open(effs: &[Effect], id: DialogId) -> bool {
-    effs.iter().any(|e| matches!(e, Effect::Open { id: x, .. } if *x == id))
+    effs.iter()
+        .any(|e| matches!(e, Effect::Open { id: x, .. } if *x == id))
 }
 
 fn has_close(effs: &[Effect], id: DialogId) -> bool {
-    effs.iter().any(|e| matches!(e, Effect::Close { id: x } if *x == id))
+    effs.iter()
+        .any(|e| matches!(e, Effect::Close { id: x } if *x == id))
 }
 
 /// 起脚手架 + 探针（业务键 `K`）。
@@ -89,11 +91,7 @@ async fn show_registers_pending_and_opens() {
     let id = client
         .show(K::Demo("k"), confirm("X"), Duration::from_secs(60))
         .expect("成功发起");
-    assert_eq!(
-        client.pending_id(&K::Demo("k")),
-        Some(id),
-        "待答簿记已登记"
-    );
+    assert_eq!(client.pending_id(&K::Demo("k")), Some(id), "待答簿记已登记");
     assert_eq!(client.pending_len(), 1);
     wait_effects(&dom, |e| has_open(e, id)).await;
 }
@@ -115,10 +113,7 @@ async fn show_fails_silently_when_vm_unreachable() {
 
     let id = client.show(K::Demo("k"), confirm("X"), Duration::from_secs(60));
     assert!(id.is_none(), "不可达 → 发起静默失败返回 None");
-    assert!(
-        client.pending_id(&K::Demo("k")).is_none(),
-        "失败不留残簿记"
-    );
+    assert!(client.pending_id(&K::Demo("k")).is_none(), "失败不留残簿记");
     assert_eq!(client.pending_len(), 0);
 }
 
@@ -130,10 +125,7 @@ async fn stale_feedback_reconciles_to_none() {
         id: DialogId::next(), // 全新、从未发起过的 id
         answer: Answer::Confirm(true),
     };
-    assert!(
-        client.received(&stale).is_none(),
-        "陈旧回执对账返回空"
-    );
+    assert!(client.received(&stale).is_none(), "陈旧回执对账返回空");
     assert_eq!(client.pending_len(), 0, "陈旧回执不动簿记");
 }
 
@@ -152,11 +144,7 @@ async fn supersede_revokes_old_and_drops_late_receipt() {
         .show(K::Demo("k"), confirm("2"), Duration::from_secs(60))
         .expect("重发");
     assert_ne!(old, new, "同键重发分配新 id");
-    assert_eq!(
-        client.pending_id(&K::Demo("k")),
-        Some(new),
-        "簿记换到新框"
-    );
+    assert_eq!(client.pending_id(&K::Demo("k")), Some(new), "簿记换到新框");
     // 旧框被撤销 (Close 旧 + 新框接上)
     let effs = wait_effects(&dom, |e| has_close(e, old) && has_open(e, new)).await;
     assert!(
@@ -201,10 +189,7 @@ async fn cancel_face_removes_pending_and_revokes() {
     wait_effects(&dom, |e| has_open(e, id)).await;
 
     assert!(client.cancel(&K::Demo("k")), "有在途 → 受理");
-    assert!(
-        client.pending_id(&K::Demo("k")).is_none(),
-        "簿记已清"
-    );
+    assert!(client.pending_id(&K::Demo("k")).is_none(), "簿记已清");
     wait_effects(&dom, |e| has_close(e, id)).await;
     assert!(!client.cancel(&K::Demo("k")), "已无在途 → false");
 }
@@ -275,10 +260,7 @@ async fn full_chain_queue_timeout_supersede_in_one_pass() {
         spec2.default_answer().expect("反馈框有默认值"),
         "超时按发起时指定的默认值回执, 与人工选默认值不可区分"
     );
-    assert!(
-        client.received(&r[1]).is_none(),
-        "兜底回执同样一次性出账"
-    );
+    assert!(client.received(&r[1]).is_none(), "兜底回执同样一次性出账");
     assert_eq!(client.pending_len(), 0, "全部出账");
     assert_eq!(recorded(&got).len(), 2, "全链恰两条回执");
 }

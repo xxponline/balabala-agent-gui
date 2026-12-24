@@ -4,9 +4,9 @@
 //! 单点构造：宿主 `log` 宏记录与插件 Forwarder 转发记录都经
 //! [`entry_from`] 产出同一形状——形状一致是结构性保证而非约定。
 
-use flexi_logger::DeferredNow;
 use app_core::log::Record;
 use app_core::serde::Serialize;
+use flexi_logger::DeferredNow;
 
 /// 一条日志记录（JSONL 行的内存形态，也是查看器 ring 的元素）。
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -40,7 +40,11 @@ pub(crate) const TS_FORMAT: &str = "%Y-%m-%dT%H:%M:%S%.3f%:z";
 /// workspace 现无包名含下划线的成员，全量替换安全；后续细化（显式注册表）
 /// 只改本函数，调用点零迁移。
 pub(crate) fn tag_for(target: &str) -> String {
-    target.split("::").next().unwrap_or(target).replace('_', "-")
+    target
+        .split("::")
+        .next()
+        .unwrap_or(target)
+        .replace('_', "-")
 }
 
 /// 单点构造：Record → LogEntry（ts 取共享 `DeferredNow`，与文件格式一致）。

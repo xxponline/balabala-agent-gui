@@ -30,7 +30,12 @@ impl CppEvents for PushCapture {
 
 impl PushCapture {
     fn snapshots(&self) -> Vec<IndexSnapshot> {
-        self.0.lock().expect("capture poisoned").iter().map(|e| e.0.clone()).collect()
+        self.0
+            .lock()
+            .expect("capture poisoned")
+            .iter()
+            .map(|e| e.0.clone())
+            .collect()
     }
     fn len(&self) -> usize {
         self.0.lock().expect("capture poisoned").len()
@@ -133,7 +138,6 @@ async fn wait_settled(me: &ActorRef<CppIndexService>) -> IndexStatus {
     }
 }
 
-
 /// 轮询等待诊断非空。
 async fn wait_diags(me: &ActorRef<CppIndexService>) -> bool {
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -198,12 +202,22 @@ async fn set_roots_acks_searches_and_clears() {
     watch(&me, &cap, None);
     let ws = temp_ws("main");
     let stub = stub_dir("main");
-    let fx = write_fixture("main", &[("src/a.cpp", "int a;\n"), ("src/b.h", "#pragma once\n")]);
+    let fx = write_fixture(
+        "main",
+        &[("src/a.cpp", "int a;\n"), ("src/b.h", "#pragma once\n")],
+    );
 
     assert_eq!(configure(&me, &ws, &stub).await, Ok(()), "合法目录受理");
-    assert_eq!(state(&me).await.configured_dir, Some(stub.clone()), "配置即刻进状态");
+    assert_eq!(
+        state(&me).await.configured_dir,
+        Some(stub.clone()),
+        "配置即刻进状态"
+    );
 
-    assert_eq!(inject(&me, vec![fx.clone()], Some(ws.clone())).await, Ok(()));
+    assert_eq!(
+        inject(&me, vec![fx.clone()], Some(ws.clone())).await,
+        Ok(())
+    );
     let st = wait_settled(&me).await;
     assert_eq!(st.phase, IndexPhase::Idle, "{st:?}");
     assert_eq!(st.roots, vec![fx.clone()]);
@@ -216,7 +230,11 @@ async fn set_roots_acks_searches_and_clears() {
     let h = &hits[0];
     assert_eq!(h.name, "stub_connect");
     assert_eq!(h.kind, crate::types::SymbolKind::Function);
-    assert!(h.file.starts_with(&fx), "uri 解码回注入 root 下: {:?}", h.file);
+    assert!(
+        h.file.starts_with(&fx),
+        "uri 解码回注入 root 下: {:?}",
+        h.file
+    );
     assert_eq!((h.line, h.col), (5, 10), "LSP 0-based → 1-based");
 
     assert!(wait_diags(&me).await, "诊断到达");
@@ -243,7 +261,10 @@ async fn set_roots_acks_searches_and_clears() {
 #[app_core::tokio::test(crate = "app_core::tokio", flavor = "multi_thread", worker_threads = 2)]
 async fn search_without_workspace_is_empty() {
     let me = spawn(None);
-    assert!(search(&me, "anything").await.hits.is_empty(), "无 workspace → 空列表");
+    assert!(
+        search(&me, "anything").await.hits.is_empty(),
+        "无 workspace → 空列表"
+    );
 }
 
 // ---------- EOF → Failed + pending 配对 ----------
@@ -256,7 +277,10 @@ async fn process_exit_fails_and_drains_pending() {
     let stub = stub_dir("eof");
     let fx = write_fixture("eof", &[("x.cpp", "int x;\n")]);
     assert_eq!(configure(&me, &ws, &stub).await, Ok(()));
-    assert_eq!(inject(&me, vec![fx.clone()], Some(ws.clone())).await, Ok(()));
+    assert_eq!(
+        inject(&me, vec![fx.clone()], Some(ws.clone())).await,
+        Ok(())
+    );
     assert_eq!(wait_settled(&me).await.phase, IndexPhase::Idle);
 
     // 查询触发自杀 → 在途回执空表 (不悬挂) + 状态 Failed。
@@ -271,7 +295,10 @@ async fn process_exit_fails_and_drains_pending() {
     let err = st.error.expect("Failed 带原因");
     assert!(err.contains("clangd exited"), "EOF 原因: {err}");
 
-    assert!(search(&me, "anything").await.hits.is_empty(), "Failed 后查询仍答空表");
+    assert!(
+        search(&me, "anything").await.hits.is_empty(),
+        "Failed 后查询仍答空表"
+    );
 
     cleanup(&fx);
     cleanup(&ws);
@@ -340,9 +367,21 @@ async fn watch_pushes_current_state() {
 fn push_due_respects_interval_and_force() {
     let t0 = Instant::now();
     assert!(CppIndexService::push_due(None, false, t0));
-    assert!(!CppIndexService::push_due(Some(t0), false, t0 + Duration::from_millis(999)));
-    assert!(CppIndexService::push_due(Some(t0), false, t0 + Duration::from_secs(1)));
-    assert!(CppIndexService::push_due(Some(t0), true, t0 + Duration::from_millis(1)));
+    assert!(!CppIndexService::push_due(
+        Some(t0),
+        false,
+        t0 + Duration::from_millis(999)
+    ));
+    assert!(CppIndexService::push_due(
+        Some(t0),
+        false,
+        t0 + Duration::from_secs(1)
+    ));
+    assert!(CppIndexService::push_due(
+        Some(t0),
+        true,
+        t0 + Duration::from_millis(1)
+    ));
 }
 
 #[cfg(unix)]
@@ -358,22 +397,32 @@ async fn pushes_transitions_throttles_and_flushes_trailing() {
 
     assert!(wait_until(|| cap.len() >= 1, Duration::from_secs(3)).await);
     let base = cap.len();
-    assert_eq!(inject(&me, vec![fx.clone()], Some(ws.clone())).await, Ok(()));
+    assert_eq!(
+        inject(&me, vec![fx.clone()], Some(ws.clone())).await,
+        Ok(())
+    );
     assert!(
         wait_until(|| cap.len() >= base + 1, Duration::from_secs(3)).await,
         "注入即推"
     );
     let snaps = cap.snapshots();
     assert_eq!(snaps.last().unwrap().status.phase, IndexPhase::InProgress);
-    assert!(snaps.last().unwrap().diagnostics.is_empty(), "InProgress 封无诊断");
+    assert!(
+        snaps.last().unwrap().diagnostics.is_empty(),
+        "InProgress 封无诊断"
+    );
 
     assert_eq!(wait_settled(&me).await.phase, IndexPhase::Idle);
     // Idle 翻转推 + 尾推带诊断 (节流跳过 → 1s 尾推必达)。
     assert!(
         wait_until(
-            || cap.snapshots().iter().any(|s| s.status.phase == IndexPhase::Idle && !s.diagnostics.is_empty()),
+            || cap
+                .snapshots()
+                .iter()
+                .any(|s| s.status.phase == IndexPhase::Idle && !s.diagnostics.is_empty()),
             Duration::from_secs(5)
-        ).await,
+        )
+        .await,
         "Idle 封最终携带诊断 (尾推必达): {} 封",
         cap.len()
     );
@@ -392,7 +441,10 @@ async fn no_watcher_means_zero_pushes() {
     let stub = stub_dir("nopush");
     let fx = write_fixture("nopush", &[("x.cpp", "int x;\n")]);
     assert_eq!(configure(&me, &ws, &stub).await, Ok(()));
-    assert_eq!(inject(&me, vec![fx.clone()], Some(ws.clone())).await, Ok(()));
+    assert_eq!(
+        inject(&me, vec![fx.clone()], Some(ws.clone())).await,
+        Ok(())
+    );
     assert_eq!(wait_settled(&me).await.phase, IndexPhase::Idle);
     // 无 watcher: 推口未注册 → 零推送 (cap 未 watch)。
     assert_eq!(cap.len(), 0, "无 watcher 零推送");
@@ -407,13 +459,23 @@ async fn no_watcher_means_zero_pushes() {
 async fn set_clangd_path_rejects_without_writing() {
     let me = spawn(None);
     let ws = temp_ws("reject");
-    let err = configure(&me, Path::new(""), Path::new("/nowhere")).await.expect_err("无 workspace 拒绝");
+    let err = configure(&me, Path::new(""), Path::new("/nowhere"))
+        .await
+        .expect_err("无 workspace 拒绝");
     assert!(err.contains("no workspace"), "{err}");
 
     let empty_dir = temp_ws("reject-dir");
-    let err = configure(&me, &ws, &empty_dir).await.expect_err("无产物拒绝");
-    assert!(err.contains("does not contain a clangd executable"), "{err}");
-    assert!(!app_core::config::path(&ws, "clangd").exists(), "拒绝零写入");
+    let err = configure(&me, &ws, &empty_dir)
+        .await
+        .expect_err("无产物拒绝");
+    assert!(
+        err.contains("does not contain a clangd executable"),
+        "{err}"
+    );
+    assert!(
+        !app_core::config::path(&ws, "clangd").exists(),
+        "拒绝零写入"
+    );
     assert_eq!(state(&me).await.configured_dir, None, "拒绝不改状态");
 
     cleanup(&ws);
@@ -437,7 +499,11 @@ async fn set_clangd_path_accepts_and_persists_once() {
     assert_eq!(state(&me).await.configured_dir, Some(stub.clone()));
 
     assert_eq!(configure(&me, &ws, &stub).await, Ok(()));
-    let files: Vec<_> = std::fs::read_dir(&ws).unwrap().flatten().map(|e| e.file_name()).collect();
+    let files: Vec<_> = std::fs::read_dir(&ws)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name())
+        .collect();
     assert_eq!(files.len(), 1, "只有一份配置文件: {files:?}");
 
     cleanup(&ws);
@@ -450,12 +516,18 @@ async fn corrupt_config_resolves_to_defaults() {
     let ws = temp_ws("corrupt");
     std::fs::write(app_core::config::path(&ws, "clangd"), "{oops").expect("写坏配置");
     let fx = write_fixture("corrupt", &[("x.cpp", "int x;\n")]);
-    let err = inject(&me, vec![fx.clone()], Some(ws.clone())).await.expect_err("无 clangd 失败");
+    let err = inject(&me, vec![fx.clone()], Some(ws.clone()))
+        .await
+        .expect_err("无 clangd 失败");
     assert!(err.contains("clangd not found"), "{err}");
     let st = state(&me).await;
     assert_eq!(st.configured_dir, None, "坏配置回落默认");
     assert_eq!(st.phase, IndexPhase::Failed, "失败可见: {st:?}");
-    assert!(st.error.as_deref().is_some_and(|e| e.contains("clangd not found")));
+    assert!(
+        st.error
+            .as_deref()
+            .is_some_and(|e| e.contains("clangd not found"))
+    );
 
     cleanup(&fx);
     cleanup(&ws);
@@ -466,9 +538,17 @@ async fn missing_config_starts_clean() {
     let me = spawn(Some(String::new()));
     let ws = temp_ws("missing");
     let fx = write_fixture("missing", &[("x.cpp", "int x;\n")]);
-    assert!(inject(&me, vec![fx.clone()], Some(ws.clone())).await.is_err(), "无配置 + 无 PATH → 失败可见");
+    assert!(
+        inject(&me, vec![fx.clone()], Some(ws.clone()))
+            .await
+            .is_err(),
+        "无配置 + 无 PATH → 失败可见"
+    );
     assert_eq!(state(&me).await.configured_dir, None, "缺失配置 = 默认");
-    assert!(!app_core::config::path(&ws, "clangd").exists(), "注入不写配置文件");
+    assert!(
+        !app_core::config::path(&ws, "clangd").exists(),
+        "注入不写配置文件"
+    );
 
     cleanup(&fx);
     cleanup(&ws);
@@ -487,13 +567,23 @@ async fn fallback_hint_visible_in_status() {
     let me = spawn(Some(stub.to_string_lossy().into_owned())); // PATH 缝指向桩
 
     let fx = write_fixture("hint", &[("x.cpp", "int x;\n")]);
-    assert_eq!(inject(&me, vec![fx.clone()], Some(ws.clone())).await, Ok(()), "回落 PATH 成功");
+    assert_eq!(
+        inject(&me, vec![fx.clone()], Some(ws.clone())).await,
+        Ok(()),
+        "回落 PATH 成功"
+    );
     let st = wait_settled(&me).await;
     assert_eq!(st.phase, IndexPhase::Idle, "{st:?}");
     assert_eq!(st.clangd_source, ClangdSource::Path, "回落来源");
     let hint = st.resolution_hint.expect("回落必带提示");
-    assert!(hint.contains("missed") && hint.contains("PATH"), "提示点名配置被跳过: {hint}");
-    assert_eq!(st.configured_dir, Some(PathBuf::from("/nonexistent/clangd-dir")));
+    assert!(
+        hint.contains("missed") && hint.contains("PATH"),
+        "提示点名配置被跳过: {hint}"
+    );
+    assert_eq!(
+        st.configured_dir,
+        Some(PathBuf::from("/nonexistent/clangd-dir"))
+    );
 
     cleanup(&fx);
     cleanup(&ws);
@@ -508,12 +598,16 @@ async fn accepted_path_respawns_active_process() {
     watch(&me, &cap, None);
     let ws = temp_ws("respawn");
     let stub_a = stub_dir("respawn-a");
-    let stub_b_dir = std::env::temp_dir().join(format!("cpp-stub-respawn-b-{}", std::process::id()));
+    let stub_b_dir =
+        std::env::temp_dir().join(format!("cpp-stub-respawn-b-{}", std::process::id()));
     let stub_b = write_stub_clangd(&stub_b_dir);
     let fx = write_fixture("respawn", &[("x.cpp", "int x;\n")]);
 
     assert_eq!(configure(&me, &ws, &stub_a).await, Ok(()));
-    assert_eq!(inject(&me, vec![fx.clone()], Some(ws.clone())).await, Ok(()));
+    assert_eq!(
+        inject(&me, vec![fx.clone()], Some(ws.clone())).await,
+        Ok(())
+    );
     let st = wait_settled(&me).await;
     assert_eq!(st.phase, IndexPhase::Idle);
     assert_eq!(st.clangd_source, ClangdSource::Configured);
@@ -523,10 +617,12 @@ async fn accepted_path_respawns_active_process() {
     assert!(
         wait_until(
             || cap.snapshots()[before.min(cap.len())..].iter().any(|s| {
-                s.status.phase == IndexPhase::InProgress && s.status.configured_dir == Some(stub_b.clone())
+                s.status.phase == IndexPhase::InProgress
+                    && s.status.configured_dir == Some(stub_b.clone())
             }),
             Duration::from_secs(5)
-        ).await,
+        )
+        .await,
         "重启推 InProgress + 新配置: {} 封",
         cap.len()
     );
@@ -550,12 +646,18 @@ async fn diagnostics_persist_after_didclose_and_search_still_works() {
     let stub = stub_dir("persist");
     let fx = write_fixture("persist", &[("x.cpp", "int x;\n")]);
     assert_eq!(configure(&me, &ws, &stub).await, Ok(()));
-    assert_eq!(inject(&me, vec![fx.clone()], Some(ws.clone())).await, Ok(()));
+    assert_eq!(
+        inject(&me, vec![fx.clone()], Some(ws.clone())).await,
+        Ok(())
+    );
     assert_eq!(wait_settled(&me).await.phase, IndexPhase::Idle);
     assert!(wait_diags(&me).await, "诊断到达");
     // didClose 空推送后诊断仍在（空推送不覆盖）。
     app_core::tokio::time::sleep(Duration::from_millis(500)).await;
-    assert!(!diagnostics(&me).await.is_empty(), "didClose 空推送不抹诊断");
+    assert!(
+        !diagnostics(&me).await.is_empty(),
+        "didClose 空推送不抹诊断"
+    );
     assert!(!search(&me, "stub").await.hits.is_empty(), "搜索仍可用");
 
     cleanup(&fx);

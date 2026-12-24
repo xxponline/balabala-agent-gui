@@ -11,14 +11,13 @@
 //! 旧工厂会话 attach 必失败（无 rpc 三件）→ 永不换底 → 旧网格测试在
 //! group4 删除前保持绿（换底=挂载成功才发生）。
 
+use gpui::gpui_kit::base::TestTextExt;
 use gpui::gpui_kit::base::dock::PanelEvent;
 use gpui::gpui_kit::component::ActiveTheme;
 use gpui::gpui_kit::component::dock::{BasePanel, Panel as ComponentPanel};
-use gpui::gpui_kit::base::TestTextExt;
 use gpui::gpui_kit::{
-    App, Context, Entity, EventEmitter, Focusable, FocusHandle, InteractiveElement, IntoElement,
-    ParentElement, Render, Styled, Subscription, TestSupportExt, WeakEntity, Window,
-    div,
+    App, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
+    ParentElement, Render, Styled, Subscription, TestSupportExt, WeakEntity, Window, div,
 };
 
 use agent_subsystem::contract::SessionId;
@@ -64,7 +63,7 @@ impl ConsoleSurface {
             focus: cx.focus_handle(),
             components: HashMap::new(),
             sinks: HashMap::new(),
-                mounting: HashSet::new(),
+            mounting: HashSet::new(),
             quit_subs: HashMap::new(),
             #[cfg(test)]
             rendered_mode: gpui::gpui_kit::component::theme::ThemeMode::default(),
@@ -96,11 +95,9 @@ impl ConsoleSurface {
             .domains
             .sessions_view()
             .and_then(|v| v.sessions.iter().find(|s| s.id == active).cloned());
-        let starting = info
-            .as_ref()
-            .is_some_and(|s| {
-                matches!(s.status, agent_subsystem::contract::SessionStatus::Starting)
-            });
+        let starting = info.as_ref().is_some_and(|s| {
+            matches!(s.status, agent_subsystem::contract::SessionStatus::Starting)
+        });
         // 占位条件（spec）：组件未挂载（attach 在途）**或**会话仍 starting
         let show_placeholder = comp.is_none() || starting;
         // 状态行（spec: Console status bar content —— root — name [status]）
@@ -131,7 +128,11 @@ impl BasePanel for ConsoleSurface {
 impl ComponentPanel for ConsoleSurface {
     fn title(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         // 与旧 AgentTerminal 逐字同款（console 标题字面量 + 观测锚点 id）
-        div().id("console-title").test_support().text_sm().child("console")
+        div()
+            .id("console-title")
+            .test_support()
+            .text_sm()
+            .child("console")
     }
     fn title_bar(&self, _: &App) -> bool {
         true // 顶栏常驻（单 console 签 simple 标题栏；多签 tab 条）

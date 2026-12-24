@@ -9,10 +9,10 @@
 //!   register ask → 事件落推口。
 
 use crate::contract::{
-    AssetRegistration, AssetState, GetState, ModuleRegistration, CrashProbe, ProjectRegistration,
-    AssetEvents, TreeChanged, WatchReq,
+    AssetEvents, AssetRegistration, AssetState, CrashProbe, GetState, ModuleRegistration,
+    ProjectRegistration, TreeChanged, WatchReq,
 };
-use crate::service::{spawn_service, AssetService, Fill, Gate};
+use crate::service::{AssetService, Fill, Gate, spawn_service};
 use app_core::kameo::actor::{ActorRef, PreparedActor};
 use app_core::kameo::error::ActorStopReason;
 use app_core::kameo::mailbox;
@@ -52,7 +52,9 @@ fn spawn_actor(
     svc: AssetService,
 ) -> (
     ActorRef<AssetService>,
-    app_core::tokio::task::JoinHandle<std::result::Result<(AssetService, ActorStopReason), app_core::kameo::error::PanicError>>,
+    app_core::tokio::task::JoinHandle<
+        std::result::Result<(AssetService, ActorStopReason), app_core::kameo::error::PanicError>,
+    >,
 ) {
     let pair = mailbox::bounded::<AssetService>(cap);
     let prepared = PreparedActor::new(pair);
@@ -147,14 +149,19 @@ async fn actor_panic_is_terminal_not_restarted() {
         Ok((_, reason)) => matches!(reason, ActorStopReason::Panicked(_)),
         Err(panic) => panic.is_panic(),
     };
-    assert!(terminal, "handler panic 必须是终态 (Panicked 或任务级 panic)");
-    assert!(!me.is_alive(), "崩溃后不得自动复活 (D3: 恢复只经 Supervisor)");
+    assert!(
+        terminal,
+        "handler panic 必须是终态 (Panicked 或任务级 panic)"
+    );
+    assert!(
+        !me.is_alive(),
+        "崩溃后不得自动复活 (D3: 恢复只经 Supervisor)"
+    );
     assert!(
         me.tell(Fill(9)).try_send().is_err(),
         "死 actor 后续消息必须立即失败"
     );
 }
-
 
 // ---------------- task 2.1/2.3: typed 链路端到端 ----------------
 
@@ -174,11 +181,7 @@ async fn typed_watch_register_chain_end_to_end() {
     let dir = temp_project_dir("chain");
     let (me, _run) = spawn_actor(64, true, AssetService::new());
     let p = probe();
-    me.tell(WatchReq {
-        vm: p.clone(),
-    })
-    .try_send()
-    .unwrap();
+    me.tell(WatchReq { vm: p.clone() }).try_send().unwrap();
     // 握手即推当前快照 (旧 watch 臂逐字; bootstrap "订阅时序补给" 的等价物)
     app_core::tokio::time::timeout(Duration::from_secs(2), async {
         loop {
@@ -190,7 +193,11 @@ async fn typed_watch_register_chain_end_to_end() {
     })
     .await
     .expect("握手即推当前快照");
-    assert_eq!(p.last().unwrap().0.state, AssetState::Empty, "握手推的是当前态");
+    assert_eq!(
+        p.last().unwrap().0.state,
+        AssetState::Empty,
+        "握手推的是当前态"
+    );
 
     // register ask — 在途期间回执先行 (Empty + 失效), 枚举落地再推 Forest
     let reg = AssetRegistration {
@@ -226,21 +233,22 @@ async fn typed_watch_register_chain_end_to_end() {
 
     // 重复输入 → 零发布 (spec 逐字)
     let before = p.count();
-    let again = me.ask(AssetRegistration {
-        workspace_dir: dir.clone(),
-        projects: vec![ProjectRegistration {
-            name: "p".into(),
-            root: dir.clone(),
-            is_git: false,
-            modules: vec![ModuleRegistration {
+    let again = me
+        .ask(AssetRegistration {
+            workspace_dir: dir.clone(),
+            projects: vec![ProjectRegistration {
                 name: "p".into(),
                 root: dir.clone(),
-                children: Vec::new(),
+                is_git: false,
+                modules: vec![ModuleRegistration {
+                    name: "p".into(),
+                    root: dir.clone(),
+                    children: Vec::new(),
+                }],
             }],
-        }],
-    })
-    .await
-    .expect("重复注册也须回执 (跳过不等于不回)");
+        })
+        .await
+        .expect("重复注册也须回执 (跳过不等于不回)");
     assert_eq!(again.generation, landed.generation, "输入未动代数");
     assert_eq!(p.count(), before, "输入未变不得发布");
 

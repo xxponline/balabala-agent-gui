@@ -22,11 +22,11 @@ use gpui::gpui_kit::{
 };
 
 use crate::app::TerminalApp;
-use crate::view::solution_config::SolutionConfigPanel;
-use gpui::gpui_kit::App;
-use crate::vm::tabs::TabKind;
 use crate::project_model;
 use crate::view::solution_config::SOLUTION_CONFIG_TAB_KEY;
+use crate::view::solution_config::SolutionConfigPanel;
+use crate::vm::tabs::TabKind;
+use gpui::gpui_kit::App;
 
 // ---------- 样板（debug/panel_tests 同款本地副本 + hermetic 历史） ----------
 
@@ -34,7 +34,10 @@ fn fresh_history_path() -> PathBuf {
     let p = std::env::temp_dir().join(format!(
         "sct-hist-{}-{}.json",
         std::process::id(),
-        SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
     ));
     let _ = fs::remove_file(&p);
     p
@@ -73,17 +76,15 @@ fn open_app(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<TerminalApp>) {
 }
 
 /// 中心 tab 组（panels 预序, active_ix）— 签序断言观测口。
-fn center_tabs(
-    cx: &mut TestAppContext,
-    app: &Entity<TerminalApp>,
-) -> (Vec<PanelId>, usize) {
+fn center_tabs(cx: &mut TestAppContext, app: &Entity<TerminalApp>) -> (Vec<PanelId>, usize) {
     cx.update(|cx| {
         let app = app.read(cx);
         let area = app.dock_area.read(cx);
         let tree = area.layout(DockPlacement::Center).expect("center 槽在场");
         let mut found = (Vec::new(), 0usize);
         tree.root().walk(&mut |node| {
-            if let gpui::gpui_kit::base::dock::layout::PaneRef::Tabs { panels, active_ix } = node.kind()
+            if let gpui::gpui_kit::base::dock::layout::PaneRef::Tabs { panels, active_ix } =
+                node.kind()
                 && found.0.is_empty()
             {
                 found = (panels.to_vec(), active_ix);
@@ -112,7 +113,10 @@ fn temp_dir(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "sct-{tag}-{}-{}",
         std::process::id(),
-        SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
     ));
     fs::create_dir_all(&dir).unwrap();
     dir
@@ -140,10 +144,7 @@ fn wait_for(
         if cx.update(|cx| pred(app.read(cx), cx)) {
             return;
         }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "未落定: {what}"
-        );
+        assert!(std::time::Instant::now() < deadline, "未落定: {what}");
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
 }
@@ -162,7 +163,12 @@ fn seed_and_open(cx: &mut TestAppContext, app: &Entity<TerminalApp>, tag: &str) 
     let ws = temp_dir(tag);
     project_model::create_workspace_files(&ws).unwrap();
     app.update(cx, |app, cx| app.begin_open(ws.clone(), cx));
-    wait_for(cx, app, |a, _| a.domains.workspace_of(None).workspace.is_some(), "打开空工作区");
+    wait_for(
+        cx,
+        app,
+        |a, _| a.domains.workspace_of(None).workspace.is_some(),
+        "打开空工作区",
+    );
     ws
 }
 
@@ -188,11 +194,7 @@ fn set_path_in(
     cx.update_window(handle, |_, window, cx| {
         let panel = app
             .read(cx)
-            .tab_entity::<SolutionConfigPanel>(
-                TabKind::SolutionForm,
-                SOLUTION_CONFIG_TAB_KEY,
-                cx,
-            )
+            .tab_entity::<SolutionConfigPanel>(TabKind::SolutionForm, SOLUTION_CONFIG_TAB_KEY, cx)
             .expect("表单签在场");
         let name = path
             .file_name()
@@ -219,8 +221,12 @@ fn close_tab_user_style(
             let a = app.read(cx);
             (
                 a.dock_area.clone(),
-                a.tab_entity::<SolutionConfigPanel>(TabKind::SolutionForm, SOLUTION_CONFIG_TAB_KEY, cx)
-                    .expect("表单签在场"),
+                a.tab_entity::<SolutionConfigPanel>(
+                    TabKind::SolutionForm,
+                    SOLUTION_CONFIG_TAB_KEY,
+                    cx,
+                )
+                .expect("表单签在场"),
             )
         };
         dock.update(cx, |area, cx| area.remove_panel(panel, window, cx));
@@ -246,7 +252,9 @@ fn entry_opens_tab_after_console_and_dedups(cx: &mut TestAppContext) {
     assert_eq!(panels[0], console_id(cx, &app), "console 恒 index 0");
     assert_eq!(panels[1], panels[active], "新签即 active");
     assert!(
-        cx.update(|cx| app.read(cx).tab_open(TabKind::SolutionForm, SOLUTION_CONFIG_TAB_KEY, cx)),
+        cx.update(|cx| app
+            .read(cx)
+            .tab_open(TabKind::SolutionForm, SOLUTION_CONFIG_TAB_KEY, cx)),
         "dedup key 已登记"
     );
     let texts = render_texts(handle, cx);
@@ -271,7 +279,11 @@ fn entry_opens_tab_after_console_and_dedups(cx: &mut TestAppContext) {
     .expect("update window");
     open_entry_in(cx, handle, &app);
     let (panels2, active2) = center_tabs(cx, &app);
-    assert_eq!(panels2.len(), 2, "再开不新建 (spec: Re-entry selects the single tab)");
+    assert_eq!(
+        panels2.len(),
+        2,
+        "再开不新建 (spec: Re-entry selects the single tab)"
+    );
     assert_eq!(panels2[active2], config, "选中既有签");
 }
 
@@ -286,7 +298,9 @@ fn close_tab_reopens_fresh(cx: &mut TestAppContext) {
 
     close_tab_user_style(cx, handle, &app);
     assert!(
-        !cx.update(|cx| app.read(cx).tab_open(TabKind::SolutionForm, SOLUTION_CONFIG_TAB_KEY, cx)),
+        !cx.update(|cx| app
+            .read(cx)
+            .tab_open(TabKind::SolutionForm, SOLUTION_CONFIG_TAB_KEY, cx)),
         "关签摘 dedup (spec: Closing the form reopens fresh)"
     );
     assert_eq!(center_tabs(cx, &app).0.len(), 1, "回 console 单签");
@@ -311,7 +325,11 @@ fn precheck_rows_gate_submit(cx: &mut TestAppContext) {
         cx.update(|cx| {
             let a = app.read(cx);
             let p = a
-                .tab_entity::<SolutionConfigPanel>(TabKind::SolutionForm, SOLUTION_CONFIG_TAB_KEY, cx)
+                .tab_entity::<SolutionConfigPanel>(
+                    TabKind::SolutionForm,
+                    SOLUTION_CONFIG_TAB_KEY,
+                    cx,
+                )
                 .expect("签在场");
             !p.read(cx).can_submit(cx)
         }),
@@ -349,15 +367,25 @@ fn precheck_rows_gate_submit(cx: &mut TestAppContext) {
         cx.update(|cx| {
             let a = app.read(cx);
             let p = a
-                .tab_entity::<SolutionConfigPanel>(TabKind::SolutionForm, SOLUTION_CONFIG_TAB_KEY, cx)
+                .tab_entity::<SolutionConfigPanel>(
+                    TabKind::SolutionForm,
+                    SOLUTION_CONFIG_TAB_KEY,
+                    cx,
+                )
                 .unwrap();
             p.read(cx).can_submit(cx) && p.read(cx).prechecks(cx).all_pass()
         }),
         "workspace 外的合法 root 全过 (spec: Root outside the workspace is accepted)"
     );
     let texts = render_texts(handle, cx);
-    assert!(texts.iter().any(|t| t.contains("existing directory: ok")), "{texts:?}");
-    assert!(texts.iter().any(|t| t.contains("unique solution: ok")), "{texts:?}");
+    assert!(
+        texts.iter().any(|t| t.contains("existing directory: ok")),
+        "{texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t.contains("unique solution: ok")),
+        "{texts:?}"
+    );
 }
 
 // ---------- change solution-create-flags 3.1: 两个创建 flag 勾选框 ----------
@@ -374,7 +402,11 @@ fn flag_checkboxes_render_checked_by_default(cx: &mut TestAppContext) {
         cx.update(|cx| {
             let a = app.read(cx);
             let p = a
-                .tab_entity::<SolutionConfigPanel>(TabKind::SolutionForm, SOLUTION_CONFIG_TAB_KEY, cx)
+                .tab_entity::<SolutionConfigPanel>(
+                    TabKind::SolutionForm,
+                    SOLUTION_CONFIG_TAB_KEY,
+                    cx,
+                )
                 .expect("签在场");
             let pr = p.read(cx);
             pr.register_to_asset_manager && pr.git_enabled
@@ -440,7 +472,11 @@ fn submit_success_closes_tab_and_appends(cx: &mut TestAppContext) {
     wait_for(
         cx,
         &app,
-        |a, _| a.domains.tree_view(None, ).is_some_and(|t| t.tree().projects.len() == 1),
+        |a, _| {
+            a.domains
+                .tree_view(None)
+                .is_some_and(|t| t.tree().projects.len() == 1)
+        },
         "create 落定",
     );
     // 成功自关 (spec: Successful creation closes the tab)
@@ -450,15 +486,22 @@ fn submit_success_closes_tab_and_appends(cx: &mut TestAppContext) {
         |a, cx| !a.tab_open(TabKind::SolutionForm, SOLUTION_CONFIG_TAB_KEY, cx),
         "成功自关签",
     );
-    assert!(!cx.update(|cx| app.read(cx).domains.workspace_of(None).sol_config_inflight), "inflight 已清");
-    assert_eq!(center_tabs(cx, &app).0.len(), 1, "签已移除, 回 console 单签");
+    assert!(
+        !cx.update(|cx| app.read(cx).domains.workspace_of(None).sol_config_inflight),
+        "inflight 已清"
+    );
+    assert_eq!(
+        center_tabs(cx, &app).0.len(),
+        1,
+        "签已移除, 回 console 单签"
+    );
     // 文件落盘 (spec: append + Root outside the workspace is accepted)
     let json = solutions_json(&ws);
     // 文件落盘 (spec: append + Root outside the workspace is accepted)。
     // 按 JSON 解析后按 Path 比对 —— 文件文本里反斜杠是转义形态 (\\)，
     // 裸 contains 在 Windows 恒假（Unix 的 / 无转义，历史上掩盖了这点）
-    let items: Vec<app_core::serde_json::Value> =
-        app_core::serde_json::from_str(&json).unwrap_or_else(|e| panic!("文件应是合法 JSON: {e}: {json}"));
+    let items: Vec<app_core::serde_json::Value> = app_core::serde_json::from_str(&json)
+        .unwrap_or_else(|e| panic!("文件应是合法 JSON: {e}: {json}"));
     // 落盘写新形态 (`name` + `paths`) —— 从 paths 列表里取根
     let paths: Vec<&str> = items
         .iter()
@@ -475,7 +518,15 @@ fn submit_success_closes_tab_and_appends(cx: &mut TestAppContext) {
             .any(|p| Path::new(p) == outside.as_path() || Path::new(p) == outside_canon),
         "solutions 文件应含该 root: outside={outside:?} paths={paths:?}"
     );
-    assert!(cx.update(|cx| app.read(cx).domains.workspace_of(None).sol_config_error.is_none()), "成功无行内错误");
+    assert!(
+        cx.update(|cx| app
+            .read(cx)
+            .domains
+            .workspace_of(None)
+            .sol_config_error
+            .is_none()),
+        "成功无行内错误"
+    );
 }
 
 // ---------- 3.3: 重名预检 → 重复提交零变化 ----------
@@ -488,11 +539,17 @@ fn duplicate_root_blocks_second_submit(cx: &mut TestAppContext) {
     let root = temp_dir("dup-root");
 
     // 先经既有缝建一次 (项目在树)
-    app.update(cx, |app, cx| app.request_create_solution_at(root.clone(), true, true, cx));
+    app.update(cx, |app, cx| {
+        app.request_create_solution_at(root.clone(), true, true, cx)
+    });
     wait_for(
         cx,
         &app,
-        |a, _| a.domains.tree_view(None, ).is_some_and(|t| t.tree().projects.len() == 1),
+        |a, _| {
+            a.domains
+                .tree_view(None)
+                .is_some_and(|t| t.tree().projects.len() == 1)
+        },
         "首次 create 落定",
     );
 
@@ -523,13 +580,17 @@ fn duplicate_root_blocks_second_submit(cx: &mut TestAppContext) {
     wait_for(cx, &app, |_, _| true, "泵一轮");
     cx.update(|cx| {
         let a = app.read(cx);
-        let t = a.domains.tree_view(None, ).expect("镜像在场");
-        assert_eq!(t.tree().projects.len(), 1, "重复提交零变化 (spec: Re-adding …)");
+        let t = a.domains.tree_view(None).expect("镜像在场");
+        assert_eq!(
+            t.tree().projects.len(),
+            1,
+            "重复提交零变化 (spec: Re-adding …)"
+        );
     });
     let json = solutions_json(&ws);
     // 按 JSON 解析后比对（反斜杠在文件文本里是转义形态, 裸 matches 恒 0）
-    let items: Vec<app_core::serde_json::Value> =
-        app_core::serde_json::from_str(&json).unwrap_or_else(|e| panic!("文件应是合法 JSON: {e}: {json}"));
+    let items: Vec<app_core::serde_json::Value> = app_core::serde_json::from_str(&json)
+        .unwrap_or_else(|e| panic!("文件应是合法 JSON: {e}: {json}"));
     assert_eq!(items.len(), 1, "文件仅一条 item: {json}");
     let p = items[0]
         .get("paths")
@@ -554,7 +615,9 @@ fn submit_passes_checkbox_values(cx: &mut TestAppContext) {
     let ws = seed_and_open(cx, &app, "flags-submit");
     let flags = |items: &[app_core::serde_json::Value], i: usize| {
         (
-            items[i].get("register_to_asset_manager").and_then(|v| v.as_bool()),
+            items[i]
+                .get("register_to_asset_manager")
+                .and_then(|v| v.as_bool()),
             items[i].get("git_enabled").and_then(|v| v.as_bool()),
         )
     };
@@ -574,13 +637,14 @@ fn submit_passes_checkbox_values(cx: &mut TestAppContext) {
         &app,
         |a, _| {
             a.domains
-                .tree_view(None, )
+                .tree_view(None)
                 .is_some_and(|t| t.solutions.len() == 1)
         },
         "默认勾选提交落定",
     );
-    let items: Vec<app_core::serde_json::Value> = app_core::serde_json::from_str(&solutions_json(&ws))
-        .unwrap_or_else(|e| panic!("合法 JSON: {e}"));
+    let items: Vec<app_core::serde_json::Value> =
+        app_core::serde_json::from_str(&solutions_json(&ws))
+            .unwrap_or_else(|e| panic!("合法 JSON: {e}"));
     assert_eq!(items.len(), 1, "一条 item");
     assert_eq!(flags(&items, 0), (Some(true), Some(true)), "默认 → 双 true");
     wait_for(
@@ -610,13 +674,14 @@ fn submit_passes_checkbox_values(cx: &mut TestAppContext) {
         &app,
         |a, _| {
             a.domains
-                .tree_view(None, )
+                .tree_view(None)
                 .is_some_and(|t| t.solutions.len() == 2)
         },
         "取消勾选后提交落定",
     );
-    let items: Vec<app_core::serde_json::Value> = app_core::serde_json::from_str(&solutions_json(&ws))
-        .unwrap_or_else(|e| panic!("合法 JSON: {e}"));
+    let items: Vec<app_core::serde_json::Value> =
+        app_core::serde_json::from_str(&solutions_json(&ws))
+            .unwrap_or_else(|e| panic!("合法 JSON: {e}"));
     assert_eq!(items.len(), 2, "两条 item");
     assert_eq!(
         flags(&items, 1),
@@ -660,7 +725,7 @@ fn unchecking_registration_keeps_project_out_of_asset_tree(cx: &mut TestAppConte
         &app,
         |a, _| {
             a.domains
-                .tree_view(None, )
+                .tree_view(None)
                 .is_some_and(|t| t.tree().projects.iter().any(|p| p.root == canon))
         },
         "create 落定",
@@ -687,7 +752,7 @@ fn unchecking_registration_keeps_project_out_of_asset_tree(cx: &mut TestAppConte
     }
     cx.update(|cx| {
         let a = app.read(cx);
-        match a.domains.asset_view(None, ).map(|s| s.state.clone()) {
+        match a.domains.asset_view(None).map(|s| s.state.clone()) {
             None | Some(AssetState::Empty) => {}
             Some(AssetState::Forest { nodes }) => {
                 panic!("未注册却落树: {nodes:?}")
@@ -706,7 +771,7 @@ fn unchecking_registration_keeps_project_out_of_asset_tree(cx: &mut TestAppConte
         &app,
         |a, _| {
             a.domains
-                .asset_view(None, )
+                .asset_view(None)
                 .is_some_and(|s| matches!(s.state, AssetState::Forest { .. }))
         },
         "对照项照常注册落树",
@@ -727,12 +792,16 @@ fn close_without_submit_writes_nothing(cx: &mut TestAppContext) {
     set_path_in(cx, handle, &app, &outside);
     close_tab_user_style(cx, handle, &app);
 
-    assert_eq!(solutions_json(&ws), before, "关签不写文件 (spec: Closing the tab writes nothing)");
+    assert_eq!(
+        solutions_json(&ws),
+        before,
+        "关签不写文件 (spec: Closing the tab writes nothing)"
+    );
     cx.update(|cx| {
         let a = app.read(cx);
         assert!(
             a.domains
-                .tree_view(None, )
+                .tree_view(None,)
                 .is_none_or(|t| t.tree().projects.is_empty()),
             "无项目行出现"
         );
@@ -779,20 +848,24 @@ fn write_failure_shows_inline_and_tab_stays(cx: &mut TestAppContext) {
             a.tab_open(TabKind::SolutionForm, SOLUTION_CONFIG_TAB_KEY, cx),
             "失败时签保留 (spec: the tab stays)"
         );
-        assert!(!a.domains.workspace_of(None).sol_config_inflight, "失败回执清 inflight");
+        assert!(
+            !a.domains.workspace_of(None).sol_config_inflight,
+            "失败回执清 inflight"
+        );
         assert!(
             a.domains
-                .tree_view(None, )
+                .tree_view(None,)
                 .is_some_and(|t| t.tree().projects.len() == 1),
             "内存变更保留 (spec: in-memory state keeps the change)"
         );
     });
     // 可见性按元素 id 断言 — label 只是显示, 文案匹配是 D7 要拆的坏味道
-    let visible = cx.update_window(handle, |_, window, cx| {
-        window.render_frame(cx);
-        window.try_find("solution-config-error").is_some()
-    })
-    .expect("update window");
+    let visible = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.try_find("solution-config-error").is_some()
+        })
+        .expect("update window");
     assert!(visible, "错误行内可见 (按 id 断言)");
 }
 
@@ -828,10 +901,7 @@ fn failure_reply_after_close_still_surfaces_notice(cx: &mut TestAppContext) {
     cx.update(|cx| {
         let a = app.read(cx);
         let notice = crate::view::test_kit::notice_text(a, cx).expect("通知框在场");
-        assert!(
-            !notice.is_empty(),
-            "关签后通知框不丢: {notice}"
-        );
+        assert!(!notice.is_empty(), "关签后通知框不丢: {notice}");
         // 路由按 action_id (design D7): 签虽已关, 行内错误仍按 id 落定
         assert!(
             a.domains.workspace_of(None).sol_config_error.is_some(),
@@ -842,10 +912,13 @@ fn failure_reply_after_close_still_surfaces_notice(cx: &mut TestAppContext) {
             !a.tab_open(TabKind::SolutionForm, SOLUTION_CONFIG_TAB_KEY, cx),
             "签已关"
         );
-        assert!(!a.domains.workspace_of(None).sol_config_inflight, "回执已消费");
+        assert!(
+            !a.domains.workspace_of(None).sol_config_inflight,
+            "回执已消费"
+        );
         assert!(
             a.domains
-                .tree_view(None, )
+                .tree_view(None,)
                 .is_some_and(|t| t.tree().projects.len() == 1),
             "内存变更保留 (spec)"
         );
@@ -865,11 +938,7 @@ fn unrelated_align_keeps_form_input_focus(cx: &mut TestAppContext) {
 
     let input_focus = cx.update(|cx| {
         app.read(cx)
-            .tab_entity::<SolutionConfigPanel>(
-                TabKind::SolutionForm,
-                SOLUTION_CONFIG_TAB_KEY,
-                cx,
-            )
+            .tab_entity::<SolutionConfigPanel>(TabKind::SolutionForm, SOLUTION_CONFIG_TAB_KEY, cx)
             .expect("表单签在场")
             .focus_handle(cx)
     });
@@ -921,7 +990,11 @@ fn two_solutions_yield_two_form_tabs_and_reentry_selects(cx: &mut TestAppContext
     wait_for(
         cx,
         &app,
-        |a, _| a.domains.tree_view(None, ).is_some_and(|t| t.solutions.len() == 1),
+        |a, _| {
+            a.domains
+                .tree_view(None)
+                .is_some_and(|t| t.solutions.len() == 1)
+        },
         "create alpha",
     );
     app.update(cx, |app, cx| {
@@ -930,7 +1003,11 @@ fn two_solutions_yield_two_form_tabs_and_reentry_selects(cx: &mut TestAppContext
     wait_for(
         cx,
         &app,
-        |a, _| a.domains.tree_view(None, ).is_some_and(|t| t.solutions.len() == 2),
+        |a, _| {
+            a.domains
+                .tree_view(None)
+                .is_some_and(|t| t.solutions.len() == 2)
+        },
         "create beta",
     );
 
@@ -940,7 +1017,9 @@ fn two_solutions_yield_two_form_tabs_and_reentry_selects(cx: &mut TestAppContext
     // 经账本开 A 的 edit 签 (真实入口, 非菜单)
     let open_edit = |cx: &mut TestAppContext, node: String| {
         cx.update_window(handle, |_, window, cx| {
-            app.update(cx, |app, cx| app.open_solution_config_tab(Some(node), window, cx));
+            app.update(cx, |app, cx| {
+                app.open_solution_config_tab(Some(node), window, cx)
+            });
         })
         .expect("open edit tab");
         cx.run_until_parked();
@@ -1017,13 +1096,19 @@ fn builder_resolves_edit_mode_from_key_alone(cx: &mut TestAppContext) {
     wait_for(
         cx,
         &app,
-        |a, _| a.domains.tree_view(None, ).is_some_and(|t| !t.solutions.is_empty()),
+        |a, _| {
+            a.domains
+                .tree_view(None)
+                .is_some_and(|t| !t.solutions.is_empty())
+        },
         "create mixed",
     );
 
     let node = crate::app::sol_node_id(&p);
     cx.update_window(handle, |_, window, cx| {
-        app.update(cx, |app, cx| app.open_solution_config_tab(Some(node.clone()), window, cx));
+        app.update(cx, |app, cx| {
+            app.open_solution_config_tab(Some(node.clone()), window, cx)
+        });
     })
     .expect("open edit tab via ledger");
     cx.run_until_parked();
@@ -1088,7 +1173,7 @@ fn removal_gate_blocks_configure_and_names_the_session(cx: &mut TestAppContext) 
         &app,
         |a, _| {
             a.domains
-                .tree_view(None, )
+                .tree_view(None)
                 .is_some_and(|t| t.tree().projects.len() == 2)
         },
         "两成员落定",
@@ -1116,7 +1201,9 @@ fn removal_gate_blocks_configure_and_names_the_session(cx: &mut TestAppContext) 
     // edit 签: 摘掉 drop 行 → 提交
     let node = workspace_subsystem::contract::solution_node_id("web");
     cx.update_window(handle, |_, window, cx| {
-        app.update(cx, |app, cx| app.open_solution_config_tab(Some(node.clone()), window, cx));
+        app.update(cx, |app, cx| {
+            app.open_solution_config_tab(Some(node.clone()), window, cx)
+        });
     })
     .expect("open edit tab");
     cx.run_until_parked();
@@ -1158,7 +1245,7 @@ fn removal_gate_blocks_configure_and_names_the_session(cx: &mut TestAppContext) 
             notice.contains("drop") || notice.contains("rm-drop"),
             "notice 点名被摘的 project: {notice}"
         );
-        let t = a.domains.tree_view(None, ).expect("镜像在场");
+        let t = a.domains.tree_view(None).expect("镜像在场");
         assert_eq!(
             t.solutions[0].paths().len(),
             2,
@@ -1189,14 +1276,14 @@ fn removal_gate_blocks_configure_and_names_the_session(cx: &mut TestAppContext) 
         &app,
         |a, _| {
             a.domains
-                .tree_view(None, )
+                .tree_view(None)
                 .is_some_and(|t| t.tree().projects.len() == 1)
         },
         "清场后摘除落地",
     );
     cx.update(|cx| {
         let a = app.read(cx);
-        let t = a.domains.tree_view(None, ).expect("镜像在场");
+        let t = a.domains.tree_view(None).expect("镜像在场");
         // 落盘经归一（symlink 写法两种都认）—— 断言侧同口径
         let keep_canon = std::fs::canonicalize(&keep).unwrap_or_else(|_| keep.clone());
         assert_eq!(t.solutions[0].paths(), [keep_canon.as_path()], "只剩 keep");

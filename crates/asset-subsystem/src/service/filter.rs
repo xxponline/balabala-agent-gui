@@ -239,7 +239,10 @@ mod tests {
     #[test]
     fn glob_last_match_wins() {
         let r = gitignore(&["*", "!*.rs", "*_test.rs"]);
-        assert!(!r.is_ignored("foo.rs", false), "`!*.rs` 纳入且未被后续规则命中 → 显示");
+        assert!(
+            !r.is_ignored("foo.rs", false),
+            "`!*.rs` 纳入且未被后续规则命中 → 显示"
+        );
         assert!(
             r.is_ignored("foo_test.rs", false),
             "最后命中者 `*_test.rs` 覆盖 → 隐藏"
@@ -261,7 +264,10 @@ mod tests {
     #[test]
     fn glob_deep_path_any_depth() {
         let r = gitignore(&["**/*.rs"]);
-        assert!(r.is_ignored("a/b/c.rs", false), "`**` 跨段 → 任意深度 .rs 隐藏");
+        assert!(
+            r.is_ignored("a/b/c.rs", false),
+            "`**` 跨段 → 任意深度 .rs 隐藏"
+        );
         assert!(!r.is_ignored("a/b/c.txt", false), "非 .rs 显示");
     }
 
@@ -269,7 +275,10 @@ mod tests {
     #[test]
     fn glob_terminal_double_star_requires_descendant() {
         let r = gitignore(&["src/**"]);
-        assert!(!r.is_ignored("src", true), "spike: `src/**` 不命中 `src` 自身");
+        assert!(
+            !r.is_ignored("src", true),
+            "spike: `src/**` 不命中 `src` 自身"
+        );
         assert!(!r.is_ignored("src", false), "同名文件也不命中");
         assert!(r.is_ignored("src/a.rs", false), "命中里面的一切");
         assert!(r.is_ignored("src/deep", true), "任意深度的后代命中");
@@ -304,7 +313,10 @@ mod tests {
             !r.is_ignored("pkg/vendor/x.txt", false),
             "文件行自身不中 — 由父目录减支承担"
         );
-        assert!(!r.is_ignored("vendorx", false), "basename 段精确匹配 (非后缀)");
+        assert!(
+            !r.is_ignored("vendorx", false),
+            "basename 段精确匹配 (非后缀)"
+        );
     }
 
     /// spike 事实 2 (真 git check-ignore 对照): `*` + `!*.rs` —
@@ -312,8 +324,14 @@ mod tests {
     #[test]
     fn spike_deny_all_nested_rescue_blocked_by_dir_prune() {
         let r = gitignore(&["*", "!*.rs"]);
-        assert!(r.is_ignored("src", true), "spike: 目录 src 被 `*` 命中 → 剪枝触发");
-        assert!(!r.is_ignored("main.rs", false), "spike: 根层 .rs 被 `!` 救回");
+        assert!(
+            r.is_ignored("src", true),
+            "spike: 目录 src 被 `*` 命中 → 剪枝触发"
+        );
+        assert!(
+            !r.is_ignored("main.rs", false),
+            "spike: 根层 .rs 被 `!` 救回"
+        );
         assert!(
             !r.is_ignored("src/a.rs", false),
             "直接求值可救回 — 但目录已剪, 枚举中永不会被问到 (整支缺席由扫描测试钉)"
@@ -324,7 +342,10 @@ mod tests {
     #[test]
     fn spike_reinclude_beneath_excluded_dir_never_reached() {
         let r = gitignore(&["build/", "!build/keep.txt"]);
-        assert!(r.is_ignored("build", true), "spike: build 目录被 `build/` 命中 → 剪枝");
+        assert!(
+            r.is_ignored("build", true),
+            "spike: build 目录被 `build/` 命中 → 剪枝"
+        );
         assert!(
             !r.is_ignored("build/keep.txt", false),
             "直接求值可救回 — 剪枝后永不会被问到 (整支缺席由扫描测试钉)"
@@ -339,7 +360,10 @@ mod tests {
         let r = GitIgnoreFilter::from_text(text);
         assert!(r.is_ignored("a.log", false), "CRLF 行解析生效");
         assert!(r.is_ignored("build", true), "尾斜杠行生效");
-        assert!(!r.is_ignored("main.rs", false), "注释/空行/空白行不产生规则");
+        assert!(
+            !r.is_ignored("main.rs", false),
+            "注释/空行/空白行不产生规则"
+        );
     }
 
     // ===== DotFilter (design D5: dot-only 硬默认) =====
@@ -352,7 +376,10 @@ mod tests {
         assert!(f.is_ignored(".DS_Store", false), "dot 文件");
         assert!(f.is_ignored("src/.cache", true), "任意深度 dot 目录");
         assert!(f.is_ignored("src/deep/.env", false), "任意深度 dot 文件");
-        assert!(!f.is_ignored("node_modules", true), "六项撤销: 非点名目录放行");
+        assert!(
+            !f.is_ignored("node_modules", true),
+            "六项撤销: 非点名目录放行"
+        );
         assert!(!f.is_ignored("target", true), "六项撤销: 非点名目录放行");
         assert!(!f.is_ignored("build.rs", false), "非点名文件放行");
         assert!(!f.is_ignored("src/main.rs", false), "普通文件放行");

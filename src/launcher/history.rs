@@ -78,7 +78,8 @@ impl History {
             std::fs::create_dir_all(parent)
                 .map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
         }
-        let json = app_core::serde_json::to_string_pretty(self).map_err(|e| format!("serialize: {e}"))?;
+        let json =
+            app_core::serde_json::to_string_pretty(self).map_err(|e| format!("serialize: {e}"))?;
         std::fs::write(path, json).map_err(|e| format!("write {}: {e}", path.display()))
     }
 
@@ -204,10 +205,24 @@ mod tests {
     fn push_history_decides_order_dedup_and_cap() {
         let mut history = vec![PathBuf::from("/a"), PathBuf::from("/b")];
         let after = push_mru(&mut history, PathBuf::from("/c"));
-        assert_eq!(after, vec![PathBuf::from("/c"), PathBuf::from("/a"), PathBuf::from("/b")]);
+        assert_eq!(
+            after,
+            vec![
+                PathBuf::from("/c"),
+                PathBuf::from("/a"),
+                PathBuf::from("/b")
+            ]
+        );
         // 重复打开 → 置顶不重复
         let after = push_mru(&mut history, PathBuf::from("/b"));
-        assert_eq!(after, vec![PathBuf::from("/b"), PathBuf::from("/c"), PathBuf::from("/a")]);
+        assert_eq!(
+            after,
+            vec![
+                PathBuf::from("/b"),
+                PathBuf::from("/c"),
+                PathBuf::from("/a")
+            ]
+        );
         // 封顶
         for i in 0..15 {
             push_mru(&mut history, PathBuf::from(format!("/x{i}")));

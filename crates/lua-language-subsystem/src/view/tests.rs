@@ -19,11 +19,11 @@ use gpui::gpui_kit::{
 };
 
 use super::LuaIndexView;
-use app_core::contract::lua::{Effect as LuaEffect, LuaVm};
 use crate::contract::IndexSnapshot;
 use crate::types::{
     DiagnosticSeverity, IndexPhase, IndexStatus, LuaDiagnostic, SymbolHit, SymbolKind,
 };
+use app_core::contract::lua::{Effect as LuaEffect, LuaVm};
 
 /// 毒锁恢复 (与 service 面同纪律)。
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -202,11 +202,7 @@ fn renders_status_hits_and_diagnostics(cx: &mut TestAppContext) {
     // 空输入 = 清空 (spec: 空注入清空 workspace)。
     set_input(handle, &view, InputSlot::Root, "  ", cx);
     click_inject(handle, &view, cx);
-    assert_eq!(
-        host.roots().last(),
-        Some(&Vec::new()),
-        "空输入 = 清空 ask"
-    );
+    assert_eq!(host.roots().last(), Some(&Vec::new()), "空输入 = 清空 ask");
 
     // ---- 阶段 C: 推送落镜像 → 行文 (spec: file count / elapsed / phase
     // + hits + diagnostics; 诊断行 `severity file:line:col message`) ----
@@ -260,13 +256,16 @@ fn renders_status_hits_and_diagnostics(cx: &mut TestAppContext) {
     }
     // 命中行: `name kind file:line:col`
     assert!(
-        texts.iter().any(|t| t.starts_with("on_ready fn ")
-            && t.contains("client.lua:1:10")),
+        texts
+            .iter()
+            .any(|t| t.starts_with("on_ready fn ") && t.contains("client.lua:1:10")),
         "命中行 `on_ready fn <file>:1:10`\n实际 texts={texts:?}"
     );
     // 诊断行: `severity file:line:col message` — 坏文件 ERROR 级
     assert!(
-        texts.iter().any(|t| t.starts_with("error ") && t.contains("broken.lua")),
+        texts
+            .iter()
+            .any(|t| t.starts_with("error ") && t.contains("broken.lua")),
         "诊断行 `error <file>…`\n实际 texts={texts:?}"
     );
 

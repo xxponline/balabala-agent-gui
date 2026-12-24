@@ -28,8 +28,7 @@ use app_core::kameo::mailbox;
 use app_core::kameo::message::{Context, Message};
 
 use crate::contract::{
-    Effect, NoticeFeedback, NoticeFeedbackKind, NoticeId, NoticeLevel, NoticePort, NoticeSpec,
-    Show,
+    Effect, NoticeFeedback, NoticeFeedbackKind, NoticeId, NoticeLevel, NoticePort, NoticeSpec, Show,
 };
 use crate::vm::shared::Shared;
 
@@ -216,12 +215,9 @@ impl NoticeVM {
 
     /// id → 所在通道（`discharge` 的定位读口；查表落空 = 不在屏上）。
     fn find_lane(&self, id: NoticeId) -> Option<Lane> {
-        [Lane::InfoWarning, Lane::Error].into_iter().find(|lane| {
-            self.channel(*lane)
-                .on_screen
-                .iter()
-                .any(|e| e.id == id)
-        })
+        [Lane::InfoWarning, Lane::Error]
+            .into_iter()
+            .find(|lane| self.channel(*lane).on_screen.iter().any(|e| e.id == id))
     }
 
     /// 队首补位（队列推进与反馈种类无关）。
@@ -236,7 +232,6 @@ impl NoticeVM {
         }
     }
 }
-
 
 // ---------------- typed 消息处理 ----------------
 

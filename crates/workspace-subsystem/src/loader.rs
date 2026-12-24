@@ -17,7 +17,7 @@ pub fn solutions_path(workspace_dir: &Path) -> PathBuf {
     workspace_dir.join(SOLUTIONS_FILE)
 }
 
-/// 解析 JSON 文本 → items（**shape → legacy 归一** 两步的前一步 + 归一, 
+/// 解析 JSON 文本 → items（**shape → legacy 归一** 两步的前一步 + 归一,
 /// design D4 校验梯子的前两级在本函数内完成）。
 ///
 /// 两级解析（design D8）：先结构（必须是对象数组）后变体——未知
@@ -87,9 +87,7 @@ pub fn strip_verbatim_prefix(p: &Path) -> PathBuf {
 /// 只认无歧义的形态）。
 fn parse_item(value: &app_core::serde_json::Value) -> Result<SolutionItem, LoadError> {
     match value.get("type").and_then(|v| v.as_str()) {
-        None => Err(LoadError::Parse(
-            "solution item missing `type`".to_string(),
-        )),
+        None => Err(LoadError::Parse("solution item missing `type`".to_string())),
         Some("simple") => {
             let raw: RawSimple = app_core::serde_json::from_value(value.clone())
                 .map_err(|e| LoadError::Parse(e.to_string()))?;
@@ -181,8 +179,8 @@ pub fn load_items(workspace_dir: &Path) -> Result<Vec<SolutionItem>, LoadError> 
     if !path.exists() {
         return Ok(Vec::new());
     }
-    let text =
-        std::fs::read_to_string(&path).map_err(|e| LoadError::Parse(format!("read {path:?}: {e}")))?;
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| LoadError::Parse(format!("read {path:?}: {e}")))?;
     let items = parse_items(&text)?;
     check_unique(&items)?;
     for item in &items {
@@ -222,7 +220,8 @@ pub fn expand_items(items: &[SolutionItem]) -> Vec<ProjectDesc> {
 /// workspace-management: Persistence write failure surfacing）。
 pub fn save_items(workspace_dir: &Path, items: &[SolutionItem]) -> Result<(), String> {
     let path = solutions_path(workspace_dir);
-    let json = app_core::serde_json::to_string_pretty(items).map_err(|e| format!("serialize: {e}"))?;
+    let json =
+        app_core::serde_json::to_string_pretty(items).map_err(|e| format!("serialize: {e}"))?;
     std::fs::write(&path, json).map_err(|e| format!("write {}: {e}", path.display()))
 }
 
@@ -534,8 +533,7 @@ mod tests {
         assert!(item.get("path").is_none(), "不再写单值 path: {text}");
         assert!(item["paths"].as_array().is_some(), "写 paths 列表: {text}");
         assert_eq!(
-            item["register_to_asset_manager"],
-            false,
+            item["register_to_asset_manager"], false,
             "显式 flag 原样保留"
         );
 

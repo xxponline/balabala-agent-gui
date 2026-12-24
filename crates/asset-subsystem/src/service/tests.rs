@@ -6,8 +6,8 @@
 //! 信封捕获——corr 台账与 kind 分派已随 actor 通路退役）。
 
 use crate::contract::{
-    ActionInvoke, AssetKind, AssetNode, AssetRegistration, AssetState, EnumerationDone,
-    AssetEvents, ModuleRegistration, OpError, ProjectRegistration, TreeChanged, TreeSnapshot,
+    ActionInvoke, AssetEvents, AssetKind, AssetNode, AssetRegistration, AssetState,
+    EnumerationDone, ModuleRegistration, OpError, ProjectRegistration, TreeChanged, TreeSnapshot,
 };
 use crate::service::AssetService;
 use std::sync::{Arc, Mutex};
@@ -112,7 +112,9 @@ fn register_with_zero_projects_stays_empty_without_enumerating() {
 fn register_with_projects_hands_enumeration_off() {
     let mut h = Harness::new();
     h.watch();
-    h.svc.on_register(registration("/ws", vec![reg("/p")])).unwrap();
+    h.svc
+        .on_register(registration("/ws", vec![reg("/p")]))
+        .unwrap();
     assert_eq!(h.svc.enum_spawned, 1, "枚举交给后台，handler 不内联");
     assert_eq!(h.svc.snapshot().state, AssetState::Empty, "尚在途");
     assert_eq!(h.svc.snapshot().generation, 1, "失效入口 +1");
@@ -123,7 +125,9 @@ fn register_with_projects_hands_enumeration_off() {
 fn enum_done_lands_forest_and_notifies_subscriber() {
     let mut h = Harness::new();
     h.watch();
-    h.svc.on_register(registration("/ws", vec![reg("/p")])).unwrap();
+    h.svc
+        .on_register(registration("/ws", vec![reg("/p")]))
+        .unwrap();
     h.svc.on_enum_done(EnumerationDone {
         seq: 1, // spawn_enumeration 首次 +1
         result: Ok(vec![node("main.rs")]),
@@ -146,13 +150,19 @@ fn enum_done_lands_forest_and_notifies_subscriber() {
 #[test]
 fn stale_enum_done_is_discarded() {
     let mut h = Harness::new();
-    h.svc.on_register(registration("/ws", vec![reg("/p")])).unwrap();
+    h.svc
+        .on_register(registration("/ws", vec![reg("/p")]))
+        .unwrap();
     h.svc.on_enum_done(EnumerationDone {
         seq: 99, // 过期令牌
         result: Ok(vec![node("stale.rs")]),
         fs_thread: None,
     });
-    assert_eq!(h.svc.snapshot().state, AssetState::Empty, "过期结果必须丢弃");
+    assert_eq!(
+        h.svc.snapshot().state,
+        AssetState::Empty,
+        "过期结果必须丢弃"
+    );
     assert_eq!(h.svc.snapshot().generation, 1, "丢弃不得动代数");
 }
 
@@ -160,7 +170,9 @@ fn stale_enum_done_is_discarded() {
 #[test]
 fn enum_error_lands_degraded() {
     let mut h = Harness::new();
-    h.svc.on_register(registration("/ws", vec![reg("/p")])).unwrap();
+    h.svc
+        .on_register(registration("/ws", vec![reg("/p")]))
+        .unwrap();
     h.svc.on_enum_done(EnumerationDone {
         seq: 1,
         result: Err("/gone 不是可读目录".into()),
@@ -209,7 +221,11 @@ fn workspace_switch_replaces_the_view_without_stale_rows() {
         result: Ok(vec![node("a.rs"), node("b.rs")]),
         fs_thread: None,
     });
-    assert_eq!(h.svc.snapshot().state, AssetState::Empty, "过期回投不得把旧树写回");
+    assert_eq!(
+        h.svc.snapshot().state,
+        AssetState::Empty,
+        "过期回投不得把旧树写回"
+    );
     h.svc.on_enum_done(EnumerationDone {
         seq: 2,
         result: Ok(vec![node("c.rs")]),
@@ -234,12 +250,13 @@ fn workspace_switch_replaces_the_view_without_stale_rows() {
 #[test]
 fn explicit_refresh_restarts_inflight_enumeration() {
     let mut h = Harness::new();
-    h.svc.on_register(registration("/ws", vec![reg("/p")])).unwrap();
+    h.svc
+        .on_register(registration("/ws", vec![reg("/p")]))
+        .unwrap();
     assert_eq!(h.svc.enum_spawned, 1, "注册起第一轮");
     h.svc.on_refresh().unwrap();
     assert_eq!(
-        h.svc.enum_spawned,
-        2,
+        h.svc.enum_spawned, 2,
         "⟳ 在途期间仍起新轮 (spec: Explicit refresh still restarts)"
     );
 }
@@ -264,7 +281,9 @@ fn unknown_action_replies_immediately() {
     });
     assert_eq!(
         out,
-        Err(OpError::UnknownAction(crate::contract::ACTION_COPY_PATH.into())),
+        Err(OpError::UnknownAction(
+            crate::contract::ACTION_COPY_PATH.into()
+        )),
         "当前两个 asset 动作都归视图执行 ⇒ 服务侧动作一律未声明"
     );
 }
@@ -274,7 +293,9 @@ fn unknown_action_replies_immediately() {
 fn landing_publishes_exactly_one_message() {
     let mut h = Harness::new();
     h.watch();
-    h.svc.on_register(registration("/ws", vec![reg("/p")])).unwrap();
+    h.svc
+        .on_register(registration("/ws", vec![reg("/p")]))
+        .unwrap();
     let before = h.push_count();
     h.svc.on_enum_done(EnumerationDone {
         seq: 1,

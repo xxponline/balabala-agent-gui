@@ -13,7 +13,7 @@
 //!    响应 —— 内联实现会把唯一的 worker 卡死（超时即红）。
 
 use crate::contract::{AssetRegistration, AssetState, ModuleRegistration, ProjectRegistration};
-use crate::service::{run_enumeration, AssetService};
+use crate::service::{AssetService, run_enumeration};
 use app_core::kameo::actor::{ActorRef, PreparedActor};
 use app_core::kameo::error::ActorStopReason;
 use app_core::kameo::mailbox;
@@ -100,9 +100,12 @@ fn actor_stays_responsive_while_enumerating() {
         let mut answered = 0;
         for _ in 0..12 {
             app_core::tokio::time::sleep(Duration::from_millis(2)).await;
-            if app_core::tokio::time::timeout(Duration::from_millis(300), me.ask(crate::contract::GetState))
-                .await
-                .is_ok()
+            if app_core::tokio::time::timeout(
+                Duration::from_millis(300),
+                me.ask(crate::contract::GetState),
+            )
+            .await
+            .is_ok()
             {
                 answered += 1;
             }
@@ -113,7 +116,10 @@ fn actor_stays_responsive_while_enumerating() {
                 break;
             }
         }
-        assert!(answered >= 2, "枚举在途期间信箱被独占, 仅 {answered} 条 ask 得到响应");
+        assert!(
+            answered >= 2,
+            "枚举在途期间信箱被独占, 仅 {answered} 条 ask 得到响应"
+        );
 
         // 最终落地 (supersede/回投链完整)
         app_core::tokio::time::timeout(Duration::from_secs(10), async {

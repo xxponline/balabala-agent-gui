@@ -9,9 +9,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::contract::{
-    GetState, IndexChanged, LuaEvents, SearchReq, SetRootsReq, WatchReq,
-};
+use crate::contract::{GetState, IndexChanged, LuaEvents, SearchReq, SetRootsReq, WatchReq};
 use crate::service::{Fill, Gate, LuaIndexService, SERVICE_MAILBOX_BOUND};
 use crate::types::IndexPhase;
 use app_core::kameo::actor::{ActorRef, PreparedActor};
@@ -104,7 +102,11 @@ async fn build_offload_does_not_stall_mailbox() {
         "get_state 不得等建库: {:?}",
         start.elapsed()
     );
-    assert_eq!(snap.status.phase, IndexPhase::InProgress, "建库在途: {snap:?}");
+    assert_eq!(
+        snap.status.phase,
+        IndexPhase::InProgress,
+        "建库在途: {snap:?}"
+    );
 
     // 最终落定 Idle + 全量计入。
     assert!(wait_idle(&me).await, "索引须落定");
@@ -137,7 +139,10 @@ async fn bounded_mailbox_fails_fast_when_full() {
             Err(e) => break e,
         }
     };
-    assert!(start.elapsed() < Duration::from_millis(50), "满信箱不得等待");
+    assert!(
+        start.elapsed() < Duration::from_millis(50),
+        "满信箱不得等待"
+    );
     assert!(accepted >= 2, "容量内收得下");
     drop(err.msg().expect("MailboxFull 带回消息"));
 
@@ -161,11 +166,9 @@ async fn bounded_mailbox_fails_fast_when_full() {
 async fn watch_inject_push_search_end_to_end() {
     let me = spawn_actor();
     let p = probe();
-    me.tell(WatchReq {
-        vm: p.clone(),
-    })
-    .try_send()
-    .expect("握手必达");
+    me.tell(WatchReq { vm: p.clone() })
+        .try_send()
+        .expect("握手必达");
 
     let dir = std::env::temp_dir().join(format!("lua-actor-e2e-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

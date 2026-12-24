@@ -7,13 +7,12 @@
 use std::sync::Arc;
 
 use app_core::contract::agent::{
-    AgentEvents, SessionView, TemplatesSnapshot, SESSIONS_VM_KEY,
-    SESSION_LIFECYCLE_KEY,
+    AgentEvents, SESSION_LIFECYCLE_KEY, SESSIONS_VM_KEY, SessionView, TemplatesSnapshot,
 };
 use app_core::contract::lifecycle::CRASH_REPORTER_KEY;
 use app_core::contract::workspace::{
-    WorkspaceServicePort, WorkspaceSkillsPort, WorkspaceVm, WORKSPACE_SERVICE_KEY,
-    WORKSPACE_SKILLS_KEY, WORKSPACE_VM_KEY,
+    WORKSPACE_SERVICE_KEY, WORKSPACE_SKILLS_KEY, WORKSPACE_VM_KEY, WorkspaceServicePort,
+    WorkspaceSkillsPort, WorkspaceVm,
 };
 use app_core::kameo::actor::ActorRef;
 use app_core::skeleton::{InitCtx, InitError, PortKey, Subsystem};
@@ -35,13 +34,17 @@ impl Subsystem for WorkspaceActorSubsystem {
     fn declare(&self, ctx: &InitCtx<'_>) -> Result<(), InitError> {
         let rt = ctx.runtime();
         ctx.require(CRASH_REPORTER_KEY);
-        ctx.provide_with(WORKSPACE_ACTOR_KEY, move |deps| -> Result<Arc<ActorRef<WorkspaceService>>, InitError> {
-            let crash = deps.get(CRASH_REPORTER_KEY)?;
-            // 登记名沿用历史 "solution"（ServiceRegistry 快照键）。
-            let actor = crate::service::spawn_service(&rt, move || crash.service_crashed("solution"))
-                .map_err(|e| InitError::new(format!("直起 solution: {e}")))?;
-            Ok(Arc::new(actor))
-        });
+        ctx.provide_with(
+            WORKSPACE_ACTOR_KEY,
+            move |deps| -> Result<Arc<ActorRef<WorkspaceService>>, InitError> {
+                let crash = deps.get(CRASH_REPORTER_KEY)?;
+                // 登记名沿用历史 "solution"（ServiceRegistry 快照键）。
+                let actor =
+                    crate::service::spawn_service(&rt, move || crash.service_crashed("solution"))
+                        .map_err(|e| InitError::new(format!("直起 solution: {e}")))?;
+                Ok(Arc::new(actor))
+            },
+        );
         Ok(())
     }
 }
@@ -55,10 +58,13 @@ impl Subsystem for WorkspaceServiceSubsystem {
 
     fn declare(&self, ctx: &InitCtx<'_>) -> Result<(), InitError> {
         ctx.require(WORKSPACE_ACTOR_KEY);
-        ctx.provide_with(WORKSPACE_SERVICE_KEY, |deps| -> Result<Arc<dyn WorkspaceServicePort>, InitError> {
-            let actor = (*deps.get(WORKSPACE_ACTOR_KEY)?).clone();
-            Ok(Arc::new(WorkspaceServiceAdapter(actor)) as Arc<dyn WorkspaceServicePort>)
-        });
+        ctx.provide_with(
+            WORKSPACE_SERVICE_KEY,
+            |deps| -> Result<Arc<dyn WorkspaceServicePort>, InitError> {
+                let actor = (*deps.get(WORKSPACE_ACTOR_KEY)?).clone();
+                Ok(Arc::new(WorkspaceServiceAdapter(actor)) as Arc<dyn WorkspaceServicePort>)
+            },
+        );
         Ok(())
     }
 }
@@ -106,16 +112,19 @@ impl Subsystem for WorkspaceVmSubsystem {
         ctx.require(WORKSPACE_ACTOR_KEY);
         ctx.require(SESSION_LIFECYCLE_KEY);
         ctx.require(SESSIONS_VM_KEY);
-        ctx.provide_with(WORKSPACE_VM_KEY, |deps| -> Result<Arc<dyn WorkspaceVm>, InitError> {
-            let actor = (*deps.get(WORKSPACE_ACTOR_KEY)?).clone();
-            let lifecycle = deps.get(SESSION_LIFECYCLE_KEY)?;
-            let sessions = deps.get(SESSIONS_VM_KEY)?;
-            let dom = WorkspaceDomain::spawn(Some(actor), Some(lifecycle));
-            if !sessions.watch(Arc::new(WorkspaceSessionEvents(dom.clone()))) {
-                app_core::log::warn!("workspace: AgentEvents 会话投影订阅注册失败");
-            }
-            Ok(Arc::new(dom) as Arc<dyn WorkspaceVm>)
-        });
+        ctx.provide_with(
+            WORKSPACE_VM_KEY,
+            |deps| -> Result<Arc<dyn WorkspaceVm>, InitError> {
+                let actor = (*deps.get(WORKSPACE_ACTOR_KEY)?).clone();
+                let lifecycle = deps.get(SESSION_LIFECYCLE_KEY)?;
+                let sessions = deps.get(SESSIONS_VM_KEY)?;
+                let dom = WorkspaceDomain::spawn(Some(actor), Some(lifecycle));
+                if !sessions.watch(Arc::new(WorkspaceSessionEvents(dom.clone()))) {
+                    app_core::log::warn!("workspace: AgentEvents 会话投影订阅注册失败");
+                }
+                Ok(Arc::new(dom) as Arc<dyn WorkspaceVm>)
+            },
+        );
         Ok(())
     }
 }

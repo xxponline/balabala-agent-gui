@@ -22,11 +22,7 @@ async fn boot() -> NoticeDomain {
 fn show(dom: &NoticeDomain, spec: NoticeSpec, reply: NoticePort) -> NoticeId {
     let id = NoticeId::next();
     dom.vm()
-        .tell(Show {
-            id,
-            spec,
-            reply,
-        })
+        .tell(Show { id, spec, reply })
         .try_send()
         .expect("show 受理");
     id
@@ -69,13 +65,13 @@ async fn wait_feedbacks(got: &Feedbacks, n: usize) -> Vec<NoticeFeedback> {
 }
 
 fn has_show(effs: &[Effect], id: NoticeId) -> bool {
-    effs
-        .iter()
+    effs.iter()
         .any(|e| matches!(e, Effect::Show { id: x, .. } if *x == id))
 }
 
 fn has_close(effs: &[Effect], id: NoticeId) -> bool {
-    effs.iter().any(|e| matches!(e, Effect::Close { id: x } if *x == id))
+    effs.iter()
+        .any(|e| matches!(e, Effect::Close { id: x } if *x == id))
 }
 
 fn info(tag: &str, timeout: Duration) -> NoticeSpec {
@@ -172,20 +168,14 @@ async fn queued_promotes_in_fifo_order() {
     let q1 = show(&dom, info("q1", long()), port.clone());
     let q2 = show(&dom, info("q2", long()), port.clone());
     settle(Duration::from_millis(60)).await;
-    assert!(
-        dom.take_effects().is_empty(),
-        "满位 + 2 条排队: 零新效果"
-    );
+    assert!(dom.take_effects().is_empty(), "满位 + 2 条排队: 零新效果");
 
     // 第 1 个空位 → 先入队的 q1 上屏, q2 继续等
     assert!(dom.click(on_screen[0]), "点击受理");
     let effs = wait_effects(&dom, |e| has_show(e, q1)).await;
     assert!(has_close(&effs, on_screen[0]), "队首先出槽: {effs:?}");
     settle(Duration::from_millis(60)).await;
-    assert!(
-        !has_show(&dom.take_effects(), q2),
-        "q2 后入队, 继续等待"
-    );
+    assert!(!has_show(&dom.take_effects(), q2), "q2 后入队, 继续等待");
 
     // 第 2 个空位 → q2 上屏
     assert!(dom.click(on_screen[1]), "点击受理");
@@ -210,10 +200,7 @@ async fn queued_notice_clock_starts_only_on_screen() {
         dom.take_effects().is_empty(),
         "排队期间不计时: 不关不换、零效果"
     );
-    assert!(
-        recorded(&got).is_empty(),
-        "排队期间不产生任何反馈"
-    );
+    assert!(recorded(&got).is_empty(), "排队期间不产生任何反馈");
 
     // 出空位 → 上屏 → **此刻**起钟 → 40ms 后消亡
     assert!(dom.click(on_screen[0]), "点击受理");
@@ -244,10 +231,7 @@ async fn timeout_expires_and_promotes_waiter() {
     let others = fill_info(&dom, &port, INFO_WARNING_SLOTS - 1).await;
     let q = show(&dom, info("等待", long()), port.clone());
     settle(Duration::from_millis(20)).await;
-    assert!(
-        dom.take_effects().is_empty(),
-        "q 排队中 (4/4 满): 零新效果"
-    );
+    assert!(dom.take_effects().is_empty(), "q 排队中 (4/4 满): 零新效果");
 
     let effs = wait_effects(&dom, |e| has_close(e, a) && has_show(e, q)).await;
     assert!(
@@ -275,10 +259,7 @@ async fn click_discharges_immediately_and_promotes() {
     let others = fill_info(&dom, &port, INFO_WARNING_SLOTS - 1).await;
     let q = show(&dom, info("补位", long()), port.clone());
     settle(Duration::from_millis(20)).await;
-    assert!(
-        dom.take_effects().is_empty(),
-        "q 排队中 (4/4 满): 零新效果"
-    );
+    assert!(dom.take_effects().is_empty(), "q 排队中 (4/4 满): 零新效果");
 
     assert!(dom.click(a), "点击受理");
     let effs = wait_effects(&dom, |e| has_close(e, a) && has_show(e, q)).await;
@@ -349,7 +330,11 @@ async fn ignored_feedback_does_not_affect_queue() {
     // 发起方完全不接反馈 (空转口)
     let silent: NoticePort = Arc::new(crate::contract::FnNoticeSink(|_fb: NoticeFeedback| {}));
 
-    let a = show(&dom, info("短命", Duration::from_millis(40)), silent.clone());
+    let a = show(
+        &dom,
+        info("短命", Duration::from_millis(40)),
+        silent.clone(),
+    );
     wait_effects(&dom, |e| has_show(e, a)).await;
     let _others = fill_info(&dom, &silent, INFO_WARNING_SLOTS - 1).await;
     let q = show(&dom, info("等待", long()), silent.clone());
@@ -363,10 +348,7 @@ async fn ignored_feedback_does_not_affect_queue() {
         "反馈被忽略也照常呈现与补位: {effs:?}"
     );
     settle(Duration::from_millis(60)).await;
-    assert!(
-        !has_show(&dom.take_effects(), q),
-        "q 仍在屏, 无重复上屏"
-    );
+    assert!(!has_show(&dom.take_effects(), q), "q 仍在屏, 无重复上屏");
 
     // 队列继续推进: 点击 q 也正常出槽
     assert!(dom.click(q), "点击受理");
@@ -415,8 +397,5 @@ async fn spawn_starts_usable_and_stopped_vm_fails_fast() {
 
     dom.vm().kill();
     settle(Duration::from_millis(80)).await;
-    assert!(
-        !dom.click(a),
-        "已停 VM: 点击回投 fail-fast (返回 false)"
-    );
+    assert!(!dom.click(a), "已停 VM: 点击回投 fail-fast (返回 false)");
 }

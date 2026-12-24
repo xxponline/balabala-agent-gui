@@ -78,9 +78,7 @@ fn rows(s: &Snapshot) -> [String; 4] {
         let parts: Vec<String> = s
             .actor_counts
             .iter()
-            .map(|(domain, c)| {
-                format!("{domain} 失败={} 超时={}", c.send_fails, c.ask_timeouts)
-            })
+            .map(|(domain, c)| format!("{domain} 失败={} 超时={}", c.send_fails, c.ask_timeouts))
             .collect();
         format!("actor通路: {}", parts.join(" | "))
     };
@@ -121,18 +119,12 @@ pub fn factory(
 }
 
 impl ThreadsPipelineSection {
-    fn new(
-        id: &'static str,
-        app: WeakEntity<TerminalApp>,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    fn new(id: &'static str, app: WeakEntity<TerminalApp>, cx: &mut Context<Self>) -> Self {
         // spawn 闭包首参即 WeakEntity<Self> (Context::spawn 契约, app.rs
         // 同款) — 构造闭包内实体值未落位, 不调 cx.entity() (upgrade panic)。
         let task = cx.spawn(async move |this, cx: &mut AsyncApp| {
             loop {
-                cx.background_executor()
-                    .timer(Duration::from_secs(1))
-                    .await;
+                cx.background_executor().timer(Duration::from_secs(1)).await;
                 let Some(section) = this.upgrade() else {
                     break; // 实体亡 (关签) — 任务止
                 };
@@ -202,7 +194,8 @@ impl Render for ThreadsPipelineSection {
         let s = from_vm(vm);
         // test_text 观测口 (pane/tree 同款): texts() 只收录 test_text —
         // 无 test-support 构建下是空操作穿透。
-        div().flex()
+        div()
+            .flex()
             .flex_col()
             .children(
                 rows(&s)

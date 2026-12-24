@@ -18,23 +18,24 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use app_core::contract::missive_content::parse_ask;
 use app_core::contract::missive::{MissiveInfo, MissiveType, Status};
+use app_core::contract::missive_content::parse_ask;
 
 mod ack_questions;
 mod ask_questions;
 mod common;
 
-use gpui::gpui_kit::base::{Scrollbar, TestTextExt};
 use gpui::gpui_kit::base::dock::PanelEvent;
+use gpui::gpui_kit::base::{Scrollbar, TestTextExt};
 use gpui::gpui_kit::component::ActiveTheme;
 use gpui::gpui_kit::component::dock::BasePanel;
 use gpui::gpui_kit::component::dock::Panel as ComponentPanel;
 use gpui::gpui_kit::component::input::{Textarea, TextareaState};
 use gpui::gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, EventEmitter, Focusable, FocusHandle,
+    AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement, IntoElement, ParentElement, Pixels, Point, Render, ScrollHandle,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, TestSupportExt, Window, div, px,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, TestSupportExt, Window, div,
+    px,
 };
 
 use crate::view::common as view_common;
@@ -226,22 +227,24 @@ impl MissiveChainView {
             })
             // 单飞双保险（spec: a further activation SHALL dispatch
             // nothing）：在途时 handler 自检拒发；空文不发。
-            .on_click(cx.listener(move |this, _: &gpui::gpui_kit::ClickEvent, _window, cx| {
-                let current = this.entry().map(|(_, _, _, f)| f);
-                if current != Some(AnswerFlow::Idle) {
-                    return; // 在途 / 无 entry：拒发
-                }
-                let Some(input) = this.answer_input.clone() else {
-                    return;
-                };
-                let text = input.read(cx).value().to_string();
-                if text.trim().is_empty() {
-                    return;
-                }
-                // 只分发，不清文本（失败保留由 Failed 态兑现）。
-                detail.answer(target, text);
-                cx.notify();
-            }));
+            .on_click(
+                cx.listener(move |this, _: &gpui::gpui_kit::ClickEvent, _window, cx| {
+                    let current = this.entry().map(|(_, _, _, f)| f);
+                    if current != Some(AnswerFlow::Idle) {
+                        return; // 在途 / 无 entry：拒发
+                    }
+                    let Some(input) = this.answer_input.clone() else {
+                        return;
+                    };
+                    let text = input.read(cx).value().to_string();
+                    if text.trim().is_empty() {
+                        return;
+                    }
+                    // 只分发，不清文本（失败保留由 Failed 态兑现）。
+                    detail.answer(target, text);
+                    cx.notify();
+                }),
+            );
         div()
             .id("answer-box")
             .test_support()
@@ -314,7 +317,11 @@ pub(crate) struct AskFormRender {
 /// 单个链节点：共享 chrome（标题 / from→to / 状态时间戳）+ 按体裁分派的
 /// 正文（spec: Chain members render by a per-type branch；成员间分割线
 /// 在链体层画，见 render）。
-fn node(m: &MissiveInfo, cx: &Context<'_, MissiveChainView>, form: Option<&AskFormRender>) -> AnyElement {
+fn node(
+    m: &MissiveInfo,
+    cx: &Context<'_, MissiveChainView>,
+    form: Option<&AskFormRender>,
+) -> AnyElement {
     div()
         .id(format!("missive-node-{}", m.id))
         .test_support()
@@ -415,14 +422,10 @@ impl Render for MissiveChainView {
             EntryState::Failed { reason } => error_page(reason, cx),
             // Ready：链体全量渲染（Dirty 不可能落书信形态）+ 回答框
             _ => {
-                let (_, chain, _selected, answer) =
-                    loaded.as_ref().expect("Ready 必有链 entry");
+                let (_, chain, _selected, answer) = loaded.as_ref().expect("Ready 必有链 entry");
                 // 目标 = 链内待答（`new`）书信；换问/清链即清空输入
                 // （防跨问残留；成功后框自行消失）。
-                let target = chain
-                    .iter()
-                    .find(|m| m.status == Status::New)
-                    .map(|m| m.id);
+                let target = chain.iter().find(|m| m.status == Status::New).map(|m| m.id);
                 if target != self.last_target {
                     self.last_target = target;
                     if let Some(input) = self.answer_input.clone() {
@@ -445,9 +448,7 @@ impl Render for MissiveChainView {
                 let handoff_target = target.and_then(|id| {
                     chain
                         .iter()
-                        .find(|m| {
-                            m.id == id && m.missive_type == MissiveType::HandoffToImplement
-                        })
+                        .find(|m| m.id == id && m.missive_type == MissiveType::HandoffToImplement)
                         .map(|_| id)
                 });
                 if form_target != self.last_form_target {
@@ -463,15 +464,13 @@ impl Render for MissiveChainView {
                         .find(|m| m.id == id)
                         .and_then(|m| parse_ask(&m.content).ok());
                     for ix in 0..payload.map(|p| p.questions.len()).unwrap_or(0) {
-                        self.form_inputs
-                            .entry((id, ix))
-                            .or_insert_with(|| {
-                                cx.new(|cx| {
-                                    let mut state = TextareaState::new(window, cx);
-                                    state.set_auto_grow(2, 8, cx);
-                                    state
-                                })
-                            });
+                        self.form_inputs.entry((id, ix)).or_insert_with(|| {
+                            cx.new(|cx| {
+                                let mut state = TextareaState::new(window, cx);
+                                state.set_auto_grow(2, 8, cx);
+                                state
+                            })
+                        });
                     }
                 }
                 let form = form_target.map(|id| AskFormRender {
@@ -536,15 +535,21 @@ impl Render for MissiveChainView {
             // 可见滚动条：仅 Ready 链体叠（loading / error 不落滚动区 ——
             // spec: Loading and error pages stay fixed）；内容不超高时
             // `Scrollbar` 自身跳过绘制，短链自然无滚动条。
-            .children((!matches!(&state, EntryState::Loading { .. } | EntryState::Failed { .. })).then(|| {
-                div()
-                    .id("missive-chain-scrollbar")
-                    .test_support()
-                    .absolute()
-                    .inset_0()
-                    .child(Scrollbar::vertical(&self.chain_scroll).viewport_from_layout())
-                    .into_any_element()
-            }))
+            .children(
+                (!matches!(
+                    &state,
+                    EntryState::Loading { .. } | EntryState::Failed { .. }
+                ))
+                .then(|| {
+                    div()
+                        .id("missive-chain-scrollbar")
+                        .test_support()
+                        .absolute()
+                        .inset_0()
+                        .child(Scrollbar::vertical(&self.chain_scroll).viewport_from_layout())
+                        .into_any_element()
+                }),
+            )
             .into_any_element()
     }
 }

@@ -12,7 +12,10 @@ use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 fn temp_dir(tag: &str) -> PathBuf {
-    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
     let dir = std::env::temp_dir().join(format!("spot-{tag}-{}-{nanos}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     dir
@@ -60,10 +63,7 @@ fn rust_log_env_overrides_default_spec() {
     // 的反向面——此处断言"覆盖生效"本身）
     let out = run_child(
         "rust_log_env_overrides_default_spec",
-        &[
-            ("RUST_LOG", "warn"),
-            ("LOG_SPEC_PROBE_EXPECT", "warn"),
-        ],
+        &[("RUST_LOG", "warn"), ("LOG_SPEC_PROBE_EXPECT", "warn")],
     );
     assert!(
         out.status.success(),

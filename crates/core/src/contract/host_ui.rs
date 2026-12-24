@@ -38,12 +38,7 @@ impl<'a> ViewCall<'a> {
     /// # Safety
     /// 调用方必须以 [`ViewCall::new`] 时完全相同的 `W`/`A` 类型调用。
     pub unsafe fn parts<W, A>(&mut self) -> (&mut W, &mut A) {
-        unsafe {
-            (
-                &mut *(self.window as *mut W),
-                &mut *(self.app as *mut A),
-            )
-        }
+        unsafe { (&mut *(self.window as *mut W), &mut *(self.app as *mut A)) }
     }
 }
 

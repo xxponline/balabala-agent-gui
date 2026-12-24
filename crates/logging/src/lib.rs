@@ -18,11 +18,11 @@ mod ring;
 // stderr 豁免点)。
 pub use bootstrap::bootstrap_warn;
 pub use entry::LogEntry;
-pub use funnel::{Funnel, FunnelOptions, DEFAULT_KEEP, DEFAULT_MAX_SIZE};
-pub use ring::{Ring, DEFAULT_RING_CAPACITY};
+pub use funnel::{DEFAULT_KEEP, DEFAULT_MAX_SIZE, Funnel, FunnelOptions};
+pub use ring::{DEFAULT_RING_CAPACITY, Ring};
 
-use flexi_logger::LogSpecification;
 use app_core::log::LevelFilter;
+use flexi_logger::LogSpecification;
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, OnceLock};
@@ -152,4 +152,3 @@ pub fn set_level_filter(level: LevelFilter) {
 pub fn level_filter() -> Option<LevelFilter> {
     FUNNEL.get().map(Funnel::level_filter)
 }
-

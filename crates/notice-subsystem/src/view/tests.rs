@@ -17,8 +17,7 @@ use gpui::gpui_kit::{
 
 use super::{NoticeView, accent_of};
 use crate::contract::{
-    Effect, NoticeFeedback, NoticeFeedbackKind, NoticeId, NoticeLevel, NoticePort, NoticeSpec,
-    Show,
+    Effect, NoticeFeedback, NoticeFeedbackKind, NoticeId, NoticeLevel, NoticePort, NoticeSpec, Show,
 };
 use crate::testkit::{Feedbacks, feedbacks, recorded, recording_port};
 use crate::vm::NoticeDomain;
@@ -153,7 +152,11 @@ fn three_levels_render_distinguishable_styles(cx: &mut TestAppContext) {
     let (handle, view) = open_view(cx, dom.clone());
 
     let i = show(&dom, NoticeSpec::new(NoticeLevel::Info, "查询完成"), &port);
-    let w = show(&dom, NoticeSpec::new(NoticeLevel::Warning, "磁盘将满"), &port);
+    let w = show(
+        &dom,
+        NoticeSpec::new(NoticeLevel::Warning, "磁盘将满"),
+        &port,
+    );
     let e = show(&dom, NoticeSpec::new(NoticeLevel::Error, "保存失败"), &port);
     drive(cx, &dom, &view, |v| v.rows().len() == 3);
 
@@ -185,7 +188,11 @@ fn three_levels_render_distinguishable_styles(cx: &mut TestAppContext) {
             accent_of(NoticeLevel::Warning, theme),
             accent_of(NoticeLevel::Error, theme),
         ];
-        assert_ne!(accent_of(NoticeLevel::Info, theme), theme.warning, "info 非警告色");
+        assert_ne!(
+            accent_of(NoticeLevel::Info, theme),
+            theme.warning,
+            "info 非警告色"
+        );
         assert!(
             accents[0] != accents[1] && accents[1] != accents[2] && accents[0] != accents[2],
             "三级别强调色两两互异: {accents:?}"
@@ -209,11 +216,7 @@ fn single_message_renders_without_title(cx: &mut TestAppContext) {
         &port,
     );
     drive(cx, &dom, &view, |v| v.rows().len() == 1);
-    assert_eq!(
-        cx.update(|c| view.read(c).rows()[0].id),
-        id,
-        "屏上即该条"
-    );
+    assert_eq!(cx.update(|c| view.read(c).rows()[0].id), id, "屏上即该条");
 
     // 只呈现该文案: 无标题文本、无级别词文本、无按钮文本
     let texts = render_texts(handle, cx);
@@ -229,10 +232,7 @@ fn single_message_renders_without_title(cx: &mut TestAppContext) {
             window.try_find("notice-title").is_none(),
             "结构上无标题元素"
         );
-        assert!(
-            window.try_find("notice-message").is_some(),
-            "单段消息在场"
-        );
+        assert!(window.try_find("notice-message").is_some(), "单段消息在场");
     })
     .expect("update window");
 }
@@ -312,15 +312,15 @@ fn click_discharges_row_immediately_and_promotes_waiter(cx: &mut TestAppContext)
     .expect("click row");
 
     // 立即消失 (本地移除, 不等泵拍)
-    assert_eq!(
-        cx.update(|c| view.read(c).rows().len()),
-        3,
-        "点击立即出槽"
-    );
+    assert_eq!(cx.update(|c| view.read(c).rows().len()), 3, "点击立即出槽");
 
     // 泵拍: Close + 补位 Show 都施加到 overlay
     drive(cx, &dom, &view, |v| v.rows().iter().any(|r| r.id == queued));
-    assert_eq!(cx.update(|c| view.read(c).rows().len()), 4, "补位后回到 4 行");
+    assert_eq!(
+        cx.update(|c| view.read(c).rows().len()),
+        4,
+        "补位后回到 4 行"
+    );
     assert!(
         cx.update(|c| view.read(c).rows().iter().all(|r| r.id != on_screen[0])),
         "被点的那条不再在屏"
@@ -328,11 +328,7 @@ fn click_discharges_row_immediately_and_promotes_waiter(cx: &mut TestAppContext)
 
     let r = wait_feedbacks(&got, 1);
     assert_eq!(r[0].id, on_screen[0], "反馈点名被点的那条");
-    assert_eq!(
-        r[0].kind,
-        NoticeFeedbackKind::Clicked,
-        "点击消亡 = Clicked"
-    );
+    assert_eq!(r[0].kind, NoticeFeedbackKind::Clicked, "点击消亡 = Clicked");
 }
 
 /// 迟到 `Close`（id 对不上）不误关新条（view 侧按 id 匹配契约）。

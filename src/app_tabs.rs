@@ -2,9 +2,9 @@
 
 // DockPlacement / App 仅 `is_section_visible` 消费 —— 该口 debug 门控。
 #[cfg(debug_assertions)]
-use gpui::gpui_kit::component::dock::DockPlacement;
-#[cfg(debug_assertions)]
 use gpui::gpui_kit::App;
+#[cfg(debug_assertions)]
+use gpui::gpui_kit::component::dock::DockPlacement;
 use gpui::gpui_kit::{Context, Window};
 
 use crate::app::TerminalApp;
@@ -49,7 +49,12 @@ impl TerminalApp {
 
     /// 配置面板开签入口。
     pub fn open_config_panel(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_tab(crate::vm::tabs::TabKind::ConfigPanel, id.to_string(), window, cx);
+        self.open_tab(
+            crate::vm::tabs::TabKind::ConfigPanel,
+            id.to_string(),
+            window,
+            cx,
+        );
     }
 
     /// debug section 开签入口（debug 构建）。
@@ -84,5 +89,4 @@ impl TerminalApp {
         });
         visible
     }
-
 }

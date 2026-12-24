@@ -56,8 +56,14 @@ pub(crate) async fn create_missive(
     prev: Option<i64>,
     title: &str,
 ) -> i64 {
-    create_typed_missive(svc, prev, title, MissiveType::Common, &format!("{title} content"))
-        .await
+    create_typed_missive(
+        svc,
+        prev,
+        title,
+        MissiveType::Common,
+        &format!("{title} content"),
+    )
+    .await
 }
 
 /// 同上，指定体裁与 content（分支渲染用例；体裁与 content 的同构由服务

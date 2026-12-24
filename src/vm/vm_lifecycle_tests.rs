@@ -7,10 +7,10 @@
 //! change `retire-router-vml` 3.4: 迁主 crate —— 断言逐字零改写,
 //! 仅 import 改道。
 
+use crate::vm::tabs::{Slot, TabKey, TabKind, TabsVM, plan};
+use lua_language_subsystem::vm::{LuaDomain, LuaEffect};
 use missive_subsystem::contract::ClaimReq;
 use missive_subsystem::ops::ParsedRequest;
-use crate::vm::tabs::{plan, Slot, TabKey, TabKind, TabsVM};
-use lua_language_subsystem::vm::{LuaDomain, LuaEffect};
 use missive_subsystem::vm::MissiveDomain;
 use workspace_subsystem::vm::WorkspaceDomain;
 
@@ -39,12 +39,16 @@ fn solution_reply_pairs_after_all_views_closed() {
 
     // 用户关掉表单签 (回边/业务关皆可; 这里走账本摘除)
     tabs.close(&form);
-    assert!(!tabs.contains(&form), "关签即摘 (A user close drops the entry)");
+    assert!(
+        !tabs.contains(&form),
+        "关签即摘 (A user close drops the entry)"
+    );
 
     // 回执晚到: 域照样消费 —— 效果在签摘除后落地, 面板没了不等于域没了
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     let named = loop {
-        if let Some(workspace_subsystem::vm::VmEffect::Notice(_, text)) = dom.take_effects().first() {
+        if let Some(workspace_subsystem::vm::VmEffect::Notice(_, text)) = dom.take_effects().first()
+        {
             break text.clone();
         }
         assert!(std::time::Instant::now() < deadline, "回执未在窗口内落地");
@@ -125,7 +129,10 @@ fn reorder_is_never_fought() {
     let members = vec![a.clone(), b.clone()];
     // 用户把 b 拖到 a 前: 现场同集异位
     let present = vec![b.clone(), a.clone()];
-    assert!(plan(&members, &present).is_empty(), "同成员异位 = 零编辑 (次序归树)");
+    assert!(
+        plan(&members, &present).is_empty(),
+        "同成员异位 = 零编辑 (次序归树)"
+    );
 }
 
 /// change merge-workspace-domain 3.3 / T2 甲 双订阅断言 (tasks 3.5 的
@@ -169,7 +176,11 @@ fn one_projection_lands_in_both_vms_independently() {
         .as_ref()
         .map(|v| v.sessions.len())
         .expect("sessions 域收到投影");
-    assert_eq!(ws_root, std::path::PathBuf::from("/ws"), "workspace 副本独立在手");
+    assert_eq!(
+        ws_root,
+        std::path::PathBuf::from("/ws"),
+        "workspace 副本独立在手"
+    );
     assert_eq!(ses_cnt, 1, "sessions 副本独立在手");
 
     // 清掉 workspace 侧 → sessions 侧不受影响 (各持一份, 非共享)
@@ -178,7 +189,10 @@ fn one_projection_lands_in_both_vms_independently() {
         active: None,
     }));
     assert_eq!(
-        ses.snapshot().sessions_view.as_ref().map(|v| v.sessions.len()),
+        ses.snapshot()
+            .sessions_view
+            .as_ref()
+            .map(|v| v.sessions.len()),
         Some(1),
         "两副本互不影响 (P1: 各自订阅, 非经对方拉取)"
     );
@@ -191,8 +205,8 @@ fn one_projection_lands_in_both_vms_independently() {
 /// 无投影可落、零效果 (断言期望值零改写, 驱动缝换代记 tasks 5.1)。
 #[test]
 fn control_reply_does_not_enter_workspace_domain() {
-    use app_core::vocab::SessionView;
     use agent_subsystem::contract::SessionId;
+    use app_core::vocab::SessionView;
 
     let ws = WorkspaceDomain::spawn(None, None);
     let ses = agent_subsystem::vm::SessionsDomain::spawn(None);
@@ -211,10 +225,7 @@ fn control_reply_does_not_enter_workspace_domain() {
         std::thread::sleep(std::time::Duration::from_millis(5));
     };
     // workspace 侧: 控制面无投影可落、零效果
-    assert!(
-        ws.snapshot().sessions_view.is_none(),
-        "控制面不落投影"
-    );
+    assert!(ws.snapshot().sessions_view.is_none(), "控制面不落投影");
     assert!(
         ws.take_effects().is_empty(),
         "控制面不进 workspace 效果队列"

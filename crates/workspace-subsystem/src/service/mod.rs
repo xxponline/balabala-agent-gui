@@ -22,14 +22,13 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::contract::{
-    ACTION_CONFIGURE, ACTION_CREATE, ACTION_CREATE_WORKTREE,
-    ACTION_DELETE_WORKTREE, ACTION_PULL, ACTION_PUSH, ACTION_SYNC_PROJECT_FROM_WORKTREE,
-    ACTION_SYNC_WORKTREE_FROM_PROJECT, ActionInvoke, ConfigureReq, CreateReq, CreateWorktreeReq,
-    GetSkillDirs, GetTree, GitOpDone, GitOpFinished, Open, OpenDone, OpCall, OpError, OpResult,
-    ProjectDesc,
-    ProjectNode, RepoState, RepoStatus, SolutionItem, SolutionNode, TreeChanged, TreeSnapshot,
-    WatchReq, WORKTREES_DIR, WorktreeNode, WorkspaceEvents, parse_project_node, parse_solution_node,
-    project_actions, solution_actions, worktree_actions,
+    ACTION_CONFIGURE, ACTION_CREATE, ACTION_CREATE_WORKTREE, ACTION_DELETE_WORKTREE, ACTION_PULL,
+    ACTION_PUSH, ACTION_SYNC_PROJECT_FROM_WORKTREE, ACTION_SYNC_WORKTREE_FROM_PROJECT,
+    ActionInvoke, ConfigureReq, CreateReq, CreateWorktreeReq, GetSkillDirs, GetTree, GitOpDone,
+    GitOpFinished, OpCall, OpError, OpResult, Open, OpenDone, ProjectDesc, ProjectNode, RepoState,
+    RepoStatus, SolutionItem, SolutionNode, TreeChanged, TreeSnapshot, WORKTREES_DIR, WatchReq,
+    WorkspaceEvents, WorktreeNode, parse_project_node, parse_solution_node, project_actions,
+    solution_actions, worktree_actions,
 };
 use crate::loader;
 use crate::valid_checker;
@@ -72,7 +71,9 @@ async fn find_worktree_owner(items: &[SolutionItem], path: &std::path::Path) -> 
 /// 服务端的 pull/push/create-worktree 都以 `project://<root>` 为目标，
 /// 1 item 解 N project 后不能再按 item 整体比 —— 按 root 反查（D3）。
 fn desc_for_root(items: &[SolutionItem], root: &std::path::Path) -> Option<ProjectDesc> {
-    loader::expand_items(items).into_iter().find(|d| d.root == root)
+    loader::expand_items(items)
+        .into_iter()
+        .find(|d| d.root == root)
 }
 
 /// merge 成功摘要（进 notice detail）: 取带语义的摘要行 ——
@@ -160,7 +161,7 @@ async fn assemble_snapshot(items: &[SolutionItem]) -> TreeSnapshot {
 /// 列举在 `assemble_snapshot` 内已离载。失败只有结构化 reason，不携带
 /// 部分树（spec）。probe 文案逐字对齐旧 `probe_open`。
 async fn open_core(path: PathBuf) -> Result<(Vec<SolutionItem>, TreeSnapshot), OpError> {
-    use crate::lifecycle::{marker_status, MarkerStatus};
+    use crate::lifecycle::{MarkerStatus, marker_status};
     let p = path.clone();
     let probed = app_core::tokio::task::spawn_blocking(move || {
         if !p.is_dir() {
@@ -201,7 +202,9 @@ fn deliver_self(
             app_core::tokio::spawn(async move {
                 app_core::tokio::time::sleep(std::time::Duration::from_millis(5)).await;
                 if me.tell(GitOpDone(done)).try_send().is_err() {
-                    app_core::log::warn!("workspace self-mailbox still full; git completion dropped");
+                    app_core::log::warn!(
+                        "workspace self-mailbox still full; git completion dropped"
+                    );
                 }
             });
         }
@@ -274,7 +277,8 @@ impl WorkspaceService {
     fn spawn_task(&self, fut: TaskFuture) {
         #[cfg(test)]
         {
-            self.offload_spawned.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.offload_spawned
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
         (self.spawn)(fut);
     }
@@ -322,9 +326,8 @@ impl WorkspaceService {
         let Ok(entries) = crate::git::worktree::list_async(&desc.root).await else {
             return Arc::from([]);
         };
-        let canon = |p: &std::path::Path| {
-            std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
-        };
+        let canon =
+            |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
         let root = canon(&desc.root);
         entries
             .into_iter()
@@ -528,8 +531,11 @@ impl WorkspaceService {
                 ),
                 Err(e) => (false, e.to_string(), Vec::new()),
                 Ok(true) => {
-                    let args: &[&str] =
-                        if action_id == ACTION_PULL { &["pull"] } else { &["push"] };
+                    let args: &[&str] = if action_id == ACTION_PULL {
+                        &["pull"]
+                    } else {
+                        &["push"]
+                    };
                     match crate::git::run_ok_async(args, &root).await {
                         Ok(_) => (true, String::new(), clean()),
                         Err(e) => {
@@ -551,11 +557,11 @@ impl WorkspaceService {
                 return; // 无订阅者: 操作已完, 事件无人收
             };
             vm.push_git(GitOpFinished {
-                    action_id,
-                    target,
-                    ok,
-                    detail,
-                    statuses,
+                action_id,
+                target,
+                ok,
+                detail,
+                statuses,
             });
         });
         self.spawn_task(fut);
@@ -568,7 +574,11 @@ impl WorkspaceService {
     /// is_git/args/名字消毒/建目录）留 handle 秒拒；秒回 accepted
     /// （操作前快照），`worktree add` 在阻塞池跑，成功 → 完成事件回投
     /// 自己 → `TreeChanged`；失败 → 完成事件 notice（同 pull/push 链路）。
-    async fn on_create_worktree(&mut self, invoke: &ActionInvoke, reply: oneshot::Sender<OpResult>) {
+    async fn on_create_worktree(
+        &mut self,
+        invoke: &ActionInvoke,
+        reply: oneshot::Sender<OpResult>,
+    ) {
         let Some(root) = parse_project_node(invoke.node.as_deref()) else {
             return; // reply 丢弃 = typed 通路的 reject 等价 (调用方点名超时)
         };
@@ -584,7 +594,10 @@ impl WorkspaceService {
             return;
         }
         // 参数: 缺失/类型不对 = 契约 bug → reject (同 on_create)
-        let Some(req) = invoke.args.as_ref().and_then(|a| a.downcast::<CreateWorktreeReq>())
+        let Some(req) = invoke
+            .args
+            .as_ref()
+            .and_then(|a| a.downcast::<CreateWorktreeReq>())
         else {
             return; // reply 丢弃 = typed 通路的 reject 等价 (调用方点名超时)
         };
@@ -641,11 +654,11 @@ impl WorkspaceService {
                 Err(e) => (false, e.to_string(), Vec::new()),
             };
             let done = GitOpFinished {
-                    action_id: ACTION_CREATE_WORKTREE.to_string(),
-                    target,
-                    ok,
-                    detail,
-                    statuses,
+                action_id: ACTION_CREATE_WORKTREE.to_string(),
+                target,
+                ok,
+                detail,
+                statuses,
             };
             deliver_self(self_ref, done_sink, done);
         });
@@ -660,7 +673,11 @@ impl WorkspaceService {
     /// solution-git-offload D3）：秒回 accepted（操作前快照），属主查找
     /// 与 remove 都在阻塞池；成功 → `TreeChanged`，失败/无此 worktree →
     /// 完成事件 notice。
-    async fn on_delete_worktree(&mut self, invoke: &ActionInvoke, reply: oneshot::Sender<OpResult>) {
+    async fn on_delete_worktree(
+        &mut self,
+        invoke: &ActionInvoke,
+        reply: oneshot::Sender<OpResult>,
+    ) {
         // 裸路径节点 (无前缀): 缺失 = 契约 bug → reject
         let Some(path) = invoke.node.as_deref().map(std::path::PathBuf::from) else {
             return; // reply 丢弃 = typed 通路的 reject 等价 (调用方点名超时)
@@ -706,11 +723,11 @@ impl WorkspaceService {
                 Err(e) => (false, e.to_string(), Vec::new()),
             };
             let done = GitOpFinished {
-                    action_id: ACTION_DELETE_WORKTREE.to_string(),
-                    target: path.display().to_string(),
-                    ok,
-                    detail,
-                    statuses,
+                action_id: ACTION_DELETE_WORKTREE.to_string(),
+                target: path.display().to_string(),
+                ok,
+                detail,
+                statuses,
             };
             deliver_self(self_ref, done_sink, done);
         });
@@ -723,7 +740,11 @@ impl WorkspaceService {
     /// 的树, project 工作树不被改写 → 不门）。形态同 offload 后的 delete：
     /// handle 仅节点格式检查 → 秒回 accepted → 池内属主查找/门/merge →
     /// `KIND_GIT_OP_FINISHED` 直发订阅者（层级不变, 无 TreeChanged）。
-    async fn on_worktree_sync_from_project(&mut self, invoke: &ActionInvoke, reply: oneshot::Sender<OpResult>) {
+    async fn on_worktree_sync_from_project(
+        &mut self,
+        invoke: &ActionInvoke,
+        reply: oneshot::Sender<OpResult>,
+    ) {
         let Some(path) = invoke.node.as_deref().map(PathBuf::from) else {
             return; // reply 丢弃 = typed 通路的 reject 等价 (调用方点名超时)
         };
@@ -796,11 +817,11 @@ impl WorkspaceService {
                 return; // 无订阅者: 操作已完, 事件无人收
             };
             vm.push_git(GitOpFinished {
-                    action_id: ACTION_SYNC_WORKTREE_FROM_PROJECT.to_string(),
-                    target,
-                    ok,
-                    detail,
-                    statuses,
+                action_id: ACTION_SYNC_WORKTREE_FROM_PROJECT.to_string(),
+                target,
+                ok,
+                detail,
+                statuses,
             });
         });
         self.spawn_task(fut);
@@ -812,7 +833,11 @@ impl WorkspaceService {
     /// 领先=0，全过才 `merge --ff-only`（contains+ahead 已保证快进,
     /// `--ff-only` 防 HEAD 竞动时静默造 merge commit）。两仓状态随完成
     /// 事件回传（design D4）；层级不变 → 直发订阅者, 无 TreeChanged。
-    async fn on_project_sync_from_worktree(&mut self, invoke: &ActionInvoke, reply: oneshot::Sender<OpResult>) {
+    async fn on_project_sync_from_worktree(
+        &mut self,
+        invoke: &ActionInvoke,
+        reply: oneshot::Sender<OpResult>,
+    ) {
         let Some(path) = invoke.node.as_deref().map(PathBuf::from) else {
             return; // reply 丢弃 = typed 通路的 reject 等价 (调用方点名超时)
         };
@@ -943,11 +968,11 @@ impl WorkspaceService {
                 return; // 无订阅者: 操作已完, 事件无人收
             };
             vm.push_git(GitOpFinished {
-                    action_id,
-                    target,
-                    ok,
-                    detail,
-                    statuses,
+                action_id,
+                target,
+                ok,
+                detail,
+                statuses,
             });
         });
         self.spawn_task(fut);
@@ -976,11 +1001,7 @@ impl WorkspaceService {
     async fn on_create(&mut self, invoke: &ActionInvoke, reply: oneshot::Sender<OpResult>) {
         // 参数在 `args` 里 — 视图构造 typed args (design D6, 与 2.5 同形);
         // 缺失或类型不对 = 契约 bug → reject (`TypeMismatch` 同类)。
-        let Some(create_req) = invoke
-            .args
-            .as_ref()
-            .and_then(|a| a.downcast::<CreateReq>())
-        else {
+        let Some(create_req) = invoke.args.as_ref().and_then(|a| a.downcast::<CreateReq>()) else {
             return; // reply 丢弃 = typed 通路的 reject 等价 (调用方点名超时)
         };
         // 路径归一 (fix-windows-test-baseline C): canonicalize 的 `\\?\`
@@ -996,7 +1017,7 @@ impl WorkspaceService {
             // 幂等 no-op (spec: Re-adding an existing solution changes
             // nothing): 不写盘、不发树变更、原样回执
             let snap = self.snapshot().await;
-        let _ = reply.send(Ok(snap));
+            let _ = reply.send(Ok(snap));
             return;
         }
         // 写入前自检: 新文件必须能通过下次载入的梯子 (否则 create 完
@@ -1045,7 +1066,11 @@ impl WorkspaceService {
             let _ = reply.send(Err(OpError::NoSuch(PathBuf::from(&target))));
             return;
         }
-        let Some(cfg) = invoke.args.as_ref().and_then(|a| a.downcast::<ConfigureReq>()) else {
+        let Some(cfg) = invoke
+            .args
+            .as_ref()
+            .and_then(|a| a.downcast::<ConfigureReq>())
+        else {
             return; // reply 丢弃 = typed 通路的 reject 等价 (调用方点名超时)
         };
         // 三面值直读 payload（change solution-config-panel D4）: `None` =
@@ -1064,7 +1089,7 @@ impl WorkspaceService {
         if valid_checker::configure_is_noop(&self.items, &target, register, git, paths) {
             // 幂等 no-op: 状态/文件/交树均不变 (spec), 不发树变更
             let snap = self.snapshot().await;
-        let _ = reply.send(Ok(snap));
+            let _ = reply.send(Ok(snap));
             return;
         }
         // 未绑定 → 无处落盘; **先查再改内存** (同 on_create)。
@@ -1101,7 +1126,8 @@ impl WorkspaceService {
                 // 整表按值替换, 顺序即请求顺序 (D5)
                 item.set_paths(list.to_vec());
             }
-        }        let snap = self.snapshot().await;
+        }
+        let snap = self.snapshot().await;
         match loader::save_items(&ws_dir, &self.items) {
             Ok(()) => {
                 let _ = reply.send(Ok(snap.clone()));
@@ -1220,7 +1246,6 @@ impl Message<Gate> for WorkspaceService {
     }
 }
 
-
 /// 直起（change `retire-router-vml` design D2）：唯一起动面。
 ///
 /// - 有界信箱 `PreparedActor` + 裸 `handle.spawn`（无 supervision 链 ⇒
@@ -1257,7 +1282,6 @@ pub fn spawn_service(
     });
     Ok(actor_ref)
 }
-
 
 /// 操作 ask 截止（对齐旧 `DEFAULT_CALL_TIMEOUT = 5s` —— 调用方持死线，
 /// 超时点名回显）。
@@ -1300,38 +1324,52 @@ pub(crate) fn spawn_bridged_gated(
     (me, tx)
 }
 
-
-
-
-
-#[cfg(test)]
-mod tests;
 #[cfg(test)]
 mod skills_tests;
+#[cfg(test)]
+mod tests;
 
 /// `WorkspaceServicePort` 适配器（core 端口 trait ← kameo actor 句柄）。
 #[derive(Clone)]
 pub struct WorkspaceServiceAdapter(pub ActorRef<WorkspaceService>);
 
 impl app_core::contract::workspace::WorkspaceServicePort for WorkspaceServiceAdapter {
-    fn open(&self, path: PathBuf) -> app_core::contract::PortFuture<app_core::contract::workspace::OpResult> {
+    fn open(
+        &self,
+        path: PathBuf,
+    ) -> app_core::contract::PortFuture<app_core::contract::workspace::OpResult> {
         let svc = self.0.clone();
         Box::pin(async move {
             let (tx, rx) = app_core::tokio::sync::oneshot::channel();
             if svc.tell(Open { path, reply: tx }).try_send().is_err() {
-                return Err(app_core::contract::workspace::OpError::Persist("workspace service unreachable".into()));
+                return Err(app_core::contract::workspace::OpError::Persist(
+                    "workspace service unreachable".into(),
+                ));
             }
-            rx.await.unwrap_or_else(|_| Err(app_core::contract::workspace::OpError::Persist("open reply channel closed".into())))
+            rx.await.unwrap_or_else(|_| {
+                Err(app_core::contract::workspace::OpError::Persist(
+                    "open reply channel closed".into(),
+                ))
+            })
         })
     }
-    fn call(&self, invoke: app_core::contract::workspace::ActionInvoke) -> app_core::contract::PortFuture<app_core::contract::workspace::OpResult> {
+    fn call(
+        &self,
+        invoke: app_core::contract::workspace::ActionInvoke,
+    ) -> app_core::contract::PortFuture<app_core::contract::workspace::OpResult> {
         let svc = self.0.clone();
         Box::pin(async move {
             let (tx, rx) = app_core::tokio::sync::oneshot::channel();
             if svc.tell(OpCall { invoke, reply: tx }).try_send().is_err() {
-                return Err(app_core::contract::workspace::OpError::Persist("workspace service unreachable".into()));
+                return Err(app_core::contract::workspace::OpError::Persist(
+                    "workspace service unreachable".into(),
+                ));
             }
-            rx.await.unwrap_or_else(|_| Err(app_core::contract::workspace::OpError::Persist("op reply channel closed".into())))
+            rx.await.unwrap_or_else(|_| {
+                Err(app_core::contract::workspace::OpError::Persist(
+                    "op reply channel closed".into(),
+                ))
+            })
         })
     }
     fn get_tree(&self) -> app_core::contract::PortFuture<app_core::contract::workspace::OpResult> {
@@ -1339,7 +1377,9 @@ impl app_core::contract::workspace::WorkspaceServicePort for WorkspaceServiceAda
         Box::pin(async move {
             match svc.ask(GetTree).await {
                 Ok(result) => Ok(result),
-                Err(err) => Err(app_core::contract::workspace::OpError::Persist(format!("ask failed: {err}"))),
+                Err(err) => Err(app_core::contract::workspace::OpError::Persist(format!(
+                    "ask failed: {err}"
+                ))),
             }
         })
     }

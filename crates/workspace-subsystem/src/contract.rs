@@ -4,8 +4,8 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-pub use app_core::contract::workspace::*;
 pub use app_core::contract::agent::SessionLifecyclePort as ClosePort;
+pub use app_core::contract::workspace::*;
 
 /// solution 契约类标记。
 pub struct SolutionContract;
@@ -89,5 +89,4 @@ mod moved_contract_tests {
         // 非 project 节点 → None (契约 bug 信号: 服务端 parse 同样会拒)
         assert!(default_create_worktree_args("solution:///x").is_none());
     }
-
 }

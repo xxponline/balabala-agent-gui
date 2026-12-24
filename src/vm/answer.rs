@@ -9,15 +9,15 @@
 
 use crate::vm::ask_tool::{OPERATOR_ID, display_name, find_session, newest_id};
 use agent_subsystem::contract::SessionStatus;
+use agent_subsystem::inject::AnswerOutbox;
 use agent_subsystem::vm::SessionsDomain;
 use app_core::kameo::actor::ActorRef;
+use app_core::serde_json::{Value, json};
 use missive_subsystem::contract::{
     ActorType, CompleteReq, CreateReq, GetChain, MissiveInfo, MissiveType, OpCall, OpError, Status,
 };
 use missive_subsystem::ops::ParsedRequest;
 use missive_subsystem::service::MissiveService;
-use app_core::serde_json::{Value, json};
-use agent_subsystem::inject::AnswerOutbox;
 
 /// 注入载荷（spec: The reply is injected as correlated feedback）：
 /// `[反馈 <问题id>] 正文` + `followUp`。纯函数 —— 测试钉精确 JSON。
@@ -131,11 +131,7 @@ pub(crate) async fn op_call(
     op: ParsedRequest,
 ) -> Result<missive_subsystem::contract::MissiveSnapshot, OpError> {
     let (tx, rx) = app_core::tokio::sync::oneshot::channel();
-    if svc
-        .tell(OpCall { op, reply: tx })
-        .try_send()
-        .is_err()
-    {
+    if svc.tell(OpCall { op, reply: tx }).try_send().is_err() {
         return Err(OpError::Store("missive service unreachable".to_string()));
     }
     match app_core::tokio::time::timeout(missive_subsystem::vm::VM_ASK_TIMEOUT, rx).await {
@@ -268,11 +264,7 @@ impl HostAnswerPort {
 }
 
 impl app_core::contract::answers::AnswerDeliveryPort for HostAnswerPort {
-    fn submit(
-        &self,
-        id: i64,
-        text: String,
-    ) -> app_core::contract::PortFuture<Result<(), String>> {
+    fn submit(&self, id: i64, text: String) -> app_core::contract::PortFuture<Result<(), String>> {
         let (tx, rx) = app_core::tokio::sync::oneshot::channel();
         let port = self.clone();
         self.runtime.spawn(async move {
@@ -292,11 +284,11 @@ mod tests {
     use agent_subsystem::contract::{SessionId, SessionInfo, SessionView};
     use agent_subsystem::inject::FeedbackSink;
     use app_core::contract::answers::AnswerDeliveryPort as _; // submit 是 trait 方法
-    use std::time::Duration;
     use missive_subsystem::contract::{Actor, CreateReq, OpCall, SetWorkspaceReq, Status};
     use missive_subsystem::ops::ParsedRequest;
-    use std::sync::Mutex;
     use std::sync::Arc;
+    use std::sync::Mutex;
+    use std::time::Duration;
     use std::time::Instant;
 
     /// 记录型通道：捕获注入载荷。
@@ -358,10 +350,7 @@ mod tests {
     fn bound_missive_dir() -> std::path::PathBuf {
         static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "answer-deliver-{}-{n}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("answer-deliver-{}-{n}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("temp ws");
         dir
     }
@@ -615,7 +604,12 @@ mod tests {
         let sessions = SessionsDomain::spawn(None);
         project(&sessions, projection(SessionStatus::Exited)).await;
         let outcome = deliver(&outbox, &sessions, &svc, q, "答").await;
-        assert_eq!(outcome, Delivery::Dead { session: NAME.into() });
+        assert_eq!(
+            outcome,
+            Delivery::Dead {
+                session: NAME.into()
+            }
+        );
 
         assert!(recording.payloads().is_empty(), "死路不得触通道");
         assert_eq!(
@@ -627,7 +621,9 @@ mod tests {
     }
 
     /// 快照全件（两面合并）读。
-    async fn all_missives(svc: &ActorRef<MissiveService>) -> Vec<missive_subsystem::contract::MissiveInfo> {
+    async fn all_missives(
+        svc: &ActorRef<MissiveService>,
+    ) -> Vec<missive_subsystem::contract::MissiveInfo> {
         let snap = svc.ask(GetState).await.expect("ask 直答");
         let mut all = snap.missives;
         all.extend(snap.finished);
@@ -683,13 +679,12 @@ mod tests {
         let outbox = AnswerOutbox::new();
         outbox.register(composite(), recording.clone());
 
-        let flat = missive_subsystem::content::compose_ack(&[
-            missive_subsystem::content::AckItem {
+        let flat =
+            missive_subsystem::content::compose_ack(&[missive_subsystem::content::AckItem {
                 index: "1".into(),
                 title: "选哪个方案？".into(),
                 answer: "方案 A".into(),
-            },
-        ]);
+            }]);
         let outcome = deliver(&outbox, &sessions, &svc, q, &flat).await;
         assert_eq!(outcome, Delivery::Delivered, "{outcome:?}");
         assert_eq!(
@@ -738,7 +733,8 @@ mod tests {
         let recording = RecordingSink::handle();
         let outbox = AnswerOutbox::new();
         outbox.register(composite(), recording.clone());
-        let notice = notice_subsystem::NoticeDomain::spawn(&app_core::tokio::runtime::Handle::current());
+        let notice =
+            notice_subsystem::NoticeDomain::spawn(&app_core::tokio::runtime::Handle::current());
         let port = HostAnswerPort::new(
             outbox,
             sessions,
@@ -747,9 +743,7 @@ mod tests {
             app_core::tokio::runtime::Handle::current(),
         );
 
-        let outcome = port
-            .submit(q, "答：用 A".to_string())
-            .await;
+        let outcome = port.submit(q, "答：用 A".to_string()).await;
         assert_eq!(outcome, Ok(()), "{outcome:?}");
         assert!(recording.payloads().is_empty(), "死路不触通道");
 
@@ -777,7 +771,8 @@ mod tests {
         let recording = RecordingSink::handle();
         let outbox = AnswerOutbox::new();
         outbox.register(composite(), recording.clone());
-        let notice = notice_subsystem::NoticeDomain::spawn(&app_core::tokio::runtime::Handle::current());
+        let notice =
+            notice_subsystem::NoticeDomain::spawn(&app_core::tokio::runtime::Handle::current());
         let port = HostAnswerPort::new(
             outbox,
             sessions,
@@ -786,9 +781,7 @@ mod tests {
             app_core::tokio::runtime::Handle::current(),
         );
 
-        let outcome = port
-            .submit(q, "答：用 A".to_string())
-            .await;
+        let outcome = port.submit(q, "答：用 A".to_string()).await;
         assert_eq!(outcome, Ok(()), "{outcome:?}");
         assert_eq!(recording.payloads().len(), 1, "送达恰好一次");
         // 送达不留反馈 (让时给通知框若误投也来得及入队)
@@ -852,9 +845,7 @@ mod tests {
                         ]
                     }),
                 );
-                if r.is_error
-                    && r.text.contains("no workspace bound")
-                    && Instant::now() < deadline
+                if r.is_error && r.text.contains("no workspace bound") && Instant::now() < deadline
                 {
                     std::thread::sleep(Duration::from_millis(20)); // 绑定在途
                     continue;
@@ -880,22 +871,26 @@ mod tests {
                 app_core::tokio::time::sleep(Duration::from_millis(20)).await;
             }
         };
-        assert!(result.text.contains(&format!("#{q}")), "结果点名 id: {}", result.text);
+        assert!(
+            result.text.contains(&format!("#{q}")),
+            "结果点名 id: {}",
+            result.text
+        );
 
         // 2) 回答：宿主口全程（平铺对账文 = 表单组包产物）
-        let flat = missive_subsystem::content::compose_ack(&[
-            missive_subsystem::content::AckItem {
+        let flat =
+            missive_subsystem::content::compose_ack(&[missive_subsystem::content::AckItem {
                 index: "1".into(),
                 title: "选哪个方案？".into(),
                 answer: "答：用 A".into(),
-            },
-        ]);
+            }]);
         let sessions = SessionsDomain::spawn(None);
         project(&sessions, projection(SessionStatus::Running)).await;
         let recording = RecordingSink::handle();
         let outbox = AnswerOutbox::new();
         outbox.register(composite(), recording.clone());
-        let notice = notice_subsystem::NoticeDomain::spawn(&app_core::tokio::runtime::Handle::current());
+        let notice =
+            notice_subsystem::NoticeDomain::spawn(&app_core::tokio::runtime::Handle::current());
         let port = HostAnswerPort::new(
             outbox,
             sessions,
@@ -903,9 +898,7 @@ mod tests {
             notice.clone(),
             app_core::tokio::runtime::Handle::current(),
         );
-        let outcome = port
-            .submit(q, flat.clone())
-            .await;
+        let outcome = port.submit(q, flat.clone()).await;
         assert_eq!(outcome, Ok(()), "{outcome:?}");
 
         // 3) 发布面收敛：Q+A 双 PhaseDone 进已完成侧、活跃侧回空

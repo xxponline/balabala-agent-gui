@@ -15,6 +15,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use app_core::schema::FieldError;
 use gpui::gpui_kit::base::TestTextExt;
 use gpui::gpui_kit::component::ActiveTheme;
 use gpui::gpui_kit::component::input::{Textarea, TextareaState};
@@ -22,7 +23,6 @@ use gpui::gpui_kit::{
     App, AppContext, ClickEvent, Context, Entity, InteractiveElement, IntoElement, ParentElement,
     Render, StatefulInteractiveElement, Styled, Subscription, Task, TestSupportExt, Window, div,
 };
-use app_core::schema::FieldError;
 
 use crate::contract::OpResult;
 use crate::ops::{self};
@@ -144,9 +144,8 @@ impl MissivesDebugView {
                 self.errors.clear();
                 self.local_error = None;
                 if !self.vm.debug_op(request) {
-                    self.local_error = Some(
-                        "missive command rejected (mailbox full/stopped)".to_string(),
-                    );
+                    self.local_error =
+                        Some("missive command rejected (mailbox full/stopped)".to_string());
                 }
             }
             Err(errors) => {

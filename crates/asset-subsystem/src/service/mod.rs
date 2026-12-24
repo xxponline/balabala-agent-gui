@@ -36,12 +36,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::contract::{
-    ActionInvoke, AssetRegistration, AssetState, AskReply, EnumerationDone, GetState, OpError,
-    AssetEvents, OpResult, RefreshReq, TreeChanged, TreeSnapshot, WatchReq,
-};
 #[cfg(any(test, feature = "crash-probe"))]
 use crate::contract::CrashProbe;
+use crate::contract::{
+    ActionInvoke, AskReply, AssetEvents, AssetRegistration, AssetState, EnumerationDone, GetState,
+    OpError, OpResult, RefreshReq, TreeChanged, TreeSnapshot, WatchReq,
+};
 use crate::service::enumerate::EnumeratorOwner;
 use app_core::kameo::actor::{Actor, ActorRef, PreparedActor};
 use app_core::kameo::error::{ActorStopReason, Infallible};
@@ -109,14 +109,7 @@ fn signature(regs: &[crate::contract::ProjectRegistration]) -> RegSig {
             .collect()
     }
     regs.iter()
-        .map(|p| {
-            (
-                p.name.clone(),
-                p.root.clone(),
-                p.is_git,
-                mods(&p.modules),
-            )
-        })
+        .map(|p| (p.name.clone(), p.root.clone(), p.is_git, mods(&p.modules)))
         .collect()
 }
 
@@ -283,7 +276,9 @@ impl AssetService {
             return; // superseded — 静默丢弃
         }
         self.view = match &done.result {
-            Ok(nodes) => AssetState::Forest { nodes: nodes.clone() },
+            Ok(nodes) => AssetState::Forest {
+                nodes: nodes.clone(),
+            },
             Err(msg) => AssetState::Degraded {
                 message: msg.clone(),
             },
@@ -336,11 +331,11 @@ impl AssetService {
                 match me.tell(msg).try_send() {
                     Ok(()) => break,
                     Err(e) => {
-                        let msg = e
-                            .msg()
-                            .expect("MailboxFull carries the message back");
+                        let msg = e.msg().expect("MailboxFull carries the message back");
                         if me.is_alive() {
-                            app_core::log::warn!("asset enum_done mailbox full; retry in {SELF_RETRY_DELAY:?}");
+                            app_core::log::warn!(
+                                "asset enum_done mailbox full; retry in {SELF_RETRY_DELAY:?}"
+                            );
                             app_core::tokio::time::sleep(SELF_RETRY_DELAY).await;
                             pending = Some(msg);
                         } else {
@@ -489,11 +484,7 @@ pub(crate) struct Gate;
 #[cfg(test)]
 impl Message<Gate> for AssetService {
     type Reply = ();
-    async fn handle(
-        &mut self,
-        _msg: Gate,
-        _ctx: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
+    async fn handle(&mut self, _msg: Gate, _ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
         if let Some(rx) = self.gate_rx.take() {
             let _ = rx.await; // park 住执行流, 制造真实积压
         }
@@ -509,14 +500,8 @@ pub(crate) struct Fill(pub u32);
 #[cfg(test)]
 impl Message<Fill> for AssetService {
     type Reply = ();
-    async fn handle(
-        &mut self,
-        _msg: Fill,
-        _ctx: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
-    }
+    async fn handle(&mut self, _msg: Fill, _ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {}
 }
-
 
 /// 测试缝（`vm-bridge` feature）：把裸起的 service actor
 /// 绑到任意实例 id —— VM 集成用例专用, 生产边零表面。
@@ -540,7 +525,8 @@ impl AssetService {
     /// 门闩版直注：首条 `Gate` 后停摆（发送端交调用方）—— VM 侧 ask
     /// 超时用例的确定性挂起源。
     #[cfg(test)]
-    pub(crate) fn spawn_bridged_gated() -> (ActorRef<Self>, app_core::tokio::sync::oneshot::Sender<()>) {
+    pub(crate) fn spawn_bridged_gated()
+    -> (ActorRef<Self>, app_core::tokio::sync::oneshot::Sender<()>) {
         let (tx, rx) = app_core::tokio::sync::oneshot::channel();
         let pair = mailbox::bounded::<AssetService>(SERVICE_MAILBOX_BOUND);
         let prepared = PreparedActor::new(pair);
@@ -554,7 +540,6 @@ impl AssetService {
         (me, tx)
     }
 }
-
 
 /// 崩溃注入钉（task 1.2 / D3）：panic 被 kameo 收敛为
 /// `ActorStopReason::Panicked` → 适配壳重放为任务 panic → 既有 monitor 的
@@ -573,10 +558,6 @@ impl Message<CrashProbe> for AssetService {
 }
 
 // ---------- 生命周期适配壳（design D11：装载/状态机/事件照旧） ----------
-
-
-
-
 
 /// 直起（change `retire-router-vml` design D2）：唯一起动面。
 ///
@@ -615,8 +596,6 @@ pub fn spawn_service(
     Ok(actor_ref)
 }
 
-
-
 #[cfg(test)]
 mod actor_tests;
 #[cfg(test)]
@@ -629,12 +608,17 @@ mod tests;
 pub struct AssetServiceAdapter(pub ActorRef<AssetService>);
 
 impl app_core::contract::asset::AssetServicePort for AssetServiceAdapter {
-    fn register(&self, reg: AssetRegistration) -> app_core::contract::PortFuture<app_core::contract::asset::OpResult> {
+    fn register(
+        &self,
+        reg: AssetRegistration,
+    ) -> app_core::contract::PortFuture<app_core::contract::asset::OpResult> {
         let svc = self.0.clone();
         Box::pin(async move {
             match svc.ask(reg).await {
                 Ok(snap) => Ok(snap),
-                Err(err) => Err(app_core::contract::asset::OpError::EnumFailed(format!("ask failed: {err}"))),
+                Err(err) => Err(app_core::contract::asset::OpError::EnumFailed(format!(
+                    "ask failed: {err}"
+                ))),
             }
         })
     }
@@ -643,16 +627,23 @@ impl app_core::contract::asset::AssetServicePort for AssetServiceAdapter {
         Box::pin(async move {
             match svc.ask(RefreshReq).await {
                 Ok(snap) => Ok(snap),
-                Err(err) => Err(app_core::contract::asset::OpError::EnumFailed(format!("ask failed: {err}"))),
+                Err(err) => Err(app_core::contract::asset::OpError::EnumFailed(format!(
+                    "ask failed: {err}"
+                ))),
             }
         })
     }
-    fn action(&self, invoke: app_core::contract::asset::ActionInvoke) -> app_core::contract::PortFuture<app_core::contract::asset::OpResult> {
+    fn action(
+        &self,
+        invoke: app_core::contract::asset::ActionInvoke,
+    ) -> app_core::contract::PortFuture<app_core::contract::asset::OpResult> {
         let svc = self.0.clone();
         Box::pin(async move {
             match svc.ask(invoke).await {
                 Ok(snap) => Ok(snap),
-                Err(err) => Err(app_core::contract::asset::OpError::EnumFailed(format!("ask failed: {err}"))),
+                Err(err) => Err(app_core::contract::asset::OpError::EnumFailed(format!(
+                    "ask failed: {err}"
+                ))),
             }
         })
     }

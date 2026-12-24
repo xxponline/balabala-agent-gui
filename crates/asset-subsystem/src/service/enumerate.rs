@@ -101,10 +101,7 @@ impl Enumerator for FileEnumerator {
 }
 
 /// 递归扫描 (后台执行; 模块根 → `Dir` 根节点), 按 `filters` 过滤减支。
-pub fn scan_root(
-    root: &Path,
-    filters: &[Arc<dyn FileFilter>],
-) -> Result<AssetNode, String> {
+pub fn scan_root(root: &Path, filters: &[Arc<dyn FileFilter>]) -> Result<AssetNode, String> {
     if !root.is_dir() {
         return Err(format!("{} 不是可读目录", root.display()));
     }
@@ -126,8 +123,7 @@ fn scan_dir(
     rel_prefix: &str,
     filters: &[Arc<dyn FileFilter>],
 ) -> Result<Vec<AssetNode>, String> {
-    let entries =
-        std::fs::read_dir(dir).map_err(|e| format!("read {}: {e}", dir.display()))?;
+    let entries = std::fs::read_dir(dir).map_err(|e| format!("read {}: {e}", dir.display()))?;
     let mut nodes = Vec::new();
     for entry in entries.flatten() {
         let label = entry.file_name().to_string_lossy().to_string();
@@ -296,10 +292,7 @@ mod tests {
 
     /// 每测试独立 temp 根 (进程 id + 名字, 平行安全)。
     fn temp_root(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "enumerator-{name}-{}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("enumerator-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -398,15 +391,18 @@ mod tests {
     /// 平移自 filetree: 根不可读 → Err (降级态输入)。
     #[test]
     fn file_enumerator_missing_root_errors() {
-        let missing = std::env::temp_dir().join(format!(
-            "enumerator-gone-{}",
-            std::process::id()
-        ));
+        let missing = std::env::temp_dir().join(format!("enumerator-gone-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&missing);
-        assert!(scan_root(&missing, &default_filters()).is_err(), "根不存在 → Err");
+        assert!(
+            scan_root(&missing, &default_filters()).is_err(),
+            "根不存在 → Err"
+        );
         let file = temp_root("not-a-dir").join("plain.txt");
         touch(&file);
-        assert!(scan_root(&file, &default_filters()).is_err(), "非目录 → Err");
+        assert!(
+            scan_root(&file, &default_filters()).is_err(),
+            "非目录 → Err"
+        );
         let _ = std::fs::remove_dir_all(file.parent().unwrap());
     }
 
@@ -446,7 +442,10 @@ mod tests {
         assert_eq!(node.id, root.to_string_lossy(), "id = 模块根裸路径");
         assert_eq!(node.label, "wrap");
         assert_eq!(node.kind, AssetKind::Module);
-        assert!(find(&node.children, "lib.rs").is_some(), "子节点 = 扫描产物");
+        assert!(
+            find(&node.children, "lib.rs").is_some(),
+            "子节点 = 扫描产物"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -523,9 +522,7 @@ mod tests {
 
         let seen = Arc::new(Mutex::new(Vec::new()));
         let filters: Vec<Arc<dyn FileFilter>> = vec![
-            Arc::new(SpyPruner {
-                seen: seen.clone(),
-            }),
+            Arc::new(SpyPruner { seen: seen.clone() }),
             Arc::new(DotFilter),
         ];
         let tree = scan_root(&root, &filters).expect("可读");
@@ -730,7 +727,10 @@ mod tests {
         std::fs::create_dir_all(root.join(".git")).unwrap();
         std::fs::write(root.join(".gitignore"), "*.tmp\n").unwrap();
         let filters = provision_filters(&prov_reg(root.clone(), true));
-        assert!(filters.iter().any(|f| f.is_ignored(".env", false)), "默认 Dot 在列");
+        assert!(
+            filters.iter().any(|f| f.is_ignored(".env", false)),
+            "默认 Dot 在列"
+        );
         assert!(
             filters.iter().any(|f| f.is_ignored("cache.tmp", false)),
             "根 .gitignore 生效 (spec 场景: cache.tmp 不出现)"
@@ -744,7 +744,10 @@ mod tests {
         let root = prov_root("non-git");
         std::fs::write(root.join(".gitignore"), "*.tmp\n").unwrap();
         let filters = provision_filters(&prov_reg(root.clone(), false));
-        assert!(filters.iter().any(|f| f.is_ignored(".env", false)), "默认 Dot 在列");
+        assert!(
+            filters.iter().any(|f| f.is_ignored(".env", false)),
+            "默认 Dot 在列"
+        );
         assert!(
             !filters.iter().any(|f| f.is_ignored("cache.tmp", false)),
             "非 git 根的 .gitignore 不生效 (spec 场景: cache.tmp 仍出现)"
@@ -774,14 +777,16 @@ mod tests {
         std::fs::create_dir_all(root.join(".git")).unwrap();
         std::fs::write(root.join(".gitignore"), "*.tmp\n").unwrap();
         let filters = provision_filters(&prov_reg(root.clone(), false));
-        assert!(filters.iter().any(|f| f.is_ignored(".env", false)), "默认 Dot 在列");
+        assert!(
+            filters.iter().any(|f| f.is_ignored(".env", false)),
+            "默认 Dot 在列"
+        );
         assert!(
             !filters.iter().any(|f| f.is_ignored("cache.tmp", false)),
             "关 git 管理 ⇒ 有 .git/.gitignore 也不读 (不探文件系统)"
         );
         let _ = std::fs::remove_dir_all(&root);
     }
-
 
     /// task 6.1 (spec: File and directory rows declare view-executed
     /// actions): 可菜单行声明两条 **View 执行** 的动作; Project 行恒空。
@@ -796,7 +801,9 @@ mod tests {
         // `project_reg` 带 root module —— `prov_reg` 是空模块集(仅供
         // provision_filters 单测), 这里要真的出树
         let reg = project_reg(root.clone());
-        let tree = Box::new(ProjectEnumerator { project: reg }).enumerate().expect("枚举");
+        let tree = Box::new(ProjectEnumerator { project: reg })
+            .enumerate()
+            .expect("枚举");
 
         // Project 行: 不声明任何动作 ⇒ 右键无菜单
         assert_eq!(tree.kind, AssetKind::Project, "根 = Project 行");
@@ -818,7 +825,10 @@ mod tests {
             );
         }
         let ids: Vec<&str> = module.actions.iter().map(|a| a.id.as_str()).collect();
-        assert!(ids.contains(&crate::contract::ACTION_COPY_PATH), "含复制路径");
+        assert!(
+            ids.contains(&crate::contract::ACTION_COPY_PATH),
+            "含复制路径"
+        );
         assert!(ids.contains(&crate::contract::ACTION_REVEAL), "含 reveal");
 
         // 文件行: 同样声明
@@ -833,5 +843,4 @@ mod tests {
             "文件行也全 View 执行"
         );
     }
-
 }

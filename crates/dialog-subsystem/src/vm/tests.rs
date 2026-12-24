@@ -9,9 +9,7 @@ use std::time::{Duration, Instant};
 
 use super::*;
 use crate::client::DialogClient;
-use crate::testkit::{
-    K, Receipts, recording_port, recorded, receipts, spawn_probe, wrap,
-};
+use crate::testkit::{K, Receipts, receipts, recorded, recording_port, spawn_probe, wrap};
 
 // ---------------- 样板 ----------------
 
@@ -82,11 +80,13 @@ fn notice_error(tag: &str) -> DialogSpec {
 }
 
 fn has_open(effs: &[Effect], id: DialogId) -> bool {
-    effs.iter().any(|e| matches!(e, Effect::Open { id: x, .. } if *x == id))
+    effs.iter()
+        .any(|e| matches!(e, Effect::Open { id: x, .. } if *x == id))
 }
 
 fn has_close(effs: &[Effect], id: DialogId) -> bool {
-    effs.iter().any(|e| matches!(e, Effect::Close { id: x } if *x == id))
+    effs.iter()
+        .any(|e| matches!(e, Effect::Close { id: x } if *x == id))
 }
 
 // ---------------- task 2.2: 排队开框 ----------------
@@ -137,19 +137,13 @@ async fn queued_dialog_clock_starts_only_on_open() {
     // 排队: 短超时 —— 若在发起时起钟, 下面的观察窗内必然已兜底
     let b = show(&dom, confirm("B"), Duration::from_millis(40), port.clone());
     // spec: 队首未开框前投超时消息不产生回执
-    dom.vm()
-        .tell(Timeout(b))
-        .try_send()
-        .expect("超时消息注入");
+    dom.vm().tell(Timeout(b)).try_send().expect("超时消息注入");
     settle(Duration::from_millis(150)).await;
     assert!(
         recorded(&got).is_empty(),
         "排队期间不计时: 投超时消息不得产生回执"
     );
-    assert!(
-        dom.take_effects().is_empty(),
-        "排队期间不开框也不关框"
-    );
+    assert!(dom.take_effects().is_empty(), "排队期间不开框也不关框");
 
     // 队首结果 → B 开框 → **此刻**起钟 → 40ms 后兜底
     dom.answer(a, Answer::Confirm(true));
@@ -236,10 +230,7 @@ async fn cancel_revokes_queued_and_open_without_receipt() {
     let effs = wait_effects(&dom, |e| has_close(e, a)).await;
     assert_eq!(effs.len(), 1, "只有关框: {effs:?}");
     settle(Duration::from_millis(60)).await;
-    assert!(
-        dom.take_effects().is_empty(),
-        "队列已空, 不得再开框"
-    );
+    assert!(dom.take_effects().is_empty(), "队列已空, 不得再开框");
     assert!(
         recorded(&got).is_empty(),
         "撤旧无回执 (task 2.4: Cancel 撤旧)"
@@ -280,20 +271,14 @@ async fn notice_dismiss_dequeues_without_receipt_or_clock() {
         recorded(&got).is_empty(),
         "通知框无回执 (spec: 通知框无回执)"
     );
-    assert!(
-        !has_open(&dom.take_effects(), q),
-        "Q 仍排队"
-    );
+    assert!(!has_open(&dom.take_effects(), q), "Q 仍排队");
 
     // dismiss → 立即出队并开下一个
     assert!(dom.cancel(n), "dismiss 受理");
     let effs = wait_effects(&dom, |e| has_open(e, q)).await;
     assert!(has_close(&effs, n), "先关通知框: {effs:?}");
     settle(Duration::from_millis(60)).await;
-    assert!(
-        recorded(&got).is_empty(),
-        "通知框全程零回执"
-    );
+    assert!(recorded(&got).is_empty(), "通知框全程零回执");
 }
 
 /// change `retire-notice-merge-dialog` / spec「通知超时自动关闭」：
@@ -304,7 +289,12 @@ async fn notice_timeout_closes_and_dequeues_without_receipt() {
     let got = receipts();
     let port = recording_port(&got);
 
-    let n = show(&dom, notice_error("N"), Duration::from_millis(40), port.clone());
+    let n = show(
+        &dom,
+        notice_error("N"),
+        Duration::from_millis(40),
+        port.clone(),
+    );
     wait_effects(&dom, |e| has_open(e, n)).await;
     let q = show(&dom, confirm("Q"), Duration::from_secs(60), port);
 
@@ -349,10 +339,7 @@ async fn queued_notice_clock_starts_only_on_open() {
     assert_eq!(r.len(), 1, "只有队首的回执: {r:?}");
     assert_eq!(r[0].id, a, "回执点名队首");
     settle(Duration::from_millis(80)).await;
-    assert!(
-        recorded(&got).len() == 1,
-        "通知框超时出队不铸回执"
-    );
+    assert!(recorded(&got).len() == 1, "通知框超时出队不铸回执");
     assert!(dom.take_effects().is_empty(), "队列已空, 不得再开框");
 }
 
@@ -385,10 +372,7 @@ async fn receipt_delivery_failure_does_not_block_queue() {
     let effs = wait_effects(&dom, |e| has_open(e, b)).await;
     assert!(has_close(&effs, a), "队首照常关框: {effs:?}");
     settle(Duration::from_millis(60)).await;
-    assert!(
-        recorded(&got).is_empty(),
-        "回执送达失败即丢弃 (发起方已停)"
-    );
+    assert!(recorded(&got).is_empty(), "回执送达失败即丢弃 (发起方已停)");
 }
 
 // ---------------- 起法 (align-dialog-crate D4/D5) ----------------
@@ -400,7 +384,12 @@ async fn receipt_delivery_failure_does_not_block_queue() {
 async fn spawn_starts_usable_and_stopped_vm_fails_fast() {
     let handle = app_core::tokio::runtime::Handle::current();
     let dom = DialogDomain::spawn(&handle);
-    let id = show(&dom, confirm("X"), Duration::from_secs(60), recording_port(&receipts()));
+    let id = show(
+        &dom,
+        confirm("X"),
+        Duration::from_secs(60),
+        recording_port(&receipts()),
+    );
     wait_effects(&dom, |e| has_open(e, id)).await; // 句柄可用: 消息往返
     dom.vm().kill();
     settle(Duration::from_millis(80)).await;

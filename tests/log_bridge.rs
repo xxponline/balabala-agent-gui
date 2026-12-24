@@ -9,10 +9,7 @@ fn tracing_event_becomes_log_record() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let log_dir = std::env::temp_dir().join(format!(
-        "log-bridge-{}-{nanos}",
-        std::process::id()
-    ));
+    let log_dir = std::env::temp_dir().join(format!("log-bridge-{}-{nanos}", std::process::id()));
     std::fs::create_dir_all(&log_dir).unwrap();
 
     logging::init_with(logging::InitOptions {

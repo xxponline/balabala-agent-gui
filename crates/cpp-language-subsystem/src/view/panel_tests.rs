@@ -17,11 +17,11 @@ use gpui::gpui_kit::{
 };
 
 use super::ClangdConfigView;
+use crate::contract::IndexSnapshot;
+use crate::types::{ClangdSource, IndexPhase, IndexStatus};
 use app_core::contract::cpp::{CppVm, Effect as CppEffect};
 use app_core::contract::workspace::{Effect as WsEffect, WorkspaceSnapshot, WorkspaceVm};
 use std::sync::Arc as StdArc;
-use crate::contract::IndexSnapshot;
-use crate::types::{ClangdSource, IndexPhase, IndexStatus};
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
@@ -50,12 +50,24 @@ impl FakeHost {
 }
 
 impl CppVm for FakeHost {
-    fn version(&self) -> u64 { 0 }
-    fn view(&self) -> Option<IndexSnapshot> { lock(&self.snapshot).clone() }
-    fn hits(&self) -> Option<(String, Vec<crate::types::SymbolHit>)> { None }
-    fn take_effects(&self) -> Vec<CppEffect> { Vec::new() }
-    fn set_roots(&self, _roots: Vec<PathBuf>, _ws: Option<PathBuf>) -> bool { true }
-    fn search(&self, _query: String) -> bool { true }
+    fn version(&self) -> u64 {
+        0
+    }
+    fn view(&self) -> Option<IndexSnapshot> {
+        lock(&self.snapshot).clone()
+    }
+    fn hits(&self) -> Option<(String, Vec<crate::types::SymbolHit>)> {
+        None
+    }
+    fn take_effects(&self) -> Vec<CppEffect> {
+        Vec::new()
+    }
+    fn set_roots(&self, _roots: Vec<PathBuf>, _ws: Option<PathBuf>) -> bool {
+        true
+    }
+    fn search(&self, _query: String) -> bool {
+        true
+    }
     fn set_clangd_path(&self, _workspace_dir: PathBuf, clangd_dir: PathBuf) -> bool {
         lock(&self.submitted).push(clangd_dir);
         true
@@ -68,19 +80,45 @@ impl CppVm for FakeHost {
 
 struct EmptyWorkspace;
 impl WorkspaceVm for EmptyWorkspace {
-    fn snapshot(&self) -> StdArc<WorkspaceSnapshot> { StdArc::new(WorkspaceSnapshot::default()) }
-    fn version(&self) -> u64 { 0 }
-    fn take_effects(&self) -> Vec<WsEffect> { Vec::new() }
-    fn open(&self, _path: PathBuf) -> bool { false }
-    fn op(&self, _invoke: app_core::contract::workspace::ActionInvoke, _label: String) -> bool { false }
-    fn sessions(&self, _view: app_core::vocab::SessionView) -> bool { false }
-    fn collapse_solution(&self, _id: String, _on: bool) -> bool { false }
-    fn collapse_project(&self, _root: PathBuf, _on: bool) -> bool { false }
-    fn form_start(&self) -> bool { false }
-    fn form_fail(&self, _text: String) -> bool { false }
-    fn form_ok(&self) -> bool { false }
-    fn form_clear_error(&self) -> bool { false }
-    fn consume_successes(&self, _ids: &[String]) -> bool { false }
+    fn snapshot(&self) -> StdArc<WorkspaceSnapshot> {
+        StdArc::new(WorkspaceSnapshot::default())
+    }
+    fn version(&self) -> u64 {
+        0
+    }
+    fn take_effects(&self) -> Vec<WsEffect> {
+        Vec::new()
+    }
+    fn open(&self, _path: PathBuf) -> bool {
+        false
+    }
+    fn op(&self, _invoke: app_core::contract::workspace::ActionInvoke, _label: String) -> bool {
+        false
+    }
+    fn sessions(&self, _view: app_core::vocab::SessionView) -> bool {
+        false
+    }
+    fn collapse_solution(&self, _id: String, _on: bool) -> bool {
+        false
+    }
+    fn collapse_project(&self, _root: PathBuf, _on: bool) -> bool {
+        false
+    }
+    fn form_start(&self) -> bool {
+        false
+    }
+    fn form_fail(&self, _text: String) -> bool {
+        false
+    }
+    fn form_ok(&self) -> bool {
+        false
+    }
+    fn form_clear_error(&self) -> bool {
+        false
+    }
+    fn consume_successes(&self, _ids: &[String]) -> bool {
+        false
+    }
 }
 
 /// 状态快照工厂 (测试行文用)。
@@ -208,8 +246,9 @@ fn renders_resolution_states_and_controls(cx: &mut TestAppContext) {
     )));
     let texts = render_texts(handle, cx);
     assert!(
-        texts.iter().any(|t| t.contains("clangd=configured")
-            && t.contains("configured=/opt/llvm/bin")),
+        texts
+            .iter()
+            .any(|t| t.contains("clangd=configured") && t.contains("configured=/opt/llvm/bin")),
         "Configured 态行: {texts:?}"
     );
 
@@ -236,8 +275,9 @@ fn renders_resolution_states_and_controls(cx: &mut TestAppContext) {
     )));
     let texts = render_texts(handle, cx);
     assert!(
-        texts.iter().any(|t| t.contains("clangd=not found")
-            && t.contains("clangd not found on PATH")),
+        texts
+            .iter()
+            .any(|t| t.contains("clangd=not found") && t.contains("clangd not found on PATH")),
         "not found 态行: {texts:?}"
     );
 }
@@ -260,11 +300,7 @@ fn submit_sends_ask_through_host(cx: &mut TestAppContext) {
     // 空输入 = 不发 ask (不产生无效请求)。
     set_dir(handle, &view, "   ", cx);
     click_save(handle, &view, cx);
-    assert_eq!(
-        host.submitted().len(),
-        1,
-        "空输入不发 ask (仅一次有效提交)"
-    );
+    assert_eq!(host.submitted().len(), 1, "空输入不发 ask (仅一次有效提交)");
 }
 
 /// 预填不踩手输值: 镜像配置目录只在输入未被手改时填充。
@@ -281,7 +317,8 @@ fn prefill_follows_mirror_without_clobbering_typing(cx: &mut TestAppContext) {
         None,
         None,
     )));
-    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
     cx.run_until_parked();
     let value = cx
         .update_window(handle, |_, _window, cx| {
@@ -295,8 +332,5 @@ fn prefill_follows_mirror_without_clobbering_typing(cx: &mut TestAppContext) {
             })
         })
         .expect("读输入");
-    assert_eq!(
-        value, "/hand/typed",
-        "手输值不得被镜像预填覆盖"
-    );
+    assert_eq!(value, "/hand/typed", "手输值不得被镜像预填覆盖");
 }

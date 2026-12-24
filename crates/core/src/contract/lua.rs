@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use super::PortFuture;
 
-use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 
 /// 符号种类 (spec: Symbol search answers by name — kind 分类)。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -120,7 +120,6 @@ pub struct IndexStatus {
     pub error: Option<String>,
 }
 
-
 // ---------- 请求 / 回执 / 快照 ----------
 
 /// root 集全量替换注入（tell/ask 载荷）。
@@ -191,5 +190,4 @@ pub trait LuaVm: Send + Sync + Any + 'static {
 pub const LUA_SERVICE_KEY: crate::skeleton::PortKey<dyn LuaServicePort> =
     crate::skeleton::PortKey::new("lua.service");
 /// lua VM 端口键。
-pub const LUA_VM_KEY: crate::skeleton::PortKey<dyn LuaVm> =
-    crate::skeleton::PortKey::new("lua.vm");
+pub const LUA_VM_KEY: crate::skeleton::PortKey<dyn LuaVm> = crate::skeleton::PortKey::new("lua.vm");

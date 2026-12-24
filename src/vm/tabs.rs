@@ -82,7 +82,11 @@ impl TabsVM {
     /// 某槽成员快照 (对齐环 `plan` 的输入; 顺序 = 账本插入序, 渲染序
     /// 由树决定 —— plan 的输出只含增删不含位置)。
     pub fn members(&self, slot: Slot) -> Vec<TabKey> {
-        self.ledgers[Self::ix(slot)].members.iter().cloned().collect()
+        self.ledgers[Self::ix(slot)]
+            .members
+            .iter()
+            .cloned()
+            .collect()
     }
 
     /// 回边对差 (D20 唯一回边): `present` = 树里实际在场的键集;
@@ -170,7 +174,10 @@ mod tests {
     /// 3.3 验收面①: 现场已一致 → plan == [] (零 dock 调用的判据)。
     #[test]
     fn plan_is_empty_when_aligned() {
-        let m = vec![TabKey::new(TabKind::Console, "main"), TabKey::new(TabKind::File, "a.rs")];
+        let m = vec![
+            TabKey::new(TabKind::Console, "main"),
+            TabKey::new(TabKind::File, "a.rs"),
+        ];
         assert_eq!(plan(&m, &m), vec![]);
         assert_eq!(plan(&[], &[]), vec![]);
     }
@@ -187,12 +194,18 @@ mod tests {
             vec![],
             vec![TabKey::new(TabKind::File, "x")],
             members.clone(),
-            vec![TabKey::new(TabKind::File, "b"), TabKey::new(TabKind::File, "zz")],
+            vec![
+                TabKey::new(TabKind::File, "b"),
+                TabKey::new(TabKind::File, "zz"),
+            ],
         ] {
             let once = plan(&members, &present_seed);
             let site1 = apply_to_site(&present_seed, &once);
             let twice = plan(&members, &site1);
-            assert!(twice.is_empty(), "二次对齐必须不动: seed={present_seed:?} got={twice:?}");
+            assert!(
+                twice.is_empty(),
+                "二次对齐必须不动: seed={present_seed:?} got={twice:?}"
+            );
             // 收敛终点 = 账本**集**; 顺序归现场 (存活者保位 + 尾插),
             // 树才是次序真相 (D8) —— 这里按集合比。
             let mut got = site1.clone();
@@ -210,7 +223,10 @@ mod tests {
         let b = TabKey::new(TabKind::File, "b");
         let stale = TabKey::new(TabKind::File, "old1");
         let stale2 = TabKey::new(TabKind::File, "old2");
-        let edits = plan(&[a.clone(), b.clone()], &[stale.clone(), a.clone(), stale2.clone()]);
+        let edits = plan(
+            &[a.clone(), b.clone()],
+            &[stale.clone(), a.clone(), stale2.clone()],
+        );
         assert_eq!(
             edits,
             vec![
@@ -256,8 +272,15 @@ mod tests {
         // 他槽不受波及 (无关槽位差集为空 → 零界面动作的数据面前提)
         vm.open(Slot::Right, TabKey::new(TabKind::Missives, "inbox"));
         let right_present = vec![TabKey::new(TabKind::Missives, "inbox")];
-        assert!(!vm.reconcile(Slot::Right, &right_present), "同集对差 = 零变化");
-        assert_eq!(vm.ledger(Slot::Center).members.len(), 2, "center 不被右槽回边踩");
+        assert!(
+            !vm.reconcile(Slot::Right, &right_present),
+            "同集对差 = 零变化"
+        );
+        assert_eq!(
+            vm.ledger(Slot::Center).members.len(),
+            2,
+            "center 不被右槽回边踩"
+        );
         // 业务关签走 close
         assert!(vm.close(&x));
         assert!(!vm.close(&x), "二次关 = false (关签两次无害的数据面)");

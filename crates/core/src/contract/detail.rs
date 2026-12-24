@@ -23,7 +23,6 @@ pub enum FileViewKind {
     Markdown,
 }
 
-
 // ---------- 对象键（spec: entries 键泛化；design D5） ----------
 
 /// 对象键：快照 entries 的身份（文件 = 路径、书信 = 链锚 id；两族互不
@@ -35,7 +34,6 @@ pub enum ObjectKey {
     /// 书信（链锚 id 即身份；一链一签的锚点）。
     Missive(i64),
 }
-
 
 // ---------- entry 状态机（spec: state machine） ----------
 
@@ -137,7 +135,6 @@ pub struct DetailCounters {
     pub closes: usize,
     pub failed_sends: usize,
 }
-
 
 // ---------- 端口 trait ----------
 

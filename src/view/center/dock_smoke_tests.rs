@@ -9,21 +9,21 @@
 //! 与 app 级测试的分工: 这里只钉**库行为** (升级 gpui-kit 时先在这里
 //! 变红), 签族/账本语义在 `tab_tests.rs` 与 VM 无头层。
 
+use gpui::gpui_kit::InteractiveElement;
+use gpui::gpui_kit::Point;
+use gpui::gpui_kit::base::TestTextExt;
+use gpui::gpui_kit::base::dock::InsertTarget;
 use gpui::gpui_kit::base::dock::layout::PaneRef;
 use gpui::gpui_kit::base::dock::{DockArea, DockEvent, PanelEvent, PanelId};
 use gpui::gpui_kit::component::dock::{
     BasePanel, DockPlacement, DockSkin, Panel as ComponentPanel, panel_handle,
 };
+use gpui::gpui_kit::test::TestWindowExt;
 use gpui::gpui_kit::{
     AnyWindowHandle, App, AppContext, Bounds, Context, Entity, EventEmitter, FocusHandle,
     Focusable, IntoElement, ParentElement, Render, SharedString, Styled, TestAppContext,
     WindowBounds, WindowOptions, div, px, size,
 };
-use gpui::gpui_kit::base::TestTextExt;
-use gpui::gpui_kit::base::dock::InsertTarget;
-use gpui::gpui_kit::test::TestWindowExt;
-use gpui::gpui_kit::InteractiveElement;
-use gpui::gpui_kit::Point;
 
 /// 最小冒烟面板: title_bar/closable 可参数化, 其余取默认。
 struct Smoke {
@@ -77,7 +77,7 @@ impl BasePanel for Smoke {
 }
 
 impl ComponentPanel for Smoke {
-        fn title(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn title(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .text_sm()
             .child(self.title.clone())
@@ -98,9 +98,7 @@ impl Render for Root {
     }
 }
 
-fn boot_dock(
-    cx: &mut TestAppContext,
-) -> (AnyWindowHandle, Entity<DockArea>, Entity<Root>) {
+fn boot_dock(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<DockArea>, Entity<Root>) {
     cx.update(gpui::gpui_kit::init);
     cx.update(|cx| {
         let (handle, root) = gpui::gpui_kit::open_window(
@@ -114,9 +112,7 @@ fn boot_dock(
             cx,
             |window, cx| {
                 let (area, _skin) = DockSkin::dock_area("smoke", Some(1), window, cx);
-                cx.new(|_| Root {
-                    area: area.clone(),
-                })
+                cx.new(|_| Root { area: area.clone() })
             },
         )
         .expect("open smoke window");
@@ -176,9 +172,17 @@ fn tail_insert_appends_and_activates(cx: &mut TestAppContext) {
     let a = cx.new(|cx| Smoke::new("a", "Alpha", true, true, cx));
     let b = cx.new(|cx| Smoke::new("b", "Beta", true, true, cx));
     let c = cx.new(|cx| Smoke::new("c", "Gamma", true, true, cx));
-    let (ia, ib, ic) = (add(cx, handle, &area, a), add(cx, handle, &area, b), add(cx, handle, &area, c));
+    let (ia, ib, ic) = (
+        add(cx, handle, &area, a),
+        add(cx, handle, &area, b),
+        add(cx, handle, &area, c),
+    );
     let (panels, active) = center_group(cx, &area);
-    assert_eq!(panels, vec![ia, ib, ic], "尾插保持插入序 (console 恒首的同源库行为)");
+    assert_eq!(
+        panels,
+        vec![ia, ib, ic],
+        "尾插保持插入序 (console 恒首的同源库行为)"
+    );
     assert_eq!(active, 2, "新签默认 activate (spec: 新开签 active)");
 }
 
@@ -225,11 +229,14 @@ fn close_emits_layout_changed_and_keeps_order(cx: &mut TestAppContext) {
     let counter = std::rc::Rc::new(std::cell::Cell::new(0usize));
     let sink = counter.clone();
     cx.update(|cx| {
-        cx.subscribe(&area, move |_entity: Entity<DockArea>, ev: &DockEvent, _cx| {
-            if matches!(ev, DockEvent::LayoutChanged) {
-                sink.set(sink.get() + 1);
-            }
-        })
+        cx.subscribe(
+            &area,
+            move |_entity: Entity<DockArea>, ev: &DockEvent, _cx| {
+                if matches!(ev, DockEvent::LayoutChanged) {
+                    sink.set(sink.get() + 1);
+                }
+            },
+        )
         .detach();
     });
 
@@ -239,7 +246,10 @@ fn close_emits_layout_changed_and_keeps_order(cx: &mut TestAppContext) {
         })
         .expect("close b");
     cx.run_until_parked();
-    assert!(counter.get() >= 1, "remove 必发 LayoutChanged (D20 回边的库前提)");
+    assert!(
+        counter.get() >= 1,
+        "remove 必发 LayoutChanged (D20 回边的库前提)"
+    );
     let (panels, _) = center_group(cx, &area);
     assert_eq!(panels, vec![ia, ic], "摘中留序");
 
@@ -273,7 +283,11 @@ fn moved_order_survives_subsequent_append(cx: &mut TestAppContext) {
             area.update(cx, |ar, cx| {
                 ar.move_panel(
                     ib,
-                    InsertTarget::Tabs { node, ix: Some(0), activate: false },
+                    InsertTarget::Tabs {
+                        node,
+                        ix: Some(0),
+                        activate: false,
+                    },
                     window,
                     cx,
                 );
@@ -283,6 +297,10 @@ fn moved_order_survives_subsequent_append(cx: &mut TestAppContext) {
     let c = cx.new(|cx| Smoke::new("c", "C", true, true, cx));
     let ic = add(cx, handle, &area, c);
     let (panels, _) = center_group(cx, &area);
-    assert_eq!(panels, vec![ib, ia, ic], "换位保序, 新签仍尾插 (对齐不改回的库侧前提)");
+    assert_eq!(
+        panels,
+        vec![ib, ia, ic],
+        "换位保序, 新签仍尾插 (对齐不改回的库侧前提)"
+    );
     let _ = ic;
 }

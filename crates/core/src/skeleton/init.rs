@@ -4,7 +4,7 @@
 use std::fmt;
 use std::sync::Arc;
 
-use super::key::{downcast_erased, type_mismatch_message, PortKey};
+use super::key::{PortKey, downcast_erased, type_mismatch_message};
 use super::panel::PanelDecl;
 use super::{DeclaredRequire, ResolvedSlot, Skeleton};
 
@@ -76,8 +76,7 @@ impl<'a> InitCtx<'a> {
         T: ?Sized + Send + Sync + 'static,
         F: FnOnce(&Ports<'_>) -> Result<Arc<T>, InitError> + Send + 'static,
     {
-        self.skeleton
-            .record_provide_with(self.subsystem, key, f);
+        self.skeleton.record_provide_with(self.subsystem, key, f);
     }
 
     /// 声明面板族：`decl` + 工厂构造闭包（wire 阶段注入已构造端口后

@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use crate::vocab::{ActionDesc, AssetKind, ExecutedBy};
 use super::PortFuture;
+use crate::vocab::{ActionDesc, AssetKind, ExecutedBy};
 
 // ---------- 视图状态（自 `src/assets/state.rs` 迁入 — task 3.1） ----------
 
@@ -28,7 +28,6 @@ pub enum AssetState {
 }
 
 // ---------- 资产树 DTO（自 `src/assets/state.rs` 迁入，task 2.4） ----------
-
 
 /// 树节点 DTO — 中立, 不含任何 gpui 类型, 可跨面板/服务边界。
 ///
@@ -178,8 +177,6 @@ pub type OpResult = Result<TreeSnapshot, OpError>;
 pub const ACTION_COPY_PATH: &str = "copy-path";
 /// 在 Finder 中显示。
 pub const ACTION_REVEAL: &str = "reveal";
-
-
 
 /// 一个待注册项目的描述（change asset-subsystem design D3）。
 ///

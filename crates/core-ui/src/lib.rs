@@ -22,6 +22,7 @@ mod tests {
     fn reexports_gpui_kit_and_core() {
         let _ = crate::gpui_kit::px;
         let _ = crate::app_core::vocab::Slot::Center;
-        let _: crate::app_core::serde_json::Value = crate::app_core::serde_json::json!({"ok": true});
+        let _: crate::app_core::serde_json::Value =
+            crate::app_core::serde_json::json!({"ok": true});
     }
 }

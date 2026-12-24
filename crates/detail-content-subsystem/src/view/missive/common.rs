@@ -17,12 +17,9 @@ pub(crate) fn body(m: &MissiveInfo, _cx: &App) -> AnyElement {
         .test_support()
         .w_full()
         .child(
-            TextView::markdown(
-                format!("missive-common-md-{}", m.id),
-                m.content.clone(),
-            )
-            .stream_fade(false)
-            .w_full(),
+            TextView::markdown(format!("missive-common-md-{}", m.id), m.content.clone())
+                .stream_fade(false)
+                .w_full(),
         )
         .into_any_element()
 }

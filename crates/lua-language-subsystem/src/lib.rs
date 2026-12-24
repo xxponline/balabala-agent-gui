@@ -25,15 +25,17 @@ pub mod assembly;
 pub mod contract;
 pub mod service;
 pub mod types;
-pub mod vm;
 /// debug section 视图 — 随 debug_assertions 门控。
 #[cfg(debug_assertions)]
 pub mod view;
+pub mod vm;
 
 pub use service::LuaIndexService;
-pub use types::{DiagnosticSeverity, IndexPhase, IndexStatus, LuaDiagnostic, SymbolHit, SymbolKind};
-pub use vm::{LuaCounters, LuaDomain, LuaEffect, LuaVM, LuaVmSnapshot};
+pub use types::{
+    DiagnosticSeverity, IndexPhase, IndexStatus, LuaDiagnostic, SymbolHit, SymbolKind,
+};
 #[cfg(debug_assertions)]
 pub use view::LuaIndexView;
+pub use vm::{LuaCounters, LuaDomain, LuaEffect, LuaVM, LuaVmSnapshot};
 // T1 插件/内置统一注册入口：把本 crate 的 `assembly::subsystems()` 声明进宿主共享 `Skeleton`。
 app_core::export_plugin!(lua_register, "lua");

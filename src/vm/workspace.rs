@@ -10,7 +10,6 @@
 //! 不在 workspace 根内, 不属 workspace 域。workspace 内文件契约见
 //! `crate::project_model::files`（实现已迁 `workspace-subsystem::lifecycle`）。
 
-
 // 路径兼容缝 (change merge-workspace-domain 2.1): 主 crate/测试使用点
 // `crate::vm::workspace::Workspace` 零改动。非测试构建无引用 → allow。
 #[allow(unused_imports)]

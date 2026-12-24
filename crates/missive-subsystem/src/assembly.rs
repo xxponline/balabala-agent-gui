@@ -11,16 +11,16 @@ use std::sync::Arc;
 
 use app_core::contract::agent::{AGENT_SERVICE_KEY, SESSIONS_VM_KEY};
 use app_core::contract::answers::ANSWER_OUTBOX_KEY;
+use app_core::contract::detail::{DETAIL_VM_KEY, DetailVm};
 use app_core::contract::dialog::DIALOG_VM_KEY;
 use app_core::contract::lifecycle::CRASH_REPORTER_KEY;
 use app_core::contract::missive::{
-    MissiveServicePort, MissiveVm, MISSIVE_SERVICE_KEY, MISSIVE_VM_KEY,
+    MISSIVE_SERVICE_KEY, MISSIVE_VM_KEY, MissiveServicePort, MissiveVm,
 };
 use app_core::contract::notice::NOTICE_VM_KEY;
+use app_core::contract::tabs::TABS_KEY;
 use app_core::kameo::actor::ActorRef;
 use app_core::skeleton::{InitCtx, InitError, PanelDecl, PortKey, Subsystem};
-use app_core::contract::detail::{DetailVm, DETAIL_VM_KEY};
-use app_core::contract::tabs::TABS_KEY;
 use app_core::vocab::{PanelKind, Slot};
 
 use crate::service::{MissiveService, MissiveServiceAdapter};
@@ -40,12 +40,16 @@ impl Subsystem for MissiveActorSubsystem {
     fn declare(&self, ctx: &InitCtx<'_>) -> Result<(), InitError> {
         let rt = ctx.runtime();
         ctx.require(CRASH_REPORTER_KEY);
-        ctx.provide_with(MISSIVE_ACTOR_KEY, move |deps| -> Result<Arc<ActorRef<MissiveService>>, InitError> {
-            let crash = deps.get(CRASH_REPORTER_KEY)?;
-            let actor = crate::service::spawn_service(&rt, move || crash.service_crashed("missive"))
-                .map_err(|e| InitError::new(format!("直起 missive: {e}")))?;
-            Ok(Arc::new(actor))
-        });
+        ctx.provide_with(
+            MISSIVE_ACTOR_KEY,
+            move |deps| -> Result<Arc<ActorRef<MissiveService>>, InitError> {
+                let crash = deps.get(CRASH_REPORTER_KEY)?;
+                let actor =
+                    crate::service::spawn_service(&rt, move || crash.service_crashed("missive"))
+                        .map_err(|e| InitError::new(format!("直起 missive: {e}")))?;
+                Ok(Arc::new(actor))
+            },
+        );
         Ok(())
     }
 }
@@ -59,10 +63,13 @@ impl Subsystem for MissiveServiceSubsystem {
 
     fn declare(&self, ctx: &InitCtx<'_>) -> Result<(), InitError> {
         ctx.require(MISSIVE_ACTOR_KEY);
-        ctx.provide_with(MISSIVE_SERVICE_KEY, |deps| -> Result<Arc<dyn MissiveServicePort>, InitError> {
-            let actor = (*deps.get(MISSIVE_ACTOR_KEY)?).clone();
-            Ok(Arc::new(MissiveServiceAdapter(actor)) as Arc<dyn MissiveServicePort>)
-        });
+        ctx.provide_with(
+            MISSIVE_SERVICE_KEY,
+            |deps| -> Result<Arc<dyn MissiveServicePort>, InitError> {
+                let actor = (*deps.get(MISSIVE_ACTOR_KEY)?).clone();
+                Ok(Arc::new(MissiveServiceAdapter(actor)) as Arc<dyn MissiveServicePort>)
+            },
+        );
         Ok(())
     }
 }
@@ -81,25 +88,28 @@ impl Subsystem for MissiveVmSubsystem {
         ctx.require(ANSWER_OUTBOX_KEY);
         ctx.require(DIALOG_VM_KEY);
         ctx.require(NOTICE_VM_KEY);
-        ctx.provide_with(MISSIVE_VM_KEY, |deps| -> Result<Arc<dyn MissiveVm>, InitError> {
-            let actor = (*deps.get(MISSIVE_ACTOR_KEY)?).clone();
-            let agent = deps.get(AGENT_SERVICE_KEY)?;
-            let sessions = deps.get(SESSIONS_VM_KEY)?;
-            let outbox = (*deps.get(ANSWER_OUTBOX_KEY)?).clone();
-            let dialog = deps.get(DIALOG_VM_KEY)?;
-            let notice = deps.get(NOTICE_VM_KEY)?;
-            let dom = MissiveDomain::spawn_with_deps(
-                Some(actor),
-                MissiveVmDeps {
-                    agent: Some(agent),
-                    sessions: Some(sessions),
-                    outbox: Some(outbox),
-                    dialog: Some(dialog),
-                    notice: Some(notice),
-                },
-            );
-            Ok(Arc::new(dom) as Arc<dyn MissiveVm>)
-        });
+        ctx.provide_with(
+            MISSIVE_VM_KEY,
+            |deps| -> Result<Arc<dyn MissiveVm>, InitError> {
+                let actor = (*deps.get(MISSIVE_ACTOR_KEY)?).clone();
+                let agent = deps.get(AGENT_SERVICE_KEY)?;
+                let sessions = deps.get(SESSIONS_VM_KEY)?;
+                let outbox = (*deps.get(ANSWER_OUTBOX_KEY)?).clone();
+                let dialog = deps.get(DIALOG_VM_KEY)?;
+                let notice = deps.get(NOTICE_VM_KEY)?;
+                let dom = MissiveDomain::spawn_with_deps(
+                    Some(actor),
+                    MissiveVmDeps {
+                        agent: Some(agent),
+                        sessions: Some(sessions),
+                        outbox: Some(outbox),
+                        dialog: Some(dialog),
+                        notice: Some(notice),
+                    },
+                );
+                Ok(Arc::new(dom) as Arc<dyn MissiveVm>)
+            },
+        );
         Ok(())
     }
 }
@@ -131,7 +141,9 @@ impl gpui::panel::PanelFactory for MissivesFactory {
         let detail = self.detail.clone();
         let tabs = self.tabs.clone();
         let ui = ctx.ui.clone();
-        let entity = ctx.cx.new(|cx| crate::panel::MissivesPanel::new(vm, detail, tabs, ui, cx));
+        let entity = ctx
+            .cx
+            .new(|cx| crate::panel::MissivesPanel::new(vm, detail, tabs, ui, cx));
         Some(gpui::panel::BuiltPanel::of(entity))
     }
 }

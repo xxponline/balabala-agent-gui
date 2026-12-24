@@ -1,14 +1,15 @@
 //! init 接线集成测试（task 1.2/1.5 验证）：全局注册、经 `log` 宏的记录
 //! 进 ring 与文件、幂等。
 
-use logging::{InitOptions, DEFAULT_KEEP, DEFAULT_MAX_SIZE};
+use logging::{DEFAULT_KEEP, DEFAULT_MAX_SIZE, InitOptions};
 
 fn temp_dir(tag: &str) -> std::path::PathBuf {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let dir = std::env::temp_dir().join(format!("logging-init-{}-{tag}-{nanos}", std::process::id()));
+    let dir =
+        std::env::temp_dir().join(format!("logging-init-{}-{tag}-{nanos}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
@@ -29,11 +30,15 @@ fn init_registers_global_and_is_idempotent() {
     app_core::log::info!(target: "init_test", "经全局宏的记录");
     let snap = logging::ring().snapshot();
     assert!(
-        snap.iter().any(|e| e.msg == "经全局宏的记录" && e.src == "host"),
+        snap.iter()
+            .any(|e| e.msg == "经全局宏的记录" && e.src == "host"),
         "ring 应含经全局宏的记录: {snap:?}"
     );
     // 启动标记 (spec: Launcher-phase records are captured)
-    assert!(snap.iter().any(|e| e.msg.starts_with("logging initialized")));
+    assert!(
+        snap.iter()
+            .any(|e| e.msg.starts_with("logging initialized"))
+    );
 
     // 文件同源 (单漏斗: 同一记录既进 ring 也进文件)
     let in_file = std::fs::read_dir(&dir)

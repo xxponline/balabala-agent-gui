@@ -52,7 +52,10 @@ fn resolve_falls_back_to_path_with_hint() {
     assert_eq!(got.source, ClangdSource::Path, "配置未命中 → PATH");
     assert_eq!(got.bin, bin);
     let hint = got.hint.expect("回落必须带提示 (spec: NOT be silent)");
-    assert!(hint.contains("missed") && hint.contains("PATH"), "提示点名跳过: {hint}");
+    assert!(
+        hint.contains("missed") && hint.contains("PATH"),
+        "提示点名跳过: {hint}"
+    );
 
     // 未配置（None）→ 同样 PATH, 但无提示。
     let got = resolve_clangd(None, path_dir.to_str().unwrap()).expect("纯 PATH");
@@ -93,8 +96,8 @@ fn resolve_supports_both_spellings() {
     {
         let noexec = temp_dir("noexec");
         std::fs::write(noexec.join("clangd"), "x").unwrap(); // 默认 644
-        let err = resolve_clangd(Some(&noexec), noexec.to_str().unwrap())
-            .expect_err("无执行位不可用");
+        let err =
+            resolve_clangd(Some(&noexec), noexec.to_str().unwrap()).expect_err("无执行位不可用");
         assert!(err.contains("clangd not found"), "{err}");
         let _ = std::fs::remove_dir_all(&noexec);
     }
@@ -113,7 +116,10 @@ fn uri_roundtrips_paths() {
         assert_eq!(uri_to_path(&uri), p, "roundtrip: {raw}");
     }
     // Windows 形态解码。
-    assert_eq!(uri_to_path("file:///C:/ws/a.cpp"), PathBuf::from("C:/ws/a.cpp"));
+    assert_eq!(
+        uri_to_path("file:///C:/ws/a.cpp"),
+        PathBuf::from("C:/ws/a.cpp")
+    );
 }
 
 // ---------- 源文件清点 ----------
@@ -193,7 +199,11 @@ fn map_diagnostics_covers_fields_and_severity() {
     assert_eq!((d.line, d.col), (3, 8), "1-based 行列");
     assert_eq!(d.severity, DiagnosticSeverity::Error, "1 → Error");
     assert_eq!(d.message, "expected ';'");
-    assert_eq!(diags[1].severity, DiagnosticSeverity::Warning, "2 → Warning");
+    assert_eq!(
+        diags[1].severity,
+        DiagnosticSeverity::Warning,
+        "2 → Warning"
+    );
     assert_eq!(
         diags[2].severity,
         DiagnosticSeverity::Info,

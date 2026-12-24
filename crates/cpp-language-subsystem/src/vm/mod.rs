@@ -234,7 +234,8 @@ impl CppVM {
     async fn pump_config(&mut self, ws: PathBuf, dir: PathBuf) {
         self.ws = Some(ws.clone());
         let Some(svc) = self.ensure_service() else {
-            self.shared.notice("clangd 配置失败: 服务未就绪".to_string());
+            self.shared
+                .notice("clangd 配置失败: 服务未就绪".to_string());
             return;
         };
         match app_core::tokio::time::timeout(
@@ -252,7 +253,8 @@ impl CppVM {
             }
             Ok(Err(_)) => {
                 self.shared.c_failed.fetch_add(1, Ordering::Relaxed);
-                self.shared.notice("clangd 配置失败: 服务不可达".to_string());
+                self.shared
+                    .notice("clangd 配置失败: 服务不可达".to_string());
             }
             Err(_) => {
                 self.shared.c_timeout.fetch_add(1, Ordering::Relaxed);
@@ -285,7 +287,11 @@ impl CppVM {
 
 impl Message<VmSetService> for CppVM {
     type Reply = ();
-    async fn handle(&mut self, msg: VmSetService, _ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+    async fn handle(
+        &mut self,
+        msg: VmSetService,
+        _ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
         if msg.0.as_ref().map(|r| r.id()) != self.svc.as_ref().map(|r| r.id()) {
             self.svc = msg.0;
             self.watched_for = None;
@@ -295,21 +301,33 @@ impl Message<VmSetService> for CppVM {
 
 impl Message<VmSetRoots> for CppVM {
     type Reply = ();
-    async fn handle(&mut self, msg: VmSetRoots, _ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+    async fn handle(
+        &mut self,
+        msg: VmSetRoots,
+        _ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
         self.pump_set_roots(msg.0, msg.1).await;
     }
 }
 
 impl Message<VmSearch> for CppVM {
     type Reply = ();
-    async fn handle(&mut self, msg: VmSearch, _ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+    async fn handle(
+        &mut self,
+        msg: VmSearch,
+        _ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
         self.pump_search(msg.0).await;
     }
 }
 
 impl Message<VmSetClangdPath> for CppVM {
     type Reply = ();
-    async fn handle(&mut self, msg: VmSetClangdPath, _ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+    async fn handle(
+        &mut self,
+        msg: VmSetClangdPath,
+        _ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
         self.pump_config(msg.0, msg.1).await;
     }
 }
@@ -323,7 +341,11 @@ impl Message<VmWatch> for CppVM {
 
 impl Message<IndexChanged> for CppVM {
     type Reply = ();
-    async fn handle(&mut self, msg: IndexChanged, _ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+    async fn handle(
+        &mut self,
+        msg: IndexChanged,
+        _ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
         self.view = Some(msg.0);
         self.publish();
     }
@@ -430,12 +452,28 @@ impl CppDomain {
 mod tests;
 
 impl app_core::contract::cpp::CppVm for CppDomain {
-    fn version(&self) -> u64 { CppDomain::version(self) }
-    fn view(&self) -> Option<IndexSnapshot> { CppDomain::view(self) }
-    fn hits(&self) -> Option<(String, Vec<SymbolHit>)> { CppDomain::hits(self) }
-    fn take_effects(&self) -> Vec<app_core::contract::cpp::Effect> { CppDomain::take_effects(self) }
-    fn set_roots(&self, roots: Vec<PathBuf>, workspace_dir: Option<PathBuf>) -> bool { CppDomain::set_roots(self, roots, workspace_dir) }
-    fn search(&self, query: String) -> bool { CppDomain::search(self, query) }
-    fn set_clangd_path(&self, workspace_dir: PathBuf, clangd_dir: PathBuf) -> bool { CppDomain::set_clangd_path(self, workspace_dir, clangd_dir) }
-    fn watch(&self, workspace_dir: Option<PathBuf>) -> bool { CppDomain::watch(self, workspace_dir) }
+    fn version(&self) -> u64 {
+        CppDomain::version(self)
+    }
+    fn view(&self) -> Option<IndexSnapshot> {
+        CppDomain::view(self)
+    }
+    fn hits(&self) -> Option<(String, Vec<SymbolHit>)> {
+        CppDomain::hits(self)
+    }
+    fn take_effects(&self) -> Vec<app_core::contract::cpp::Effect> {
+        CppDomain::take_effects(self)
+    }
+    fn set_roots(&self, roots: Vec<PathBuf>, workspace_dir: Option<PathBuf>) -> bool {
+        CppDomain::set_roots(self, roots, workspace_dir)
+    }
+    fn search(&self, query: String) -> bool {
+        CppDomain::search(self, query)
+    }
+    fn set_clangd_path(&self, workspace_dir: PathBuf, clangd_dir: PathBuf) -> bool {
+        CppDomain::set_clangd_path(self, workspace_dir, clangd_dir)
+    }
+    fn watch(&self, workspace_dir: Option<PathBuf>) -> bool {
+        CppDomain::watch(self, workspace_dir)
+    }
 }

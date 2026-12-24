@@ -42,6 +42,6 @@ pub use app_core::contract::file::{
     ReadComplete, ReadHandle, Unwatch,
 };
 pub use contract::Watch;
-pub use service::{FileServiceAdapter, spawn_service, FileService, SERVICE_MAILBOX_BOUND};
+pub use service::{FileService, FileServiceAdapter, SERVICE_MAILBOX_BOUND, spawn_service};
 // T1 插件/内置统一注册入口：把本 crate 的 `assembly::subsystems()` 声明进宿主共享 `Skeleton`。
 app_core::export_plugin!(file_register, "file");

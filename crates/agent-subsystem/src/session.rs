@@ -6,15 +6,15 @@
 
 use std::time::Duration;
 
-use app_core::contract::agent::SessionStatus;
 use crate::contract::{SessionId, SessionLocation};
+use app_core::contract::agent::SessionStatus;
 
+/// idle 查询等待上界（core 端口常量单一来源）。
+pub use app_core::contract::agent::IDLE_TIMEOUT;
 pub use app_core::contract::agent::{
     LaunchOpts, Liveness, QuitOutcome, SessionAttach, SessionFactoryPort as SessionFactory,
     SessionIoPort as SessionIo,
 };
-/// idle 查询等待上界（core 端口常量单一来源）。
-pub use app_core::contract::agent::IDLE_TIMEOUT;
 
 /// 优雅退出的等待上界（change `graceful-session-close` design D3）：
 /// 取上游默认 5s。**必须严格小于 VM 侧的 `CLOSE_TIMEOUT`**。

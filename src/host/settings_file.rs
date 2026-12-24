@@ -57,7 +57,8 @@ pub fn save_at(settings: &AppSettings, path: &Path) -> Result<(), String> {
         version: SETTINGS_VERSION,
         pi_agent_path: settings.pi_agent_path.clone(),
     };
-    let json = app_core::serde_json::to_string_pretty(&stored).map_err(|e| format!("serialize: {e}"))?;
+    let json =
+        app_core::serde_json::to_string_pretty(&stored).map_err(|e| format!("serialize: {e}"))?;
     std::fs::write(path, json).map_err(|e| format!("write {}: {e}", path.display()))
 }
 
@@ -70,10 +71,7 @@ pub fn save_at(settings: &AppSettings, path: &Path) -> Result<(), String> {
 pub fn default_path() -> PathBuf {
     #[cfg(test)]
     {
-        std::env::temp_dir().join(format!(
-            "balabala-settings-{}.json",
-            std::process::id()
-        ))
+        std::env::temp_dir().join(format!("balabala-settings-{}.json", std::process::id()))
     }
     #[cfg(not(test))]
     {
@@ -169,7 +167,10 @@ mod tests {
         let file = dir.join("pi");
         std::fs::write(&file, "#!/bin/sh\n").expect("write");
 
-        assert!(validate_agent_path(file.to_str().unwrap()).is_ok(), "已存在文件 = Ok");
+        assert!(
+            validate_agent_path(file.to_str().unwrap()).is_ok(),
+            "已存在文件 = Ok"
+        );
         assert!(
             validate_agent_path(dir.to_str().unwrap()).is_err(),
             "目录不是文件 = Err"

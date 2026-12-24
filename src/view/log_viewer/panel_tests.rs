@@ -25,12 +25,14 @@ fn fresh_history_path() -> std::path::PathBuf {
     let p = std::env::temp_dir().join(format!(
         "lv-hist-{}-{}.json",
         std::process::id(),
-        SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
     ));
     let _ = fs::remove_file(&p);
     p
 }
-
 
 /// 中心 tab 组（panels 预序, active_ix）— 签序断言观测口。
 fn center_tabs(cx: &mut TestAppContext, app: &Entity<TerminalApp>) -> (Vec<PanelId>, usize) {
@@ -40,7 +42,8 @@ fn center_tabs(cx: &mut TestAppContext, app: &Entity<TerminalApp>) -> (Vec<Panel
         let tree = area.layout(DockPlacement::Center).expect("center 槽在场");
         let mut found = (Vec::new(), 0usize);
         tree.root().walk(&mut |node| {
-            if let gpui::gpui_kit::base::dock::layout::PaneRef::Tabs { panels, active_ix } = node.kind()
+            if let gpui::gpui_kit::base::dock::layout::PaneRef::Tabs { panels, active_ix } =
+                node.kind()
                 && found.0.is_empty()
             {
                 found = (panels.to_vec(), active_ix);
@@ -186,11 +189,18 @@ fn level_filter_narrows_display() {
         entry("i", "INFO", "agent-subsystem", "host"),
         entry("d", "DEBUG", "agent-subsystem", "host"),
     ];
-    let warn_and_up = FilterState { display_min: 4, ..Default::default() }; // severity: WARN=4
+    let warn_and_up = FilterState {
+        display_min: 4,
+        ..Default::default()
+    }; // severity: WARN=4
     let got = filtered(&entries, &warn_and_up);
     let msgs: Vec<&str> = got.iter().map(|e| e.msg.as_str()).collect();
     assert_eq!(msgs, vec!["e", "w"], "只剩 error/warn, 时间序保持");
-    assert_eq!(filtered(&entries, &FilterState::default()).len(), 4, "0 = 全部");
+    assert_eq!(
+        filtered(&entries, &FilterState::default()).len(),
+        4,
+        "0 = 全部"
+    );
 }
 
 #[test]
@@ -200,7 +210,10 @@ fn source_filter_isolates_plugin_records() {
         entry("h", "INFO", "kameo", "host"),
         entry("p", "DEBUG", "kameo", "plugin:sample"),
     ];
-    let f = FilterState { src: Some("plugin:sample".into()), ..Default::default() };
+    let f = FilterState {
+        src: Some("plugin:sample".into()),
+        ..Default::default()
+    };
     let got = filtered(&entries, &f);
     assert_eq!(got.len(), 1);
     assert_eq!(got[0].msg, "p");
@@ -214,9 +227,19 @@ fn tag_and_search_filters() {
         entry("pi not found", "WARN", "agent-subsystem", "host"),
         entry("all good", "INFO", "gpui-base", "host"),
     ];
-    let by_tag = FilterState { tag: "agent".into(), ..Default::default() };
-    assert_eq!(filtered(&entries, &by_tag).len(), 1, "tag 子串 (大小写不敏感)");
-    let by_search = FilterState { search: "GOOD".into(), ..Default::default() };
+    let by_tag = FilterState {
+        tag: "agent".into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        filtered(&entries, &by_tag).len(),
+        1,
+        "tag 子串 (大小写不敏感)"
+    );
+    let by_search = FilterState {
+        search: "GOOD".into(),
+        ..Default::default()
+    };
     let got = filtered(&entries, &by_search);
     assert_eq!(got.len(), 1);
     assert_eq!(got[0].msg, "all good", "msg 子串大小写不敏感");
@@ -241,23 +264,35 @@ fn record_level_control_updates_authoritative_filter(cx: &mut TestAppContext) {
     open_viewer_in(cx, handle, &app);
     let panel = cx
         .update(|cx| {
-            app.read(cx).tab_entity::<crate::view::log_viewer::LogViewerPanel>(
-                crate::vm::tabs::TabKind::LogViewer,
-                LOG_VIEWER_TAB_KEY,
-                cx,
-            )
+            app.read(cx)
+                .tab_entity::<crate::view::log_viewer::LogViewerPanel>(
+                    crate::vm::tabs::TabKind::LogViewer,
+                    LOG_VIEWER_TAB_KEY,
+                    cx,
+                )
         })
         .expect("查看器在场");
 
-    cx.update(|cx| panel.update(cx, |p, cx| p.set_record_level(app_core::log::LevelFilter::Debug, cx)));
+    cx.update(|cx| {
+        panel.update(cx, |p, cx| {
+            p.set_record_level(app_core::log::LevelFilter::Debug, cx)
+        })
+    });
     assert_eq!(
         logging::level_filter(),
         Some(app_core::log::LevelFilter::Debug),
         "权威过滤已调 (LevelFilter Display = 大写名)"
     );
 
-    cx.update(|cx| panel.update(cx, |p, cx| p.set_record_level(app_core::log::LevelFilter::Error, cx)));
-    assert_eq!(logging::level_filter(), Some(app_core::log::LevelFilter::Error));
+    cx.update(|cx| {
+        panel.update(cx, |p, cx| {
+            p.set_record_level(app_core::log::LevelFilter::Error, cx)
+        })
+    });
+    assert_eq!(
+        logging::level_filter(),
+        Some(app_core::log::LevelFilter::Error)
+    );
 
     // 全局漏斗是进程级 OnceLock：还原宽松级，避免污染后续测试的记录抓取。
     logging::set_level_filter(app_core::log::LevelFilter::Trace);
@@ -312,11 +347,12 @@ fn live_tail_appends_new_records(cx: &mut TestAppContext) {
     app_core::log::info!(target: "log_viewer", "live tail probe arrives");
     let panel = cx
         .update(|cx| {
-            app.read(cx).tab_entity::<crate::view::log_viewer::LogViewerPanel>(
-                crate::vm::tabs::TabKind::LogViewer,
-                LOG_VIEWER_TAB_KEY,
-                cx,
-            )
+            app.read(cx)
+                .tab_entity::<crate::view::log_viewer::LogViewerPanel>(
+                    crate::vm::tabs::TabKind::LogViewer,
+                    LOG_VIEWER_TAB_KEY,
+                    cx,
+                )
         })
         .expect("查看器在场");
     cx.update(|cx| panel.update(cx, |p, cx| p.tick(cx)));

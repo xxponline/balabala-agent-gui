@@ -61,8 +61,7 @@ impl PluginApi {
 }
 
 /// 子系统导出入口的函数类型（宿主 dlsym / 内置清单统一使用）。
-pub type PluginRegisterFn =
-    unsafe extern "C" fn(host: *const HostApi) -> *const PluginApi;
+pub type PluginRegisterFn = unsafe extern "C" fn(host: *const HostApi) -> *const PluginApi;
 
 /// 向宿主日志回调（或 core 日志漏斗）写一条点名诊断。
 fn log_host(host_log: Option<unsafe extern "C" fn(*const u8, usize)>, msg: &str) {
@@ -123,7 +122,10 @@ pub unsafe fn run_plugin_register(
         return std::ptr::null();
     }
     if skeleton_ptr.is_null() {
-        log_host(host_log, &format!("plugin `{name}` register: skeleton 指针为空"));
+        log_host(
+            host_log,
+            &format!("plugin `{name}` register: skeleton 指针为空"),
+        );
         return std::ptr::null();
     }
 
@@ -299,11 +301,14 @@ mod tests {
             skeleton: &sk as *const Skeleton,
             host_log: Some(cb),
         };
-        let ptr = unsafe { run_plugin_register(&host, &TEST_API, |_| Err("某个端口声明失败".into())) };
+        let ptr = unsafe {
+            run_plugin_register(&host, &TEST_API, |_| Err("某个端口声明失败".into()))
+        };
         assert!(ptr.is_null());
         let logs = LOGS.get().expect("日志已写入").lock().unwrap();
         assert!(
-            logs.iter().any(|l| l.contains("test-plugin") && l.contains("某个端口声明失败")),
+            logs.iter()
+                .any(|l| l.contains("test-plugin") && l.contains("某个端口声明失败")),
             "日志必须点名插件与原因: {logs:?}"
         );
     }

@@ -131,12 +131,8 @@ impl Skeleton {
         });
     }
 
-    pub(crate) fn record_provide_with<T, F>(
-        &self,
-        subsystem: &'static str,
-        key: PortKey<T>,
-        f: F,
-    ) where
+    pub(crate) fn record_provide_with<T, F>(&self, subsystem: &'static str, key: PortKey<T>, f: F)
+    where
         T: ?Sized + Send + Sync + 'static,
         F: FnOnce(&Ports<'_>) -> Result<Arc<T>, InitError> + Send + 'static,
     {
@@ -211,10 +207,7 @@ impl Skeleton {
     /// 对账有阻断项 → `Err(Vec<PortGap>)`（此时**未构造任何实例**）；
     /// provider 闭包失败 → `Err(vec![ProviderFailed])` 并中止后续构造。
     pub fn wire(self) -> Result<Arc<SealedSkeleton>, Vec<PortGap>> {
-        let state = self
-            .inner
-            .into_inner()
-            .unwrap_or_else(|p| p.into_inner());
+        let state = self.inner.into_inner().unwrap_or_else(|p| p.into_inner());
         let gaps = audit_state(&state);
         for gap in gaps.iter().filter(|g| !g.is_blocking()) {
             crate::log::warn!("[skeleton] {gap}");
@@ -415,10 +408,7 @@ impl SealedSkeleton {
         key: PortKey<T>,
     ) -> Result<Arc<T>, InitError> {
         let Some(slot) = self.slots.get(key.id()) else {
-            return Err(InitError::new(format!(
-                "端口 `{}` 未提供/未封存",
-                key.id()
-            )));
+            return Err(InitError::new(format!("端口 `{}` 未提供/未封存", key.id())));
         };
         if slot.erased_type != key.erased_type() {
             return Err(InitError::new(key::type_mismatch_message(
@@ -465,8 +455,11 @@ fn audit_state(state: &SkeletonState) -> Vec<PortGap> {
 
     // 1) require 侧同 id 类型不一致（同名 id 不同类型互不串）。
     for key_id in &req_keys {
-        let reqs: Vec<&DeclaredRequire> =
-            state.requires.iter().filter(|r| r.key_id == *key_id).collect();
+        let reqs: Vec<&DeclaredRequire> = state
+            .requires
+            .iter()
+            .filter(|r| r.key_id == *key_id)
+            .collect();
         let first = reqs[0];
         for r in reqs.iter().skip(1) {
             if r.erased_type != first.erased_type {
@@ -537,11 +530,7 @@ fn audit_state(state: &SkeletonState) -> Vec<PortGap> {
     let mut deps_map: BTreeMap<&'static str, Vec<&'static str>> = BTreeMap::new();
     for p in &state.provides {
         let deps = deps_map.entry(p.key_id).or_default();
-        for r in state
-            .requires
-            .iter()
-            .filter(|r| r.subsystem == p.subsystem)
-        {
+        for r in state.requires.iter().filter(|r| r.subsystem == p.subsystem) {
             if state.provides.iter().any(|q| q.key_id == r.key_id) && !deps.contains(&r.key_id) {
                 deps.push(r.key_id);
             }
@@ -609,7 +598,9 @@ fn audit_state(state: &SkeletonState) -> Vec<PortGap> {
             if a.decl.kind == b.decl.kind {
                 continue;
             }
-            let overlap = probes.iter().find(|o| (a.decl.claims)(o) && (b.decl.claims)(o));
+            let overlap = probes
+                .iter()
+                .find(|o| (a.decl.claims)(o) && (b.decl.claims)(o));
             if overlap.is_some() {
                 gaps.push(PortGap {
                     subsystem: a.subsystem,
@@ -754,7 +745,10 @@ mod tests {
             .map(ToString::to_string)
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(text.contains("workspace") && text.contains("api.b"), "{text}");
+        assert!(
+            text.contains("workspace") && text.contains("api.b"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -783,7 +777,10 @@ mod tests {
             _ => unreachable!(),
         }
         let text = dup.to_string();
-        assert!(text.contains("api.a") && text.contains("prov-a") && text.contains("prov-b"), "{text}");
+        assert!(
+            text.contains("api.a") && text.contains("prov-a") && text.contains("prov-b"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -823,7 +820,10 @@ mod tests {
             .expect("cycle gap");
         match &cyc.reason {
             GapReason::DependencyCycle { keys } => {
-                assert!(keys.contains(&"api.a") && keys.contains(&"api.b"), "{keys:?}");
+                assert!(
+                    keys.contains(&"api.a") && keys.contains(&"api.b"),
+                    "{keys:?}"
+                );
             }
             _ => unreachable!(),
         }
@@ -839,9 +839,11 @@ mod tests {
         });
         sk.declare_subsystem(&p).unwrap();
         let audit = sk.audit();
-        assert!(audit
-            .iter()
-            .any(|g| g.key_id == "api.a" && g.reason == GapReason::UnusedProvider));
+        assert!(
+            audit
+                .iter()
+                .any(|g| g.key_id == "api.a" && g.reason == GapReason::UnusedProvider)
+        );
         assert!(sk.validate().is_ok(), "未用提供只是告警，不阻断");
         let sealed = sk.wire().expect("wire 应成功");
         assert_eq!(sealed.get(K_A).n(), 5);
@@ -918,7 +920,11 @@ mod tests {
             GapReason::ProviderFailed(msg) => assert!(msg.contains("boom"), "{msg}"),
             other => panic!("unexpected reason {other:?}"),
         }
-        assert_eq!(down_built.load(Ordering::SeqCst), 0, "失败后不应继续构造下游");
+        assert_eq!(
+            down_built.load(Ordering::SeqCst),
+            0,
+            "失败后不应继续构造下游"
+        );
     }
 
     #[test]
@@ -972,7 +978,10 @@ mod tests {
             .expect("type mismatch gap");
         assert_eq!(mismatch.subsystem, "cons");
         let text = mismatch.to_string();
-        assert!(text.contains("other") && text.contains("类型不匹配"), "{text}");
+        assert!(
+            text.contains("other") && text.contains("类型不匹配"),
+            "{text}"
+        );
 
         // 2) 封表后按错误类型取口：回错 + get panic 文案点名。
         let sk = Skeleton::new(rt());
@@ -1014,7 +1023,11 @@ mod tests {
             .iter()
             .filter(|g| g.reason == GapReason::MissingProvider)
             .collect();
-        assert_eq!(missing.len(), 2, "同一子系统同键重复 require 只点名一次: {gaps:?}");
+        assert_eq!(
+            missing.len(),
+            2,
+            "同一子系统同键重复 require 只点名一次: {gaps:?}"
+        );
     }
 
     trait PanelLike: Send + Sync + 'static {
@@ -1023,15 +1036,27 @@ mod tests {
     struct PanelVal(Arc<dyn Api>);
     struct NP;
     impl PanelLike for NP {
-        fn port_n(&self) -> u32 { 0 }
+        fn port_n(&self) -> u32 {
+            0
+        }
     }
     impl PanelLike for PanelVal {
         fn port_n(&self) -> u32 {
             self.0.n()
         }
     }
-    fn mk_panel_decl(kind: crate::vocab::PanelKind, slot: crate::vocab::Slot, pinned: bool, claim: fn(&crate::vocab::OpenObject) -> bool) -> PanelDecl {
-        PanelDecl { kind, slot, pinned, claims: claim }
+    fn mk_panel_decl(
+        kind: crate::vocab::PanelKind,
+        slot: crate::vocab::Slot,
+        pinned: bool,
+        claim: fn(&crate::vocab::OpenObject) -> bool,
+    ) -> PanelDecl {
+        PanelDecl {
+            kind,
+            slot,
+            pinned,
+            claims: claim,
+        }
     }
 
     #[test]
@@ -1073,9 +1098,15 @@ mod tests {
         let declared = panels.decl(PanelKind::File).expect("File decl");
         assert!(matches!(declared.slot, Slot::Center));
         assert!(!declared.pinned);
-        let obj = OpenObject { path: "/a/b.rs".into(), kind: AssetKind::File };
+        let obj = OpenObject {
+            path: "/a/b.rs".into(),
+            kind: AssetKind::File,
+        };
         assert_eq!(panels.claim(&obj), Some(PanelKind::File), "claim 命中 File");
-        let obj_md = OpenObject { path: "/a/b.md".into(), kind: AssetKind::File };
+        let obj_md = OpenObject {
+            path: "/a/b.md".into(),
+            kind: AssetKind::File,
+        };
         assert_eq!(panels.claim(&obj_md), None, "未认领返回 None");
         let key = PanelKey::new(PanelKind::File, "/a/b.rs");
         assert!(panels.validate_key(&key).is_ok());
@@ -1103,22 +1134,35 @@ mod tests {
         sk.declare_subsystem(&dup).unwrap();
         sk.declare_subsystem(&dup2).unwrap();
         let gaps = wire_err(sk);
-        let gap = gaps.iter().find(|g| matches!(g.reason, GapReason::DuplicatePanelKind { .. })).expect("dup kind gap");
+        let gap = gaps
+            .iter()
+            .find(|g| matches!(g.reason, GapReason::DuplicatePanelKind { .. }))
+            .expect("dup kind gap");
         assert!(gap.to_string().contains("File"), "{gap}");
-        assert!(gap.to_string().contains("p1") && gap.to_string().contains("p2"), "{gap}");
+        assert!(
+            gap.to_string().contains("p1") && gap.to_string().contains("p2"),
+            "{gap}"
+        );
 
         // claims 重叠
         let sk = Skeleton::new(rt());
         let o1 = Sub::new("a", |ctx| {
             ctx.declare_panel::<dyn PanelLike>(
-                mk_panel_decl(PanelKind::File, Slot::Center, false, |o: &OpenObject| o.kind == AssetKind::File),
+                mk_panel_decl(PanelKind::File, Slot::Center, false, |o: &OpenObject| {
+                    o.kind == AssetKind::File
+                }),
                 |_| Err(InitError::new("should not build")),
             );
             Ok(())
         });
         let o2 = Sub::new("b", |ctx| {
             ctx.declare_panel::<dyn PanelLike>(
-                mk_panel_decl(PanelKind::MissiveChain, Slot::Center, false, |o: &OpenObject| o.kind == AssetKind::File),
+                mk_panel_decl(
+                    PanelKind::MissiveChain,
+                    Slot::Center,
+                    false,
+                    |o: &OpenObject| o.kind == AssetKind::File,
+                ),
                 |_| Err(InitError::new("should not build")),
             );
             Ok(())
@@ -1126,8 +1170,14 @@ mod tests {
         sk.declare_subsystem(&o1).unwrap();
         sk.declare_subsystem(&o2).unwrap();
         let gaps = wire_err(sk);
-        let gap = gaps.iter().find(|g| matches!(g.reason, GapReason::OverlappingPanelClaims { .. })).expect("claims overlap gap");
-        assert!(gap.to_string().contains("File") && gap.to_string().contains("MissiveChain"), "{gap}");
+        let gap = gaps
+            .iter()
+            .find(|g| matches!(g.reason, GapReason::OverlappingPanelClaims { .. }))
+            .expect("claims overlap gap");
+        assert!(
+            gap.to_string().contains("File") && gap.to_string().contains("MissiveChain"),
+            "{gap}"
+        );
 
         // key 的 kind 未注册
         let sk = Skeleton::new(rt());
@@ -1140,10 +1190,15 @@ mod tests {
         });
         sk.declare_subsystem(&only).unwrap();
         let missing = PanelKey::new(PanelKind::File, "x");
-        let err = sk.validate_panel_key(&missing).expect_err("kind 未注册应失败");
+        let err = sk
+            .validate_panel_key(&missing)
+            .expect_err("kind 未注册应失败");
         assert!(err.to_string().contains("File"), "{err}");
         let sealed = sk.wire().expect("wire");
-        let err = sealed.panels().validate_key(&missing).expect_err("封表后 kind 未注册应失败");
+        let err = sealed
+            .panels()
+            .validate_key(&missing)
+            .expect_err("封表后 kind 未注册应失败");
         assert!(err.to_string().contains("File"), "{err}");
     }
 }

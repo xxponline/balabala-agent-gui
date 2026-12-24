@@ -10,12 +10,12 @@
 
 use std::time::Duration;
 
+use gpui::gpui_kit::base::TestTextExt;
 use gpui::gpui_kit::component::ActiveTheme;
 use gpui::gpui_kit::component::button::Button;
-use gpui::gpui_kit::base::TestTextExt;
 use gpui::gpui_kit::{
-    div, AnyElement, App, AsyncApp, ClickEvent, Context, InteractiveElement, IntoElement,
-    ParentElement, Styled, TestSupportExt, WeakEntity, Window,
+    AnyElement, App, AsyncApp, ClickEvent, Context, InteractiveElement, IntoElement, ParentElement,
+    Styled, TestSupportExt, WeakEntity, Window, div,
 };
 
 use app_core::contract::detail::DetailVm;
@@ -109,7 +109,10 @@ pub fn error_page(reason: &str, cx: &App) -> AnyElement {
 ///
 /// 首版记构造时版本 —— 首帧由构造后的直接渲染兑现（open 先发布再开签，
 /// entry 必在），唤醒只管**后续**落地（内容替换 / Dirty / Failed 翻转）。
-pub fn spawn_wake<P: 'static>(cx: &mut Context<P>, detail: Arc<dyn DetailVm>) -> gpui::gpui_kit::Task<()> {
+pub fn spawn_wake<P: 'static>(
+    cx: &mut Context<P>,
+    detail: Arc<dyn DetailVm>,
+) -> gpui::gpui_kit::Task<()> {
     cx.spawn(async move |this: WeakEntity<P>, cx: &mut AsyncApp| {
         let mut painted = detail.version();
         loop {

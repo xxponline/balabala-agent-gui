@@ -19,14 +19,13 @@ use gpui::gpui_kit::{
 };
 
 use super::CppIndexView;
+use crate::contract::IndexSnapshot;
+use crate::types::{
+    ClangdSource, CppDiagnostic, DiagnosticSeverity, IndexPhase, IndexStatus, SymbolHit, SymbolKind,
+};
 use app_core::contract::cpp::{CppVm, Effect as CppEffect};
 use app_core::contract::workspace::{Effect as WsEffect, WorkspaceSnapshot, WorkspaceVm};
 use std::sync::Arc as StdArc;
-use crate::contract::IndexSnapshot;
-use crate::types::{
-    ClangdSource, CppDiagnostic, DiagnosticSeverity, IndexPhase, IndexStatus, SymbolHit,
-    SymbolKind,
-};
 
 /// 毒锁恢复 (与 service 面同纪律)。
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -61,10 +60,18 @@ impl FakeHost {
 }
 
 impl CppVm for FakeHost {
-    fn version(&self) -> u64 { 0 }
-    fn view(&self) -> Option<IndexSnapshot> { lock(&self.snapshot).clone() }
-    fn hits(&self) -> Option<(String, Vec<SymbolHit>)> { lock(&self.hits).clone() }
-    fn take_effects(&self) -> Vec<CppEffect> { Vec::new() }
+    fn version(&self) -> u64 {
+        0
+    }
+    fn view(&self) -> Option<IndexSnapshot> {
+        lock(&self.snapshot).clone()
+    }
+    fn hits(&self) -> Option<(String, Vec<SymbolHit>)> {
+        lock(&self.hits).clone()
+    }
+    fn take_effects(&self) -> Vec<CppEffect> {
+        Vec::new()
+    }
     fn set_roots(&self, roots: Vec<PathBuf>, _workspace_dir: Option<PathBuf>) -> bool {
         lock(&self.roots).push(roots);
         true
@@ -73,25 +80,55 @@ impl CppVm for FakeHost {
         lock(&self.searches).push(query);
         true
     }
-    fn set_clangd_path(&self, _workspace_dir: PathBuf, _clangd_dir: PathBuf) -> bool { true }
-    fn watch(&self, _workspace_dir: Option<PathBuf>) -> bool { true }
+    fn set_clangd_path(&self, _workspace_dir: PathBuf, _clangd_dir: PathBuf) -> bool {
+        true
+    }
+    fn watch(&self, _workspace_dir: Option<PathBuf>) -> bool {
+        true
+    }
 }
 
 struct EmptyWorkspace;
 impl WorkspaceVm for EmptyWorkspace {
-    fn snapshot(&self) -> StdArc<WorkspaceSnapshot> { StdArc::new(WorkspaceSnapshot::default()) }
-    fn version(&self) -> u64 { 0 }
-    fn take_effects(&self) -> Vec<WsEffect> { Vec::new() }
-    fn open(&self, _path: PathBuf) -> bool { false }
-    fn op(&self, _invoke: app_core::contract::workspace::ActionInvoke, _label: String) -> bool { false }
-    fn sessions(&self, _view: app_core::vocab::SessionView) -> bool { false }
-    fn collapse_solution(&self, _id: String, _on: bool) -> bool { false }
-    fn collapse_project(&self, _root: PathBuf, _on: bool) -> bool { false }
-    fn form_start(&self) -> bool { false }
-    fn form_fail(&self, _text: String) -> bool { false }
-    fn form_ok(&self) -> bool { false }
-    fn form_clear_error(&self) -> bool { false }
-    fn consume_successes(&self, _ids: &[String]) -> bool { false }
+    fn snapshot(&self) -> StdArc<WorkspaceSnapshot> {
+        StdArc::new(WorkspaceSnapshot::default())
+    }
+    fn version(&self) -> u64 {
+        0
+    }
+    fn take_effects(&self) -> Vec<WsEffect> {
+        Vec::new()
+    }
+    fn open(&self, _path: PathBuf) -> bool {
+        false
+    }
+    fn op(&self, _invoke: app_core::contract::workspace::ActionInvoke, _label: String) -> bool {
+        false
+    }
+    fn sessions(&self, _view: app_core::vocab::SessionView) -> bool {
+        false
+    }
+    fn collapse_solution(&self, _id: String, _on: bool) -> bool {
+        false
+    }
+    fn collapse_project(&self, _root: PathBuf, _on: bool) -> bool {
+        false
+    }
+    fn form_start(&self) -> bool {
+        false
+    }
+    fn form_fail(&self, _text: String) -> bool {
+        false
+    }
+    fn form_ok(&self) -> bool {
+        false
+    }
+    fn form_clear_error(&self) -> bool {
+        false
+    }
+    fn consume_successes(&self, _ids: &[String]) -> bool {
+        false
+    }
 }
 
 /// 以 view 为根开窗 (无需 宿主根实体 — 视图自持窄缝)。
@@ -211,11 +248,7 @@ fn renders_status_hits_and_diagnostics(cx: &mut TestAppContext) {
     // 空输入 = 清空 (spec: 空注入清空 workspace)。
     set_input(handle, &view, InputSlot::Root, "  ", cx);
     click_inject(handle, &view, cx);
-    assert_eq!(
-        host.roots().last(),
-        Some(&Vec::new()),
-        "空输入 = 清空 ask"
-    );
+    assert_eq!(host.roots().last(), Some(&Vec::new()), "空输入 = 清空 ask");
 
     // ---- 阶段 C: 推送落镜像 → 行文 (spec: file count / elapsed / phase
     // + hits + diagnostics; 诊断行 `severity file:line:col message`) ----
@@ -290,9 +323,7 @@ fn resolution_hint_renders_in_status(cx: &mut TestAppContext) {
             phase: IndexPhase::Idle,
             error: None,
             clangd_source: ClangdSource::Path,
-            resolution_hint: Some(
-                "configured path /old/llvm missed, fell back to PATH".into(),
-            ),
+            resolution_hint: Some("configured path /old/llvm missed, fell back to PATH".into()),
             configured_dir: Some(PathBuf::from("/old/llvm")),
         },
         diagnostics: Arc::from([]),

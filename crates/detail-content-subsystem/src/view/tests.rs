@@ -22,10 +22,10 @@ use crate::testkit::{
 };
 use crate::vm::{DetailDomain, EntryState, ObjectKey};
 use file_subsystem::contract::FileChanged;
-use file_subsystem::service::FileServiceAdapter;
-use missive_subsystem::service::MissiveServiceAdapter;
 use file_subsystem::contract::FileEvent;
+use file_subsystem::service::FileServiceAdapter;
 use missive_subsystem::contract::MissiveType;
+use missive_subsystem::service::MissiveServiceAdapter;
 
 /// 唯一临时文件（Drop 清理）。
 struct TempFile(PathBuf);
@@ -62,7 +62,11 @@ fn test_detail() -> DetailDomain {
             .expect("detail view test runtime")
     });
     let svc = file_subsystem::spawn_service(rt.handle(), || {}).expect("spawn file-subsystem");
-    DetailDomain::spawn(Some(Arc::new(FileServiceAdapter(svc))), None, crate::vm::inert_answer_port())
+    DetailDomain::spawn(
+        Some(Arc::new(FileServiceAdapter(svc))),
+        None,
+        crate::vm::inert_answer_port(),
+    )
 }
 
 /// 三链成员 id（head → mid → tail；mid = 中间开签点）。
@@ -105,13 +109,7 @@ fn test_detail_chain_with_port(
         complete_missive(&ws.svc, mid).await;
         // 尾节点（new）—— 只进链，id 不需断言（渲染侧按标题断言）
         create_missive(&ws.svc, Some(mid), "尾段标题").await;
-        (
-            ws,
-            ChainIds {
-                head,
-                mid,
-            },
-        )
+        (ws, ChainIds { head, mid })
     });
     let detail = DetailDomain::spawn(
         None,
@@ -224,7 +222,10 @@ fn open_text_panel(
                 ..Default::default()
             },
             cx,
-            |window, cx| { let detail: Arc<dyn app_core::contract::detail::DetailVm> = Arc::new(detail); cx.new(|cx| PureTextView::new(path, detail, window, cx)) },
+            |window, cx| {
+                let detail: Arc<dyn app_core::contract::detail::DetailVm> = Arc::new(detail);
+                cx.new(|cx| PureTextView::new(path, detail, window, cx))
+            },
         )
         .expect("open text window")
     });
@@ -263,7 +264,10 @@ fn open_md_view(
                 ..Default::default()
             },
             cx,
-            |window, cx| { let detail: Arc<dyn app_core::contract::detail::DetailVm> = Arc::new(detail); cx.new(|cx| MdView::new(path, detail, window, cx)) },
+            |window, cx| {
+                let detail: Arc<dyn app_core::contract::detail::DetailVm> = Arc::new(detail);
+                cx.new(|cx| MdView::new(path, detail, window, cx))
+            },
         )
         .expect("open md window")
     });
@@ -308,8 +312,14 @@ fn text_viewer_renders_domain_content_readonly(cx: &mut TestAppContext) {
         value.contains("fn view31_probe()"),
         "内容经域快照灌入 editor: {value:?}"
     );
-    assert_eq!(cursor, 0, "打开即文件开头 (replace_all 承接 default_value 语义)");
-    assert!(value.contains("fn view31_probe()"), "editor 灌入: {value:?}");
+    assert_eq!(
+        cursor, 0,
+        "打开即文件开头 (replace_all 承接 default_value 语义)"
+    );
+    assert!(
+        value.contains("fn view31_probe()"),
+        "editor 灌入: {value:?}"
+    );
     assert!(!editable, "状态侧 readonly 双保险");
     assert_eq!(lang, "rust", "language 生效");
     assert_eq!(
@@ -364,8 +374,9 @@ fn text_viewer_shows_error_page_on_failed_reload(cx: &mut TestAppContext) {
     );
     let texts = render_texts(handle, &view, cx);
     assert!(
-        texts.iter().any(|t| t.contains("无法显示文件")
-            && t.contains("file not found")),
+        texts
+            .iter()
+            .any(|t| t.contains("无法显示文件") && t.contains("file not found")),
         "错误页点名原因: {texts:?}"
     );
     let _ = view;
@@ -402,12 +413,13 @@ fn md_viewer_renders_and_toggles_in_place(cx: &mut TestAppContext) {
     // 切换: 走 action（spec: Markdown view toggle; 聚焦面板后按键 ——
     // 与旧 tab_tests 的 action 路径同 body; title_suffix 按钮由 dock
     // 标题栏渲染, standalone 帧内不存在, 由 title_suffix 直读断言）。
-    let has_suffix = cx.update_window(handle, |_, window, cx| {
-        view.update(cx, |p, cx| {
-            gpui::gpui_kit::component::dock::Panel::title_suffix(p, window, cx).is_some()
+    let has_suffix = cx
+        .update_window(handle, |_, window, cx| {
+            view.update(cx, |p, cx| {
+                gpui::gpui_kit::component::dock::Panel::title_suffix(p, window, cx).is_some()
+            })
         })
-    })
-    .expect("title_suffix");
+        .expect("title_suffix");
     assert!(has_suffix, "md 面板提供切换钮 (spec: toggle present)");
     let focus = cx.update(|cx| view.read(cx).focus_handle(cx));
     cx.update_window(handle, |_, window, cx| {
@@ -511,9 +523,7 @@ fn dirty_chrome_lights_then_reload_clears(cx: &mut TestAppContext) {
     // 磁盘改动 + 变更推送（VM 真链路: Ready → Dirty）
     std::fs::write(&f.0, "fn v2() {}\n").expect("edit");
     let v_before = detail.version();
-    detail.inject(FileEvent::FileChanged(FileChanged {
-        path: f.0.clone(),
-    }));
+    detail.inject(FileEvent::FileChanged(FileChanged { path: f.0.clone() }));
     assert!(
         wait_entry_state(cx, &detail, &f.0, |s| matches!(
             s,
@@ -538,19 +548,11 @@ fn dirty_chrome_lights_then_reload_clears(cx: &mut TestAppContext) {
         "无忽略按钮 (决议 #7): {texts:?}"
     );
     let v_after_first = detail.version();
-    assert_eq!(
-        v_after_first,
-        v_before + 1,
-        "首次变更加一版"
-    );
+    assert_eq!(v_after_first, v_before + 1, "首次变更加一版");
 
     // 重复变更: 幂等 —— 不再 bump、chrome 恒一格
-    detail.inject(FileEvent::FileChanged(FileChanged {
-        path: f.0.clone(),
-    }));
-    detail.inject(FileEvent::FileChanged(FileChanged {
-        path: f.0.clone(),
-    }));
+    detail.inject(FileEvent::FileChanged(FileChanged { path: f.0.clone() }));
+    detail.inject(FileEvent::FileChanged(FileChanged { path: f.0.clone() }));
     cx.executor().advance_clock(Duration::from_millis(60));
     cx.run_until_parked();
     assert_eq!(
@@ -603,7 +605,9 @@ fn loading_and_failed_render_pages(cx: &mut TestAppContext) {
     // 未开签: entry 缺位 → 防御渲染走 Loading 页
     let texts = render_texts(handle, &view, cx);
     let loading_registered = cx
-        .update_window(handle, |_, window, _| window.try_find("detail-loading").is_some())
+        .update_window(handle, |_, window, _| {
+            window.try_find("detail-loading").is_some()
+        })
         .expect("find");
     assert!(
         texts.iter().any(|t| t.contains("加载中")),
@@ -641,7 +645,10 @@ fn open_chain_panel(
                 ..Default::default()
             },
             cx,
-            |window, cx| { let detail: Arc<dyn app_core::contract::detail::DetailVm> = Arc::new(detail); cx.new(|cx| MissiveChainView::new(anchor, detail, window, cx)) },
+            |window, cx| {
+                let detail: Arc<dyn app_core::contract::detail::DetailVm> = Arc::new(detail);
+                cx.new(|cx| MissiveChainView::new(anchor, detail, window, cx))
+            },
         )
         .expect("open chain window")
     });
@@ -695,10 +702,7 @@ fn chain_viewer_renders_whole_chain_fields_readonly(cx: &mut TestAppContext) {
     let (handle, view) = open_chain_panel(cx, ids.mid, detail.clone());
     detail.open_missive(ids.mid);
     assert!(
-        wait_chain_state(cx, &detail, ids.mid, |s| matches!(
-            s,
-            EntryState::Ready
-        )),
+        wait_chain_state(cx, &detail, ids.mid, |s| matches!(s, EntryState::Ready)),
         "链落地"
     );
 
@@ -712,7 +716,9 @@ fn chain_viewer_renders_whole_chain_fields_readonly(cx: &mut TestAppContext) {
     }
     // from → to
     assert!(
-        texts.iter().any(|x| x.contains("agent:agent-1 → user:user-1")),
+        texts
+            .iter()
+            .any(|x| x.contains("agent:agent-1 → user:user-1")),
         "from→to 在场: {texts:?}"
     );
     // 状态（两面混态：mid = PhaseDone、tail = new）
@@ -726,7 +732,9 @@ fn chain_viewer_renders_whole_chain_fields_readonly(cx: &mut TestAppContext) {
     );
     // 时间戳
     assert!(
-        texts.iter().any(|x| x.contains("创建") && x.contains("更新")),
+        texts
+            .iter()
+            .any(|x| x.contains("创建") && x.contains("更新")),
         "时间戳在场: {texts:?}"
     );
     // 正文
@@ -762,9 +770,7 @@ fn chain_viewer_renders_whole_chain_fields_readonly(cx: &mut TestAppContext) {
 
 /// 造按序成链的体裁成员（prev 逐级相连；非末位成员落 PhaseDone 当
 /// 后继前驱，末位保持 new）。返回 (域, 工作区保活, 成员 id 按序)。
-fn typed_chain(
-    members: &[(&str, MissiveType, &str)],
-) -> (DetailDomain, TempWorkspace, Vec<i64>) {
+fn typed_chain(members: &[(&str, MissiveType, &str)]) -> (DetailDomain, TempWorkspace, Vec<i64>) {
     typed_chain_with_port(members, crate::vm::inert_answer_port())
 }
 
@@ -789,7 +795,11 @@ fn typed_chain_with_port(
         }
         (ws, ids)
     });
-    let detail = DetailDomain::spawn(None, Some(Arc::new(MissiveServiceAdapter(ws.svc.clone()))), port);
+    let detail = DetailDomain::spawn(
+        None,
+        Some(Arc::new(MissiveServiceAdapter(ws.svc.clone()))),
+        port,
+    );
     (detail, ws, ids)
 }
 
@@ -904,9 +914,7 @@ fn unparsable_ask_content_falls_back_to_common_branch(cx: &mut TestAppContext) {
     let (in_ask, in_default) = cx
         .update_window(handle, |_, window, _| {
             (
-                window
-                    .try_find(format!("missive-ask-{}", anchor))
-                    .is_some(),
+                window.try_find(format!("missive-ask-{}", anchor)).is_some(),
                 window
                     .try_find(format!("missive-common-{}", anchor))
                     .is_some(),
@@ -998,7 +1006,9 @@ fn ask_form_preset_overwrites_field_and_edit_stands(cx: &mut TestAppContext) {
 
     // 再编辑 → 以框内文本为准（没有独立选中态可赢）。
     cx.update_window(handle, |_, window, cx| {
-        view.update(cx, |v, cx| v.set_form_answer_text(anchor, 0, "手打的答案", window, cx))
+        view.update(cx, |v, cx| {
+            v.set_form_answer_text(anchor, 0, "手打的答案", window, cx)
+        })
     })
     .expect("edit field");
     let edited = cx.update(|cx| view.read(cx).form_answer_text(anchor, 0, cx));
@@ -1019,7 +1029,13 @@ const FORM_ASK: &str = r#"{"context":"共享背景","questions":[
 fn open_ask_form_with_port(
     cx: &mut TestAppContext,
     port: Arc<dyn crate::vm::AnswerPort>,
-) -> (AnyWindowHandle, Entity<MissiveChainView>, DetailDomain, TempWorkspace, i64) {
+) -> (
+    AnyWindowHandle,
+    Entity<MissiveChainView>,
+    DetailDomain,
+    TempWorkspace,
+    i64,
+) {
     let (detail, ws, ids) =
         typed_chain_with_port(&[("待答问题", MissiveType::AskQuestions, FORM_ASK)], port);
     let anchor = ids[0];
@@ -1077,7 +1093,9 @@ fn ask_form_empty_answer_blocks_dispatch_and_names_question(cx: &mut TestAppCont
     let (handle, view, _detail, _ws, anchor) = open_ask_form_with_port(cx, port.clone());
 
     cx.update_window(handle, |_, window, cx| {
-        view.update(cx, |v, cx| v.set_form_answer_text(anchor, 0, "方案 A", window, cx))
+        view.update(cx, |v, cx| {
+            v.set_form_answer_text(anchor, 0, "方案 A", window, cx)
+        })
     })
     .expect("fill first answer");
     cx.update_window(handle, |_, window, cx| {
@@ -1086,11 +1104,7 @@ fn ask_form_empty_answer_blocks_dispatch_and_names_question(cx: &mut TestAppCont
     .expect("click submit");
     cx.run_until_parked();
 
-    assert!(
-        port.calls().is_empty(),
-        "空题不得派发: {:?}",
-        port.calls()
-    );
+    assert!(port.calls().is_empty(), "空题不得派发: {:?}", port.calls());
     let texts = render_texts(handle, &view, cx);
     let named = texts
         .iter()
@@ -1140,7 +1154,12 @@ fn ask_form_submit_is_single_flight(cx: &mut TestAppContext) {
     cx.run_until_parked();
     std::thread::sleep(Duration::from_millis(50));
     cx.run_until_parked();
-    assert_eq!(port.calls().len(), 1, "在途不得二次分发: {:?}", port.calls());
+    assert_eq!(
+        port.calls().len(),
+        1,
+        "在途不得二次分发: {:?}",
+        port.calls()
+    );
 }
 
 /// add-structured-ask-questions 3.3: 失败 —— 点名原因、已填文本保留、
@@ -1166,7 +1185,11 @@ fn ask_form_failure_keeps_text_and_allows_retry(cx: &mut TestAppContext) {
     let failed = wait_for(cx, |_| {
         detail
             .snapshot()
-            .and_then(|s| s.entries.get(&ObjectKey::Missive(anchor)).map(|e| e.body.clone()))
+            .and_then(|s| {
+                s.entries
+                    .get(&ObjectKey::Missive(anchor))
+                    .map(|e| e.body.clone())
+            })
             .is_some_and(|body| match body {
                 crate::vm::EntryBody::Missive { answer, .. } => {
                     matches!(answer, crate::vm::AnswerFlow::Failed(r) if r.contains("boom"))
@@ -1230,9 +1253,9 @@ fn ask_form_end_to_end_lands_ack_in_refreshed_chain(cx: &mut TestAppContext) {
                 .map(|e| match &e.body {
                     crate::vm::EntryBody::Missive { chain, answer, .. } => {
                         chain.len() == 2
-                            && chain.iter().all(|m| {
-                                m.status == missive_subsystem::contract::Status::PhaseDone
-                            })
+                            && chain
+                                .iter()
+                                .all(|m| m.status == missive_subsystem::contract::Status::PhaseDone)
                             && *answer == crate::vm::AnswerFlow::Idle
                     }
                     _ => false,
@@ -1255,10 +1278,12 @@ fn ask_form_end_to_end_lands_ack_in_refreshed_chain(cx: &mut TestAppContext) {
     let chain = detail
         .snapshot()
         .and_then(|snap| {
-            snap.entries.get(&ObjectKey::Missive(anchor)).map(|e| match &e.body {
-                crate::vm::EntryBody::Missive { chain, .. } => chain.clone(),
-                _ => vec![],
-            })
+            snap.entries
+                .get(&ObjectKey::Missive(anchor))
+                .map(|e| match &e.body {
+                    crate::vm::EntryBody::Missive { chain, .. } => chain.clone(),
+                    _ => vec![],
+                })
         })
         .unwrap_or_default();
     let a = chain
@@ -1289,10 +1314,7 @@ fn chain_viewer_shows_error_page_on_failed_fetch(cx: &mut TestAppContext) {
     let (handle, view) = open_chain_panel(cx, 7, detail.clone());
     detail.open_missive(7);
     assert!(
-        wait_chain_state(cx, &detail, 7, |s| matches!(
-            s,
-            EntryState::Failed { .. }
-        )),
+        wait_chain_state(cx, &detail, 7, |s| matches!(s, EntryState::Failed { .. })),
         "必须落 Failed"
     );
     let texts = render_texts(handle, &view, cx);
@@ -1323,10 +1345,7 @@ fn chain_title_lands_head_title_after_chain(cx: &mut TestAppContext) {
     // 开签取链 → 标题落链头
     detail.open_missive(ids.head);
     assert!(
-        wait_chain_state(cx, &detail, ids.head, |s| matches!(
-            s,
-            EntryState::Ready
-        )),
+        wait_chain_state(cx, &detail, ids.head, |s| matches!(s, EntryState::Ready)),
         "链落地"
     );
     let _ = render_texts(handle, &view, cx);
@@ -1553,7 +1572,6 @@ fn loading_and_failed_pages_stay_fixed(cx: &mut TestAppContext) {
     assert_eq!(error_after, pane, "错误页不随滚动移动");
 }
 
-
 // ================= add-agent-ask-tool 4.x: 回答框 =================
 
 /// 扣住回执的记录口（InFlight 持续 —— 单飞断言）。
@@ -1575,11 +1593,7 @@ impl HoldingPort {
 }
 
 impl crate::vm::AnswerPort for HoldingPort {
-    fn submit(
-        &self,
-        id: i64,
-        text: String,
-    ) -> app_core::contract::PortFuture<Result<(), String>> {
+    fn submit(&self, id: i64, text: String) -> app_core::contract::PortFuture<Result<(), String>> {
         self.calls.lock().expect("holding port").push((id, text));
         let (tx, rx) = app_core::tokio::sync::oneshot::channel();
         self._held.lock().expect("holding port").push(tx); // 扣住 → InFlight 持续
@@ -1600,11 +1614,7 @@ impl FailingPort {
 }
 
 impl crate::vm::AnswerPort for FailingPort {
-    fn submit(
-        &self,
-        id: i64,
-        text: String,
-    ) -> app_core::contract::PortFuture<Result<(), String>> {
+    fn submit(&self, id: i64, text: String) -> app_core::contract::PortFuture<Result<(), String>> {
         self.0.lock().expect("failing port").push((id, text));
         Box::pin(async { Err("boom".to_string()) })
     }
@@ -1613,7 +1623,9 @@ impl crate::vm::AnswerPort for FailingPort {
 /// 真记录口（三连后回 Ok —— 刷新出 A、框消失与真录等价；宿主
 /// `record_answer` 的测试侧同构，detail-content 不依赖主 crate）。
 struct RecordingAnswerPort {
-    svc: std::sync::OnceLock<app_core::kameo::actor::ActorRef<missive_subsystem::service::MissiveService>>,
+    svc: std::sync::OnceLock<
+        app_core::kameo::actor::ActorRef<missive_subsystem::service::MissiveService>,
+    >,
     calls: std::sync::Mutex<Vec<(i64, String)>>,
     handle: app_core::tokio::runtime::Handle,
 }
@@ -1626,7 +1638,10 @@ impl RecordingAnswerPort {
             handle: chain_rt().handle().clone(),
         })
     }
-    fn set_svc(&self, svc: app_core::kameo::actor::ActorRef<missive_subsystem::service::MissiveService>) {
+    fn set_svc(
+        &self,
+        svc: app_core::kameo::actor::ActorRef<missive_subsystem::service::MissiveService>,
+    ) {
         let _ = self.svc.set(svc);
     }
     fn calls(&self) -> Vec<(i64, String)> {
@@ -1646,8 +1661,12 @@ async fn op_call(
         .map_err(|_| missive_subsystem::contract::OpError::Store("unreachable".into()))?;
     match app_core::tokio::time::timeout(missive_subsystem::vm::VM_ASK_TIMEOUT, rx).await {
         Ok(Ok(result)) => result,
-        Ok(Err(_)) => Err(missive_subsystem::contract::OpError::Store("stopped".into())),
-        Err(_) => Err(missive_subsystem::contract::OpError::Store("timed out".into())),
+        Ok(Err(_)) => Err(missive_subsystem::contract::OpError::Store(
+            "stopped".into(),
+        )),
+        Err(_) => Err(missive_subsystem::contract::OpError::Store(
+            "timed out".into(),
+        )),
     }
 }
 
@@ -1716,12 +1735,11 @@ async fn record_triple(
 }
 
 impl crate::vm::AnswerPort for RecordingAnswerPort {
-    fn submit(
-        &self,
-        id: i64,
-        text: String,
-    ) -> app_core::contract::PortFuture<Result<(), String>> {
-        self.calls.lock().expect("recording port").push((id, text.clone()));
+    fn submit(&self, id: i64, text: String) -> app_core::contract::PortFuture<Result<(), String>> {
+        self.calls
+            .lock()
+            .expect("recording port")
+            .push((id, text.clone()));
         let Some(svc) = self.svc.get().cloned() else {
             return Box::pin(async { Err("svc 未注入".into()) });
         };
@@ -1732,7 +1750,8 @@ impl crate::vm::AnswerPort for RecordingAnswerPort {
                 let outcome = record_triple(&svc, id, &text).await;
                 let _ = tx.send(outcome);
             });
-            rx.await.unwrap_or_else(|_| Err("record channel closed".into()))
+            rx.await
+                .unwrap_or_else(|_| Err("record channel closed".into()))
         })
     }
 }
@@ -1744,10 +1763,7 @@ fn answer_box_appears_for_unanswered_question(cx: &mut TestAppContext) {
     let (handle, view) = open_chain_panel(cx, ids.mid, detail.clone());
     detail.open_missive(ids.mid);
     assert!(
-        wait_chain_state(cx, &detail, ids.mid, |s| matches!(
-            s,
-            EntryState::Ready
-        )),
+        wait_chain_state(cx, &detail, ids.mid, |s| matches!(s, EntryState::Ready)),
         "链落地"
     );
     let texts = render_texts(handle, &view, cx);
@@ -1755,10 +1771,7 @@ fn answer_box_appears_for_unanswered_question(cx: &mut TestAppContext) {
         texts.iter().any(|t| t.contains("回答此问")),
         "回答框标签在场: {texts:?}"
     );
-    assert!(
-        texts.iter().any(|t| t == "回答"),
-        "提交钮在场: {texts:?}"
-    );
+    assert!(texts.iter().any(|t| t == "回答"), "提交钮在场: {texts:?}");
 }
 
 /// 4.1 (spec: An answered chain has no answer box)：全 PhaseDone 无框。
@@ -1787,10 +1800,7 @@ fn answer_submit_is_single_flight(cx: &mut TestAppContext) {
     let (handle, view) = open_chain_panel(cx, ids.mid, detail.clone());
     detail.open_missive(ids.mid);
     assert!(
-        wait_chain_state(cx, &detail, ids.mid, |s| matches!(
-            s,
-            EntryState::Ready
-        )),
+        wait_chain_state(cx, &detail, ids.mid, |s| matches!(s, EntryState::Ready)),
         "链落地"
     );
     let _ = render_texts(handle, &view, cx); // 首帧建输入框
@@ -1833,10 +1843,7 @@ fn answer_submit_refreshes_chain_and_clears_box(cx: &mut TestAppContext) {
     let (handle, view) = open_chain_panel(cx, ids.mid, detail.clone());
     detail.open_missive(ids.mid);
     assert!(
-        wait_chain_state(cx, &detail, ids.mid, |s| matches!(
-            s,
-            EntryState::Ready
-        )),
+        wait_chain_state(cx, &detail, ids.mid, |s| matches!(s, EntryState::Ready)),
         "链落地"
     );
     let _ = render_texts(handle, &view, cx);
@@ -1855,8 +1862,9 @@ fn answer_submit_refreshes_chain_and_clears_box(cx: &mut TestAppContext) {
                 .map(|e| match &e.body {
                     crate::vm::EntryBody::Missive { chain, answer, .. } => {
                         chain.len() == 4
-                            && chain.iter().all(|m| m.status
-                                == missive_subsystem::contract::Status::PhaseDone)
+                            && chain
+                                .iter()
+                                .all(|m| m.status == missive_subsystem::contract::Status::PhaseDone)
                             && *answer == crate::vm::AnswerFlow::Idle
                     }
                     _ => false,
@@ -1890,10 +1898,7 @@ fn answer_failure_names_reason_and_keeps_text(cx: &mut TestAppContext) {
     let (handle, view) = open_chain_panel(cx, ids.mid, detail.clone());
     detail.open_missive(ids.mid);
     assert!(
-        wait_chain_state(cx, &detail, ids.mid, |s| matches!(
-            s,
-            EntryState::Ready
-        )),
+        wait_chain_state(cx, &detail, ids.mid, |s| matches!(s, EntryState::Ready)),
         "链落地"
     );
     let _ = render_texts(handle, &view, cx);
@@ -1942,17 +1947,18 @@ fn typing_in_answer_box_never_modifies_chain(cx: &mut TestAppContext) {
     let (handle, view) = open_chain_panel(cx, ids.mid, detail.clone());
     detail.open_missive(ids.mid);
     assert!(
-        wait_chain_state(cx, &detail, ids.mid, |s| matches!(
-            s,
-            EntryState::Ready
-        )),
+        wait_chain_state(cx, &detail, ids.mid, |s| matches!(s, EntryState::Ready)),
         "链落地"
     );
     let _ = render_texts(handle, &view, cx);
     let chain_fields = |detail: &DetailDomain| -> Vec<(i64, String, String)> {
         detail
             .snapshot()
-            .and_then(|s| s.entries.get(&ObjectKey::Missive(ids.mid)).map(|e| e.body.clone()))
+            .and_then(|s| {
+                s.entries
+                    .get(&ObjectKey::Missive(ids.mid))
+                    .map(|e| e.body.clone())
+            })
             .map(|body| match body {
                 crate::vm::EntryBody::Missive { chain, .. } => chain
                     .iter()
@@ -1971,11 +1977,7 @@ fn typing_in_answer_box_never_modifies_chain(cx: &mut TestAppContext) {
     .expect("set text");
     cx.run_until_parked();
 
-    assert_eq!(
-        chain_fields(&detail),
-        before,
-        "编辑回答框不得改动持链内容"
-    );
+    assert_eq!(chain_fields(&detail), before, "编辑回答框不得改动持链内容");
     let after_texts = render_texts(handle, &view, cx);
     // 链节点显示不变（回答框自身的值除外 —— 它不是链内容）
     let strip_box = |texts: &[String]| -> Vec<String> {

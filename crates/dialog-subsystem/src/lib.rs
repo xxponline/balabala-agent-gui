@@ -37,15 +37,15 @@ pub mod assembly;
 pub mod client;
 /// 跨边界词汇最小集（design D10）：业务键与执行逻辑不进本 crate。
 pub mod contract;
-/// 纯内存域 vm 块：`DialogVM` actor + [`DialogDomain`] 句柄 + 效果队列。
-pub mod vm;
 /// view 块：同窗口 overlay 三型组件（change `align-dialog-crate` 迁入）。
 pub mod view;
+/// 纯内存域 vm 块：`DialogVM` actor + [`DialogDomain`] 句柄 + 效果队列。
+pub mod vm;
 
 pub use client::DialogClient;
 pub use contract::{
     Answer, Cancel, DialogId, DialogOption, DialogReplySink, DialogSpec, DialogVm, Effect,
-    Feedback, FnReplySink, InputDecision, ReplyPort, Show, NOTICE_TIMEOUT,
+    Feedback, FnReplySink, InputDecision, NOTICE_TIMEOUT, ReplyPort, Show,
 };
 pub use view::DialogView;
 pub use vm::{DialogDomain, DialogVM, VM_MAILBOX_BOUND};

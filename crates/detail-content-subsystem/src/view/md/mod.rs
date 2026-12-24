@@ -21,7 +21,7 @@ use gpui::gpui_kit::component::dock::Panel as ComponentPanel;
 use gpui::gpui_kit::component::input::{Editor, EditorState};
 use gpui::gpui_kit::component::text::{TextView, TextViewState};
 use gpui::gpui_kit::{
-    App, AppContext, ClickEvent, Context, Entity, EventEmitter, Focusable, FocusHandle,
+    App, AppContext, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement, IntoElement, ParentElement, Render, SharedString, Styled, TestSupportExt,
     Window, div,
 };
@@ -198,9 +198,7 @@ impl ComponentPanel for MdView {
         };
         let button = gpui::gpui_kit::component::button::Button::new("md-toggle")
             .child(target)
-            .on_click(cx.listener(
-                |this, _: &ClickEvent, _window, cx| this.toggle(cx),
-            ));
+            .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| this.toggle(cx)));
         Some(button)
     }
 }
@@ -264,9 +262,7 @@ impl Render for MdView {
                 .bg(cx.theme().background)
                 .children(chrome)
                 // action 入口: 与 title_suffix 按钮同 body。
-                .on_action(cx.listener(|this, _: &ToggleMdView, _window, cx| {
-                    this.toggle(cx)
-                }))
+                .on_action(cx.listener(|this, _: &ToggleMdView, _window, cx| this.toggle(cx)))
                 // 保险行: 静态全文走 replacement 路径本无淡入, 此行兜底
                 // theme 层配置的 stream_fade 时序。
                 .child(
@@ -289,9 +285,7 @@ impl Render for MdView {
                     .flex_col()
                     .bg(cx.theme().background)
                     .children(chrome)
-                    .on_action(cx.listener(|this, _: &ToggleMdView, _window, cx| {
-                        this.toggle(cx)
-                    }))
+                    .on_action(cx.listener(|this, _: &ToggleMdView, _window, cx| this.toggle(cx)))
                     .child(
                         div()
                             .id("md-source-body")

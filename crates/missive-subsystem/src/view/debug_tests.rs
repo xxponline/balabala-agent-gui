@@ -49,16 +49,28 @@ impl FakeHost {
 }
 
 impl app_core::contract::missive::MissiveVm for FakeHost {
-    fn version(&self) -> u64 { 0 }
-    fn view(&self) -> Option<MissiveSnapshot> { lock(&self.snapshot).clone() }
-    fn debug_result(&self) -> Option<(u64, OpResult)> { lock(&self.result).clone() }
-    fn bind_workspace(&self, _workspace_dir: std::path::PathBuf) -> bool { false }
+    fn version(&self) -> u64 {
+        0
+    }
+    fn view(&self) -> Option<MissiveSnapshot> {
+        lock(&self.snapshot).clone()
+    }
+    fn debug_result(&self) -> Option<(u64, OpResult)> {
+        lock(&self.result).clone()
+    }
+    fn bind_workspace(&self, _workspace_dir: std::path::PathBuf) -> bool {
+        false
+    }
     fn debug_op(&self, op: ParsedRequest) -> bool {
         lock(&self.dispatched).push(op);
         true
     }
-    fn begin_forward(&self, _missive_id: i64) -> bool { false }
-    fn complete(&self, _missive_id: i64) -> bool { false }
+    fn begin_forward(&self, _missive_id: i64) -> bool {
+        false
+    }
+    fn complete(&self, _missive_id: i64) -> bool {
+        false
+    }
 }
 
 fn open_view(
@@ -305,16 +317,28 @@ impl ServiceHost {
 }
 
 impl app_core::contract::missive::MissiveVm for ServiceHost {
-    fn version(&self) -> u64 { 0 }
-    fn view(&self) -> Option<MissiveSnapshot> { lock(&self.snapshot).clone() }
-    fn debug_result(&self) -> Option<(u64, OpResult)> { lock(&self.result).clone() }
-    fn bind_workspace(&self, _workspace_dir: std::path::PathBuf) -> bool { false }
+    fn version(&self) -> u64 {
+        0
+    }
+    fn view(&self) -> Option<MissiveSnapshot> {
+        lock(&self.snapshot).clone()
+    }
+    fn debug_result(&self) -> Option<(u64, OpResult)> {
+        lock(&self.result).clone()
+    }
+    fn bind_workspace(&self, _workspace_dir: std::path::PathBuf) -> bool {
+        false
+    }
     fn debug_op(&self, op: ParsedRequest) -> bool {
         self.run(op);
         true
     }
-    fn begin_forward(&self, _missive_id: i64) -> bool { false }
-    fn complete(&self, _missive_id: i64) -> bool { false }
+    fn begin_forward(&self, _missive_id: i64) -> bool {
+        false
+    }
+    fn complete(&self, _missive_id: i64) -> bool {
+        false
+    }
 }
 
 fn open_service_view(

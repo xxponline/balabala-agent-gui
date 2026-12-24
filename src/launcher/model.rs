@@ -83,11 +83,7 @@ mod tests {
     fn seed_imports_legacy_without_rewriting_it() {
         let history = temp_dir("seed-h").join("history.json");
         let legacy = temp_dir("seed-l").join(".workspaces.json");
-        fs::write(
-            &legacy,
-            r#"{"workspaces":["/legacy/ws"]}"#,
-        )
-        .unwrap();
+        fs::write(&legacy, r#"{"workspaces":["/legacy/ws"]}"#).unwrap();
         let before = fs::read_to_string(&legacy).unwrap();
 
         seed(&history, &legacy);

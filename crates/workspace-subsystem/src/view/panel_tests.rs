@@ -10,11 +10,11 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use gpui::gpui_kit::test::TestWindowExt;
 use gpui::gpui_kit::component::ActiveTheme;
+use gpui::gpui_kit::test::TestWindowExt;
 use gpui::gpui_kit::{
-    AnyWindowHandle, AppContext, Bounds, Entity, Point, TestAppContext,
-    WindowBounds, WindowOptions, px, size,
+    AnyWindowHandle, AppContext, Bounds, Entity, Point, TestAppContext, WindowBounds,
+    WindowOptions, px, size,
 };
 
 use super::solution_config::SolutionConfigPanel;
@@ -56,33 +56,61 @@ impl app_core::contract::workspace::WorkspaceVm for StubOverviewHost {
     fn sidebar_snapshot(&self) -> Option<SidebarSnapshot> {
         lock(&self.snapshot).clone()
     }
-    fn version(&self) -> u64 { 0 }
-    fn take_effects(&self) -> Vec<app_core::contract::workspace::Effect> { Vec::new() }
-    fn open(&self, _path: PathBuf) -> bool { false }
+    fn version(&self) -> u64 {
+        0
+    }
+    fn take_effects(&self) -> Vec<app_core::contract::workspace::Effect> {
+        Vec::new()
+    }
+    fn open(&self, _path: PathBuf) -> bool {
+        false
+    }
     fn op(&self, invoke: crate::contract::ActionInvoke, _label: String) -> bool {
-        lock(&self.invoked).push((
-            invoke.node.unwrap_or_default(),
-            invoke.action_id,
-            None,
-        ));
+        lock(&self.invoked).push((invoke.node.unwrap_or_default(), invoke.action_id, None));
         true
     }
-    fn sessions(&self, _view: app_core::vocab::SessionView) -> bool { false }
-    fn collapse_solution(&self, _id: String, _on: bool) -> bool { true }
-    fn collapse_project(&self, _root: PathBuf, _on: bool) -> bool { true }
-    fn form_start(&self) -> bool { true }
-    fn form_fail(&self, _text: String) -> bool { true }
-    fn form_ok(&self) -> bool { true }
-    fn form_clear_error(&self) -> bool { true }
-    fn consume_successes(&self, _ids: &[String]) -> bool { true }
+    fn sessions(&self, _view: app_core::vocab::SessionView) -> bool {
+        false
+    }
+    fn collapse_solution(&self, _id: String, _on: bool) -> bool {
+        true
+    }
+    fn collapse_project(&self, _root: PathBuf, _on: bool) -> bool {
+        true
+    }
+    fn form_start(&self) -> bool {
+        true
+    }
+    fn form_fail(&self, _text: String) -> bool {
+        true
+    }
+    fn form_ok(&self) -> bool {
+        true
+    }
+    fn form_clear_error(&self) -> bool {
+        true
+    }
+    fn consume_successes(&self, _ids: &[String]) -> bool {
+        true
+    }
 }
 
 impl app_core::contract::agent::SessionsVm for StubOverviewHost {
-    fn version(&self) -> u64 { 0 }
-    fn sessions_view(&self) -> Option<Arc<app_core::vocab::SessionView>> { None }
-    fn templates_snapshot(&self) -> Option<app_core::contract::agent::TemplatesSnapshot> { None }
-    fn watch(&self, _subscriber: Arc<dyn app_core::contract::agent::AgentEvents>) -> bool { false }
-    fn take_effects(&self) -> Vec<app_core::contract::agent::Effect> { Vec::new() }
+    fn version(&self) -> u64 {
+        0
+    }
+    fn sessions_view(&self) -> Option<Arc<app_core::vocab::SessionView>> {
+        None
+    }
+    fn templates_snapshot(&self) -> Option<app_core::contract::agent::TemplatesSnapshot> {
+        None
+    }
+    fn watch(&self, _subscriber: Arc<dyn app_core::contract::agent::AgentEvents>) -> bool {
+        false
+    }
+    fn take_effects(&self) -> Vec<app_core::contract::agent::Effect> {
+        Vec::new()
+    }
     fn select(&self, id: SessionId) -> bool {
         lock(&self.dispatched).push(format!("SelectAgent({id:?})"));
         true
@@ -91,28 +119,58 @@ impl app_core::contract::agent::SessionsVm for StubOverviewHost {
         lock(&self.dispatched).push(format!("NewAgent({location:?})"));
         true
     }
-    fn bind_workspace(&self, _dir: PathBuf) -> bool { false }
-    fn save_template(&self, _draft: app_core::contract::agent::TemplateDraft) -> bool { false }
-    fn delete_template(&self, _id: app_core::contract::agent::TemplateId) -> bool { false }
-    fn close(&self, _id: SessionId) -> bool { true }
-    fn close_silent(&self, _id: SessionId) -> bool { true }
-    fn quit(&self, _id: SessionId) -> bool { true }
+    fn bind_workspace(&self, _dir: PathBuf) -> bool {
+        false
+    }
+    fn save_template(&self, _draft: app_core::contract::agent::TemplateDraft) -> bool {
+        false
+    }
+    fn delete_template(&self, _id: app_core::contract::agent::TemplateId) -> bool {
+        false
+    }
+    fn close(&self, _id: SessionId) -> bool {
+        true
+    }
+    fn close_silent(&self, _id: SessionId) -> bool {
+        true
+    }
+    fn quit(&self, _id: SessionId) -> bool {
+        true
+    }
     fn rename_prompt(&self, id: SessionId) -> bool {
         lock(&self.dispatched).push(format!("RenameAgent({id:?})"));
         true
     }
-    fn ask_idle(&self, _id: SessionId) -> bool { true }
-    fn finish_mount(&self, _id: SessionId) -> bool { false }
-    fn wants_submit(&self) -> Vec<SessionId> { Vec::new() }
-    fn take_successes(&self) -> Vec<app_core::contract::agent::CtrlOp> { Vec::new() }
-    fn take_idle_for_close(&self) -> Option<(SessionId, Option<bool>)> { None }
-    fn take_pending_select(&self) -> Option<SessionId> { None }
+    fn ask_idle(&self, _id: SessionId) -> bool {
+        true
+    }
+    fn finish_mount(&self, _id: SessionId) -> bool {
+        false
+    }
+    fn wants_submit(&self) -> Vec<SessionId> {
+        Vec::new()
+    }
+    fn take_successes(&self) -> Vec<app_core::contract::agent::CtrlOp> {
+        Vec::new()
+    }
+    fn take_idle_for_close(&self) -> Option<(SessionId, Option<bool>)> {
+        None
+    }
+    fn take_pending_select(&self) -> Option<SessionId> {
+        None
+    }
 }
 
 impl app_core::contract::tabs::TabsPort for StubOverviewHost {
-    fn open_tab(&self, _kind: app_core::vocab::PanelKind, _key: String) -> bool { true }
-    fn open_object(&self, _obj: app_core::vocab::OpenObject) -> bool { false }
-    fn close_tab(&self, _key: &app_core::vocab::PanelKey) -> bool { false }
+    fn open_tab(&self, _kind: app_core::vocab::PanelKind, _key: String) -> bool {
+        true
+    }
+    fn open_object(&self, _obj: app_core::vocab::OpenObject) -> bool {
+        false
+    }
+    fn close_tab(&self, _key: &app_core::vocab::PanelKey) -> bool {
+        false
+    }
     fn open_tab_in(
         &self,
         kind: app_core::vocab::PanelKind,
@@ -129,7 +187,9 @@ impl app_core::contract::tabs::TabsPort for StubOverviewHost {
 }
 
 impl app_core::contract::host_ui::HostUiPort for StubOverviewHost {
-    fn is_slot_open(&self, _slot: app_core::vocab::Slot) -> bool { true }
+    fn is_slot_open(&self, _slot: app_core::vocab::Slot) -> bool {
+        true
+    }
     fn focus_active_center(&self) {}
     fn close_dock(&self, _slot: app_core::vocab::Slot) {}
 }
@@ -148,7 +208,11 @@ fn empty_ws_snap() -> SidebarSnapshot {
 /// 以 overview 面板为根开窗（无需 宿主根实体 — 视图自持窄缝）。
 fn open_overview(
     cx: &mut TestAppContext,
-) -> (AnyWindowHandle, Entity<WorkspaceOverviewPanel>, Arc<StubOverviewHost>) {
+) -> (
+    AnyWindowHandle,
+    Entity<WorkspaceOverviewPanel>,
+    Arc<StubOverviewHost>,
+) {
     cx.update(gpui::gpui_kit::init);
     let host = Arc::new(StubOverviewHost::default());
     let ws: Arc<dyn app_core::contract::workspace::WorkspaceVm> = host.clone();
@@ -165,7 +229,17 @@ fn open_overview(
                 ..Default::default()
             },
             cx,
-            |_window, cx| cx.new(|cx| WorkspaceOverviewPanel::new(Arc::clone(&ws), Arc::clone(&sessions), Arc::clone(&tabs), Arc::clone(&ui), cx)),
+            |_window, cx| {
+                cx.new(|cx| {
+                    WorkspaceOverviewPanel::new(
+                        Arc::clone(&ws),
+                        Arc::clone(&sessions),
+                        Arc::clone(&tabs),
+                        Arc::clone(&ui),
+                        cx,
+                    )
+                })
+            },
         )
         .expect("open overview window")
     });
@@ -185,66 +259,72 @@ fn render_texts(handle: AnyWindowHandle, cx: &mut TestAppContext) -> Vec<String>
     .expect("update window")
 }
 
-    /// change `agent-launch-trust-menu` 3.1: 视图执行的会话入口经**事件漏斗**
-    /// 派发、且不发任何 invoke（`node-actions`: View-executed actions produce
-    /// no message）；路由键 = action_id，未知 id 静默不响应（不留隐式默认）。
-    ///
-    /// 菜单**渲染**由 2.1 的声明用例与 4.1 的右键手势用例覆盖：本桩宿主是
-    /// take-once 快照，右键弹出的 popup 落在独立窗口，鼠标手势在此不可靠。
-    #[gpui::gpui_kit::test]
-    fn session_entries_dispatch_events_without_invoke(cx: &mut TestAppContext) {
-        let (handle, view, host) = open_overview(cx);
+/// change `agent-launch-trust-menu` 3.1: 视图执行的会话入口经**事件漏斗**
+/// 派发、且不发任何 invoke（`node-actions`: View-executed actions produce
+/// no message）；路由键 = action_id，未知 id 静默不响应（不留隐式默认）。
+///
+/// 菜单**渲染**由 2.1 的声明用例与 4.1 的右键手势用例覆盖：本桩宿主是
+/// take-once 快照，右键弹出的 popup 落在独立窗口，鼠标手势在此不可靠。
+#[gpui::gpui_kit::test]
+fn session_entries_dispatch_events_without_invoke(cx: &mut TestAppContext) {
+    let (handle, view, host) = open_overview(cx);
 
-        let mut activate = |id: &'static str, node: &'static str| {
-            let loc = SessionLocation::from_working_dir(PathBuf::from(node));
-            cx.update_window(handle, |_, window, cx| {
-                view.update(cx, |panel, cx| {
-                    panel.activate_view_action(id, std::path::Path::new(node), &loc, window, cx);
-                })
+    let mut activate = |id: &'static str, node: &'static str| {
+        let loc = SessionLocation::from_working_dir(PathBuf::from(node));
+        cx.update_window(handle, |_, window, cx| {
+            view.update(cx, |panel, cx| {
+                panel.activate_view_action(id, std::path::Path::new(node), &loc, window, cx);
             })
-            .expect("activate view action");
-        };
-        activate(ACTION_AGENT_CREATE, "/ws/foo");
-        assert_eq!(
+        })
+        .expect("activate view action");
+    };
+    activate(ACTION_AGENT_CREATE, "/ws/foo");
+    assert_eq!(
             lock(&host.dispatched).as_slice(),
             &[r#"NewAgent(SessionLocation { solution: None, project: "project:///ws/foo", worktree: None, working_dir: "/ws/foo" })"#.to_string()],
             "单入口 → NewAgent(location) 事件"
         );
-        activate(ACTION_AGENT_CREATE, "/ws/.balabala.worktrees/feat");
-        assert_eq!(
+    activate(ACTION_AGENT_CREATE, "/ws/.balabala.worktrees/feat");
+    assert_eq!(
             lock(&host.dispatched)[1..],
             [r#"NewAgent(SessionLocation { solution: None, project: "project:///ws/.balabala.worktrees/feat", worktree: None, working_dir: "/ws/.balabala.worktrees/feat" })"#.to_string()],
             "再次激活同一事件形态"
         );
-        // 构造点（project 根 / worktree 行）归属正确：worktree 仍归 project 根。
-        let proj_loc = super::session_location(
-            "solution://s",
-            std::path::Path::new("/ws/foo"),
-            std::path::Path::new("/ws/foo"),
-            None,
-        );
-        assert_eq!(proj_loc.solution.as_deref(), Some("solution://s"));
-        assert_eq!(proj_loc.project, "project:///ws/foo");
-        assert_eq!(proj_loc.worktree, None);
-        assert_eq!(proj_loc.working_dir, PathBuf::from("/ws/foo"));
-        let wt = PathBuf::from("/ws/.balabala.worktrees/feat");
-        let wt_loc = super::session_location(
-            "solution://s",
-            std::path::Path::new("/ws/foo"),
-            &wt,
-            Some(wt.clone()),
-        );
-        assert_eq!(wt_loc.solution.as_deref(), Some("solution://s"));
-        assert_eq!(wt_loc.project, "project:///ws/foo", "worktree 归 project 根");
-        assert_eq!(wt_loc.worktree.as_deref(), Some(wt.as_path()));
-        assert_eq!(wt_loc.working_dir, wt);
-        // 未知 id：不猜口径、不发消息、不产生事件
-        activate("agent.unknown", "/ws/foo");
-        assert_eq!(lock(&host.dispatched).len(), 2, "未知 id 静默不响应");
-        assert!(lock(&host.invoked).is_empty(), "视图执行项一条 invoke 也不发");
-    }
+    // 构造点（project 根 / worktree 行）归属正确：worktree 仍归 project 根。
+    let proj_loc = super::session_location(
+        "solution://s",
+        std::path::Path::new("/ws/foo"),
+        std::path::Path::new("/ws/foo"),
+        None,
+    );
+    assert_eq!(proj_loc.solution.as_deref(), Some("solution://s"));
+    assert_eq!(proj_loc.project, "project:///ws/foo");
+    assert_eq!(proj_loc.worktree, None);
+    assert_eq!(proj_loc.working_dir, PathBuf::from("/ws/foo"));
+    let wt = PathBuf::from("/ws/.balabala.worktrees/feat");
+    let wt_loc = super::session_location(
+        "solution://s",
+        std::path::Path::new("/ws/foo"),
+        &wt,
+        Some(wt.clone()),
+    );
+    assert_eq!(wt_loc.solution.as_deref(), Some("solution://s"));
+    assert_eq!(
+        wt_loc.project, "project:///ws/foo",
+        "worktree 归 project 根"
+    );
+    assert_eq!(wt_loc.worktree.as_deref(), Some(wt.as_path()));
+    assert_eq!(wt_loc.working_dir, wt);
+    // 未知 id：不猜口径、不发消息、不产生事件
+    activate("agent.unknown", "/ws/foo");
+    assert_eq!(lock(&host.dispatched).len(), 2, "未知 id 静默不响应");
+    assert!(
+        lock(&host.invoked).is_empty(),
+        "视图执行项一条 invoke 也不发"
+    );
+}
 
-    /// 5.1：overview 面板离开 宿主根实体 可活 — 空帧语义、空态动作渲染、
+/// 5.1：overview 面板离开 宿主根实体 可活 — 空帧语义、空态动作渲染、
 /// 右键动作经窄缝转发（面板零 宿主根实体 类型触碰）。
 #[gpui::gpui_kit::test]
 fn overview_panel_opens_without_terminal_app(cx: &mut TestAppContext) {
@@ -259,7 +339,10 @@ fn overview_panel_opens_without_terminal_app(cx: &mut TestAppContext) {
     // texts() 只收录 test_text；头部「workspace」未双挂，不在记录面）
     host.set_snapshot(empty_ws_snap());
     let texts = render_texts(handle, cx);
-    for expect in ["+ add solution", "no solutions yet — add a project directory"] {
+    for expect in [
+        "+ add solution",
+        "no solutions yet — add a project directory",
+    ] {
         assert!(
             texts.iter().any(|t| t.contains(expect)),
             "缺 {expect:?}: {texts:?}"
@@ -278,11 +361,7 @@ fn overview_panel_opens_without_terminal_app(cx: &mut TestAppContext) {
     });
     assert_eq!(
         lock(&host.invoked).as_slice(),
-        &[(
-            "solution://x".to_string(),
-            "delete".to_string(),
-            None
-        )],
+        &[("solution://x".to_string(), "delete".to_string(), None)],
         "invoke_action → 窄缝原样转发"
     );
 }
@@ -338,16 +417,37 @@ fn agent_badge_three_colors_follow_liveness_then_activity(cx: &mut TestAppContex
             window.render_frame(cx);
             let theme = cx.theme();
             [
-                ("agent-status-1-idle", window.try_find("agent-status-1-idle").is_some()),
-                ("agent-status-2-busy", window.try_find("agent-status-2-busy").is_some()),
-                ("agent-status-3-idle", window.try_find("agent-status-3-idle").is_some()),
-                ("agent-status-4-exited", window.try_find("agent-status-4-exited").is_some()),
+                (
+                    "agent-status-1-idle",
+                    window.try_find("agent-status-1-idle").is_some(),
+                ),
+                (
+                    "agent-status-2-busy",
+                    window.try_find("agent-status-2-busy").is_some(),
+                ),
+                (
+                    "agent-status-3-idle",
+                    window.try_find("agent-status-3-idle").is_some(),
+                ),
+                (
+                    "agent-status-4-exited",
+                    window.try_find("agent-status-4-exited").is_some(),
+                ),
                 // 互斥与红优先两条边界
-                ("4 非 busy", window.try_find("agent-status-4-busy").is_none()),
-                ("2 非 idle", window.try_find("agent-status-2-idle").is_none()),
+                (
+                    "4 非 busy",
+                    window.try_find("agent-status-4-busy").is_none(),
+                ),
+                (
+                    "2 非 idle",
+                    window.try_find("agent-status-2-idle").is_none(),
+                ),
                 // spec: Close button on hover —— 关闭钮随行渲染（hover 显隐
                 // 是 group_hover 纯 CSS，快照面不可观测，先例同仓）
-                ("close-btn 在场", window.try_find("agent-close-btn-1").is_some()),
+                (
+                    "close-btn 在场",
+                    window.try_find("agent-close-btn-1").is_some(),
+                ),
                 // spec: Status badges … distinguishable from the row background：
                 // 三徽章 token 两两互异且不等于行底色 token（可辨性代理——
                 // ElementSnapshot 无颜色 API，先例：repo-badge 同为状态词断言）
@@ -379,9 +479,7 @@ fn agent_badge_three_colors_follow_liveness_then_activity(cx: &mut TestAppContex
 /// [`crate::contract::agent_actions`]（唯一「重命名…」, view-executed）；
 /// 激活 → `RenameAgent(id)` 经窄缝到达、零 invoke、不触发选中。
 #[gpui::gpui_kit::test]
-fn agent_row_rename_entry_dispatches_event_without_invoke_or_select(
-    cx: &mut TestAppContext,
-) {
+fn agent_row_rename_entry_dispatches_event_without_invoke_or_select(cx: &mut TestAppContext) {
     use gpui::gpui_kit::Role;
     use gpui::gpui_kit::test::{TestQueryExt, TestWindowExt};
 
@@ -490,9 +588,15 @@ impl app_core::contract::workspace::WorkspaceVm for StubSolutionHost {
             ..Default::default()
         })
     }
-    fn version(&self) -> u64 { 0 }
-    fn take_effects(&self) -> Vec<app_core::contract::workspace::Effect> { Vec::new() }
-    fn open(&self, _path: PathBuf) -> bool { false }
+    fn version(&self) -> u64 {
+        0
+    }
+    fn take_effects(&self) -> Vec<app_core::contract::workspace::Effect> {
+        Vec::new()
+    }
+    fn open(&self, _path: PathBuf) -> bool {
+        false
+    }
     fn op(&self, invoke: crate::contract::ActionInvoke, _label: String) -> bool {
         use crate::contract::{ACTION_CONFIGURE, ACTION_CREATE, ConfigureReq, CreateReq};
         if invoke.action_id == ACTION_CREATE {
@@ -505,7 +609,11 @@ impl app_core::contract::workspace::WorkspaceVm for StubSolutionHost {
                 ));
             }
         } else if invoke.action_id == ACTION_CONFIGURE {
-            if let Some(p) = invoke.args.as_ref().and_then(|a| a.downcast::<ConfigureReq>()) {
+            if let Some(p) = invoke
+                .args
+                .as_ref()
+                .and_then(|a| a.downcast::<ConfigureReq>())
+            {
                 lock(&self.configured).push((
                     invoke.node.clone().unwrap_or_default(),
                     p.register_to_asset_manager.unwrap_or(true),
@@ -516,20 +624,32 @@ impl app_core::contract::workspace::WorkspaceVm for StubSolutionHost {
         }
         true
     }
-    fn sessions(&self, _view: app_core::vocab::SessionView) -> bool { false }
-    fn collapse_solution(&self, _id: String, _on: bool) -> bool { false }
-    fn collapse_project(&self, _root: PathBuf, _on: bool) -> bool { false }
-    fn form_start(&self) -> bool { true }
+    fn sessions(&self, _view: app_core::vocab::SessionView) -> bool {
+        false
+    }
+    fn collapse_solution(&self, _id: String, _on: bool) -> bool {
+        false
+    }
+    fn collapse_project(&self, _root: PathBuf, _on: bool) -> bool {
+        false
+    }
+    fn form_start(&self) -> bool {
+        true
+    }
     fn form_fail(&self, text: String) -> bool {
         *lock(&self.error) = Some(text);
         true
     }
-    fn form_ok(&self) -> bool { true }
+    fn form_ok(&self) -> bool {
+        true
+    }
     fn form_clear_error(&self) -> bool {
         *lock(&self.error) = None;
         true
     }
-    fn consume_successes(&self, _ids: &[String]) -> bool { false }
+    fn consume_successes(&self, _ids: &[String]) -> bool {
+        false
+    }
 }
 
 /// 临时目录（存在的目录 = 预检 `existing dir` 的通过面）。
@@ -552,7 +672,11 @@ fn node_of(p: &std::path::Path) -> String {
 /// 以表单面板为根开窗（无需 宿主根实体 — 视图自持窄缝）。
 fn open_solution(
     cx: &mut TestAppContext,
-) -> (AnyWindowHandle, Entity<SolutionConfigPanel>, Arc<StubSolutionHost>) {
+) -> (
+    AnyWindowHandle,
+    Entity<SolutionConfigPanel>,
+    Arc<StubSolutionHost>,
+) {
     cx.update(gpui::gpui_kit::init);
     let host = Arc::new(StubSolutionHost::default());
     let for_view: Arc<dyn app_core::contract::workspace::WorkspaceVm> = host.clone();
@@ -590,7 +714,12 @@ fn set_name(
 }
 
 /// 灌第 0 行 path（测试缝 set_path；需 window — update_window 内直调）。
-fn set_path(handle: AnyWindowHandle, view: &Entity<SolutionConfigPanel>, text: &str, cx: &mut TestAppContext) {
+fn set_path(
+    handle: AnyWindowHandle,
+    view: &Entity<SolutionConfigPanel>,
+    text: &str,
+    cx: &mut TestAppContext,
+) {
     let text = text.to_string();
     cx.update_window(handle, |_, window, cx| {
         view.update(cx, |panel, cx| panel.set_path(&text, window, cx));
@@ -600,7 +729,12 @@ fn set_path(handle: AnyWindowHandle, view: &Entity<SolutionConfigPanel>, text: &
 }
 
 /// 整表灌行（多行编辑面）。
-fn set_paths(handle: AnyWindowHandle, view: &Entity<SolutionConfigPanel>, paths: &[&str], cx: &mut TestAppContext) {
+fn set_paths(
+    handle: AnyWindowHandle,
+    view: &Entity<SolutionConfigPanel>,
+    paths: &[&str],
+    cx: &mut TestAppContext,
+) {
     let paths: Vec<String> = paths.iter().map(|s| s.to_string()).collect();
     cx.update_window(handle, |_, window, cx| {
         view.update(cx, |panel, cx| panel.set_paths(&paths, window, cx));
@@ -619,7 +753,12 @@ fn add_row(handle: AnyWindowHandle, view: &Entity<SolutionConfigPanel>, cx: &mut
 }
 
 /// 删第 ix 行（task 3.1 删行面）。
-fn remove_row(handle: AnyWindowHandle, view: &Entity<SolutionConfigPanel>, ix: usize, cx: &mut TestAppContext) {
+fn remove_row(
+    handle: AnyWindowHandle,
+    view: &Entity<SolutionConfigPanel>,
+    ix: usize,
+    cx: &mut TestAppContext,
+) {
     cx.update_window(handle, |_, _window, cx| {
         view.update(cx, |panel, cx| panel.remove_path_row(ix, cx));
     })
@@ -708,7 +847,11 @@ fn solution_config_panel_opens_without_terminal_app(cx: &mut TestAppContext) {
     assert_eq!(subs.len(), 1, "预检过 → submit 经窄缝恰一条");
     assert_eq!(subs[0].0, "smoke", "name 随提交透传");
     assert_eq!(subs[0].1.len(), 1, "一行 → 一个 path");
-    assert!(subs[0].1[0].is_dir(), "canonicalize 后仍是目录: {:?}", subs[0].1[0]);
+    assert!(
+        subs[0].1[0].is_dir(),
+        "canonicalize 后仍是目录: {:?}",
+        subs[0].1[0]
+    );
     assert!(subs[0].2, "register 默认勾选原样透传");
     assert!(subs[0].3, "git 默认勾选原样透传");
 
@@ -761,11 +904,21 @@ fn path_rows_add_remove_and_each_precheck_gates_the_submit(cx: &mut TestAppConte
     );
 
     // 两行都合法 → 全过 → 门开
-    set_paths(handle, &view, &[a.to_str().unwrap(), b.to_str().unwrap()], cx);
+    set_paths(
+        handle,
+        &view,
+        &[a.to_str().unwrap(), b.to_str().unwrap()],
+        cx,
+    );
     assert!(cx.update(|cx| view.read(cx).can_submit(cx)), "全过 → 门开");
 
     // 行内重复 → unique fail → 门关（duplicate within the item）
-    set_paths(handle, &view, &[a.to_str().unwrap(), a.to_str().unwrap()], cx);
+    set_paths(
+        handle,
+        &view,
+        &[a.to_str().unwrap(), a.to_str().unwrap()],
+        cx,
+    );
     assert!(
         !cx.update(|cx| view.read(cx).can_submit(cx)),
         "行内重复 → unique_path fail → 门关"
@@ -783,7 +936,10 @@ fn path_rows_add_remove_and_each_precheck_gates_the_submit(cx: &mut TestAppConte
     // 删行 → 单行且合法 → 门开（task 3.1 删行面）
     remove_row(handle, &view, 1, cx);
     assert_eq!(cx.update(|cx| view.read(cx).path_rows.len()), 1, "删行");
-    assert!(cx.update(|cx| view.read(cx).can_submit(cx)), "删掉重复行 → 门开");
+    assert!(
+        cx.update(|cx| view.read(cx).can_submit(cx)),
+        "删掉重复行 → 门开"
+    );
 
     // 与既有 project 根撞（spec: against any existing solution or project root）
     host.set_tree(TreeSnapshot {
@@ -852,7 +1008,11 @@ fn create_submission_carries_name_and_all_paths_in_row_order(cx: &mut TestAppCon
 fn open_solution_edit(
     cx: &mut TestAppContext,
     node: &str,
-) -> (AnyWindowHandle, Entity<SolutionConfigPanel>, Arc<StubSolutionHost>) {
+) -> (
+    AnyWindowHandle,
+    Entity<SolutionConfigPanel>,
+    Arc<StubSolutionHost>,
+) {
     cx.update(gpui::gpui_kit::init);
     let host = Arc::new(StubSolutionHost::default());
     let for_view: Arc<dyn app_core::contract::workspace::WorkspaceVm> = host.clone();
@@ -954,7 +1114,9 @@ fn edit_mode_renders_prefilled_flags_and_path_list(cx: &mut TestAppContext) {
         "name 标签在场: {texts:?}"
     );
     assert!(
-        texts.iter().any(|t| t.contains(dir.file_name().unwrap().to_str().unwrap())),
+        texts
+            .iter()
+            .any(|t| t.contains(dir.file_name().unwrap().to_str().unwrap())),
         "只读 name 行展示身份: {texts:?}"
     );
     let prefilled = cx.update(|cx| view.read(cx).row_values(cx));
@@ -971,7 +1133,12 @@ fn edit_mode_renders_prefilled_flags_and_path_list(cx: &mut TestAppContext) {
         );
     }
     // create 专属聚合行/提交钮不出现
-    for absent in ["name not empty", "path not empty", "unique solution", "add solution"] {
+    for absent in [
+        "name not empty",
+        "path not empty",
+        "unique solution",
+        "add solution",
+    ] {
         assert!(
             !texts.iter().any(|t| t.contains(absent)),
             "edit 签不得出现 {absent:?}: {texts:?}"
@@ -1042,7 +1209,12 @@ fn edit_mode_dirty_gate_and_no_self_close(cx: &mut TestAppContext) {
 
     // 列表编辑（加一行）→ Save 开；提交携带整表两行（3.3）
     add_row(handle, &view, cx);
-    set_paths(handle, &view, &[dir.to_str().unwrap(), extra.to_str().unwrap()], cx);
+    set_paths(
+        handle,
+        &view,
+        &[dir.to_str().unwrap(), extra.to_str().unwrap()],
+        cx,
+    );
     assert!(
         cx.update(|cx| view.read(cx).can_submit(cx)),
         "改成员列表 → 脏 → Save 开"
@@ -1051,12 +1223,7 @@ fn edit_mode_dirty_gate_and_no_self_close(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let cfgs = lock(&host.configured).clone();
     assert_eq!(cfgs.len(), 2, "第二次提交");
-    assert_eq!(
-        cfgs[1].3.len(),
-        2,
-        "提交携带全量列表: {:?}",
-        cfgs[1].3
-    );
+    assert_eq!(cfgs[1].3.len(), 2, "提交携带全量列表: {:?}", cfgs[1].3);
 
     // 未提交关闭零发出: 拆窗 (面板亡) → configured 不再增长
     cx.update_window(handle, |_, window, _| window.remove_window())
@@ -1084,11 +1251,7 @@ fn edit_prefilled_paths_are_not_duplicates(cx: &mut TestAppContext) {
     host.set_tree(TreeSnapshot {
         solutions: Arc::from([
             SolutionItem::Simple {
-                name: dir
-                    .file_name()
-                    .unwrap()
-                    .to_string_lossy()
-                    .into_owned(),
+                name: dir.file_name().unwrap().to_string_lossy().into_owned(),
                 paths: vec![dir.clone()],
                 register_to_asset_manager: true,
                 git_enabled: true,
@@ -1144,12 +1307,16 @@ fn edit_mode_tick_follows_mirror_and_preserves_user_edit(cx: &mut TestAppContext
         cx.notify();
     });
     cx.run_until_parked();
-    assert!(cx.update(|cx| view.read(cx).can_submit(cx)), "编辑后 Save 开");
+    assert!(
+        cx.update(|cx| view.read(cx).can_submit(cx)),
+        "编辑后 Save 开"
+    );
 
     // 镜像在面板背后改成与用户编辑不同的值 → 一拍后重估, 用户编辑
     // 不被镜像踩掉 (design D6: 只在面板值 == last_prefill 时跟随), Save 仍开。
     host.set_tree(sol_tree(&dir, false, false));
-    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
     cx.run_until_parked();
     let texts = render_texts(handle, cx);
     assert!(
@@ -1165,7 +1332,8 @@ fn edit_mode_tick_follows_mirror_and_preserves_user_edit(cx: &mut TestAppContext
     // 镜像追平用户编辑值 → 一拍后 Save 关 (脏门自关, design D5),
     // 用户的编辑值原样保留。
     host.set_tree(sol_tree(&dir, true, true));
-    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
     cx.run_until_parked();
     assert!(
         !cx.update(|cx| view.read(cx).can_submit(cx)),

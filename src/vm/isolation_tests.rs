@@ -78,11 +78,7 @@ mod tests {
         wait_version(w0, || ws.version(), "workspace");
         // sessions 侧除首翻外不再动 (投影注入只落 workspace)
         std::thread::sleep(Duration::from_millis(30));
-        assert_eq!(
-            ses.version(),
-            s1,
-            "workspace 域翻转不得动 sessions 版本"
-        );
+        assert_eq!(ses.version(), s1, "workspace 域翻转不得动 sessions 版本");
 
         // 幂等侧: 无命令零翻转
         let (s2, w2) = (ses.version(), ws.version());

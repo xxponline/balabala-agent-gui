@@ -23,11 +23,7 @@ use std::time::Duration;
 
 /// PATH 分隔符（平台语义；Windows 测试也按此拼预期）。
 fn sep() -> char {
-    if cfg!(windows) {
-        ';'
-    } else {
-        ':'
-    }
+    if cfg!(windows) { ';' } else { ':' }
 }
 
 /// 解析 `#!/usr/bin/env <interp>` 首行 shebang（纯函数，design D2）。
@@ -381,11 +377,7 @@ mod tests {
     /// 空段丢弃（`::` / 首尾分隔符不产生空目录项）。
     #[test]
     fn merge_drops_empty_segments() {
-        let got = merge_path(
-            &s(&["", "/a", "", ""]),
-            &s(&["", "/b", ""]),
-            &[],
-        );
+        let got = merge_path(&s(&["", "/a", "", ""]), &s(&["", "/b", ""]), &[]);
         assert_eq!(got, s(&["/a", "/b"]));
     }
 
@@ -413,7 +405,10 @@ mod tests {
         );
         assert_eq!(shebang_interpreter(b"#!/bin/sh\necho hi\n"), None);
         assert_eq!(shebang_interpreter(b"console.log(1)\n"), None);
-        assert_eq!(shebang_interpreter(&[0x7f, b'E', b'L', b'F', 0, 1, 2]), None);
+        assert_eq!(
+            shebang_interpreter(&[0x7f, b'E', b'L', b'F', 0, 1, 2]),
+            None
+        );
         assert_eq!(shebang_interpreter(b"#!/usr/bin/envnode\n"), None);
     }
 
@@ -507,7 +502,10 @@ mod tests {
         link(&b.join("mid"), &real);
         link(&a.join("pi"), &b.join("mid"));
 
-        assert_eq!(bin_dirs(&a.join("pi")), vec![a.clone(), b.clone(), c.clone()]);
+        assert_eq!(
+            bin_dirs(&a.join("pi")),
+            vec![a.clone(), b.clone(), c.clone()]
+        );
     }
 
     /// 相对链接目标相对链接目录解析。
@@ -525,7 +523,10 @@ mod tests {
         let got = bin_dirs(&a.join("pi"));
         assert_eq!(got.first(), Some(&a.clone()));
         // 相对解出的路径带 `..` 不做归一化，按尾段判（跳目录在场）。
-        assert!(got.iter().any(|d| d.ends_with("rel-b-inner")), "got: {got:?}");
+        assert!(
+            got.iter().any(|d| d.ends_with("rel-b-inner")),
+            "got: {got:?}"
+        );
         let _ = b; // 锚定 temp 基目录存在
     }
 
@@ -717,11 +718,7 @@ mod tests {
         assert_eq!(env.len(), 1);
         assert_eq!(
             env[0].1,
-            s(&[
-                "/toolchain",
-                "/inherited",
-                &dir.to_string_lossy(),
-            ])
+            s(&["/toolchain", "/inherited", &dir.to_string_lossy(),])
         );
     }
 
@@ -741,9 +738,6 @@ mod tests {
 
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert_eq!(env.len(), 1);
-        assert_eq!(
-            env[0].1,
-            s(&["/inherited", &dir.to_string_lossy()])
-        );
+        assert_eq!(env[0].1, s(&["/inherited", &dir.to_string_lossy()]));
     }
 }

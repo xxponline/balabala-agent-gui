@@ -21,8 +21,8 @@ use gpui::gpui_kit::base::TestTextExt;
 use gpui::gpui_kit::component::ActiveTheme;
 use gpui::gpui_kit::component::input::{Input, InputState};
 use gpui::gpui_kit::{
-    AppContext, AsyncApp, Context, Entity, InteractiveElement, IntoElement, ParentElement,
-    Render, StatefulInteractiveElement, Styled, Subscription, Task, Window, div,
+    AppContext, AsyncApp, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
+    StatefulInteractiveElement, Styled, Subscription, Task, Window, div,
 };
 
 use crate::types::{IndexPhase, IndexStatus, LuaDiagnostic, SymbolHit};
@@ -68,9 +68,7 @@ impl LuaIndexView {
     pub fn new(cx: &mut Context<Self>, vm: Arc<dyn app_core::contract::lua::LuaVm>) -> Self {
         let task = cx.spawn(async move |this, cx: &mut AsyncApp| {
             loop {
-                cx.background_executor()
-                    .timer(Duration::from_secs(1))
-                    .await;
+                cx.background_executor().timer(Duration::from_secs(1)).await;
                 let Some(view) = this.upgrade() else {
                     break; // 实体亡 (关签) — 任务止
                 };
@@ -143,13 +141,11 @@ impl LuaIndexView {
         };
         let text = input.read(cx).value().to_string();
         let trimmed = text.trim();
-        self.vm.set_roots(
-            if trimmed.is_empty() {
-                Vec::new()
-            } else {
-                vec![PathBuf::from(trimmed)]
-            },
-        );
+        self.vm.set_roots(if trimmed.is_empty() {
+            Vec::new()
+        } else {
+            vec![PathBuf::from(trimmed)]
+        });
         cx.notify(); // 立即反映 InProgress/Empty
     }
 }
@@ -223,13 +219,16 @@ impl Render for LuaIndexView {
 
         // 经宿主窄缝读镜像 (design D2; 1s tick 醒来重读, 快照带内)。
         let snap = self.vm.view();
-        let status = snap.as_ref().map(|s| s.status.clone()).unwrap_or(IndexStatus {
-            roots: Vec::new(),
-            file_count: 0,
-            elapsed_ms: None,
-            phase: IndexPhase::Empty,
-            error: None,
-        });
+        let status = snap
+            .as_ref()
+            .map(|s| s.status.clone())
+            .unwrap_or(IndexStatus {
+                roots: Vec::new(),
+                file_count: 0,
+                elapsed_ms: None,
+                phase: IndexPhase::Empty,
+                error: None,
+            });
         let diagnostics = snap
             .as_ref()
             .map(|s| Arc::clone(&s.diagnostics))
@@ -242,14 +241,8 @@ impl Render for LuaIndexView {
 
         // 提交判据: 查询变 **或** 快照新鲜度变 (对齐旧"每 render 重查",
         // 上限受推送 1/s 节流)。
-        let freshness = Some((
-            status.roots.clone(),
-            status.file_count,
-            status.phase,
-        ));
-        if self.last_query.as_deref() != Some(query.as_str())
-            || self.last_freshness != freshness
-        {
+        let freshness = Some((status.roots.clone(), status.file_count, status.phase));
+        if self.last_query.as_deref() != Some(query.as_str()) || self.last_freshness != freshness {
             self.last_query = Some(query.clone());
             self.last_freshness = freshness;
             self.vm.search(query.clone());

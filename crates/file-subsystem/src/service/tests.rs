@@ -8,7 +8,7 @@
 use crate::contract::{
     Cancel, FileEvent, FileEvents, Open, OpenReply, ReadComplete, Unwatch, Watch,
 };
-use crate::service::{spawn_for_test, FileService};
+use crate::service::{FileService, spawn_for_test};
 use app_core::kameo::actor::ActorRef;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -143,8 +143,15 @@ async fn slow_read_replies_pending_then_completes() {
         .expect("complete");
     assert_eq!(c.result.as_ref().expect("content").len(), 300 * 1024);
     // 慢路在途期间应有进度推送（分块读真实进度）
-    let has_progress = probe.events().iter().any(|e| matches!(e, FileEvent::Progress(p) if p.handle == handle));
-    assert!(has_progress, "progress must be pushed during pending; got {:?}", probe.events());
+    let has_progress = probe
+        .events()
+        .iter()
+        .any(|e| matches!(e, FileEvent::Progress(p) if p.handle == handle));
+    assert!(
+        has_progress,
+        "progress must be pushed during pending; got {:?}",
+        probe.events()
+    );
 }
 
 /// 同路径在读 → 复用句柄直答，不起第二读（service 侧去重）。
@@ -271,9 +278,10 @@ async fn successful_read_installs_watch_and_notifies() {
     std::fs::write(&f.0, b"v2 externally edited\n").expect("edit");
     let ok = wait_for(
         || {
-            probe.events().iter().any(|e| {
-                matches!(e, FileEvent::FileChanged(c) if c.path == f.0)
-            })
+            probe
+                .events()
+                .iter()
+                .any(|e| matches!(e, FileEvent::FileChanged(c) if c.path == f.0))
         },
         Duration::from_secs(3),
     )
@@ -296,17 +304,22 @@ async fn unwatch_stops_notifications() {
     let (me, probe) = wired(OPEN).await;
     let reply = me.ask(Open { path: f.0.clone() }).await.expect("ask");
     assert!(matches!(reply, OpenReply::Ready { .. }), "{reply:?}");
-    me.tell(Unwatch {
-        path: f.0.clone(),
-    })
-    .try_send()
-    .expect("unwatch");
+    me.tell(Unwatch { path: f.0.clone() })
+        .try_send()
+        .expect("unwatch");
     app_core::tokio::time::sleep(Duration::from_millis(10)).await;
     std::fs::write(&f.0, b"v2 after unwatch\n").expect("edit");
     // 跨越多个轮询拍（100ms/拍）仍应静默
     app_core::tokio::time::sleep(Duration::from_millis(350)).await;
-    let changed = probe.events().iter().any(|e| matches!(e, FileEvent::FileChanged(_)));
-    assert!(!changed, "must be silent after unwatch; got {:?}", probe.events());
+    let changed = probe
+        .events()
+        .iter()
+        .any(|e| matches!(e, FileEvent::FileChanged(_)));
+    assert!(
+        !changed,
+        "must be silent after unwatch; got {:?}",
+        probe.events()
+    );
 }
 
 /// Unwatch 取消该文件在途读（spec: Unwatch … cancel that file's
@@ -321,11 +334,9 @@ async fn unwatch_cancels_inflight_read() {
         OpenReply::Pending { handle } => handle,
         other => panic!("expected Pending, got {other:?}"),
     };
-    me.tell(Unwatch {
-        path: f.0.clone(),
-    })
-    .try_send()
-    .expect("unwatch");
+    me.tell(Unwatch { path: f.0.clone() })
+        .try_send()
+        .expect("unwatch");
     app_core::tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(
         !probe.has_complete_for(handle),

@@ -37,9 +37,7 @@ use app_core::kameo::error::{Infallible, SendError};
 use app_core::kameo::mailbox;
 use app_core::kameo::message::{Context, Message};
 
-use crate::contract::{
-    Answer, Cancel, DialogId, DialogSpec, Effect, Feedback, ReplyPort, Show,
-};
+use crate::contract::{Answer, Cancel, DialogId, DialogSpec, Effect, Feedback, ReplyPort, Show};
 use crate::vm::shared::Shared;
 
 /// 共享效果队列（actor 写、GUI 前台泵拉；VM 句柄内部输出通道）。
@@ -195,7 +193,11 @@ impl Message<Show> for DialogVM {
 /// 人答（GUI overlay 确认/提交/取消键 → 送默认值经同一回执, design D6）。
 impl Message<Feedback> for DialogVM {
     type Reply = ();
-    async fn handle(&mut self, msg: Feedback, _ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+    async fn handle(
+        &mut self,
+        msg: Feedback,
+        _ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
         self.resolve(msg.id, Some(msg.answer));
     }
 }

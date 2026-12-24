@@ -26,10 +26,7 @@ impl TempFile {
 impl Drop for TempFile {
     fn drop(&mut self) {
         // 权限用例会置 0o000 —— 清理前复原（root 亦可删）
-        let _ = std::fs::set_permissions(
-            &self.0,
-            std::fs::Permissions::from_mode(0o644),
-        );
+        let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o644));
         let _ = std::fs::remove_file(&self.0);
     }
 }
@@ -104,8 +101,7 @@ fn invalid_utf8_names_not_text() {
 #[test]
 fn permission_denied_names_reason() {
     let f = TempFile::new("perm", b"secret");
-    std::fs::set_permissions(&f.0, std::fs::Permissions::from_mode(0o000))
-        .expect("chmod 000");
+    std::fs::set_permissions(&f.0, std::fs::Permissions::from_mode(0o000)).expect("chmod 000");
     match read_text(&f.0, no_progress) {
         Err(err) => assert!(err.contains("permission denied"), "got: {err}"),
         // root 环境（ACL 被绕过）：chmod 探测不生效，退场不断言

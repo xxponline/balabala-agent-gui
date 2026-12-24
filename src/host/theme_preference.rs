@@ -89,14 +89,14 @@ pub fn save_at(mode: ThemePreference, path: &Path) -> Result<(), String> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
+        std::fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
     }
     let stored = StoredPreference {
         version: PREFERENCE_VERSION,
         mode,
     };
-    let json = app_core::serde_json::to_string_pretty(&stored).map_err(|e| format!("serialize: {e}"))?;
+    let json =
+        app_core::serde_json::to_string_pretty(&stored).map_err(|e| format!("serialize: {e}"))?;
     std::fs::write(path, json).map_err(|e| format!("write {}: {e}", path.display()))
 }
 

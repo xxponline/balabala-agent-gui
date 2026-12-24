@@ -25,7 +25,9 @@ fn no_compile_time_log_level_cap_in_graph() {
     let t = tree();
     let hits: Vec<&str> = t
         .lines()
-        .filter(|l| l.contains("log feature \"max_level_") || l.contains("log feature \"release_max_level_"))
+        .filter(|l| {
+            l.contains("log feature \"max_level_") || l.contains("log feature \"release_max_level_")
+        })
         .collect();
     assert!(
         hits.is_empty(),
@@ -84,8 +86,12 @@ fn raw_print_lines(src: &str) -> Vec<usize> {
         .enumerate()
         .filter(|(_, line)| !line.trim_start().starts_with("//"))
         .filter(|(_, line)| {
-            line.match_indices("println!")
-                .any(|(i, _)| !line[..i].chars().next_back().is_some_and(|c| c.is_alphanumeric() || c == '_'))
+            line.match_indices("println!").any(|(i, _)| {
+                !line[..i]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| c.is_alphanumeric() || c == '_')
+            })
         })
         .map(|(n, _)| n + 1)
         .collect()
@@ -119,8 +125,8 @@ fn bootstrap_outlet_is_the_only_raw_stderr_exemption() {
         allows, expect,
         "logging 只应有出口 + 控制台镜像两处已知豁免 (不得开第三口)"
     );
-    let outlet = std::fs::read_to_string(&bootstrap_outlet)
-        .expect("bootstrap.rs 存在 (随 D1 迁 logging)");
+    let outlet =
+        std::fs::read_to_string(&bootstrap_outlet).expect("bootstrap.rs 存在 (随 D1 迁 logging)");
     assert_eq!(
         outlet.matches("#[allow(clippy::print_").count(),
         1,

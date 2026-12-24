@@ -48,8 +48,7 @@ async fn wait_feedbacks(got: &Feedbacks, n: usize) -> Vec<NoticeFeedback> {
 }
 
 fn has_show(effs: &[Effect], id: NoticeId) -> bool {
-    effs
-        .iter()
+    effs.iter()
         .any(|e| matches!(e, Effect::Show { id: x, .. } if *x == id))
 }
 
