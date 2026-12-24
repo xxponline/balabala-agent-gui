@@ -21,4 +21,4 @@ workspace = true
 gpui = { package = "core-ui", path = "../core-ui", features = ["test-support"] }
 app_core = { package = "core", path = "../core", features = ["test-support"] }
 agent-subsystem = { path = "../agent-subsystem" }
-pi-shell-rs = { git = "https://github.com/xxponline/pi-shell-rs.git", rev = "e7655b300e070c2fe2afedfac57609f7fc1be2bf", features = ["gpui-support"] }
+pi-shell-rs = { git = "https://github.com/xxponline/pi-shell-rs.git", rev = "95447bdee60f3679b9099919bf0323abd8601da2", features = ["gpui-support"] }
